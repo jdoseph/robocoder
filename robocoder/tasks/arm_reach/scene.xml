@@ -1,0 +1,32 @@
+<mujoco model="arm_reach">
+  <compiler angle="radian"/>
+  <option timestep="0.002"gravity="0 0 -9.81" integrator="RK4"/>
+  <visual>
+    <headlight ambient=".5 .5 .5"/>
+  </visual>
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1=".85 .9 .95" rgb2=".6 .65 .7" width="32" height="32"/>
+  </asset>
+  <worldbody>
+    <camera name="main" pos="0 -2.6 0" xyaxes="1 0 0 0 0 1"/>
+    <geom name="base" type="sphere" size="0.06" rgba=".3 .3 .3 1" contype="0" conaffinity="0"/>
+    <body name="link1">
+      <joint name="shoulder" type="hinge" axis="0 -1 0" damping="0.5"/>
+      <inertial pos="0.25 0 0" mass="1" diaginertia="0.001 0.0208 0.0208"/>
+      <geom type="capsule" fromto="0 0 0 0.5 0 0" size="0.03" rgba=".2 .4 .8 1" contype="0" conaffinity="0"/>
+      <body name="link2" pos="0.5 0 0">
+        <joint name="elbow" type="hinge" axis="0 -1 0" range="-2.6 2.6" damping="0.5"/>
+        <inertial pos="0.2 0 0" mass="0.8" diaginertia="0.001 0.0107 0.0107"/>
+        <geom type="capsule" fromto="0 0 0 0.4 0 0" size="0.025" rgba="1 .5 .1 1" contype="0" conaffinity="0"/>
+        <site name="ee" pos="0.4 0 0" size="0.02" rgba="1 0 0 1"/>
+      </body>
+    </body>
+    <body name="target" mocap="true">
+      <geom type="sphere" size="0.02" rgba=".1 .8 .1 .7" contype="0" conaffinity="0"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="shoulder_motor" joint="shoulder" gear="1" ctrllimited="true" ctrlrange="-15 15"/>
+    <motor name="elbow_motor" joint="elbow" gear="1" ctrllimited="true" ctrlrange="-15 15"/>
+  </actuator>
+</mujoco>

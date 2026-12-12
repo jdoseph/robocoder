@@ -1,0 +1,110 @@
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Literal, Sequence
+
+import numpy as np
+
+Observation = dict[str, float | list[float]]
+Status = Literal["running", "passed", "failed"]
+
+
+@dataclass(frozen=True)
+class Sample:
+    t: float
+    obs: Observation
+
+
+@dataclass(frozen=True)
+class Verdict:
+    status: Status
+    reason: str | None
+    message: str
+    metrics: dict[str, float]
+
+
+@dataclass(frozen=True)
+class TaskSpec:
+    """check() must return a non-running verdict once the last sample (t >= time_limit) is in the history."""
+
+    name: str
+    difficulty: str
+    goal: str
+    xml_path: Path
+    readme_path: Path
+    reference_path: Path
+    control_hz: int
+    time_limit: float
+    action_dim: int
+    action_range: tuple[float, float]
+    reset: Callable[[Any, Any, np.random.Generator], None]
+    observe: Callable[[Any, Any], Observation]
+    apply: Callable[[Any, Any, np.ndarray], None]
+    check: Callable[[Sequence[Sample]], Verdict]
+
+
+@dataclass(frozen=True)
+class SeedResult:
+    seed: int
+    passed: bool
+    failure_reason: str | None
+    message: str
+    metrics: dict[str, float]
+    sim_time: float
+    steps: int
+    traceback_tail: str = ""
+    frames: list[str] = field(default_factory=list)
+    contact_sheet: str | None = None
+    gif: str | None = None
+    render_error: str | None = None
+
+
+@dataclass(frozen=True)
+class EpisodeReport:
+    task: str
+    controller_sha256: str
+    passed: bool
+    seeds: list[SeedResult]
+    wall_seconds: float
+    isolation: str
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), indent=2)
+
+    @staticmethod
+    def from_json(text: str) -> EpisodeReport:
+        d = json.loads(text)
+        return EpisodeReport(**{**d, "seeds": [SeedResult(**s) for s in d["seeds"]]})
+
+
+@dataclass(frozen=True)
+class AttemptRecord:
+    attempt: int
+    passed: bool
+    failure_reasons: list[str]
+    agent_seconds: float
+    eval_seconds: float
+
+
+@dataclass(frozen=True)
+class RunResult:
+    agent: str
+    model: str
+    task: str
+    solved: bool
+    attempts_used: int
+    attempts: list[AttemptRecord]
+    total_wall_seconds: float
+    started_at: str
+    harness_version: str
+    git_commit: str | None
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), indent=2)
+
+    @staticmethod
+    def from_json(text: str) -> RunResult:
+        d = json.loads(text)
+        return RunResult(**{**d, "attempts": [AttemptRecord(**a) for a in d["attempts"]]})
