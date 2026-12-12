@@ -46,6 +46,33 @@ def cmd_reference(args: argparse.Namespace) -> int:
     return 0 if all_passed else 1
 
 
+def cmd_run(args: argparse.Namespace) -> int:
+    from datetime import datetime
+
+    from robocoder.agents import make_agent
+    from robocoder.loop import solve
+
+    names = list(TASKS) if args.task == "all" else args.task.split(",")
+    agent = make_agent(args.agent, args.model, args.timeout)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    all_solved = True
+    for name in names:
+        task = get_task(name)
+        out_dir = Path("runs") / f"{stamp}_{agent.name}_{task.name}"
+        result = solve(task, agent, args.max_attempts, out_dir, Path("results"))
+        print(f"{task.name:<18} {'SOLVED' if result.solved else 'unsolved':<9} attempts={result.attempts_used} wall={result.total_wall_seconds:.0f}s")
+        all_solved &= result.solved
+    return 0 if all_solved else 1
+
+
+def cmd_leaderboard(args: argparse.Namespace) -> int:
+    from robocoder.leaderboard import generate
+
+    runs = generate(Path("results"), Path("LEADERBOARD.md"), Path("docs") / "index.html")
+    print(f"wrote LEADERBOARD.md, docs/index.html and results/index.json from {len(runs)} runs")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="robocoder")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -63,6 +90,16 @@ def main(argv: list[str] | None = None) -> int:
     p_ref = sub.add_parser("reference", help="run every reference controller")
     p_ref.add_argument("--task")
     p_ref.set_defaults(func=cmd_reference)
+
+    p_run = sub.add_parser("run", help="let a coding agent solve tasks")
+    p_run.add_argument("--agent", required=True, choices=["claude", "agy", "scripted"])
+    p_run.add_argument("--task", required=True)
+    p_run.add_argument("--max-attempts", type=int, default=4)
+    p_run.add_argument("--model", default="default")
+    p_run.add_argument("--timeout", type=float, default=600.0)
+    p_run.set_defaults(func=cmd_run)
+
+    sub.add_parser("leaderboard", help="regenerate LEADERBOARD.md and docs/index.html").set_defaults(func=cmd_leaderboard)
 
     args = parser.parse_args(argv)
     return args.func(args)

@@ -86,6 +86,13 @@ class AttemptRecord:
     failure_reasons: list[str]
     agent_seconds: float
     eval_seconds: float
+    message: str = ""
+    controller_code: str = ""
+    diff_from_previous: str = ""
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cost_usd: float | None = None
+    clip: str | None = None
 
 
 @dataclass(frozen=True)
@@ -100,6 +107,7 @@ class RunResult:
     started_at: str
     harness_version: str
     git_commit: str | None
+    run_id: str = ""
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2)
