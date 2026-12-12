@@ -1,0 +1,48 @@
+<mujoco model="pick_place">
+  <compiler angle="radian"/>
+  <option timestep="0.002"/>
+  <visual>
+    <headlight ambient=".6 .6 .6"/>
+  </visual>
+  <asset>
+    <texture type="skybox" builtin="flat" rgb1=".85 .88 .9" rgb2=".85 .88 .9" width="8" height="8"/>
+  </asset>
+  <default>
+    <geom friction="1.5 0.01 0.001"/>
+  </default>
+  <worldbody>
+    <camera name="main" pos="0 -1.8 0.35" xyaxes="1 0 0 0 0.05 1"/>
+    <geom name="table" type="box" size="1.0 0.2 0.05" pos="0 0 -0.05" rgba=".75 .65 .5 1"/>
+    <geom name="wall" type="box" size="0.01 0.15 0.05" pos="0 0 0.05" rgba=".5 .5 .55 1"/>
+    <body name="pad" mocap="true">
+      <geom type="box" size="0.045 0.1 0.001" rgba=".1 .8 .1 .6" contype="0" conaffinity="0"/>
+    </body>
+    <body name="gantry" gravcomp="1">
+      <joint name="gx" type="slide" axis="1 0 0" range="-0.85 0.85" damping="20"/>
+      <geom type="box" size="0.03 0.03 0.01" pos="0 0 0.7" mass="1" rgba=".3 .3 .35 1" contype="0" conaffinity="0"/>
+      <body name="carriage" gravcomp="1">
+        <joint name="gz" type="slide" axis="0 0 1" range="0.04 0.6" damping="20"/>
+        <geom type="box" size="0.012 0.012 0.5" pos="0 0 0.5" mass="0.5" rgba=".3 .3 .35 1" contype="0" conaffinity="0"/>
+        <geom type="box" size="0.07 0.02 0.01" pos="0 0 0.05" mass="0.5" rgba=".3 .3 .35 1" contype="0" conaffinity="0"/>
+        <body name="finger_l" pos="-0.075 0 0" gravcomp="1">
+          <joint name="fl" type="slide" axis="1 0 0" range="0 0.04" damping="5"/>
+          <geom name="finger_l_geom" type="box" size="0.01 0.03 0.04" mass="0.1" rgba=".8 .2 .2 1"/>
+        </body>
+        <body name="finger_r" pos="0.075 0 0" gravcomp="1">
+          <joint name="fr" type="slide" axis="-1 0 0" range="0 0.04" damping="5"/>
+          <geom name="finger_r_geom" type="box" size="0.01 0.03 0.04" mass="0.1" rgba=".8 .2 .2 1"/>
+        </body>
+      </body>
+    </body>
+    <body name="box">
+      <freejoint name="box_free"/>
+      <geom name="box_geom" type="box" size="0.03 0.03 0.03" mass="0.2" rgba="1 .5 .1 1"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="ax" joint="gx" kp="2000" ctrlrange="-0.85 0.85" forcerange="-100 100"/>
+    <position name="az" joint="gz" kp="2000" ctrlrange="0.04 0.6" forcerange="-100 100"/>
+    <position name="afl" joint="fl" kp="1000" ctrlrange="0 0.04" forcerange="-30 30"/>
+    <position name="afr" joint="fr" kp="1000" ctrlrange="0 0.04" forcerange="-30 30"/>
+  </actuator>
+</mujoco>
