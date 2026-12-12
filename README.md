@@ -1,0 +1,105 @@
+# robocoder
+
+An AI writes the code that drives a robot. robocoder runs that code in a physics simulator, shows the AI what happened, and lets it fix the code and try again until the robot does the job.
+
+In plain words: AI teaches itself to make robots do things inside a video game.
+
+![pick_place reference controller lifting a box over a wall](docs/pick_place.gif)
+
+## How it works
+
+1. You pick a task, such as "balance the pole" or "put the box on the pad".
+2. A coding agent (Claude Code, Antigravity, or anything with a CLI) gets the task brief and writes `controller.py`.
+3. robocoder runs the controller in MuJoCo across several random seeds. The controller runs in its own sandboxed process and only sees observations, so it can't read or edit the simulator state.
+4. The agent gets a report back: pass or fail per seed, a one-line failure reason ("pole angle reached 0.41 rad at t=1.84 s"), metrics, the traceback if it crashed, and rendered frames it can open.
+5. Repeat until it passes or runs out of attempts. Each run is saved as JSON, and the leaderboard ranks agents as robot programmers.
+
+The controller contract:
+
+```python
+def control(obs: dict, t: float) -> list[float]:
+    ...  # called 50 times per simulated second; return one value per actuator
+
+def reset(seed: int) -> None:  # optional
+    ...
+```
+
+Controllers may import numpy, math, and the standard library. Each seed runs in a fresh child process with a 1 GiB memory cap, CPU and per-step time limits, and no network (an audit hook blocks sockets and subprocesses, and `unshare -rn` is used when the host allows it).
+
+## Tasks
+
+| task | difficulty | goal |
+|---|---|---|
+| cartpole_balance | easy | Balance a pole upright on a moving cart for 10 s. |
+| arm_reach | easy-medium | Move a 2-link arm's tip onto a target point and hold it still. |
+| block_push | medium | Push a sliding block onto a goal spot with a planar pusher. |
+| pick_place | medium-hard | Lift a box with a gantry gripper, carry it over a wall, and set it on a pad. |
+| biped_balance | hard | Keep a planar biped standing for 8 s while it gets pushed twice. |
+
+Every task ships a reference controller that passes all seeds, and a test that a do-nothing controller fails.
+
+## Leaderboard
+
+See [LEADERBOARD.md](LEADERBOARD.md). Only real runs are recorded in `results/`. The web app in `web/` shows the same leaderboard plus an episode viewer: each attempt's clip, failure reason, controller code, and the diff from the previous attempt. Serve the repo root (`node web/server.mjs`) and open `/web/`.
+
+## Features and videos
+
+Each feature has a short video in `docs/videos/`; [docs/FEATURES.md](docs/FEATURES.md) says what it is and why it exists.
+
+- [Feedback loop](docs/videos/feedback_loop.mp4)
+- [Task suite](docs/videos/task_suite.mp4)
+- [Sandbox](docs/videos/sandbox.mp4)
+- [Episode report](docs/videos/episode_report.mp4)
+- [Leaderboard](docs/videos/leaderboard.mp4)
+
+Design docs: [architecture](docs/ARCHITECTURE.md), [frontend](docs/FRONTEND.md), [harness roadmap](docs/HARNESS_ROADMAP.md), [competitors](docs/COMPETITORS.md), [QA](docs/QA.md).
+
+## Quickstart
+
+CPU only. Rendering uses EGL (`MUJOCO_GL=egl`); without it, reports still have all metrics, just no frames.
+
+```bash
+python -m venv .venv && .venv/bin/pip install -e '.[dev]'
+.venv/bin/robocoder list
+.venv/bin/robocoder reference                 # every reference controller should pass
+.venv/bin/robocoder eval arm_reach my_controller.py
+.venv/bin/robocoder run --agent claude --task cartpole_balance,arm_reach --max-attempts 3
+.venv/bin/robocoder leaderboard               # rewrites LEADERBOARD.md and docs/index.html
+.venv/bin/pytest -q
+```
+
+## Add a task
+
+Make `robocoder/tasks/<name>/` with:
+
+- `scene.xml`: the MJCF model.
+- `task.py`: builds a `TaskSpec` with `reset` (seeded initial state), `observe`, `apply` (action to actuators), and `check` (pass, failure reason, metrics).
+- `README.md`: the brief the agent reads: goal, observation keys with units, action meaning and range, success rule, time limit.
+- `reference_controller.py`: proof the task is solvable.
+
+Register it in `robocoder/tasks/__init__.py` and add it to the task tests.
+
+## Add an agent
+
+Implement the `Agent` protocol in `robocoder/agents/base.py`: given a work directory holding `TASK.md`, `controller.py`, and `FEEDBACK.md`, edit `controller.py` and return. See `agents/claude.py` for a short example. The agent can't run the simulator itself; the harness owns evaluation, so attempt counts are comparable across agents.
+
+## Prior art
+
+- **Code as Policies** (Liang et al., 2022, [arXiv:2209.07753](https://arxiv.org/abs/2209.07753)): language models write Python that calls perception and motion primitives. It showed code is a good policy format.
+- **Eureka** (NVIDIA, 2023, [eureka-research.github.io](https://eureka-research.github.io/)): an LLM writes reward functions, reinforcement learning trains the policy, and training stats are fed back to improve the reward. The LLM never writes the controller.
+- **RoboGen** ([robogen-ai.github.io](https://robogen-ai.github.io/)) and **GenSim** ([gen-sim.github.io](https://gen-sim.github.io/)), 2023: LLMs generate new simulated tasks and training data. They expand the task supply rather than test agents.
+- **RoboCodeX** (ICML 2024): a multimodal model trained to turn instructions into robot code.
+- **CaP-X / CaP-Bench** (2026, [capgym.github.io](https://capgym.github.io/), [arXiv:2603.22435](https://arxiv.org/abs/2603.22435)): the closest neighbor. A benchmark of 100+ manipulation tasks across LIBERO-PRO, Robosuite, and BEHAVIOR that scores models writing robot control code over multiple turns, with RL post-training on top. It is much larger than robocoder.
+
+How robocoder differs: it benchmarks whole coding-agent products (Claude Code, Antigravity) as black boxes editing a file, not bare model API calls. Controllers do low-level continuous control at 50 Hz (forces and joint targets) instead of calling high-level grasp or move primitives. The controller is process-isolated from the simulator, so it can't game the success check. The whole suite runs on a CPU in seconds, so anyone can reproduce a leaderboard row on a laptop.
+
+## Roadmap
+
+- **Microduck.** Pollen Robotics and Hugging Face's Microduck biped has an Apache-2.0 MuJoCo model ([pollen-robotics/microduck_rl](https://github.com/pollen-robotics/microduck_rl)). It loads and runs on CPU with stock MuJoCo (15 position actuators). Holding its STAND pose open-loop falls over, so a "stand up from sitting" task needs a balancing reference controller first. That task is next, with meshes fetched at runtime instead of committed.
+- Real hardware: run a passing controller on a real Microduck or a low-cost arm.
+- More tasks: stacking, door opening, walking, tasks that need the agent to read frames rather than numbers.
+- Hosted leaderboard with submitted runs.
+
+## License
+
+MIT.
