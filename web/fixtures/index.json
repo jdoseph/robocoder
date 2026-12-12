@@ -1,0 +1,47 @@
+[
+  {
+    "fixture": true,
+    "run_id": "fixture-claude-cartpole",
+    "agent": "claude", "model": "sonnet", "task": "cartpole_balance",
+    "solved": true, "attempts_used": 2, "total_wall_seconds": 95.4,
+    "started_at": "2026-01-01T00:00:00Z", "harness_version": "0.1.0", "git_commit": null,
+    "attempts": [
+      {
+        "attempt": 1, "passed": false, "failure_reasons": ["pole_fell"],
+        "agent_seconds": 41.2, "eval_seconds": 3.1,
+        "message": "pole angle reached 0.41 rad at t=1.84 s (limit 0.35)",
+        "controller_code": "def control(obs, t):\n    return [0.0]\n",
+        "diff_from_previous": "",
+        "input_tokens": 5200, "output_tokens": 800, "cost_usd": 0.03,
+        "clip": "fixtures/clips/cartpole_1.mp4"
+      },
+      {
+        "attempt": 2, "passed": true, "failure_reasons": [],
+        "agent_seconds": 46.0, "eval_seconds": 3.4,
+        "message": "pole stayed within 0.35 rad for 10 s",
+        "controller_code": "def control(obs, t):\n    return [10.0 * obs['pole_angle'] + 2.0 * obs['pole_vel']]\n",
+        "diff_from_previous": "--- attempt_1/controller.py\n+++ attempt_2/controller.py\n@@ -1,2 +1,2 @@\n def control(obs, t):\n-    return [0.0]\n+    return [10.0 * obs['pole_angle'] + 2.0 * obs['pole_vel']]\n",
+        "input_tokens": 7400, "output_tokens": 1100, "cost_usd": 0.05,
+        "clip": "fixtures/clips/cartpole_2.mp4"
+      }
+    ]
+  },
+  {
+    "fixture": true,
+    "run_id": "fixture-scripted-arm",
+    "agent": "scripted", "model": "default", "task": "arm_reach",
+    "solved": false, "attempts_used": 3, "total_wall_seconds": 12.0,
+    "started_at": "2026-01-01T00:10:00Z", "harness_version": "0.1.0", "git_commit": null,
+    "attempts": [
+      {"attempt": 1, "passed": false, "failure_reasons": ["timeout"], "agent_seconds": 0.1, "eval_seconds": 3.9,
+       "message": "end effector 0.31 m from target at t=5.00 s", "controller_code": "def control(obs, t):\n    return [0.0, 0.0]\n",
+       "diff_from_previous": "", "clip": "fixtures/clips/arm_1.mp4"},
+      {"attempt": 2, "passed": false, "failure_reasons": ["timeout"], "agent_seconds": 0.1, "eval_seconds": 4.0,
+       "message": "end effector 0.31 m from target at t=5.00 s", "controller_code": "def control(obs, t):\n    return [0.0, 0.0]\n",
+       "diff_from_previous": "", "clip": "fixtures/clips/arm_2.mp4"},
+      {"attempt": 3, "passed": false, "failure_reasons": ["timeout"], "agent_seconds": 0.1, "eval_seconds": 3.8,
+       "message": "end effector 0.31 m from target at t=5.00 s", "controller_code": "def control(obs, t):\n    return [0.0, 0.0]\n",
+       "diff_from_previous": "", "clip": "fixtures/clips/arm_3.mp4"}
+    ]
+  }
+]
