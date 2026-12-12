@@ -43,7 +43,7 @@ class ControllerProcess:
     def __init__(
         self, controller_path: Path, action_dim: int, wall_limit: float = 30.0, step_timeout: float = 0.5
     ) -> None:
-        self.controller_path = controller_path
+        self.controller_path = Path(controller_path).resolve()
         self.action_dim = action_dim
         self.wall_limit = wall_limit
         self.step_timeout = step_timeout

@@ -109,3 +109,15 @@ def test_exception_reports_traceback_tail(tmp_path: Path) -> None:
 
 def test_isolation_mode_is_reported() -> None:
     assert isolation_mode() in {"unshare+audit_hook", "audit_hook"}
+
+
+def test_relative_controller_path_resolves(tmp_path, monkeypatch):
+    from robocoder.episode import evaluate
+    from robocoder.tasks import get_task
+
+    task = get_task("arm_reach")
+    ref = Path(__file__).resolve().parents[1] / "robocoder" / "tasks" / "arm_reach" / "reference_controller.py"
+    (tmp_path / "controller.py").write_text(ref.read_text())
+    monkeypatch.chdir(tmp_path)
+    report = evaluate(task, Path("controller.py"), seeds=[0], out_dir=tmp_path / "out", render=False)
+    assert report.passed
