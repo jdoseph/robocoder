@@ -1,0 +1,65 @@
+# Frontend
+
+Status: not built. This is the plan for `web/`.
+
+## What it is
+
+A static web app: HTML, CSS and plain JavaScript modules, no build step and no framework. Any static host serves it (`python -m http.server` is enough). It reads `results/index.json` and the files that index points to. Nothing writes to the server.
+
+Two pages: the leaderboard and the episode viewer. The viewer is the reason the app exists. A pass rate says who won. Watching what each attempt did and how the code changed says why.
+
+## Data
+
+The app fetches `results/index.json` (shape in ARCHITECTURE.md). Per run it has agent, model, task, solved, attempts used, wall seconds, and a list of attempts with passed flag, failure reason, failure message, clip path and controller path. The viewer fetches the clip and the controller `.py` text on demand. The diff is computed in the browser from two controller files, so the index stays small.
+
+Leaderboard numbers are computed in the browser from the index: tasks solved over tasks attempted, pass rate, mean attempts to solve over solved tasks, median wall time. The Python side writes the same numbers to `LEADERBOARD.md`, so a test can compare the two.
+
+## Pages
+
+### Leaderboard (`index.html`)
+
+- Overall table: one row per agent and model. Columns: solved / attempted, pass rate, mean attempts to solve, median wall time. Sortable by clicking a header.
+- Task matrix below it: rows are agents, columns are tasks. A cell reads `✓ 2 att, 3m10s` or `✗ 4 att`. Clicking a cell opens the viewer for that run. If an agent has several runs of a task, the cell shows the best one and a count.
+- Filters: task and agent. Nothing else.
+
+### Episode viewer (`run.html?id=<run id>`)
+
+- Header: agent, model, task, solved or not, attempts used, wall time, commit.
+- Attempt strip: one tab per attempt, labelled with its number and a pass or fail mark. The selected attempt drives everything below.
+- Clip: the GIF of the selected attempt and seed, with a seed switcher. The contact sheet is linked under it.
+- Failure reason: the reason code, the one-sentence message from the report, and the metrics as a small table. For a passed attempt, the success message.
+- Controller code: the attempt's `controller.py`, monospace, with line numbers. No syntax highlighting in v1.
+- Diff vs previous attempt: unified diff with added and removed lines marked. Attempt 1 has no diff and shows only the code. A toggle switches between code and diff.
+
+## Components
+
+Small functions that return DOM nodes, in `web/components/`:
+
+| Component | Used on | Does |
+|---|---|---|
+| `Table` | both | sortable table from rows and column specs |
+| `TaskMatrix` | leaderboard | agent by task grid of result cells |
+| `RunHeader` | viewer | summary line for a run |
+| `AttemptTabs` | viewer | attempt selector with pass/fail marks |
+| `Clip` | viewer | GIF, seed switcher, contact sheet link |
+| `FailurePanel` | viewer | reason code, message, metrics |
+| `CodeView` | viewer | numbered code block |
+| `DiffView` | viewer | line diff of two strings |
+
+Support modules: `data.js` (fetch and cache the index), `stats.js` (leaderboard numbers), `diff.js` (a plain line-based LCS diff), `format.js` (durations and rates).
+
+## Visual style
+
+Dark background, near-black with a slight blue cast, and light grey text. One accent color, used for the selected tab, links, the sort indicator and pass marks. Failures use the same grey with a different glyph, not a second color, so the page keeps one accent. Diff additions and removals are told apart by `+` and `-` markers and a faint background tint, not red and green.
+
+All numbers (rates, counts, times, metrics, line numbers) are monospace and right-aligned in tables, with tabular figures. No web fonts to download. Thin 1 px borders, no shadows, no rounded cards, tight spacing. A single column up to about 1100 px.
+
+## Testing
+
+- Node unit tests, no dependencies, for `stats.js`, `diff.js` and `format.js`, using a fixture index.
+- A fixture index and clips under `web/fixtures/` so the app runs before there are real results. Fixtures are never copied into `results/`.
+- A manual check in a browser that both pages load from the fixture.
+
+## Not in v1
+
+Live updates while a run is in progress, side-by-side comparison of two agents on one task, accounts, and syntax highlighting.
