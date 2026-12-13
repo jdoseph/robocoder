@@ -157,6 +157,8 @@ Follow-ups: `summarize()` keeps every distinct `env_diff` value per key (`record
 - #60 `solve` treats a symlinked/outside-workdir `controller.py` as unreadable and a symlinked `agent.log` as empty; both reads are redacted with `agent.secrets`.
 - #61 `redact_obj` redacts values only (keys untouched); `_redact_report` never falls back to the unredacted report.
 - #62 `scrub_tree` redacts `*.json` structurally (load/redact_obj/dump), falling back to bytes only for invalid JSON.
+- #62 (remainder) `scrub_tree` no longer byte-replaces inside `*.gz`: it decompresses, redacts structurally, and rewrites only if a value changed, so a `"` secret no longer corrupts `replay.json.gz` (`tests/test_issue62.py`).
+- #67 `tests/test_sec_f3.py` now calls `save_result` directly with JSON-escaped secrets; `tests/test_sec_f1.py` reaches the held-out report scrub. Both fail with the fix disabled.
 
 ## Playground (#/play) fixes (fm3-web)
 

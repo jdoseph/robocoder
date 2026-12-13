@@ -7,6 +7,8 @@ from typing import Iterable
 REDACTED = "[REDACTED]"
 MAX_SCRUB_BYTES = 8 * 1024 * 1024
 
+import gzip
+import io
 import json
 import os
 import re
@@ -71,6 +73,26 @@ def _replace_file(p: Path, data: bytes, mode: int) -> None:
         raise
 
 
+def _scrub_gzip(data: bytes, secrets: tuple) -> bytes | None:
+    """Scrub a gzip file's decompressed content (structurally if it is JSON); the original bytes when nothing
+    changes, else recompressed. None when it is not readable gzip (caller falls back to the byte-level scrub)."""
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as f:
+            raw = f.read(MAX_SCRUB_BYTES + 1)
+        if len(raw) > MAX_SCRUB_BYTES:
+            return None
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+            same = redact_obj(obj, secrets) == obj
+            out = b"" if same else json.dumps(redact_obj(obj, secrets)).encode("utf-8")
+        except (ValueError, RecursionError):
+            out = redact_bytes(raw, secrets)
+            same = out == raw
+        return data if same else gzip.compress(out)
+    except (OSError, EOFError):
+        return None
+
+
 def scrub_tree(root: Path, secrets: Iterable[str] = (), dropped: list | None = None) -> int:
     """Redact in place every regular file under root, whatever its encoding or mode (oversized files are left alone).
     Symlinks are never followed or rewritten (callers copying the tree must not dereference them). A file that cannot be
@@ -86,7 +108,9 @@ def scrub_tree(root: Path, secrets: Iterable[str] = (), dropped: list | None = N
         except OSError:
             continue
         new = None
-        if p.suffix == ".json":
+        if p.suffix == ".gz":  # never byte-replace inside a compressed stream (a 1-char secret would corrupt it)
+            new = _scrub_gzip(data, secrets)
+        elif p.suffix == ".json":
             try:
                 new = json.dumps(redact_obj(json.loads(data.decode("utf-8")), secrets), indent=2 if b"\n" in data.strip() else None).encode("utf-8")
                 if json.loads(new) == json.loads(data):
