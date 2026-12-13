@@ -6,7 +6,12 @@ build-backend = "setuptools.build_meta"
 name = "robocoder"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["mujoco", "numpy", "imageio", "pillow"]
+dependencies = [
+    "mujoco>=4.1.0",
+    "numpy>=2.5.5",
+    "imageio>=2.38.2",
+    "pillow>=13.0.0",
+]
 
 [project.optional-dependencies]
 dev = ["pytest"]

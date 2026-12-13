@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import importlib
 import json
 import platform
 from pathlib import Path
@@ -21,12 +22,22 @@ REPLAY_NAME = "replay.json.gz"
 CHAIN_SEED = hashlib.sha256(b"robocoder-replay-v1").digest()
 
 
+def _lazy_version(module_name: str) -> str:
+    try:
+        mod = importlib.import_module(module_name)
+    except ImportError:
+        return "missing"
+    return str(getattr(mod, "__version__", "unknown"))
+
+
 def environment() -> dict[str, str]:
     import mujoco
 
     return {
         "mujoco": mujoco.__version__,
         "numpy": np.__version__,
+        "imageio": _lazy_version("imageio"),
+        "pillow": _lazy_version("PIL"),
         "python": platform.python_version(),
         "machine": platform.machine(),
         "system": platform.system(),

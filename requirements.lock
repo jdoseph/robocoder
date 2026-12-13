@@ -1,0 +1,23 @@
+# Pinned runtime dependencies for deterministic MuJoCo replay (O3).
+#
+# Regenerate from a clean venv containing only robocoder's runtime dependencies:
+#   python -m venv /tmp/robocoder-lock
+#   /tmp/robocoder-lock/bin/pip install .
+#   /tmp/robocoder-lock/bin/pip freeze --exclude-editable | grep -v '^robocoder=='
+# Then update the pins below and verify with:
+#   robocoder env-check
+#
+# Install into a clean venv:
+#   pip install -r requirements.lock
+#   pip install -e . --no-deps
+
+glfw==2.11.1
+imageio==2.38.2
+mujoco==4.1.0
+mujoco-core==4.1.0
+mujoco-studio==4.1.0
+mujoco-studio-wasm==4.1.0
+numpy==2.5.5
+pillow==13.0.0
+PyOpenGL==3.1.10
+websockets==17.4

@@ -323,6 +323,21 @@ def cmd_regrade(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_env_check(args: argparse.Namespace) -> int:
+    from robocoder.envlock import LockFileError, all_locked_ok, check_lock, format_table
+
+    try:
+        entries = check_lock(args.lock)
+    except (FileNotFoundError, LockFileError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps([e.to_dict() for e in entries], indent=2))
+    else:
+        print(format_table(entries))
+    return 0 if all_locked_ok(entries) else 1
+
+
 def cmd_replay(args: argparse.Namespace) -> int:
     from robocoder.replay import discover_reports, replay
 
@@ -336,7 +351,11 @@ def cmd_replay(args: argparse.Namespace) -> int:
     else:
         print(f"{'report':<40} {'seed':>4} {'status':<15} {'mode':<10} {'steps':>5}  detail")
         for r in results:
-            detail = "; ".join(r.differences) or "-"
+            parts = list(r.differences)
+            if r.env_diff:
+                changed = ", ".join(f"{k} {v['recorded']}->{v['current']}" for k, v in r.env_diff.items())
+                parts.append(f"env_diff: {changed}")
+            detail = "; ".join(parts) or "-"
             print(f"{r.report[-40:]:<40} {r.seed:>4} {r.status:<15} {r.mode or '-':<10} {r.steps:>5}  {detail}")
     return 0 if results and all(r.status == "verified" for r in results) else 1
 
@@ -383,6 +402,11 @@ def main(argv: list[str] | None = None) -> int:
     p_salt.set_defaults(func=cmd_heldout_salt)
 
     sub.add_parser("leaderboard", help="regenerate LEADERBOARD.md and docs/index.html").set_defaults(func=cmd_leaderboard)
+
+    p_env = sub.add_parser("env-check", help="compare installed package versions against requirements.lock")
+    p_env.add_argument("--lock", default=None, help="path to requirements.lock (default: requirements.lock)")
+    p_env.add_argument("--json", action="store_true", help="machine-readable output")
+    p_env.set_defaults(func=cmd_env_check)
 
     p_replay = sub.add_parser("replay", help="re-simulate recorded episodes from their action logs and verify them")
     p_replay.add_argument("path", help="a report.json, a report dir, or a run dir containing report.json files")

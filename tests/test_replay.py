@@ -259,3 +259,100 @@ def test_tolerance_mode_detects_edited_clipped_action(tmp_path):  # finding 7
     _edit_report(d, lambda sr: sr.update(env={**sr["env"], "machine": "other"}, action_log_sha256=None))
     _edit_file(d, lambda x: x["actions"][0].__setitem__(0, 9999.0))
     assert rp.replay(d, write=False)[0].status == "diverged"
+
+
+def test_environment_records_imageio_and_pillow(run_dir):
+    import PIL
+    import imageio
+    from robocoder.replay_record import environment
+
+    env = environment()
+    assert env["imageio"] == imageio.__version__
+    assert env["pillow"] == PIL.__version__
+    report = EpisodeReport.from_json((run_dir / "report.json").read_text())
+    s_env = report.seeds[0].env
+    assert s_env is not None
+    assert s_env["imageio"] == imageio.__version__
+    assert s_env["pillow"] == PIL.__version__
+
+
+def test_environment_records_missing_when_render_packages_absent(monkeypatch):
+    import sys
+    from robocoder.replay_record import environment
+
+    monkeypatch.setitem(sys.modules, "imageio", None)
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    env = environment()
+    assert env["imageio"] == "missing"
+    assert env["pillow"] == "missing"
+    assert env["mujoco"] and env["numpy"]
+
+
+def test_old_report_without_imageio_pillow_replays_bit_exact(run_dir, tmp_path):
+    d = _copy(run_dir, tmp_path)
+    def strip_render(d_env):
+        d_env.pop("imageio", None)
+        d_env.pop("pillow", None)
+    _edit_report(d, lambda sr: strip_render(sr["env"]))
+    _edit_file(d, lambda x: strip_render(x["env"]))
+    (r,) = rp.replay(d, write=False)
+    assert (r.status, r.mode) == ("verified", "bit-exact")
+
+
+def test_imageio_pillow_mismatch_keeps_bit_exact_mode(run_dir, tmp_path):
+    d = _copy(run_dir, tmp_path)
+    _edit_report(d, lambda sr: sr["env"].update(imageio="0.0.1", pillow="0.0.1"))
+    (r,) = rp.replay(d, write=False)
+    assert (r.status, r.mode) == ("verified", "bit-exact")
+
+
+def test_replay_env_diff_empty_when_matching(run_dir, tmp_path):
+    d = _copy(run_dir, tmp_path)
+    res = rp.replay(d, write=True)
+    assert res[0].env_diff == {}
+    check = json.loads((d / "seed_0" / "replay_check.json").read_text())
+    assert check["env_diff"] == {}
+    assert rp.summarize(res)["env_diff"] == {}
+
+
+def test_replay_env_diff_old_report_without_render_keys_is_empty(run_dir, tmp_path):
+    d = _copy(run_dir, tmp_path)
+    _edit_report(d, lambda sr: (sr["env"].pop("imageio", None), sr["env"].pop("pillow", None)))
+    (r,) = rp.replay(d, write=False)
+    assert (r.status, r.mode) == ("verified", "bit-exact")
+    assert r.env_diff == {}
+
+
+def test_replay_env_diff_includes_imageio_pillow_when_both_recorded(run_dir, tmp_path):
+    import imageio
+
+    d = _copy(run_dir, tmp_path)
+    _edit_report(d, lambda sr: sr["env"].update(imageio="0.0.1"))
+    res = rp.replay(d, write=True)
+    (r,) = res
+    assert (r.status, r.mode) == ("verified", "bit-exact")
+    expected = {"imageio": {"recorded": "0.0.1", "current": imageio.__version__}}
+    assert r.env_diff == expected
+    assert json.loads((d / "seed_0" / "replay_check.json").read_text())["env_diff"] == expected
+    assert rp.summarize(res)["env_diff"] == expected
+
+
+def test_replay_env_diff_on_diverged_version_change_and_cli(run_dir, tmp_path, capsys):
+    import mujoco
+
+    d = _copy(run_dir, tmp_path)
+    _edit_report(d, lambda sr: sr["env"].update(mujoco="3.0.0"))
+    _edit_file(d, lambda x: x["actions"][10].__setitem__(0, x["actions"][10][0] + 1.0))
+
+    assert main(["replay", str(d), "--json"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out[0]["status"] == "diverged"
+    assert out[0]["mode"] == "tolerance"
+    assert out[0]["env_diff"] == {"mujoco": {"recorded": "3.0.0", "current": mujoco.__version__}}
+
+    check = json.loads((d / "seed_0" / "replay_check.json").read_text())
+    assert check["env_diff"] == {"mujoco": {"recorded": "3.0.0", "current": mujoco.__version__}}
+
+    assert main(["replay", str(d)]) == 1
+    table = capsys.readouterr().out
+    assert "mujoco" in table and "3.0.0" in table

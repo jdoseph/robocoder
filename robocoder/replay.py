@@ -42,6 +42,7 @@ class SeedReplayResult:
     differences: list[str] = field(default_factory=list)
     tampered: bool = False
     report: str = ""
+    env_diff: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -57,9 +58,31 @@ def discover_reports(path: Path) -> list[Path]:
     return sorted(p for p in path.rglob("report.json") if p.is_file())
 
 
+_ENV_KEY_ORDER = ("mujoco", "numpy", "imageio", "pillow", "python", "machine", "system")
+
+
 def _same_platform(rec: dict | None, now: dict) -> bool:
     rec = rec or {}
     return all(rec.get(k) is not None and rec.get(k) == now.get(k) for k in ("mujoco", "numpy", "machine", "system"))
+
+
+def diff_environments(rec: dict | None, now: dict[str, str]) -> dict[str, dict[str, str]]:
+    """Return recorded environment keys whose values differ from the current environment.
+
+    Keys absent from either dict (e.g. imageio/pillow in older reports) are treated as unknown.
+    """
+    if not isinstance(rec, dict):
+        return {}
+    ordered = [k for k in _ENV_KEY_ORDER if k in rec and k in now]
+    ordered.extend(sorted(k for k in rec if k in now and k not in _ENV_KEY_ORDER))
+    diff: dict[str, dict[str, str]] = {}
+    for k in ordered:
+        rv, nv = rec.get(k), now.get(k)
+        if rv is None or nv is None:
+            continue
+        if str(rv) != str(nv):
+            diff[k] = {"recorded": str(rv), "current": str(nv)}
+    return diff
 
 
 def _close(a, b, tol: float) -> bool:
@@ -156,12 +179,14 @@ def _replay_seed(report: EpisodeReport, report_dir: Path, seed_result, tolerance
         diffs.append("replay file does not match report.json trajectory_sha256")
     if n - 1 != seed_result.steps:
         diffs.append(f"replay has {n - 1} steps but report.json recorded {seed_result.steps}")
+    now_env = environment()
+    ediff = diff_environments(seed_result.env, now_env)
     max_steps = round(task.time_limit * task.control_hz)
     if n - 1 > max_steps:
         diffs.append(f"replay has {n - 1} steps, beyond the task limit of {max_steps}")
-        return SeedReplayResult(seed, "diverged", None, n - 1, None, diffs, tampered, str(rpath))
+        return SeedReplayResult(seed, "diverged", None, n - 1, None, diffs, tampered, str(rpath), ediff)
 
-    mode = "bit-exact" if _same_platform(seed_result.env, environment()) else "tolerance"
+    mode = "bit-exact" if _same_platform(seed_result.env, now_env) else "tolerance"
     config = task_safety_config(task)
     envelope = None
     if config is not None:
@@ -228,7 +253,7 @@ def _replay_seed(report: EpisodeReport, report_dir: Path, seed_result, tolerance
         elif seed_result.passed and termination != "verdict":
             diffs.append(f"report says passed but the recording terminated by {termination}")
     status = "diverged" if diffs else "verified"
-    return SeedReplayResult(seed, status, mode, steps, first, diffs, tampered, str(rpath))
+    return SeedReplayResult(seed, status, mode, steps, first, diffs, tampered, str(rpath), ediff)
 
 
 def replay_report(report_path: Path, seed: int | None = None, tolerance: float = DEFAULT_TOLERANCE, write: bool = True) -> list[SeedReplayResult]:
@@ -263,10 +288,15 @@ def summarize(results: list[SeedReplayResult]) -> dict | None:
     if not results:
         return None
     worst = next((s for s in ("diverged", "task_changed", "no_replay_data") if any(r.status == s for r in results)), "verified")
+    merged_env_diff: dict[str, dict[str, str]] = {}
+    for r in results:
+        for k, v in r.env_diff.items():
+            merged_env_diff.setdefault(k, v)
     return {
         "status": worst,
         "mode": next((r.mode for r in results if r.mode), None),
         "seeds": len(results),
         "steps": sum(r.steps for r in results),
         "first_divergent_step": next((r.first_divergent_step for r in results if r.first_divergent_step is not None), None),
+        "env_diff": merged_env_diff,
     }
