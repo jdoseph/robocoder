@@ -142,5 +142,5 @@ class HttpLlmAgent:
         code = extract_controller(reply)
         if code is None:
             return finish(False, f"http_llm: reply had no closed fenced code block with controller.py; reply was:\n{redact(reply, self.secrets)[:2000]}", **usage)
-        (workdir / "controller.py").write_text(code, encoding="utf-8")
+        (workdir / "controller.py").write_text(redact(code, self.secrets), encoding="utf-8")
         return finish(True, f"http_llm: wrote controller.py ({len(code)} chars)\n{reply}", **usage)
