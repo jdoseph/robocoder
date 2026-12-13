@@ -8,3 +8,4 @@ runs/
 .robocoder/heldout_reports/
 results/suites/locks/*.lock
 results/suites/*.lock
+build/
