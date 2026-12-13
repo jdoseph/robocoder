@@ -429,3 +429,17 @@ def test_exception_fallback_env_diff_failure_is_swallowed(monkeypatch, tmp_path)
     monkeypatch.setattr(rp, "diff_environments", lambda *a, **k: 1 / 0)
     r = rp.replay_seed(None, tmp_path, SimpleNamespace(seed=0, env=None))
     assert r.status == "diverged" and r.env_diff == {}
+
+
+def test_summarize_env_diff_keeps_all_distinct_recorded_values():
+    def res(seed, rec, cur="3.1.0"):
+        return rp.SeedReplayResult(seed, "verified", "tolerance", 1, env_diff={"mujoco": {"recorded": rec, "current": cur}})
+
+    s = rp.summarize([res(0, "3.0.0"), res(1, "3.0.5"), res(2, "3.0.0")])
+    d = s["env_diff"]["mujoco"]
+    assert d["recorded_values"] == ["3.0.0", "3.0.5"]  # distinct, first-seen order
+    assert d["recorded"] == "3.0.0" and d["current"] == "3.1.0"  # legacy fields keep the first value
+    assert "current_values" not in d  # only one distinct current value
+    # a key seen in only some seeds is still reported
+    s2 = rp.summarize([res(0, "3.0.0"), rp.SeedReplayResult(1, "verified")])
+    assert s2["env_diff"]["mujoco"] == {"recorded": "3.0.0", "current": "3.1.0"}
