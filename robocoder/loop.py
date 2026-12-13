@@ -133,6 +133,13 @@ def make_clip(report: EpisodeReport, dest: Path) -> bool:
         return False
 
 
+def _copy_workdir(src: Path, dst: Path) -> None:
+    """Copy a scrubbed workdir; symlinks are dropped, never dereferenced (they could point at unscrubbed files outside it)."""
+    def ignore(d: str, names: list[str]) -> list[str]:
+        return [n for n in names if (Path(d) / n).is_symlink()]
+    shutil.copytree(src, dst, dirs_exist_ok=True, ignore=ignore)
+
+
 def _redact_report(report: EpisodeReport, secrets: Sequence[str]) -> EpisodeReport:
     try:
         d = json.loads(report.to_json())
@@ -327,7 +334,7 @@ def solve(
                     leak_audit=leak,
                 ))
                 error_audits.append(leak)
-                shutil.copytree(workdir, out_dir / f"agent_error_{len(agent_errors)}", dirs_exist_ok=True)
+                _copy_workdir(workdir, out_dir / f"agent_error_{len(agent_errors)}")
                 if reason == "agent_limit":
                     stopped_reason = "agent_limit"
                     emit("attempt_finished", attempt=n, passed=False, error=reason, message=message)
@@ -410,7 +417,7 @@ def solve(
                 score=attempt_score(report, heldout_eval, attempt_passed),
                 leak_audit=leak,
             ))
-            shutil.copytree(workdir, out_dir / f"attempt_{n}", dirs_exist_ok=True)
+            _copy_workdir(workdir, out_dir / f"attempt_{n}")
             code, prev_eval = new_code, eval_dir
             emit("attempt_finished", attempt=n, passed=attempts[-1].passed, score=attempts[-1].score, message=redact(message, secrets))
             if attempts[-1].passed:

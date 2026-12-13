@@ -32,22 +32,40 @@ def redact_obj(obj, secrets: Iterable[str] = ()):
     return obj
 
 
+def redact_bytes(data: bytes, secrets: Iterable[str] = ()) -> bytes:
+    """Byte-level redact: explicit secrets (UTF-8) first, then key shapes over a lossless latin-1 view."""
+    for sec in sorted({s for s in secrets if s}, key=len, reverse=True):
+        data = data.replace(sec.encode("utf-8"), REDACTED.encode())
+    return _KEY_SHAPES.sub(REDACTED, data.decode("latin-1")).encode("latin-1")
+
+
 def scrub_tree(root: Path, secrets: Iterable[str] = ()) -> int:
-    """Redact in place every UTF-8 text file under root (binary and oversized files are left alone). Returns files changed."""
+    """Redact in place every regular file under root, whatever its encoding or mode (oversized files are left alone).
+    Symlinks are never followed or rewritten (callers copying the tree must not dereference them). Returns files changed."""
     secrets = tuple(secrets)
     changed = 0
     for p in root.rglob("*"):
         try:
             if p.is_symlink() or not p.is_file() or p.stat().st_size > MAX_SCRUB_BYTES:
                 continue
-            text = p.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            data = p.read_bytes()
+        except OSError:
             continue
-        new = redact(text, secrets)
-        if new != text:
+        new = redact_bytes(data, secrets)
+        if new != data:
+            mode = p.stat().st_mode
             try:
-                p.write_text(new, encoding="utf-8")
+                p.chmod(mode | 0o200)
+                p.write_bytes(new)
                 changed += 1
             except OSError:
-                pass
+                try:  # cannot rewrite in place: drop the file rather than leave the secret behind
+                    p.unlink()
+                except OSError:
+                    pass
+            finally:
+                try:
+                    p.chmod(mode)
+                except OSError:
+                    pass
     return changed
