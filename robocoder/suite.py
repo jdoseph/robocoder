@@ -141,14 +141,47 @@ def _flock(path: Path):
     """Exclusive advisory lock on `path`, blocking. The kernel drops it when the holder exits or
     crashes, so a lock file left behind by a dead process never blocks anyone (no pid checks needed)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    while True:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:  # a pruner may have unlinked the file while we waited: lock the live one instead
+                if os.stat(path).st_ino == os.fstat(fd).st_ino:
+                    break
+            except FileNotFoundError:
+                pass
+        except BaseException:
+            os.close(fd)
+            raise
+        os.close(fd)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
         os.ftruncate(fd, 0)
         os.write(fd, f"{os.getpid()}\n".encode())  # informational only
         yield
     finally:
         os.close(fd)  # closing releases the lock
+
+
+def prune_locks(results_dir: Path) -> int:
+    """Delete lock files nobody holds (only those we can flock without blocking). Locks are advisory
+    and recreated on demand, so a stale file is just litter; `_flock` re-checks the inode after it
+    acquires, so a waiter on a file we unlink retries on a fresh one."""
+    removed = 0
+    suites = results_dir / "suites"
+    for path in [*suites.glob("*.lock"), *(suites / "locks").glob("*.lock")]:
+        try:
+            fd = os.open(path, os.O_RDWR)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            path.unlink()
+            removed += 1
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+    return removed
 
 
 def _update_rec(sp: Path, key: str, job: dict, fallback: dict, mutate) -> dict:
@@ -293,6 +326,7 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
                 failed |= f
                 incomplete |= i
             _update_rec(sp, key, job, rec, lambda r: (r.clear(), r.update(rec)))
+    prune_locks(results_dir)
     if results:
         print(cli._summary_line(results))
     return cli.outcome_exit_code(failed, incomplete)

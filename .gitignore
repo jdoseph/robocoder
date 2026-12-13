@@ -6,3 +6,5 @@ runs/
 .handoff-ready
 .robocoder/heldout_salt
 .robocoder/heldout_reports/
+results/suites/locks/*.lock
+results/suites/*.lock
