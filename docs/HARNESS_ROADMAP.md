@@ -12,6 +12,8 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 
 ## P0 trust and ops
 
+**Status 2026-12-13 10:35 JST:** done: O5 (bbd516c), O2 CI (af86264), T1 (7772371), T2 grader audit (1213015), T7 (5c0cc03), held-out salt T5 (f716f4b), O1 resume (106a966). Open: T3 task versioning + regrade (needed now: T2 changed cartpole, pick_place and biped_balance checks, so older results were graded under the old rules), R3.
+
 1. **O5 — Static server allowlist** — `S` · *DONE (`bbd516c`)* · Serve only `web/`, `results/`, and `docs/` from `web/server.mjs` · [O5](BACKLOG_RESEARCH.md#L141)
 2. **T1 — Agent errors are not attempts** — `S` · Count agent CLI failures, timeouts, and usage-limit stops as `errored` (not failed attempts) and report separately · [T1](BACKLOG_RESEARCH.md#L47)
 3. **O1 — Resume interrupted suites** — `S` · `robocoder suite` runs agent/task jobs, skips finished ones, and retries errored ones · [O1](BACKLOG_RESEARCH.md#L137)
