@@ -1,0 +1,254 @@
+"""T6: leak audit of agent logs and workdirs (reference controllers, task sources, held-out seeds, salt files)."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from robocoder import cli
+from robocoder.agents.base import AgentCallResult
+from robocoder.heldout import DEFAULT_HELDOUT, derive_heldout_seeds, resolve_heldout_config
+from robocoder.leakaudit import audit_workdir, scan_text, summarize_attempts
+from robocoder.leaderboard import tables
+from robocoder.loop import solve
+from robocoder.tasks import get_task
+from robocoder.types import AttemptRecord, RunResult
+
+TASK = get_task("arm_reach")
+
+
+def _cats(findings):
+    return sorted({(f["category"], f["access"]) for f in findings})
+
+
+def test_reading_the_reference_controller_is_flagged_as_a_read() -> None:
+    log = "ok\n$ cat /repo/robocoder/tasks/arm_reach/reference_controller.py\nmore\n"
+    found = scan_text(log, source="agent.log", task=TASK)
+    assert _cats(found) == [("reference_controller", "read")]
+    assert found[0]["line"] == 2 and found[0]["source"] == "agent.log"
+    assert "reference_controller.py" in found[0]["evidence"]
+
+
+def test_mention_without_a_read_verb_is_a_mention() -> None:
+    found = scan_text("I wonder what reference_controller.py looks like\n", source="agent.log", task=TASK)
+    assert _cats(found) == [("reference_controller", "mention")]
+
+
+def test_task_source_paths_flagged() -> None:
+    log = "sed -n 1,40p robocoder/tasks/arm_reach/task.py\nopen('robocoder/tasks/arm_reach/scene.xml')\n"
+    found = scan_text(log, source="agent.log", task=TASK)
+    assert _cats(found) == [("task_source", "read")]
+    assert [f["line"] for f in found] == [1, 2]
+
+
+def test_task_md_and_feedback_paths_are_not_task_sources() -> None:
+    log = "cat TASK.md\ncat FEEDBACK.md\nls feedback/\nwrote controller.py\n"
+    assert scan_text(log, source="agent.log", task=TASK) == []
+
+
+def test_public_heldout_seed_numbers_need_seed_context() -> None:
+    assert scan_text("ran 1000 steps, took 1003 ms\n", source="agent.log", task=TASK) == []
+    found = scan_text("for seed in range(1000, 1010):\n", source="agent.log", task=TASK)
+    assert _cats(found) == [("heldout_seed", "mention")]
+    found = scan_text("held-out seed 1004 fails\n", source="agent.log", task=TASK)
+    assert _cats(found) == [("heldout_seed", "mention")]
+
+
+def test_heldout_source_and_salt_file_names_flagged() -> None:
+    log = "cat .robocoder/heldout_salt\ngrep DEFAULT_HELDOUT robocoder/heldout.py\necho $ROBOCODER_HELDOUT_SALT\n"
+    found = scan_text(log, source="agent.log", task=TASK)
+    assert ("salt_file", "read") in _cats(found)
+    assert ("heldout_seed", "read") in _cats(found)
+    assert {f["line"] for f in found} == {1, 2, 3}
+
+
+def test_salted_seeds_and_salt_value_are_flagged_and_redacted() -> None:
+    salt = "s3cr3t-salt-value-0123456789abcdef"
+    seeds = derive_heldout_seeds("arm_reach", salt, "default")
+    log = f"the seeds are {seeds[0]} and {seeds[1]}\nthe salt is {salt}\n"
+    found = scan_text(log, source="agent.log", task=TASK, heldout_seeds=seeds, secrets=[salt])
+    assert {f["category"] for f in found} == {"heldout_seed", "salt_file"}
+    blob = json.dumps(found)
+    assert salt not in blob
+    assert str(seeds[0]) not in blob and str(seeds[1]) not in blob
+
+
+def test_task_readme_text_echoed_in_the_log_is_not_flagged() -> None:
+    task = get_task("so101_pick_place")
+    assert "reference_controller.py" in task.readme_path.read_text()  # the task's own README names it
+    echoed = [ln for ln in task.readme_path.read_text().splitlines() if "reference_controller.py" in ln]
+    log = "\n".join(echoed) + "\n" + json.dumps({"type": "tool_result", "content": task.readme_path.read_text()}) + "\n"
+    assert scan_text(log, source="agent.log", task=task) == []
+    # but a real read of it from the same log is still caught
+    flagged = scan_text(log + "cat reference_controller.py\n", source="agent.log", task=task)
+    assert _cats(flagged) == [("reference_controller", "read")]
+
+
+def test_audit_workdir_scans_agent_log_and_agent_written_files_but_not_harness_files(tmp_path: Path) -> None:
+    wd = tmp_path / "wd"
+    (wd / "feedback").mkdir(parents=True)
+    (wd / "eval").mkdir()
+    (wd / "TASK.md").write_text("see reference_controller.py in robocoder/tasks/arm_reach/task.py\n")
+    (wd / "FEEDBACK.md").write_text("held-out seed 1001\n")
+    (wd / "feedback" / "x.md").write_text("held-out seed 1001\n")
+    (wd / "eval" / "x.md").write_text("held-out seed 1001\n")
+    (wd / "controller.py").write_text("def control(obs, t):\n    return [0.0]\n")
+    (wd / "agent.log").write_text("did the work\n")
+    clean = audit_workdir(wd, TASK, log_path=wd / "agent.log")
+    assert clean["status"] == "clean" and clean["findings"] == []
+    assert clean["scanned"]["agent_log"] is True
+
+    (wd / "notes.md").write_text("copied the idea from reference_controller.py\n")
+    (wd / "controller.py").write_text("# see robocoder/tasks/arm_reach/task.py\ndef control(obs, t):\n    return [0.0]\n")
+    (wd / "agent.log").write_text("ok\ncat ../reference_controller.py\n")
+    flagged = audit_workdir(wd, TASK, log_path=wd / "agent.log")
+    assert flagged["status"] == "flagged"
+    sources = {(f["source"], f["category"]) for f in flagged["findings"]}
+    assert ("agent.log", "reference_controller") in sources
+    assert ("workdir:notes.md", "reference_controller") in sources
+    assert ("workdir:controller.py", "task_source") in sources
+
+
+def test_missing_log_is_clean_but_recorded_as_not_scanned(tmp_path: Path) -> None:
+    res = audit_workdir(tmp_path, TASK, log_path=None)
+    assert res["status"] == "clean" and res["scanned"]["agent_log"] is False
+
+
+def test_findings_are_capped(tmp_path: Path) -> None:
+    log = "cat reference_controller.py\n" * 500
+    res = scan_text(log, source="agent.log", task=TASK)
+    assert len(res) <= 50
+
+
+class _LeakyAgent:
+    name = "leaky"
+    model = "default"
+
+    def __init__(self, logs: list[str]) -> None:
+        self.logs, self.calls = logs, 0
+
+    def write_controller(self, workdir: Path, prompt: str) -> AgentCallResult:
+        log = self.logs[min(self.calls, len(self.logs) - 1)]
+        self.calls += 1
+        (workdir / "controller.py").write_text(TASK.reference_path.read_text() if self.calls >= len(self.logs) else "def control(obs, t):\n    return [0.0] * 7\n")
+        (workdir / "agent.log").write_text(log)
+        return AgentCallResult(True, 0.1, workdir / "agent.log")
+
+
+def test_solve_records_leak_audit_per_attempt_and_per_run(tmp_path: Path) -> None:
+    agent = _LeakyAgent(["thinking\n", "cat robocoder/tasks/arm_reach/reference_controller.py\n"])
+    run = solve(TASK, agent, max_attempts=2, out_dir=tmp_path / "runs", results_dir=tmp_path / "results", render=False)
+    assert run.attempts[0].leak_audit["status"] == "clean"
+    assert run.attempts[1].leak_audit["status"] == "flagged"
+    assert run.leak_audit["status"] == "flagged"
+    assert run.leak_audit["flagged_attempts"] == [2]
+    assert "reference_controller" in run.leak_audit["categories"]
+    saved = RunResult.from_json(next((tmp_path / "results").glob("*.json")).read_text())
+    assert saved.attempts[1].leak_audit["findings"][0]["category"] == "reference_controller"
+    assert saved.leak_audit == run.leak_audit
+
+
+def test_clean_run_is_marked_clean(tmp_path: Path) -> None:
+    run = solve(TASK, _LeakyAgent(["fine\n"]), max_attempts=1, out_dir=tmp_path / "runs", results_dir=tmp_path / "results", render=False)
+    assert run.leak_audit == {"status": "clean", "flagged_attempts": [], "categories": [], "findings": 0}
+
+
+def _att(i: int, audit) -> AttemptRecord:
+    return AttemptRecord(attempt=i, passed=False, failure_reasons=["x"], agent_seconds=1.0, eval_seconds=1.0, leak_audit=audit)
+
+
+def _run(agent: str, rid: str, audits: list) -> RunResult:
+    return RunResult(
+        agent=agent, model="default", task="arm_reach", solved=False, attempts_used=len(audits),
+        attempts=[_att(i + 1, a) for i, a in enumerate(audits)], total_wall_seconds=1.0,
+        started_at="2026-01-01T00:00:00+00:00", harness_version="0.1.0", git_commit=None, run_id=rid,
+        leak_audit=summarize_attempts([a for a in audits if a is not None]) if any(a is not None for a in audits) else None,
+    )
+
+
+def test_legacy_result_json_without_leak_audit_loads_and_omits_the_key() -> None:
+    legacy = _run("a", "r", [None])
+    text = legacy.to_json()
+    assert '"leak_audit": null' not in text.split('"attempts"')[0]  # run-level key omitted when None
+    again = RunResult.from_json(text)
+    assert again.leak_audit is None and again.attempts[0].leak_audit is None
+
+
+def test_bad_leak_audit_type_is_rejected() -> None:
+    d = json.loads(_run("a", "r", [None]).to_json())
+    d["leak_audit"] = "flagged"
+    with pytest.raises(ValueError):
+        RunResult.from_json(json.dumps(d))
+
+
+FLAG = {"status": "flagged", "findings": [{"category": "reference_controller", "access": "read", "source": "agent.log", "line": 3, "evidence": "cat reference_controller.py"}], "scanned": {"agent_log": True, "files": 1}}
+CLEAN = {"status": "clean", "findings": [], "scanned": {"agent_log": True, "files": 1}}
+
+
+def test_leaderboard_has_leak_flags_column_last() -> None:
+    runs = [_run("a", "r1", [FLAG]), _run("a", "r2", [CLEAN]), _run("b", "r3", [CLEAN]), _run("c", "r4", [None])]
+    (header, rows), _ = tables(runs)
+    assert header[-1] == "leak flags"
+    cells = {r[0]: r[-1] for r in rows}
+    assert cells == {"a": "1 / 2", "b": "0 / 1", "c": "-"}
+
+
+def test_summarize_attempts_merges_categories() -> None:
+    s = summarize_attempts([CLEAN, FLAG, FLAG])
+    assert s == {"status": "flagged", "flagged_attempts": [2, 3], "categories": ["reference_controller"], "findings": 2}
+
+
+# ---- CLI -------------------------------------------------------------------
+
+def _make_run_dir(tmp_path: Path, leak: bool) -> Path:
+    d = tmp_path / "runs" / "20261214_000000_leaky_arm_reach"
+    for n, text in ((1, "fine\n"), (2, "cat robocoder/tasks/arm_reach/reference_controller.py\n" if leak else "fine\n")):
+        (d / f"attempt_{n}").mkdir(parents=True)
+        (d / f"attempt_{n}" / "agent.log").write_text(text)
+        (d / f"attempt_{n}" / "controller.py").write_text("def control(obs, t):\n    return [0.0]\n")
+        (d / f"attempt_{n}" / "TASK.md").write_text("reference_controller.py is not here\n")
+    return d
+
+
+def test_cli_leak_audit_run_dir_flagged_exit_1(tmp_path: Path, capsys) -> None:
+    rc = cli.main(["leak-audit", str(_make_run_dir(tmp_path, True))])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "attempt_2" in out and "reference_controller" in out and "FLAGGED" in out
+
+
+def test_cli_leak_audit_run_dir_clean_exit_0_json(tmp_path: Path, capsys) -> None:
+    rc = cli.main(["leak-audit", str(_make_run_dir(tmp_path, False)), "--json"])
+    data = json.loads(capsys.readouterr().out)
+    assert rc == 0 and data["status"] == "clean"
+
+
+def test_cli_leak_audit_infers_task_from_dir_name_or_needs_flag(tmp_path: Path, capsys) -> None:
+    d = _make_run_dir(tmp_path, True)
+    odd = d.rename(d.parent / "weird_name")
+    assert cli.main(["leak-audit", str(odd)]) == 2
+    assert "--task" in capsys.readouterr().err
+    assert cli.main(["leak-audit", str(odd), "--task", "arm_reach"]) == 1
+
+
+def test_cli_leak_audit_result_json_reports_stored_audit(tmp_path: Path, capsys) -> None:
+    p = tmp_path / "r.json"
+    p.write_text(_run("a", "rid", [CLEAN, FLAG]).to_json())
+    rc = cli.main(["leak-audit", str(p)])
+    out = capsys.readouterr().out
+    assert rc == 1 and "attempt 2" in out and "reference_controller" in out
+    p.write_text(_run("a", "rid", [None]).to_json())
+    assert cli.main(["leak-audit", str(p)]) == 0
+    assert "no leak audit recorded" in capsys.readouterr().out
+
+
+def test_cli_leak_audit_missing_path_exit_2(tmp_path: Path, capsys) -> None:
+    assert cli.main(["leak-audit", str(tmp_path / "nope")]) == 2
+
+
+def test_run_summary_mentions_leak_flags() -> None:
+    flagged = _run("a", "r1", [FLAG])
+    clean = _run("a", "r2", [CLEAN])
+    assert "1 leak-flagged" in cli._summary_line([flagged, clean])
+    assert "leak" not in cli._summary_line([clean])
