@@ -9,3 +9,4 @@ runs/
 results/suites/locks/*.lock
 results/suites/*.lock
 build/
+web/node_modules
