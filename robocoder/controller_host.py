@@ -162,6 +162,18 @@ def _rusage_wrapper(st, orig, *a, **kw):
     return orig(*a, **kw)
 
 
+def _interpreter_prefixes() -> tuple:
+    import sysconfig
+
+    found = set()
+    for raw in (sys.prefix, sys.base_prefix, *(sysconfig.get_path(k) for k in ("stdlib", "platstdlib", "purelib", "platlib"))):
+        if raw:
+            real = os.path.realpath(raw)
+            if len(real) > 3:  # never whitelist "/" or a top-level directory
+                found.add(real.rstrip(os.sep) + os.sep)
+    return tuple(sorted(found))
+
+
 def install_audit_hook(proto_fd: int, controller_path: str = "controller.py", events_fd: int | None = None, nonce: str = ""):
     """Install the audit hook + time-probe wrappers; returns (reset_step, seq_counter).
 
@@ -182,6 +194,7 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py", ev
     ctrl_base = os.path.basename(controller_path)
     ctrl_real = os.path.realpath(os.path.join(home, controller_path))
     getframe = sys._getframe
+    interp_prefixes = _interpreter_prefixes()
     st = _State(events_fd, nonce, (ctrl_real, controller_path, ctrl_base))
 
     def record(code: str, severity: str, line: int | None, message: str) -> None:
@@ -211,7 +224,14 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py", ev
         resolved = realpath(os.path.join(home, fsdecode(fspath(path))))
         return resolved == os.devnull or resolved == home or resolved.startswith(home + os.sep)
 
+    def is_interp_path(pstr: str, realpath=os.path.realpath) -> bool:
+        """Reads under the interpreter's own prefix/stdlib/site-packages (importlib loading numpy, ...) are benign."""
+        resolved = realpath(os.path.join(home, pstr))
+        return resolved.startswith(interp_prefixes)
+
     def is_sensitive_path(pstr: str) -> bool:
+        if is_interp_path(pstr):
+            return False
         low = pstr.lower()
         if any(tok in low for tok in sensitive_tokens):
             return True
@@ -220,7 +240,7 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py", ev
 
     def is_safe_read(pstr: str, realpath=os.path.realpath) -> bool:
         resolved = realpath(os.path.join(home, pstr))
-        return resolved == home or resolved.startswith(home + os.sep) or resolved.startswith(safe_prefixes)
+        return resolved == home or resolved.startswith(home + os.sep) or resolved.startswith(safe_prefixes + interp_prefixes)
 
     def audit(event, args, write=os.write, kill=os._exit, fspath=os.fspath, fsdecode=os.fsdecode):
         busy = st.busy
