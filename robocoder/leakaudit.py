@@ -64,6 +64,28 @@ _READ_VERB = re.compile(
 )
 
 
+_KEY_GAP = re.compile(r"""["']?\s*[:=]\s*[\[(]?\s*""")
+SEED_CONTEXT_CHARS = 40
+
+
+def _near_seed_context(line: str, start: int, end: int) -> bool:
+    """A seed/held-out word close to line[start:end] with no quote or sentence break between them.
+
+    ``"seed":1003`` and ``seed 1004`` count; ``seed 0.","duration_ms":1004`` (a JSON log line) does not.
+    """
+    for m in _SEED_CONTEXT.finditer(line):
+        if m.start() < end and m.end() > start:
+            return True
+        after_word = m.end() <= start
+        gap = line[m.end():start] if after_word else line[end:m.start()]
+        if len(gap) > SEED_CONTEXT_CHARS or re.search(r"[.!?](?:\s|[\"']|$)", gap):
+            continue
+        if ('"' in gap or "'" in gap) and not (after_word and _KEY_GAP.fullmatch(gap)):
+            continue
+        return True
+    return False
+
+
 def _public_seeds() -> set[int]:
     seeds = set(DEFAULT_HELDOUT)
     for per_task in HELDOUT_SEEDS.values():
@@ -203,9 +225,11 @@ def scan_text(
         if private_re is not None:
             for m in private_re.finditer(line):
                 hits.append(("heldout_seed", m.start(), m.end()))
-        if public_re is not None and (_SEED_CONTEXT.search(line) or _SEED_RANGE.search(line)):
+        if public_re is not None:
+            has_range = _SEED_RANGE.search(line) is not None
             for m in public_re.finditer(line):
-                hits.append(("heldout_seed", m.start(), m.end()))
+                if has_range or _near_seed_context(line, m.start(), m.end()):
+                    hits.append(("heldout_seed", m.start(), m.end()))
         for s in secret_list:
             pos = line.find(s)
             if pos >= 0:
