@@ -9,7 +9,7 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 | Every task is non-trivial | tests run a do-nothing controller on each task | fails on every task |
 | Held-out seeds | `tests/test_heldout.py`: a controller that memorizes the visible targets passes seeds 0-2 but is not solved; held-out seed numbers appear in no workdir file | pass |
 | Sandbox | tests for infinite loops, memory blowup, `import mujoco`, sockets, name lookups, subprocesses, writes outside the work dir, a closed pipe, malformed replies, oversized replies, bad actions, print() inside control | pass |
-| Independent review | Antigravity reviewed sandbox, loop, agents, leaderboard and web app and reported 17 findings | #1-#9, #12, #15 fixed, each with a failing test first; web items #10, #11, #13 fixed in the viewer; #14, #16, #17 still open |
+| Independent review | Antigravity reviewed sandbox, loop, agents, leaderboard and web app and reported 17 findings | #1-#9, #12, #15 fixed, each with a failing test first; web items #10, #11, #13 fixed in the viewer; #14, #16, #17 and the leaderboard.py half of #10 still open |
 | Web app, fixture data | `cd web && npx playwright test`: leaderboard, open a run, attempt 2, diff and failure reason shown | pass |
 | Web app, real data | same suite against `results/index.json`: the real clip loads (readyState >= 1); cross-origin `?data=` rejected; bad hash tolerated | pass |
 | Real agent rounds | `robocoder run --agent claude` and `--agent agy`, results in `results/` | see LEADERBOARD.md |
@@ -21,4 +21,4 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 - CLI agents' own file tools are not OS-sandboxed. Claude Code and Antigravity run in a temp directory outside the repo, but they could still read absolute paths, including reference controllers. No agent log in these runs mentions a reference controller or held-out seeds. A container per attempt is on the roadmap.
 - The Antigravity adapter needs `--sandbox --dangerously-skip-permissions`, because headless agy denies every unapproved tool call and ends its turn without editing.
 - Token and cost accounting exists only for Claude Code; agy's CLI doesn't report usage.
-- Claude ran on 2 tasks before its plan's 5-hour limit was reached, so block_push, pick_place and biped_balance have no Claude row yet.
+- Claude has rows for 2 tasks. Its run on the other three was lost when the box restarted, and the Claude plan hit its 5-hour limit before a rerun.
