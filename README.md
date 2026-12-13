@@ -43,7 +43,7 @@ Every task ships a reference controller that passes all seeds, and a test that a
 
 ## Leaderboard
 
-See [LEADERBOARD.md](LEADERBOARD.md). Only real runs are recorded in `results/`. Alongside headline binary pass rate, `LEADERBOARD.md` and the web viewer report a secondary `partial credit` column (`100%` only on solved runs, failures capped at `99%`, crashes and safety trips `0%`). The web app in `web/` shows the same leaderboard plus an episode viewer: each attempt's clip, failure reason, controller code, and the diff from the previous attempt. Serve the repo root (`node web/server.mjs`) and open `/web/`.
+See [LEADERBOARD.md](LEADERBOARD.md). Only real runs are recorded in `results/`. Alongside headline binary pass rate, `LEADERBOARD.md` and the web viewer report a secondary `partial credit` column (`100%` only on solved runs, failures capped at `99%`, crashes and safety trips `0%`). A last `leak flags` column (`flagged / audited` runs, `-` for runs predating the audit) shows how many runs had an agent log or workdir touching reference controllers, task sources or held-out seeds; it is evidence only and never affects ranking. The web app in `web/` shows the same leaderboard plus an episode viewer: each attempt's clip, failure reason, controller code, and the diff from the previous attempt. Serve the repo root (`node web/server.mjs`) and open `/web/`.
 
 ## Features and videos
 
@@ -93,6 +93,7 @@ python -m venv .venv && .venv/bin/pip install -r requirements.lock && .venv/bin/
 .venv/bin/robocoder run --agent claude --task cartpole_balance,arm_reach --max-attempts 3
 .venv/bin/robocoder regrade --dry-run          # rescore saved controllers under current task rules (drop --dry-run to write)
 .venv/bin/robocoder replay runs/eval_cartpole_balance   # re-simulate recorded episodes from their action logs; exit 0 only if all verified (--json, --seed N)
+.venv/bin/robocoder leak-audit runs/<run_dir>   # scan agent logs and workdirs for reads of reference controllers, task sources, held-out seeds (or pass results/<run>.json; exit 1 if flagged)
 .venv/bin/robocoder leaderboard               # rewrites LEADERBOARD.md and docs/index.html
 .venv/bin/pytest -q
 ```

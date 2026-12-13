@@ -77,7 +77,7 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 **Additional Trust, Ops, and QA items:**
 
 - **T4** — Load-independent timeouts via `CLOCK_THREAD_CPUTIME_ID` with wall-time backstop — `S` · [T4](BACKLOG_RESEARCH.md#L50)
-- **T6** — Leak audit scanning `agent.log` and workdir for reference, task-source, or held-out seed reads — `S` · [T6](BACKLOG_RESEARCH.md#L52)
+- **T6** — Leak audit scanning `agent.log` and workdir for reference, task-source, or held-out seed reads — `S` · *DONE (2026-12-14; `robocoder/leakaudit.py`, `robocoder leak-audit`, CLI `LEAK-FLAGGED`, leaderboard `leak flags` column, viewer badge)* · [T6](BACKLOG_RESEARCH.md#L52)
 - **T10** — Record full evaluation budget (max attempts, seeds, timeouts, allowed tools, CLI version) in every run — `S` · [T10](BACKLOG_RESEARCH.md#L56)
 - **T12** — Reproducibility bundle per leaderboard (commit, task versions, pinned deps, run JSONs archive) — `S` · [T12](BACKLOG_RESEARCH.md#L58)
 - **O7** — Usage-limit detection in agent logs to stop suites cleanly and record a resume time — `S` · [O7](BACKLOG_RESEARCH.md#L143)

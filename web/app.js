@@ -416,7 +416,7 @@ function runView(runs, id) {
       `${statusText} · ${run.attempts_used} attempts${errSuffix} · ${fmtDur(run.total_wall_seconds)} · held-out ${yesNo(run.heldout_passed)}${scoreSuffix}`),
     ...(run.leak_audit && run.leak_audit.status === "flagged"
       ? [el("p", { id: "leak-run-flag", class: "num leak-flagged" },
-        `leak flagged in attempt${(run.leak_audit.flagged_attempts || []).length === 1 ? "" : "s"} ${(run.leak_audit.flagged_attempts || []).join(", ") || "-"}: ${(run.leak_audit.categories || []).join(", ")}`)]
+        `leak flagged in attempt${(run.leak_audit.flagged_attempts || []).length === 1 ? "" : "s"} ${(run.leak_audit.flagged_attempts || []).join(", ") || "-"}: ${(run.leak_audit.categories || []).join(", ")}${(run.leak_audit.flagged_agent_errors || []).length ? ` (also agent error call${run.leak_audit.flagged_agent_errors.length === 1 ? "" : "s"} ${run.leak_audit.flagged_agent_errors.join(", ")})` : ""}`)]
       : []),
     banner,
     ...regradeNodes,

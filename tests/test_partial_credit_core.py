@@ -610,7 +610,7 @@ def test_partial_credit_fixture_markdown_and_web_agree() -> None:
     web = _run_web_leaderboard(runs)
     assert overall[1] == web["overall"]
     assert matrix[1] == web["matrix"]
-    by_agent = {r[0]: r[-1] for r in overall[1]}
+    by_agent = {r[0]: r[12] for r in overall[1]}
     assert by_agent == {
         "unscored": "-",
         "winner": "50%",

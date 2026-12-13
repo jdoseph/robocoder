@@ -6,7 +6,7 @@ test("leaderboard shows partial credit column after Held-out with '-' when unsco
   await page.goto(url);
   await expect(page.locator("#leaderboard thead th")).toHaveText([
     "Agent", "Trials solved", "Incomplete", "Agent errors", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost",
-    "Cost / solve", "Tokens / solve", "Held-out", "Partial credit",
+    "Cost / solve", "Tokens / solve", "Held-out", "Partial credit", "Leak flags",
   ]);
   const rows = page.locator("#leaderboard tbody tr");
   const order = [];
