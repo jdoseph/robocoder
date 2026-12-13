@@ -3,6 +3,7 @@ from __future__ import annotations
 import difflib
 import shutil
 import subprocess
+import tempfile
 import time
 import uuid
 from datetime import datetime, timezone
@@ -109,54 +110,57 @@ def solve(
     code, report, prev_eval, note = stub, None, None, ""
     attempts: list[AttemptRecord] = []
 
-    for n in range(1, max_attempts + 1):
-        workdir = out_dir / f"attempt_{n}"
-        prepare_workdir(task, workdir, code, report, prev_eval, note)
-        call = agent.write_controller(workdir, PROMPT)
+    with tempfile.TemporaryDirectory(prefix="robocoder_attempts_") as scratch_name:
+        scratch = Path(scratch_name)
+        for n in range(1, max_attempts + 1):
+            workdir = scratch / f"attempt_{n}"
+            prepare_workdir(task, workdir, code, report, prev_eval, note)
+            call = agent.write_controller(workdir, PROMPT)
 
-        controller = workdir / "controller.py"
-        new_code = controller.read_text()
-        eval_dir = workdir / "eval"
-        eval_start = time.monotonic()
-        report = evaluate(task, controller, SEEDS, eval_dir, render=render)
-        eval_seconds = time.monotonic() - eval_start
+            controller = workdir / "controller.py"
+            new_code = controller.read_text()
+            eval_dir = workdir / "eval"
+            eval_start = time.monotonic()
+            report = evaluate(task, controller, SEEDS, eval_dir, render=render)
+            eval_seconds = time.monotonic() - eval_start
 
-        clip = None
-        if results_dir is not None and render:
-            rel = f"clips/{run_id}_a{n}.mp4"
-            clip = rel if make_clip(report, results_dir / rel) else None
+            clip = None
+            if results_dir is not None and render:
+                rel = f"clips/{run_id}_a{n}.mp4"
+                clip = rel if make_clip(report, results_dir / rel) else None
 
-        reasons, message = summarize(report)
-        heldout_passed = heldout_rate = None
-        note = ""
-        if report.passed:
-            failed, total = evaluate_heldout(task, controller)
-            heldout_passed, heldout_rate = failed == 0, round((total - failed) / total, 4)
-            if failed:
-                message = feedback_note(failed, total)
-                note = message + "\n\n"
-        diff = "".join(difflib.unified_diff(
-            code.splitlines(keepends=True), new_code.splitlines(keepends=True), "previous/controller.py", "controller.py"
-        ))
-        attempts.append(AttemptRecord(
-            attempt=n,
-            passed=report.passed and heldout_passed is True,
-            failure_reasons=reasons,
-            agent_seconds=round(call.seconds, 2),
-            eval_seconds=round(eval_seconds, 2),
-            message=message,
-            controller_code=new_code,
-            diff_from_previous=diff,
-            input_tokens=call.input_tokens,
-            output_tokens=call.output_tokens,
-            cost_usd=call.cost_usd,
-            clip=clip,
-            heldout_passed=heldout_passed,
-            heldout_pass_rate=heldout_rate,
-        ))
-        code, prev_eval = new_code, eval_dir
-        if attempts[-1].passed:
-            break
+            reasons, message = summarize(report)
+            heldout_passed = heldout_rate = None
+            note = ""
+            if report.passed:
+                failed, total = evaluate_heldout(task, controller)
+                heldout_passed, heldout_rate = failed == 0, round((total - failed) / total, 4)
+                if failed:
+                    message = feedback_note(failed, total)
+                    note = message + "\n\n"
+            diff = "".join(difflib.unified_diff(
+                code.splitlines(keepends=True), new_code.splitlines(keepends=True), "previous/controller.py", "controller.py"
+            ))
+            attempts.append(AttemptRecord(
+                attempt=n,
+                passed=report.passed and heldout_passed is True,
+                failure_reasons=reasons,
+                agent_seconds=round(call.seconds, 2),
+                eval_seconds=round(eval_seconds, 2),
+                message=message,
+                controller_code=new_code,
+                diff_from_previous=diff,
+                input_tokens=call.input_tokens,
+                output_tokens=call.output_tokens,
+                cost_usd=call.cost_usd,
+                clip=clip,
+                heldout_passed=heldout_passed,
+                heldout_pass_rate=heldout_rate,
+            ))
+            shutil.copytree(workdir, out_dir / workdir.name, dirs_exist_ok=True)
+            code, prev_eval = new_code, eval_dir
+            if attempts[-1].passed:
+                break
 
     result = RunResult(
         agent=agent.name,

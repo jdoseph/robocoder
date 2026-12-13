@@ -103,3 +103,35 @@ def test_closed_ipc_pipe_without_exit_does_not_hang(tmp_path: Path) -> None:
 )
 def test_socket_creation_is_blocked(tmp_path: Path, body: str) -> None:
     assert failure_reason(tmp_path, f"def control(obs, t):\n    {body}\n    return [0]\n") == "sandbox_violation"
+
+
+class RecordingAgent:
+    name = "recording"
+    model = "default"
+
+    def __init__(self) -> None:
+        self.workdirs: list[Path] = []
+
+    def write_controller(self, workdir: Path, prompt: str):
+        from robocoder.agents.base import AgentCallResult
+
+        self.workdirs.append(workdir)
+        log = workdir / "agent.log"
+        log.write_text("recorded")
+        return AgentCallResult(True, 0.1, log)
+
+
+def test_attempt_workdir_is_outside_the_repo_and_artifacts_are_copied_back(tmp_path: Path) -> None:
+    from robocoder.loop import solve
+    from robocoder.tasks import get_task
+
+    repo = Path(__file__).resolve().parents[1]
+    agent = RecordingAgent()
+    out_dir = tmp_path / "runs"
+    solve(get_task("cartpole_balance"), agent, 1, out_dir, render=False)
+    [workdir] = agent.workdirs
+    assert repo not in workdir.parents and out_dir not in workdir.parents
+    assert not workdir.exists()
+    saved = out_dir / "attempt_1"
+    for name in ("controller.py", "TASK.md", "FEEDBACK.md", "agent.log", "eval/report.json"):
+        assert (saved / name).exists(), name

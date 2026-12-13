@@ -61,11 +61,11 @@ Why it exists: the agent writes code and is rewarded for passing. If that code r
 
 Layers, outermost first:
 
-1. **Process boundary.** The child is started with `python -P -s controller_host.py`, a stripped environment (`PATH`, `PYTHONHASHSEED`, thread-count variables only), and a fresh temporary directory as cwd. Communication is newline-delimited JSON over stdin and stdout. The host redirects the controller's own `print` to stderr so it cannot corrupt the protocol.
+1. **Process boundary.** The child is started with `python -P -s controller_host.py`, a stripped environment (`PATH`, `PYTHONHASHSEED`, thread-count variables only), and a fresh temporary directory as cwd that holds only a copy of `controller.py`. The parent keeps stderr in a file outside that directory. Communication is newline-delimited JSON over stdin and stdout. The host redirects the controller's own `print` to stderr so it cannot corrupt the protocol.
 2. **Network namespace.** If `unshare -rn true` works on the host, the child runs under `unshare -rn`: a new user and network namespace with no interfaces. The report records `unshare+audit_hook` or `audit_hook`.
 3. **Resource limits** set in the child with `setrlimit`: address space 1 GiB, CPU seconds `ceil(wall limit) + 5`, 64 open files, 32 MiB maximum file size.
-4. **Import blocker.** A meta path finder refuses `mujoco` and `robocoder`.
-5. **Audit hook.** Raises on `socket.connect`, `socket.bind`, `socket.getaddrinfo`, `subprocess.Popen`, `os.system`, `os.exec`, `os.fork`, `os.forkpty`, `os.posix_spawn`. The exception derives from `BaseException`, so a bare `except Exception` in controller code does not swallow it.
+4. **Import blocker.** The audit hook's `import` event refuses `mujoco` and `robocoder`, so removing entries from `sys.meta_path` does not help.
+5. **Audit hook.** On socket creation or name lookup, `subprocess.Popen`, `os.system`, `os.exec`, `os.fork`, `os.forkpty`, `os.posix_spawn`, or any write, delete, rename or link outside the child's cwd, it reports the violation to the parent and kills the child, so it cannot be swallowed. Its state lives in a closure, not in module globals. `unshare -rn` is the real network boundary.
 6. **Timeouts in the parent.** 0.5 s per step, 30 s per episode, 15 s to start. On expiry the parent kills the child.
 
 ### What this does not stop
@@ -82,6 +82,10 @@ The sandbox keeps an honest or careless controller away from the simulator. It i
 - **Timeouts depend on host load.** A slow machine can turn a pass into `step_timeout`.
 
 Use the harness on code from agents you chose to run, on a machine you do not mind. For untrusted submissions, see the last section.
+
+### Agent file access
+
+Attempt workdirs are created in a temporary directory outside the repo, and the harness copies the artifacts back to `runs/` afterwards, so an agent started there does not find the repo, reference solutions or held-out seeds by walking up from its cwd. This is not a sandbox. The CLI agents (`claude`, `agy`) use their own file tools, which are not OS-sandboxed: they can still read any path the harness user can read, including the repo by absolute path. Roadmap: run each attempt in a container with only the workdir mounted.
 
 ## Storage layout
 
