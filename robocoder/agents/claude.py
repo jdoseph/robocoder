@@ -21,11 +21,19 @@ def parse_result(stdout: str) -> tuple[int | None, int | None, float | None]:
         return None, None, None
 
 
+def claude_binds() -> tuple[tuple[Path, ...], tuple[Path, ...]]:
+    home = Path.home()
+    ro = (home / ".local" / "share" / "claude",)
+    rw = (home / ".claude", home / ".claude.json", home / ".config" / "claude")
+    return ro, rw
+
+
 @dataclass
 class ClaudeAgent:
     model: str = "default"
     timeout: float = 600.0
     name: str = "claude"
+    jail: str = "auto"
 
     def write_controller(self, workdir: Path, prompt: str) -> AgentCallResult:
         cmd = [
@@ -37,7 +45,8 @@ class ClaudeAgent:
         ]
         if self.model != "default":
             cmd += ["--model", self.model]
-        ok, seconds, out = run_cli(cmd, workdir, self.timeout)
+        ro_binds, rw_binds = claude_binds()
+        ok, seconds, out = run_cli(cmd, workdir, self.timeout, jail=self.jail, ro_binds=ro_binds, rw_binds=rw_binds)
         log_path = workdir / "agent.log"
         log_path.write_text(out)
         return AgentCallResult(ok, seconds, log_path, *parse_result(out))

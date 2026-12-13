@@ -59,33 +59,37 @@ Failure reasons so far: the task's own codes (for example `timeout`), plus the s
 
 Why it exists: the agent writes code and is rewarded for passing. If that code ran in the simulator's process it could read `data`, set state, or patch the check. So the sim and the predicate stay in the parent, and the controller gets a copy of the observation each step and nothing else.
 
+Host capabilities probed on this box (Linux 6.12): `/usr/bin/bwrap` (bubblewrap 0.12.0) works unprivileged with user namespaces; `/sys/kernel/security/lsm` reports `capability,landlock,selinux,bpf`, and Landlock ABI v6 is available via `landlock_create_ruleset` (not yet wired in; bubblewrap provides the mount/namespace boundary today).
+
 Layers, outermost first:
 
-1. **Process boundary.** The child is started with `python -P -s controller_host.py`, a stripped environment (`PATH`, `PYTHONHASHSEED`, thread-count variables only), and a fresh temporary directory as cwd that holds only a copy of `controller.py`. The parent keeps stderr in a file outside that directory. Communication is newline-delimited JSON over stdin and stdout. The host redirects the controller's own `print` to stderr so it cannot corrupt the protocol.
-2. **Network namespace.** If `unshare -rn true` works on the host, the child runs under `unshare -rn`: a new user and network namespace with no interfaces. The report records `unshare+audit_hook` or `audit_hook`.
+1. **Bubblewrap controller jail (`bwrap+audit_hook`).** When `bwrap` is available, `ControllerProcess` spawns the child with `bwrap --unshare-all --die-with-parent --new-session`: isolated mount, PID, IPC, UTS, user, and network namespaces (no network interfaces). The root is a minimal read-only view (`/usr`, `/bin`, `/lib*`, `/sbin`, minimal `/etc` files for loader and timezone, the venv mapped read-only at `/venv`, and only `robocoder/controller_host.py` at `/robocoder/controller_host.py`), plus `--proc /proc`, minimal `--dev /dev`, a private `--tmpfs /tmp`, and the per-trial temp cwd as the only writable bind at `/work`. The repo, `/workspace`, `/home`, and task directories do not exist in the child's mount namespace. Measured overhead on `cartpole_balance` (3 seeds, `render=False`): median `0.268 s` with `bwrap+audit_hook` vs `0.277 s` before with `unshare+audit_hook` (within noise). If `bwrap` is missing, `sandbox.py` falls back to `unshare -rn` (`unshare+audit_hook`) or direct execution (`audit_hook`).
+2. **Process boundary.** The child runs `python -B -P -s controller_host.py` with a stripped environment (`PATH`, `PYTHONHASHSEED`, thread-count variables only) and a fresh temporary directory holding only a copy of `controller.py`. The parent keeps stderr in a file outside that directory. Communication is newline-delimited JSON over stdin and stdout, and the host redirects controller `print` output to stderr.
 3. **Resource limits** set in the child with `setrlimit`: address space 1 GiB, CPU seconds `ceil(wall limit) + 5`, 64 open files, 32 MiB maximum file size.
 4. **Import blocker.** The audit hook's `import` event refuses `mujoco` and `robocoder`, so removing entries from `sys.meta_path` does not help.
-5. **Audit hook.** On socket creation or name lookup, `subprocess.Popen`, `os.system`, `os.exec`, `os.fork`, `os.forkpty`, `os.posix_spawn`, or any write, delete, rename or link outside the child's cwd, it reports the violation to the parent and kills the child, so it cannot be swallowed. Its state lives in a closure, not in module globals. `unshare -rn` is the real network boundary.
-6. **Timeouts in the parent.** 0.5 s per step, 30 s per episode, 15 s to start. On expiry the parent kills the child.
+5. **Audit hook (defense in depth).** On socket creation or name lookup, `subprocess.Popen`, `os.system`, `os.exec`, `os.fork`, `os.forkpty`, `os.posix_spawn`, or any write, delete, rename or link outside the child's cwd, it reports `sandbox_violation` on the protocol fd and kills the child via `os._exit(1)`. State lives in a closure, not module globals.
+6. **Timeouts in the parent.** 0.5 s per step, 30 s per episode, 15 s to start. On expiry the parent kills the child process group (and `--die-with-parent` plus PID namespace tears down any forked descendants).
 
-### What this does not stop
+### What this still does not cover
 
-The sandbox keeps an honest or careless controller away from the simulator. It is not a defence against a hostile one.
+Bubblewrap closes the filesystem, `/proc`, and network escape holes against both careless and ctypes-using controllers, but this is still not a multi-tenant public sandbox:
 
-- **Same user, same filesystem.** The child can read any file the harness user can read: the repo, task sources, reference controllers, `results/`. A controller could read `reference_controller.py` and copy it. Only the cwd is private, and it is not enforced as a jail.
-- **Audit hooks are a tripwire.** They live inside the process they restrict. Code that reaches `ctypes` or raw syscalls can call `connect`, `fork` or `execve` without raising a Python audit event. Python's documentation says audit hooks are not a sandbox.
-- **The import blocker only blocks imports.** A controller can still find loaded modules through object introspection, or load a shared library by path.
-- **Limits are per process.** `RLIMIT_AS` does not cap total memory across children, and `RLIMIT_NPROC` is not set. Forking is stopped only by the audit hook, which is the weak layer.
-- **No syscall filter, no mount namespace, no PID namespace.** The child can see the parent's `/proc` entry. Whether it can read parent memory depends on the host's ptrace settings.
-- **`unshare` is optional.** Where unprivileged user namespaces are disabled, the audit hook is the only network barrier.
+- **No seccomp-bpf syscall filter.** Kernel attack surface is not reduced beyond unprivileged user namespaces; `ctypes` can still invoke syscalls such as `fork` (though the PID namespace and `--die-with-parent` kill descendants on exit).
+- **No cgroup v2 limits.** `RLIMIT_AS` and `RLIMIT_CPU` are per-process, not per-trial across forked children, and `RLIMIT_NPROC` / `pids.max` are not enforced.
+- **No Landlock fallback.** If `bwrap` is missing on a host, fallback drops back to `unshare+audit_hook` or `audit_hook` without filesystem isolation (even though Landlock ABI v6 is present on Linux 6.12).
 - **The observation is the leak surface.** Anything a task puts in `obs` is available to the controller, including information a task author included by mistake.
 - **Timeouts depend on host load.** A slow machine can turn a pass into `step_timeout`.
 
-Use the harness on code from agents you chose to run, on a machine you do not mind. For untrusted submissions, see the last section.
+For untrusted public submissions, see the last section.
 
 ### Agent file access
 
-Attempt workdirs are created in a temporary directory outside the repo, and the harness copies the artifacts back to `runs/` afterwards, so an agent started there does not find the repo, reference solutions or held-out seeds by walking up from its cwd. This is not a sandbox. The CLI agents (`claude`, `agy`) use their own file tools, which are not OS-sandboxed: they can still read any path the harness user can read, including the repo by absolute path. Roadmap: run each attempt in a container with only the workdir mounted.
+Attempt workdirs are created in a temporary directory outside the repo, and artifacts are copied back to `runs/` afterwards. In `run_cli` (`robocoder/agents/base.py`), when `--jail` resolves to `bwrap` (`--jail auto|bwrap|none` on `robocoder run`, default `auto`, recorded as `jail` in run results JSON alongside `isolation`), the agent CLI runs under `bwrap --unshare-pid --unshare-ipc --unshare-uts --unshare-user --die-with-parent --new-session`:
+
+- **Network is kept** (no `--unshare-net`) so the CLI can call its model API.
+- **Filesystem view:** read-only OS base (`/usr`, `/bin`, `/lib*`, `/sbin`, `/etc` DNS/TLS/resolver files), `--proc /proc`, `--dev /dev`, private `--tmpfs /tmp`, private `--tmpfs $HOME`, read-only CLI install binaries, read-write binds only for the CLI's own config/auth state (`~/.claude`, `~/.claude.json`, `~/.config/claude` for `claude`; `~/.gemini/antigravity-cli` rw plus `~/.gemini/config` and `~/.config/antigravity` ro for `agy`), and a single read-write bind for the current attempt workdir.
+- **Hidden from agents:** `/workspace`, the repo, reference controllers, held-out seeds, the rest of `$HOME`, sibling attempt directories, and other trials' workdirs.
+- **Not covered for agents:** agents keep outbound network (required for model API calls) and read-write access to their own CLI state dir (`~/.claude` or `~/.gemini/antigravity-cli`), with no seccomp/cgroups or domain-level egress allowlist.
 
 ## Storage layout
 

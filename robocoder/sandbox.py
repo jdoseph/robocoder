@@ -12,12 +12,31 @@ import tempfile
 import time
 from functools import cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 HOST_SCRIPT = Path(__file__).with_name("controller_host.py")
 STDERR_TAIL_LINES = 40
 START_TIMEOUT = 15.0
 MAX_REPLY_BYTES = 1 << 20
+JAIL_MODES = ("auto", "bwrap", "none")
+
+_ROOT_USR_ENTRIES = ("/bin", "/lib", "/lib64", "/lib32", "/sbin")
+_CONTROLLER_ETC = (
+    "/etc/ld.so.cache",
+    "/etc/ld.so.conf",
+    "/etc/ld.so.conf.d",
+    "/etc/localtime",
+    "/etc/timezone",
+)
+
+
+@cache
+def bwrap_available() -> bool:
+    try:
+        cmd = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "true"]
+        return subprocess.run(cmd, capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 @cache
@@ -28,8 +47,76 @@ def unshare_available() -> bool:
         return False
 
 
+def resolve_jail_mode(mode: str = "auto") -> str:
+    if mode not in JAIL_MODES:
+        raise ValueError(f"unknown jail mode {mode!r}; expected one of {', '.join(JAIL_MODES)}")
+    if mode == "none":
+        return "none"
+    if bwrap_available():
+        return "bwrap"
+    if mode == "bwrap":
+        raise RuntimeError("bwrap jail requested but bubblewrap is not available")
+    return "none"
+
+
 def isolation_mode() -> str:
+    if bwrap_available():
+        return "bwrap+audit_hook"
     return "unshare+audit_hook" if unshare_available() else "audit_hook"
+
+
+def system_bwrap_args(etc_paths: Sequence[str]) -> list[str]:
+    args: list[str] = ["--ro-bind", "/usr", "/usr"]
+    for entry in _ROOT_USR_ENTRIES:
+        if os.path.islink(entry):
+            args += ["--symlink", os.readlink(entry), entry]
+        elif os.path.isdir(entry):
+            args += ["--ro-bind", entry, entry]
+    for path in etc_paths:
+        args += ["--ro-bind-try", path, path]
+    args += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+    return args
+
+
+def _under_system_usr(path: Path) -> bool:
+    parts = path.parts
+    return len(parts) >= 2 and f"/{parts[1]}" in ("/usr", *_ROOT_USR_ENTRIES)
+
+
+def python_bwrap_args(executable: Path) -> tuple[list[str], str]:
+    """Maps a Python interpreter (and its venv, if any) into the jail without exposing /workspace."""
+    args: list[str] = []
+    if executable.parent.name == "bin" and (executable.parent.parent / "pyvenv.cfg").is_file():
+        venv_dir = executable.parent.parent
+        args += ["--ro-bind", str(venv_dir), "/venv"]
+        inner_exe = f"/venv/bin/{executable.name}"
+    else:
+        inner_exe = str(executable)
+    real_exe = executable.resolve()
+    if not _under_system_usr(real_exe):
+        base = Path(sys.base_prefix).resolve()
+        if base != Path("/") and not _under_system_usr(base):
+            args += ["--ro-bind", str(base), str(base)]
+        else:
+            args += ["--ro-bind", str(real_exe), str(real_exe)]
+    return args, inner_exe
+
+
+def _controller_bwrap_cmd(cwd: Path, wall_limit: float) -> list[str]:
+    py_args, inner_python = python_bwrap_args(Path(sys.executable))
+    return [
+        "bwrap",
+        "--unshare-all",
+        "--die-with-parent",
+        "--new-session",
+        *system_bwrap_args(_CONTROLLER_ETC),
+        *py_args,
+        "--ro-bind", str(HOST_SCRIPT.resolve()), "/robocoder/controller_host.py",
+        "--bind", str(cwd), "/work",
+        "--chdir", "/work",
+        "--",
+        inner_python, "-B", "-P", "-s", "/robocoder/controller_host.py", "controller.py", str(wall_limit),
+    ]
 
 
 class ControllerFailure(Exception):
@@ -60,15 +147,24 @@ class ControllerProcess:
         cwd.mkdir()
         shutil.copy(self.controller_path, cwd / "controller.py")
         self._stderr = open(self._tmp / "stderr.log", "w+b")
-        cmd = [sys.executable, "-B", "-P", "-s", str(HOST_SCRIPT), "controller.py", str(self.wall_limit)]
-        if unshare_available():
-            cmd = ["unshare", "-rn", *cmd]
-        env = {
-            "PATH": os.environ.get("PATH", ""),
-            "PYTHONHASHSEED": "0",
-            "OPENBLAS_NUM_THREADS": "1",
-            "OMP_NUM_THREADS": "1",
-        }
+        if bwrap_available():
+            cmd = _controller_bwrap_cmd(cwd, self.wall_limit)
+            env = {
+                "PATH": "/venv/bin:/usr/bin:/bin",
+                "PYTHONHASHSEED": "0",
+                "OPENBLAS_NUM_THREADS": "1",
+                "OMP_NUM_THREADS": "1",
+            }
+        else:
+            cmd = [sys.executable, "-B", "-P", "-s", str(HOST_SCRIPT), "controller.py", str(self.wall_limit)]
+            if unshare_available():
+                cmd = ["unshare", "-rn", *cmd]
+            env = {
+                "PATH": os.environ.get("PATH", ""),
+                "PYTHONHASHSEED": "0",
+                "OPENBLAS_NUM_THREADS": "1",
+                "OMP_NUM_THREADS": "1",
+            }
         try:
             self._proc = subprocess.Popen(
                 cmd,
@@ -179,7 +275,7 @@ class ControllerProcess:
             return ControllerFailure("controller_exception", "controller closed its output channel but kept running", self._stderr_tail())
         self._kill_group()
         tail = self._stderr_tail()
-        if code == -signal.SIGXCPU:
+        if code in (-signal.SIGXCPU, 128 + signal.SIGXCPU):
             return ControllerFailure("wall_timeout", "controller exceeded its CPU time limit", tail)
         if "MemoryError" in tail or "Cannot allocate memory" in tail:
             return ControllerFailure("memory_limit", "controller exceeded the 1 GiB memory limit", tail)

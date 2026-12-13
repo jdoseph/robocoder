@@ -147,6 +147,27 @@ def _wait_gone(pid: int, timeout: float = 2.0) -> bool:
     return not _pid_alive(pid)
 
 
+def _descendant_pids(root_pid: int) -> set[int]:
+    children: dict[int, list[int]] = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+            ppid = int(fields[1])
+            children.setdefault(ppid, []).append(int(entry.name))
+        except (OSError, IndexError, ValueError):
+            continue
+    seen: set[int] = set()
+    stack = list(children.get(root_pid, ()))
+    while stack:
+        pid = stack.pop()
+        if pid not in seen:
+            seen.add(pid)
+            stack.extend(children.get(pid, ()))
+    return seen
+
+
 def test_controller_process_kills_grandchild_on_exit(tmp_path: Path) -> None:
     controller = tmp_path / "controller.py"
     controller.write_text(
@@ -159,42 +180,57 @@ def test_controller_process_kills_grandchild_on_exit(tmp_path: Path) -> None:
         "        os._exit(0)\n"
         "    return [float(pid)]\n"
     )
-    grandchild_pid: int | None = None
+    grandchild_pids: set[int] = set()
     try:
         with ControllerProcess(controller, 1, wall_limit=15.0) as proc:
             proc.reset(0)
+            before = _descendant_pids(proc._proc.pid)
             [raw_pid] = proc.step({}, 0.0)
-            grandchild_pid = int(raw_pid)
-            assert grandchild_pid > 0
-            assert _pid_alive(grandchild_pid)
-        assert _wait_gone(grandchild_pid), f"grandchild {grandchild_pid} survived ControllerProcess.__exit__"
+            assert int(raw_pid) > 0
+            grandchild_pids = _descendant_pids(proc._proc.pid) - before
+            assert grandchild_pids, "expected a forked grandchild process"
+            assert all(_pid_alive(p) for p in grandchild_pids)
+        for pid in grandchild_pids:
+            assert _wait_gone(pid), f"grandchild {pid} survived ControllerProcess.__exit__"
     finally:
-        if grandchild_pid is not None and _pid_alive(grandchild_pid):
-            try:
-                os.kill(grandchild_pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        for pid in grandchild_pids:
+            if _pid_alive(pid):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
 
 def test_run_cli_timeout_kills_grandchild(tmp_path: Path) -> None:
-    script = (
-        "import subprocess, time\n"
-        "p = subprocess.Popen(['sleep', '60'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
-        "print(p.pid, flush=True)\n"
-        "time.sleep(60)\n"
+    import fcntl
+
+    lock_path = tmp_path / "grandchild.lock"
+    grandchild = (
+        f"import fcntl, time\n"
+        f"f = open({str(lock_path)!r}, 'w')\n"
+        f"fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        f"print('locked', flush=True)\n"
+        f"time.sleep(60)\n"
     )
-    grandchild_pid: int | None = None
-    try:
-        ok, _, out = run_cli([sys.executable, "-c", script], tmp_path, timeout=0.5)
-        assert not ok
-        grandchild_pid = int(out.strip().splitlines()[0])
-        assert _wait_gone(grandchild_pid), f"grandchild {grandchild_pid} survived run_cli timeout"
-    finally:
-        if grandchild_pid is not None and _pid_alive(grandchild_pid):
+    script = (
+        f"import subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, '-c', {grandchild!r}])\n"
+        f"time.sleep(60)\n"
+    )
+    ok, _, out = run_cli([sys.executable, "-c", script], tmp_path, timeout=0.6)
+    assert not ok
+    assert "locked" in out
+    deadline = time.monotonic() + 2.0
+    released = False
+    with open(lock_path, "a+") as f:
+        while time.monotonic() < deadline:
             try:
-                os.kill(grandchild_pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                released = True
+                break
+            except BlockingIOError:
+                time.sleep(0.05)
+    assert released, "grandchild survived run_cli timeout and still holds lock"
 
 
 def test_leaderboard_generate_handles_missing_dirs(tmp_path: Path) -> None:

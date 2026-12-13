@@ -108,7 +108,7 @@ def test_exception_reports_traceback_tail(tmp_path: Path) -> None:
 
 
 def test_isolation_mode_is_reported() -> None:
-    assert isolation_mode() in {"unshare+audit_hook", "audit_hook"}
+    assert isolation_mode() in {"bwrap+audit_hook", "unshare+audit_hook", "audit_hook"}
 
 
 def test_relative_controller_path_resolves(tmp_path, monkeypatch):

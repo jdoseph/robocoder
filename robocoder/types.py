@@ -128,6 +128,8 @@ class RunResult:
     run_id: str = ""
     heldout_passed: bool | None = None
     heldout_pass_rate: float | None = None
+    jail: str | None = None
+    isolation: str | None = None
 
     def to_json(self) -> str:
         return to_strict_json(asdict(self))

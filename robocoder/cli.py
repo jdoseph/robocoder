@@ -53,13 +53,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     from robocoder.loop import solve
 
     names = list(TASKS) if args.task == "all" else args.task.split(",")
-    agent = make_agent(args.agent, args.model, args.timeout)
+    agent = make_agent(args.agent, args.model, args.timeout, jail=args.jail)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     all_solved = True
     for name in names:
         task = get_task(name)
         out_dir = Path("runs") / f"{stamp}_{agent.name}_{task.name}"
-        result = solve(task, agent, args.max_attempts, out_dir, Path("results"))
+        result = solve(task, agent, args.max_attempts, out_dir, Path("results"), jail=args.jail)
         print(f"{task.name:<18} {'SOLVED' if result.solved else 'unsolved':<9} attempts={result.attempts_used} heldout={result.heldout_pass_rate} wall={result.total_wall_seconds:.0f}s")
         all_solved &= result.solved
     return 0 if all_solved else 1
@@ -97,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--max-attempts", type=int, default=4)
     p_run.add_argument("--model", default="default")
     p_run.add_argument("--timeout", type=float, default=600.0)
+    p_run.add_argument("--jail", default="auto", choices=["auto", "bwrap", "none"])
     p_run.set_defaults(func=cmd_run)
 
     sub.add_parser("leaderboard", help="regenerate LEADERBOARD.md and docs/index.html").set_defaults(func=cmd_leaderboard)

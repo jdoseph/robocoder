@@ -25,7 +25,7 @@ def reset(seed: int) -> None:  # optional
     ...
 ```
 
-Controllers may import numpy, math, and the standard library. Each seed runs in a fresh child process with a 1 GiB memory cap, CPU and per-step time limits, and no network (an audit hook blocks sockets and subprocesses, and `unshare -rn` is used when the host allows it).
+Controllers may import numpy, math, and the standard library. Each seed runs in a bubblewrap per-trial jail (`bwrap+audit_hook`, with a 1 GiB memory cap, CPU/per-step time limits, no network, and no repo/`$HOME` visibility), and agent CLIs also run inside a per-attempt bubblewrap jail (`--jail auto|bwrap|none`).
 
 ## Tasks
 

@@ -12,6 +12,7 @@ class ScriptedAgent:
 
     model: str = "default"
     name: str = "scripted"
+    jail: str = "auto"
 
     def write_controller(self, workdir: Path, prompt: str) -> AgentCallResult:
         log_path = workdir / "agent.log"

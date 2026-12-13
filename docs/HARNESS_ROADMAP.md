@@ -13,21 +13,21 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 ## What exists today
 
 - **Tasks (5):** `cartpole_balance`, `arm_reach`, `block_push`, `pick_place`, `biped_balance` — each with an MJCF, `README.md`, typed `TaskSpec`, and passing reference controller.
-- **Sandboxed controller:** child process (`controller_host.py`, `sandbox.py`) with rlimits, audit hook, optional `unshare -rn`, and scrubbed env; simulator and check stay in the parent ([ARCHITECTURE.md](ARCHITECTURE.md#sandbox-model)).
+- **Sandboxed controller & agent jail:** controller child (`controller_host.py`, `sandbox.py`) runs in a bubblewrap mount/PID/network/IPC/UTS/user jail (`bwrap+audit_hook`, falling back to `unshare+audit_hook`/`audit_hook`) with rlimits, audit hook, and scrubbed env; agent CLIs (`robocoder/agents/base.py`) run under bubblewrap (`--jail auto|bwrap|none`) hiding `/workspace`, `$HOME`, and sibling attempts while keeping network and CLI auth/config binds ([ARCHITECTURE.md](ARCHITECTURE.md#sandbox-model)).
 - **Episodes and reports:** `episode.py` runs seeds and writes per-seed verdicts, metrics, traceback tails, frames, contact sheets, GIFs, and controller SHA-256 (`render.py` uses CPU EGL; render errors do not fail episodes).
 - **Attempt loop:** `loop.py` gives each attempt a fresh workdir with `TASK.md`, prior `controller.py`, and `FEEDBACK.md`, keeping code, diffs, failure reasons, timings, and clips.
 - **Agent adapters:** `claude`, `agy`, and `scripted` (`claude` reports tokens and cost; `agy` token accounting is incomplete).
 - **Leaderboard, viewer, CLI:** `leaderboard.py` writes `LEADERBOARD.md` and `results/index.json`; `web/` serves the viewer (Playwright-tested); CLI has `list`, `eval`, `reference`, `run`, `leaderboard`.
 - **Held-out hidden seeds:** landed ([Landscape #1](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder)).
 
-**Known gaps:** task-level failure reasons are free-form strings; MuJoCo and numpy versions are not recorded in results; wall-clock timeouts depend on host load; the controller sandbox is a tripwire rather than a boundary against hostile code, and CLI agents can still read outside their attempt workdir.
+**Known gaps:** task-level failure reasons are free-form strings; MuJoCo and numpy versions are not recorded in results; wall-clock timeouts depend on host load; the bwrap jail does not yet enforce seccomp-bpf, cgroup v2 limits, or domain-restricted agent egress.
 
 ## Trustworthy score
 
-1. **Per-trial jail** — `M` · *In progress* · [Landscape #7](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder), [Architecture: Sandbox model](ARCHITECTURE.md#sandbox-model), [Agent file access](ARCHITECTURE.md#agent-file-access)
-   - **What:** Enforce no network and no reads/writes outside the attempt workdir (bubblewrap or container) for both the agent CLI and the controller process.
-   - **Why:** Both processes currently share the host filesystem and can read repo code, `reference_controller.py`, or held-out seeds; Python audit hooks alone are a tripwire.
-   - **Done when:** Integration tests prove both an agent CLI and a controller inside the jail fail on outbound network calls and reads/writes outside the attempt workdir, while reference runs pass and record the jail mode in `report.json`.
+1. **Per-trial jail** — `M` · *Done (bwrap; seccomp/cgroups and agent egress filtering left for hosted/untrusted mode)* · [Landscape #7](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder), [Architecture: Sandbox model](ARCHITECTURE.md#sandbox-model), [Agent file access](ARCHITECTURE.md#agent-file-access)
+   - **What:** Enforce no network (controller) and no reads/writes outside the attempt workdir (bubblewrap) for both the agent CLI (`--jail auto|bwrap|none`) and the controller process (`bwrap+audit_hook`).
+   - **Why:** Both processes previously shared the host filesystem and could read repo code, `reference_controller.py`, or held-out seeds; Python audit hooks alone are a tripwire.
+   - **Done:** Integration tests in `tests/test_jail.py` prove controllers fail on reference-controller/`/workspace`/`/home` reads and TCP/UDP sockets (including raw ctypes), fake agents fail on outside and sibling reads while writing `controller.py`, `claude --version` and `agy --help` start inside the jail, and `report.json` / run JSON record `isolation` and `jail`.
 
 2. **Multi-trial evaluation (`k >= 5`, `pass@1`, `pass^k`, CIs)** — `M` · [Landscape #2](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder) (folds in parallel rollouts [#14](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder))
    - **What:** Run `k >= 5` independent trials per `(agent, task)` and report `pass@1`, `pass^k`, and Wilson confidence intervals on the leaderboard.

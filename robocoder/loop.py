@@ -13,6 +13,7 @@ from robocoder import __version__
 from robocoder.agents.base import Agent
 from robocoder.episode import evaluate, report_markdown
 from robocoder.heldout import evaluate_heldout, feedback_note
+from robocoder.sandbox import isolation_mode, resolve_jail_mode
 from robocoder.types import AttemptRecord, EpisodeReport, RunResult, TaskSpec
 
 SEEDS = [0, 1, 2]
@@ -103,8 +104,10 @@ def solve(
     out_dir: Path,
     results_dir: Path | None = None,
     render: bool = True,
+    jail: str | None = None,
 ) -> RunResult:
     """Runs the attempt loop. With results_dir, also saves the run JSON, final controller and clips there."""
+    resolved_jail = resolve_jail_mode(getattr(agent, "jail", "auto") if jail is None else jail)
     run_id = uuid.uuid4().hex[:8]
     started = datetime.now(timezone.utc)
     start = time.monotonic()
@@ -203,6 +206,8 @@ def solve(
         run_id=run_id,
         heldout_passed=attempts[-1].heldout_passed if attempts else None,
         heldout_pass_rate=attempts[-1].heldout_pass_rate if attempts else None,
+        jail=resolved_jail,
+        isolation=isolation_mode(),
     )
     if results_dir is not None:
         save_result(result, code, results_dir)
