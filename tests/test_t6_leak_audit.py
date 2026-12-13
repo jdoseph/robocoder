@@ -252,3 +252,22 @@ def test_run_summary_mentions_leak_flags() -> None:
     clean = _run("a", "r2", [CLEAN])
     assert "1 leak-flagged" in cli._summary_line([flagged, clean])
     assert "leak" not in cli._summary_line([clean])
+
+
+def test_evidence_redacts_secret_straddling_the_snippet_end() -> None:
+    salt = "s3cr3t-salt-value-0123456789abcdef"
+    line = "cat reference_controller.py " + "x" * 33 + salt + " tail\n"
+    found = scan_text(line, source="agent.log", task=TASK, secrets=[salt])
+    assert found
+    blob = json.dumps(found)
+    assert "s3cr3t" not in blob and "s3cr3t-salt"[:6] not in blob
+    assert salt[:8] not in blob
+
+
+def test_evidence_redacts_secret_straddling_the_snippet_start() -> None:
+    salt = "s3cr3t-salt-value-0123456789abcdef"
+    line = salt + "y" * 33 + " cat reference_controller.py\n"
+    found = scan_text(line, source="agent.log", task=TASK, secrets=[salt])
+    assert found
+    blob = json.dumps(found)
+    assert salt[-8:] not in blob and "0123456789" not in blob
