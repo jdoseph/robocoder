@@ -97,3 +97,58 @@ def test_public_dev_mode_needs_no_secret(tmp_path, monkeypatch):
     task = get_task("cartpole_balance")
     run = solve(task, FileAgent(task.reference_path), 1, tmp_path / "runs", tmp_path / "res", render=False)
     assert run.heldout_mode == "public-dev" and run.heldout_salt_fingerprint is None and run.solved
+
+
+# ---- review fixes: path traversal, pointer validation, perms, env scrub ----
+from robocoder.heldout import HeldoutConfig, heldout_report_relpath, hide_salt_env, heldout_reports_dir  # noqa: E402
+
+
+@pytest.mark.parametrize("rid", ["..", ".", "../x", "a/../../b", "...", ".hidden"])
+def test_relpath_cannot_escape(tmp_path, monkeypatch, rid):
+    monkeypatch.setenv(REPORTS_ENV_VAR, str(tmp_path / "rep"))
+    cfg = HeldoutConfig(mode="salted", round_id=rid, salt_fingerprint="x", source="env", _salt="s")
+    for run_id in ("run1", "..", "../../evil"):
+        rel = heldout_report_relpath(cfg, run_id, 1)
+        assert not rel.is_absolute() and ".." not in rel.parts
+        base = heldout_reports_dir().resolve()
+        (base / rel).resolve().relative_to(base)
+
+
+def test_from_json_validates_heldout_report(tmp_path, monkeypatch):
+    from robocoder.types import RunResult
+    task, run, results, _ = _salted_run(tmp_path, monkeypatch)
+    import json
+    d = json.loads(run.to_json())
+    d["attempts"][0].pop("heldout_report", None)
+    assert RunResult.from_json(json.dumps(d)).attempts[0].heldout_report is None
+    for bad in ("/etc/passwd", "../x/report.json", "a/../b", 5):
+        d["attempts"][0]["heldout_report"] = bad
+        with pytest.raises(ValueError):
+            RunResult.from_json(json.dumps(d))
+    d["attempts"][0]["heldout_report"] = "r-t5/x_a1/report.json"
+    RunResult.from_json(json.dumps(d))
+
+
+def test_reports_dirs_private(tmp_path, monkeypatch):
+    task, run, results, _ = _salted_run(tmp_path, monkeypatch)
+    root = tmp_path / "private_reports"
+    dirs = [p for p in root.rglob("*") if p.is_dir() and len(p.relative_to(root).parts) <= 2]
+    assert dirs
+    for p in dirs:
+        assert (p.stat().st_mode & 0o777) == 0o700, p
+
+
+def test_reports_env_scrubbed(monkeypatch):
+    monkeypatch.setenv(REPORTS_ENV_VAR, "/somewhere")
+    monkeypatch.setenv(SALT_ENV_VAR, "s")
+    with hide_salt_env():
+        assert REPORTS_ENV_VAR not in os.environ and SALT_ENV_VAR not in os.environ
+    assert os.environ[REPORTS_ENV_VAR] == "/somewhere"
+
+
+def test_cli_env_scrubbed(monkeypatch, tmp_path):
+    from robocoder.agents.base import run_cli
+    monkeypatch.setenv(REPORTS_ENV_VAR, "/somewhere")
+    monkeypatch.setenv(SALT_ENV_VAR, "s3cr3t")
+    r = run_cli(["sh", "-c", "echo X${ROBOCODER_HELDOUT_REPORTS_DIR}Y${ROBOCODER_HELDOUT_SALT}Z"], tmp_path, 10, jail="none")
+    assert "XYZ" in r[2]
