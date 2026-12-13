@@ -326,11 +326,27 @@ def _replay_seed(report: EpisodeReport, report_dir: Path, seed_result, tolerance
     return SeedReplayResult(seed, status, mode, steps, first, diffs, tampered, str(rpath), ediff)
 
 
+RUN_RESULT_HINT = (
+    "this is a run result file (results/<run>.json), not an eval report; "
+    "pass a run directory (runs/<run_dir>) or a report.json instead"
+)
+
+
+def is_run_result_file(path: Path) -> bool:
+    try:
+        data = json.loads(Path(path).read_text())
+    except Exception:
+        return False
+    return isinstance(data, dict) and "seeds" not in data and "run_id" in data and "attempts" in data
+
+
 def replay_report(report_path: Path, seed: int | None = None, tolerance: float = DEFAULT_TOLERANCE, write: bool = True) -> list[SeedReplayResult]:
     report_path = Path(report_path)
     try:
         report = EpisodeReport.from_json(report_path.read_text())
     except Exception as exc:  # one corrupt/foreign report.json must not abort a directory scan
+        if is_run_result_file(report_path):
+            return [_no_data(-1, RUN_RESULT_HINT, report_path)]
         return [_no_data(-1, f"report.json unreadable: {type(exc).__name__}: {exc}", report_path)]
     out = []
     for s in report.seeds:

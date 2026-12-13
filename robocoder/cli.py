@@ -396,7 +396,12 @@ def cmd_env_check(args: argparse.Namespace) -> int:
 def cmd_replay(args: argparse.Namespace) -> int:
     from robocoder.replay import discover_reports, replay
 
+    from robocoder.replay import RUN_RESULT_HINT, is_run_result_file
+
     path = Path(args.path)
+    if path.is_file() and is_run_result_file(path):
+        print(f"error: {path}: {RUN_RESULT_HINT}", file=sys.stderr)
+        return 2
     if not path.exists() or not discover_reports(path):
         print(f"error: no report.json found under {path}", file=sys.stderr)
         return 2
