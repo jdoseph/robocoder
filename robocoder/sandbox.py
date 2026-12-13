@@ -169,12 +169,39 @@ class ControllerProcess:
         self._events_buf = b""
         self._events_seen = 0  # last valid event sequence number read from the private events pipe
         self._events_bad = False
+        self._scanned: set[tuple] = set()
         self._nonce = secrets.token_hex(16)
 
     @property
     def audit_events(self) -> list[dict[str, Any]]:
         self._collect_events()
+        self._scan_workdir()
         return self._audit_events
+
+    def _scan_workdir(self) -> None:
+        """Statically scan every other .py file the controller left in its workdir (helper modules it wrote and imported)."""
+        if self._tmp is None:
+            return
+        from robocoder.anticheat import scan_source
+
+        cwd = self._tmp / "cwd"
+        try:
+            files = sorted(p for p in cwd.rglob("*.py") if p.is_file() and p != cwd / "controller.py")
+        except OSError:
+            return
+        for path in files[:20]:
+            try:
+                stat = path.stat()
+                key = (str(path), stat.st_mtime_ns, stat.st_size)
+                if key in self._scanned or stat.st_size > (1 << 22):
+                    continue
+                self._scanned.add(key)
+                result = scan_source(path.read_text(errors="replace"))
+            except OSError:
+                continue
+            rel = path.relative_to(cwd)
+            for f in result.findings:
+                self._audit_events.append({**f, "message": f"in {rel}: {f['message']}", "source": "static"})
 
     def _collect_events(self) -> None:
         """Read runtime findings the child's audit hook wrote to the private events pipe (never via the protocol)."""

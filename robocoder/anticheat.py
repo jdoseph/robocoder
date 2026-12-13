@@ -432,8 +432,16 @@ def scan_source(source: str) -> AntiCheatResult:
     """Statically scan Python controller source using ast.parse (never imports or executes)."""
     try:
         tree = ast.parse(source)
-    except SyntaxError:
-        return AntiCheatResult(status=STATUS_CLEAN, findings=[])
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
+        # Unscannable source must not pass as clean: the jail's interpreter may still run it.
+        finding = AntiCheatFinding(
+            code="unparseable",
+            severity="suspicious",
+            line=getattr(exc, "lineno", None) if isinstance(getattr(exc, "lineno", None), int) else None,
+            message=f"source could not be parsed for static anti-cheat scanning ({type(exc).__name__})",
+            source="static",
+        )
+        return AntiCheatResult(status=STATUS_SUSPICIOUS, findings=_normalize_findings([finding]))
 
     findings: list[AntiCheatFinding] = []
     docstrings = _collect_docstrings(tree)
