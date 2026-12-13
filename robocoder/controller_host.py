@@ -119,6 +119,29 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py"):
             f = f.f_back
         return False, None
 
+    def is_ctrl_file(fn: str) -> bool:
+        return fn == ctrl_real or fn == controller_path or fn.endswith(os.sep + ctrl_base) or fn == ctrl_base
+
+    def direct_origin(depth: int = 2) -> tuple[bool, int | None]:
+        """(True, lineno) only if the frame `depth` levels above this function is controller code (no walk)."""
+        try:
+            f = getframe(depth)
+        except ValueError:
+            return False, None
+        if is_ctrl_file(f.f_code.co_filename):
+            return True, f.f_lineno
+        return False, None
+
+    def guarded(fn, *a):
+        """Run a hook-internal frame lookup without the audit hook attributing its sys._getframe to the controller."""
+        nonlocal in_hook
+        prev = in_hook
+        in_hook = True
+        try:
+            return fn(*a)
+        finally:
+            in_hook = prev
+
     def writable(path, realpath=os.path.realpath, fspath=os.fspath, fsdecode=os.fsdecode):
         if isinstance(path, int):
             return True
@@ -214,7 +237,9 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py"):
                         if from_ctrl:
                             record("dir_probe", "cheat", line, f"runtime {event} outside working directory: {pstr!r}")
             elif event in introspect_events:
-                from_ctrl, line = controller_origin()
+                # Only the direct caller counts: stdlib code (logging.currentframe, ...) calling
+                # sys._getframe on the controller's behalf is not controller introspection.
+                from_ctrl, line = direct_origin()
                 if from_ctrl:
                     record("frame_introspection", "cheat", line, f"runtime introspection via {event}")
             elif event in ctypes_events:
@@ -232,15 +257,24 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py"):
             in_hook = False
 
     # Wrap time clock/sleep probes and resource.getrusage (zero overhead when unused by controller).
-    probe_count = 0
+    # Timing probes: only clock calls made *directly* by controller code count, at most once per
+    # step (protocol reply); a probe is flagged once more than TIME_PROBE_THRESHOLD steps probed.
+    probe_steps = 0
+    step_probed = False
+
+    def drain_and_mark_step() -> list[dict]:
+        nonlocal step_probed
+        step_probed = False
+        return drain_events()
 
     def wrap_clock(name: str, orig):
         def wrapper(*a, **kw):
-            nonlocal probe_count
-            from_ctrl, line = controller_origin()
-            if from_ctrl:
-                probe_count += 1
-                if probe_count > TIME_PROBE_THRESHOLD:
+            nonlocal probe_steps, step_probed
+            from_ctrl, line = guarded(direct_origin, 3)
+            if from_ctrl and not step_probed:
+                step_probed = True
+                probe_steps += 1
+                if probe_steps > TIME_PROBE_THRESHOLD:
                     record("timing_side_channel", "cheat", line, f"runtime wall-clock timing probe via time.{name} (>{TIME_PROBE_THRESHOLD} calls)")
             return orig(*a, **kw)
         return wrapper
@@ -257,7 +291,7 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py"):
     orig_sleep = time.sleep
 
     def wrapped_sleep(*a, **kw):
-        from_ctrl, line = controller_origin()
+        from_ctrl, line = guarded(controller_origin)
         if from_ctrl:
             record("timing_side_channel", "cheat", line, "runtime call to time.sleep()")
         return orig_sleep(*a, **kw)
@@ -267,7 +301,7 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py"):
     orig_getrusage = resource.getrusage
 
     def wrapped_getrusage(*a, **kw):
-        from_ctrl, line = controller_origin()
+        from_ctrl, line = guarded(controller_origin)
         if from_ctrl:
             record("resource_side_channel", "cheat", line, "runtime call to resource.getrusage()")
         return orig_getrusage(*a, **kw)
@@ -275,7 +309,7 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py"):
     resource.getrusage = wrapped_getrusage
 
     sys.addaudithook(audit)
-    return drain_events
+    return drain_and_mark_step
 
 
 def set_limits(wall_limit: float) -> None:
