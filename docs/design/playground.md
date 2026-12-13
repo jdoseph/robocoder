@@ -81,6 +81,84 @@ Checked against `robocoder/sandbox.py`, `agents/base.py`, `loop.py` at d9d2732.
 - **`make_clip` seed choice: always seed 0.** It encodes the seed 0 GIF only (returns False if none); `summarize()` may name a different failing seed. The replay panel must not assume the clip shows the failure.
 - **Task registry:** tasks are Python packages under `robocoder/tasks/` exposing a `TaskSpec` of callables (`reset/observe/apply/check`). Slice 2 therefore compiles a spec in-process (`robocoder/spec.py`) rather than generating a package.
 
+## Slice 4 design (serve + run flow)
+
+Status: **design only, not built.** Inputs: two critiques of the slice 4 plan (Claude: `fm2/claudeC.out`, agy: `fm3/agyC.out`, on the box, not committed). Facts below were checked against the code at 4063162.
+
+### Where the critics agree
+
+- One Python `ThreadingHTTPServer` (`robocoder serve`) serves both `web/` and `/api/*`: one origin, no CORS headers. `web/server.mjs` stays the static dev/test server.
+- Bind `127.0.0.1` only; non-loopback needs a loud explicit flag. Exact `Host` allowlist (`127.0.0.1:<port>`, `localhost:<port>`) against DNS rebinding.
+- Every POST: exact `Origin`, `Content-Type: application/json`, per-process random CSRF token from `GET /api/session`. Headers `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, CSP `default-src 'self'`. Body cap (64 KiB).
+- Key only in an `X-Api-Key` header on `POST /api/runs`, straight into `HttpLlmAgent`; rejected in query string or body. `log_message` overridden to log method, path (no query) and status. Errors never echo headers or raw exceptions. Browser keeps it in a JS variable or password input; never `localStorage`, URL or hash.
+- Provider from the `ENDPOINTS` allowlist (`http_llm.py`), model by strict regex, no client `base_url`/`transport`/agent command. Unknown JSON keys rejected.
+- Concurrency semaphore of 1 (MuJoCo/EGL contention), second start gets `429`. `solve(on_event, cancel)` in one worker thread per run.
+- SSE (not WebSocket): `Last-Event-ID` replay, 15 s keepalive, field whitelist, close on `run_finished`/`cancelled`. Bounded event buffer, finished-run TTL.
+- Custom runs go to their own directory, never `results/index.json`. Redact SSE frames, snapshots and server-caught exceptions with `redact`/`redact_obj` (the loop already scrubs what it writes).
+- Tests: no real LLM; canary-key grep over every file, SSE frame, snapshot and log line.
+
+### Disagreements and resolution
+
+| Topic | Claude | agy | Chosen (reason) |
+|---|---|---|---|
+| Spec preview/confirm | Slice 5 or later; slice 4 takes registered task ids only | In slice 4 | **In slice 4 (agy).** The slice plan above already lists "preview/confirm" under slice 4; slice 5 is the NL translator. Form-built custom specs are the only way to exercise slice 2 before then. |
+| Cancel on SSE disconnect | Yes | No: only explicit cancel or idle TTL | **No (agy).** It defeats `Last-Event-ID` resume and reload recovery. Idle TTL: cancel if no client has been connected for 60 s. |
+| `run_id` as the capability | Yes, id alone is enough to watch | Server mints 192-bit id plus a separate `cancel_token` | **agy.** `solve()` makes `uuid4().hex[:8]` (32 bits, `loop.py:290`); the server mints its own id and keeps the loop's as `solver_run_id`. Cancel needs the token, not just the id. |
+| `--fake-transport` flag | Test-only CLI flag or guarded env var | Constructor injection from a test launcher | **agy.** No test switch in the production CLI; `serve_app(transport=...)` is a Python argument used by pytest and a tiny Playwright launcher. |
+| Extra endpoints | Estimate only | Adds `/spec/preview`, `GET /runs/{id}`, `/clips/{name}` | **agy.** `attempt_finished` carries no code, diff or clip, so the UI refreshes from a redacted snapshot. |
+| Static serving | Not discussed | Port the `server.mjs` allowlist; never `SimpleHTTPRequestHandler` defaults | **agy.** A default handler would expose `.git/` and `.robocoder/heldout_salt`. |
+| Prompt cancel | Cooperative, show "cancelling…" | Also wire `estop` and abort the HTTP socket | **Both, in two stages.** Ship cooperative cancel with "cancelling…" first; abortable transport and `estop` plumbing are step 3 and may slip without blocking the slice. |
+| Test-flag risk, SSE-as-secret | Lists them as risks | Lists omissions | Merged into the threat model below. |
+
+### Reviewer claims checked
+
+- **True:** `run_id` is 8 hex chars; `_COMPILED` in `spec.py` is an unbounded dict and each entry owns a temp dir; `index.html` has `<link rel="icon" href="data:,">`; `solve()` has `on_event` and `cancel`; `urllib_transport` already enforces `check_url`, no redirects, no proxies; `hide_salt_env` mutates `os.environ` (another reason for semaphore 1).
+- **False:** Claude's "preview/confirm belongs to slice 5 or later" contradicts the plan (slice 4) and the roadmap above. agy's "wire `cancel` into `episode.py`'s `estop` hook" is incomplete: `run_episode(estop=...)` exists (`episode.py:60`) but `loop.py` never passes it, so `solve()` must be extended; today cancel is checked only before an attempt, after the agent call and after eval, not inside an episode.
+- **Overstated:** agy's CSP point. `default-src 'self'` blocks the `data:,` favicon, which only costs a console error. Add `img-src 'self' data:` anyway so the Playwright "zero console errors" check stays meaningful.
+
+### Threat model and mitigations
+
+| Threat | Mitigation |
+|---|---|
+| DNS rebinding / cross-site POST starts a run on the user's key | Loopback bind, `Host` and `Origin` checks, CSRF token, no CORS, JSON-only POST |
+| Key leak via logs, errors, SSE, snapshot, stored JSON, URL | Header-only key, quiet `log_message`, redaction on every outbound frame, canary test |
+| Path traversal or secret exposure by the static handler | Allowlist `web/`, `results/`, `docs/`; reject `\`, NUL, `..`; `resolve().is_relative_to`; clips only via `/api/runs/{id}/clips/{name}` with a filename regex |
+| SSRF through provider/model fields | Provider allowlist, model regex, unknown keys rejected |
+| CPU/memory exhaustion | Semaphore 1, `max_attempts <= 8`, buffer and TTL caps, LRU on `_COMPILED` with temp-dir cleanup |
+| Orphan runs keep spending the key | Idle-TTL cancel, explicit cancel, cancel token required |
+| Custom task pollutes leaderboard | Separate `.robocoder/playground_runs/<run_id>/`; test that `results/index.json` is unchanged |
+| Test seam shipping as a feature | Transport only injectable from Python, no CLI flag or env var |
+
+### API shape
+
+- `GET /api/session` -> `{csrf, tasks, providers, active_run_id}`; `play.js` feature-detects it (404 keeps read-only mode).
+- `POST /api/spec/preview` `{spec}` -> `{spec_hash, english, unverified, preview_url}` via `CustomTaskSpec.from_json`, `validate_gate`, `render_english`; the initial-state PNG is new work (slice 2 left the preview render open).
+- `POST /api/estimate` -> `{est_usd_low, est_usd_high, basis}`, `null` when pricing is unknown.
+- `POST /api/runs` (`X-Api-Key`, `X-CSRF-Token`) `{task_id | spec, confirmed_spec_hash, provider, model, max_attempts}` -> `202 {run_id, cancel_token}`. A custom spec runs only if its hash equals `confirmed_spec_hash`.
+- `GET /api/runs/{id}` -> redacted snapshot (status, attempts with code, diff, failure reasons, clip URLs); `GET /api/runs/{id}/events` -> SSE; `GET /api/runs/{id}/clips/{name}`; `POST /api/runs/{id}/cancel` (`X-Cancel-Token`) -> `204`.
+
+### UX of the run pane
+
+1. **Configure:** pick a registered task or fill the spec form; masked key input (`autocomplete="off"`, Clear button). **Preview** shows the initial render, the generated English check, an "unverified" tag for custom specs and the cost range or "unknown"; **Confirm** is required before **Run**.
+2. **Live:** header shows phase (`calling model`, `evaluating`, `cancelling…`), attempt `k/N`, elapsed, tokens/cost, **Stop**. On `attempt_finished` the UI fetches the snapshot to fill the code diff, failure reason and clip (reusing `diffView`, `clipEl`, `failureP`); say "clip shows seed 0" when another seed failed.
+3. **Errors:** separate inline banners that keep the spec: 401/403 bad key, `agent_limit` quota, model timeout, server 429 "another run active", SSE drop "reconnecting…".
+4. **Reload:** `{run_id, cancel_token}` (never the key) in `sessionStorage`; reload refetches the snapshot and resumes SSE.
+
+### Test strategy
+
+- **pytest, in-process server with injected fake transport (no LLM, no network):** Host/Origin/CSRF/body-cap rejections, bind address, traversal matrix (including `.robocoder/heldout_salt`), unknown-key and query-key rejection, 429, cancel mid-call and mid-eval, SSE order and `Last-Event-ID` replay, TTL and `_COMPILED` eviction, `index.json` untouched.
+- **Canary-key test:** run with canary `sk-ant-CANARY...` through the fake transport (including a transport that echoes the key in an error), then grep every file under the run dir, every SSE frame, snapshots, error bodies and captured log output.
+- **Playwright:** a launcher starts the server on an ephemeral port with the fake transport or `ScriptedAgent`: preview/confirm, live attempts, pass and clip, cancel, reload resume, bad-origin fetch fails, key absent from storage/URL/DOM, zero console errors. `playground.spec.mjs` still passes against static `server.mjs`.
+
+### Build plan
+
+1. **Server shell and guards:** `robocoder serve`, static allowlist, Host/Origin/CSRF/CSP/body cap, `/api/session`. Tests first: security and traversal suite.
+2. **Spec preview and estimate:** `/api/spec/preview` with the initial PNG, bounded `_COMPILED`, `/api/estimate`. Tests: schema, gate, pricing cases.
+3. **Run manager and cancel:** `POST /api/runs`, snapshot, clips, cancel with token, semaphore, isolated run dir, idle TTL; stretch: `estop` plumbing in `solve()` and abortable transport.
+4. **SSE and canary audit:** `/events` with whitelist, replay, keepalive; canary suite over all sinks.
+5. **`#/play` run UI:** feature detect, preview/confirm, key input, live updates, reload resume, banners. Playwright e2e plus read-only regression.
+6. **Docs and isolation:** update slice 4 status here, confirm custom runs never touch `results/index.json`.
+
 ## Risks
 
 - Impossible or trivial generated tasks pollute scores. Mitigation: schema bounds, zero-action-must-fail, "unverified" label, separate "community" namespace.
