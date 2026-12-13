@@ -81,7 +81,7 @@ const wallKey = (r) => (r.total_wall_seconds != null && Number.isFinite(r.total_
 const bestRun = (rs) => [...rs].sort((a, b) =>
   (!a.solved - !b.solved) || (isIncomplete(a) - isIncomplete(b)) || (a.attempts_used - b.attempts_used) ||
   (wallKey(a) - wallKey(b)) || cmp(a.run_id, b.run_id))[0];
-const REASON_LABELS = { agent_limit: "usage limit", agent_error: "agent crash" };
+const REASON_LABELS = Object.assign(Object.create(null), { agent_limit: "usage limit", agent_error: "agent crash" });
 const INCOMPLETE_NOTE = "Incomplete runs (agent crash or usage limit) are excluded from pass rate; they are not controller failures. Tokens and cost include them.";
 const yesNo = (v) => (v == null ? "–" : v ? "✓ pass" : "✗ fail");
 
@@ -414,7 +414,7 @@ function clean(data) {
     total_wall_seconds: Number(r.total_wall_seconds) || 0,
     stopped_reason: r.stopped_reason ? String(r.stopped_reason) : null,
     score: unit(r.score),
-    agent_errors: (Array.isArray(r.agent_errors) ? r.agent_errors : []).filter((x) => x && typeof x === "object").map((x) => ({
+    agent_errors: (Array.isArray(r.agent_errors) ? r.agent_errors : []).filter((x) => x && typeof x === "object" && !Array.isArray(x)).map((x) => ({
       ...x,
       attempt: Number.isFinite(Number(x.attempt)) && x.attempt != null ? Number(x.attempt) : 0,
       reason: String(x.reason ?? "unknown"),
@@ -472,7 +472,7 @@ async function main() {
     if (m) {
       try { id = decodeURIComponent(m[1]); } catch { id = m[1]; }
     }
-    app.replaceChildren(...(id != null ? runView(runs, id) : leaderboard(runs)));
+    app.replaceChildren(...(id != null ? runView(runs, id) : leaderboard(runs)).filter((n) => n != null));
   };
   addEventListener("hashchange", render);
   render();
