@@ -1,0 +1,350 @@
+[
+  {
+    "agent": "agy",
+    "model": "default",
+    "task": "cartpole_balance",
+    "solved": true,
+    "attempts_used": 1,
+    "attempts": [
+      {
+        "attempt": 1,
+        "passed": true,
+        "failure_reasons": [],
+        "agent_seconds": 102.31,
+        "eval_seconds": 1.72,
+        "message": "all seeds passed",
+        "controller_code": "# Discrete-time LQR feedback gains for state [cart_x, cart_v, pole_angle, pole_vel]\n# Linearized uniform-rod cartpole (M=1.0 kg, m=0.1 kg, L=0.6 m, g=9.81 m/s^2, dt=0.02 s)\n# with Q = diag(1.5, 0.8, 25.0, 2.0), R = 0.5 for high robustness and minimal saturation.\nK_X = 1.50999798\nK_V = 2.74953186\nK_THETA = 31.39811953\nK_OMEGA = 6.31643033\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    x = float(obs[\"cart_x\"])\n    v = float(obs[\"cart_v\"])\n    theta = float(obs[\"pole_angle\"])\n    omega = float(obs[\"pole_vel\"])\n\n    force = K_X * x + K_V * v + K_THETA * theta + K_OMEGA * omega\n    force = max(-10.0, min(10.0, force))\n    return [force]\n",
+        "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,18 @@\n+# Discrete-time LQR feedback gains for state [cart_x, cart_v, pole_angle, pole_vel]\n+# Linearized uniform-rod cartpole (M=1.0 kg, m=0.1 kg, L=0.6 m, g=9.81 m/s^2, dt=0.02 s)\n+# with Q = diag(1.5, 0.8, 25.0, 2.0), R = 0.5 for high robustness and minimal saturation.\n+K_X = 1.50999798\n+K_V = 2.74953186\n+K_THETA = 31.39811953\n+K_OMEGA = 6.31643033\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 1\n+    x = float(obs[\"cart_x\"])\n+    v = float(obs[\"cart_v\"])\n+    theta = float(obs[\"pole_angle\"])\n+    omega = float(obs[\"pole_vel\"])\n+\n+    force = K_X * x + K_V * v + K_THETA * theta + K_OMEGA * omega\n+    force = max(-10.0, min(10.0, force))\n+    return [force]\n",
+        "input_tokens": null,
+        "output_tokens": null,
+        "cost_usd": null,
+        "clip": "clips/033bbe3d_a1.mp4",
+        "heldout_passed": true,
+        "heldout_pass_rate": 1.0
+      }
+    ],
+    "total_wall_seconds": 105.09,
+    "started_at": "2026-12-13T00:00:08+00:00",
+    "harness_version": "0.1.0",
+    "git_commit": "b00b106",
+    "run_id": "033bbe3d",
+    "heldout_passed": true,
+    "heldout_pass_rate": 1.0
+  },
+  {
+    "agent": "agy",
+    "model": "default",
+    "task": "arm_reach",
+    "solved": true,
+    "attempts_used": 1,
+    "attempts": [
+      {
+        "attempt": 1,
+        "passed": true,
+        "failure_reasons": [],
+        "agent_seconds": 268.2,
+        "eval_seconds": 2.06,
+        "message": "all seeds passed",
+        "controller_code": "import math\nimport numpy as np\n\n# Physical parameters from TASK.md\nL1 = 0.5\nL2 = 0.4\nM1 = 1.0\nM2 = 0.8\nLC1 = L1 * 0.5\nLC2 = L2 * 0.5\nI1 = (1.0 / 12.0) * M1 * L1 * L1\nI2 = (1.0 / 12.0) * M2 * L2 * L2\nG_ACC = 9.81\nDAMP = 0.5\nELBOW_LIMIT = 2.6\nTAU_LIMIT = 15.0\nNOMINAL_DT = 0.02\n\n# Precomputed inertial & gravitational constants\nA1 = I1 + M1 * LC1 * LC1 + I2 + M2 * (L1 * L1 + LC2 * LC2)\nA2 = I2 + M2 * LC2 * LC2\nA3 = M2 * L1 * LC2\nCG1 = M1 * LC1 + M2 * L1\nCG2 = M2 * LC2\n\n# Module-level episode state\n_state = {\n    \"initialized\": False,\n    \"t0\": 0.0,\n    \"prev_t\": None,\n    \"T\": 1.0,\n    \"q0\": np.zeros(2),\n    \"qd0\": np.zeros(2),\n    \"q_des\": np.zeros(2),\n    \"target\": np.zeros(2),\n    \"tau_i\": np.zeros(2),\n}\n\n\ndef reset(seed: int) -> None:\n    \"\"\"Reset controller state at the start of each episode.\"\"\"\n    _state[\"initialized\"] = False\n    _state[\"t0\"] = 0.0\n    _state[\"prev_t\"] = None\n    _state[\"T\"] = 1.0\n    _state[\"q0\"] = np.zeros(2)\n    _state[\"qd0\"] = np.zeros(2)\n    _state[\"q_des\"] = np.zeros(2)\n    _state[\"target\"] = np.zeros(2)\n    _state[\"tau_i\"] = np.zeros(2)\n\n\ndef _solve_ik(target: np.ndarray, q_ref: np.ndarray) -> np.ndarray:\n    \"\"\"Analytical 2-link planar IK selecting the closest branch within elbow limits.\"\"\"\n    xt = float(target[0])\n    zt = float(target[1])\n    r2 = xt * xt + zt * zt\n    c2 = (r2 - L1 * L1 - L2 * L2) / (2.0 * L1 * L2)\n    c2 = max(-1.0, min(1.0, c2))\n    q2_abs = min(math.acos(c2), ELBOW_LIMIT - 0.02)\n\n    phi = math.atan2(zt, xt)\n    best_cost = float(\"inf\")\n    best_q = q_ref.copy()\n\n    for sign in (1.0, -1.0):\n        q2 = sign * q2_abs\n        psi = math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n        q1_raw = phi - psi\n        # Wrap q1 to the branch closest to q_ref[0]\n        dq1 = math.atan2(math.sin(q1_raw - q_ref[0]), math.cos(q1_raw - q_ref[0]))\n        q1 = float(q_ref[0]) + dq1\n        dq2 = q2 - float(q_ref[1])\n        cost = 1.2 * dq1 * dq1 + dq2 * dq2\n        if cost < best_cost:\n            best_cost = cost\n            best_q = np.array([q1, q2], dtype=float)\n\n    return best_q\n\n\ndef _plan_trajectory(q: np.ndarray, qd: np.ndarray, target: np.ndarray, t: float) -> None:\n    \"\"\"Initialize a smooth quintic trajectory from current state to target IK pose.\"\"\"\n    q_des = _solve_ik(target, q)\n    dq = np.abs(q_des - q)\n    # Peak acceleration of a zero-vel/zero-acc quintic is ~5.77 * dq / T^2.\n    # Choose duration T to keep acceleration torques comfortably within [-15, 15] N*m.\n    t_req1 = math.sqrt(5.77 * max(float(dq[0]), 0.05) / 8.0)\n    t_req2 = math.sqrt(5.77 * max(float(dq[1]), 0.05) / 16.0)\n    duration = max(0.45, min(1.5, max(t_req1, t_req2)))\n\n    _state[\"initialized\"] = True\n    _state[\"t0\"] = t\n    _state[\"prev_t\"] = t\n    _state[\"T\"] = duration\n    _state[\"q0\"] = q.copy()\n    _state[\"qd0\"] = qd.copy()\n    _state[\"q_des\"] = q_des\n    _state[\"target\"] = target.copy()\n    _state[\"tau_i\"] = np.zeros(2)\n\n\ndef _eval_trajectory(t: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:\n    \"\"\"Evaluate quintic reference (q_ref, qd_ref, qdd_ref) at time t.\"\"\"\n    T = _state[\"T\"]\n    tau_s = (t - _state[\"t0\"]) / T\n    if tau_s >= 1.0:\n        return _state[\"q_des\"], np.zeros(2), np.zeros(2)\n\n    s = max(0.0, tau_s)\n    q0 = _state[\"q0\"]\n    qd0 = _state[\"qd0\"]\n    dq = _state[\"q_des\"] - q0\n\n    c0 = q0\n    c1 = qd0 * T\n    c3 = 10.0 * dq - 6.0 * qd0 * T\n    c4 = -15.0 * dq + 8.0 * qd0 * T\n    c5 = 6.0 * dq - 3.0 * qd0 * T\n\n    s2 = s * s\n    s3 = s2 * s\n    s4 = s3 * s\n    s5 = s4 * s\n\n    q_ref = c0 + c1 * s + c3 * s3 + c4 * s4 + c5 * s5\n    qd_ref = (c1 + 3.0 * c3 * s2 + 4.0 * c4 * s3 + 5.0 * c5 * s4) / T\n    qdd_ref = (6.0 * c3 * s + 12.0 * c4 * s2 + 20.0 * c5 * s3) / (T * T)\n\n    # Ensure elbow reference always remains inside joint limits\n    if q_ref[1] > ELBOW_LIMIT - 0.02:\n        q_ref[1] = ELBOW_LIMIT - 0.02\n        qd_ref[1] = min(qd_ref[1], 0.0)\n    elif q_ref[1] < -(ELBOW_LIMIT - 0.02):\n        q_ref[1] = -(ELBOW_LIMIT - 0.02)\n        qd_ref[1] = max(qd_ref[1], 0.0)\n\n    return q_ref, qd_ref, qdd_ref\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    \"\"\"Computed-torque controller with smooth quintic trajectory and gravity/Coriolis compensation.\"\"\"\n    q = np.asarray(obs[\"q\"], dtype=float)\n    qd = np.asarray(obs[\"qd\"], dtype=float)\n    target = np.asarray(obs[\"target\"], dtype=float)\n\n    prev_t = _state[\"prev_t\"]\n    new_episode = (\n        (not _state[\"initialized\"])\n        or (prev_t is not None and t < prev_t - 1e-9)\n        or (np.linalg.norm(target - _state[\"target\"]) > 1e-6)\n    )\n    if new_episode:\n        _plan_trajectory(q, qd, target, t)\n\n    if prev_t is not None and t > prev_t:\n        dt = max(1e-4, min(0.05, t - prev_t))\n    else:\n        dt = NOMINAL_DT\n    _state[\"prev_t\"] = t\n\n    q_ref, qd_ref, qdd_ref = _eval_trajectory(t)\n    e = q_ref - q\n    ed = qd_ref - qd\n\n    # Rigid-body dynamics at current state\n    q1 = float(q[0])\n    q2 = float(q[1])\n    qd1 = float(qd[0])\n    qd2 = float(qd[1])\n\n    c2 = math.cos(q2)\n    s2 = math.sin(q2)\n    c1 = math.cos(q1)\n    c12 = math.cos(q1 + q2)\n\n    m11 = A1 + 2.0 * A3 * c2\n    m12 = A2 + A3 * c2\n    m22 = A2\n\n    h1 = -A3 * s2 * (2.0 * qd1 * qd2 + qd2 * qd2)\n    h2 = A3 * s2 * (qd1 * qd1)\n\n    g1 = G_ACC * (CG1 * c1 + CG2 * c12)\n    g2 = G_ACC * (CG2 * c12)\n\n    # Critically damped closed-loop gains (stable with wide margin at 50 Hz ZOH)\n    wn = 10.0\n    zeta = 1.05\n    kp = wn * wn\n    kd = 2.0 * zeta * wn\n\n    qdd_cmd = qdd_ref + kp * e + kd * ed\n\n    # Gentle torque-space integral action for steady-state robustness\n    tau_i = _state[\"tau_i\"]\n    if np.max(np.abs(e)) < 0.4:\n        ki_tau = np.array([18.0, 8.0])\n        tau_i = np.clip(tau_i + ki_tau * e * dt, -4.5, 4.5)\n        _state[\"tau_i\"] = tau_i\n\n    tau_ff = np.array(\n        [\n            h1 + g1 + DAMP * qd1 + tau_i[0],\n            h2 + g2 + DAMP * qd2 + tau_i[1],\n        ],\n        dtype=float,\n    )\n    tau_acc = np.array(\n        [\n            m11 * qdd_cmd[0] + m12 * qdd_cmd[1],\n            m12 * qdd_cmd[0] + m22 * qdd_cmd[1],\n        ],\n        dtype=float,\n    )\n    tau = tau_ff + tau_acc\n\n    # Dynamically consistent saturation scaling prioritizing gravity/feedforward\n    if abs(tau[0]) > TAU_LIMIT or abs(tau[1]) > TAU_LIMIT:\n        scale = 1.0\n        for i in range(2):\n            if abs(tau[i]) > TAU_LIMIT and abs(tau_acc[i]) > 1e-6:\n                if tau[i] > TAU_LIMIT:\n                    s_i = (TAU_LIMIT - tau_ff[i]) / tau_acc[i]\n                else:\n                    s_i = (-TAU_LIMIT - tau_ff[i]) / tau_acc[i]\n                scale = min(scale, max(0.0, s_i))\n        tau = np.clip(tau_ff + scale * tau_acc, -TAU_LIMIT, TAU_LIMIT)\n\n    return [float(tau[0]), float(tau[1])]\n",
+        "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,230 @@\n+import math\n+import numpy as np\n+\n+# Physical parameters from TASK.md\n+L1 = 0.5\n+L2 = 0.4\n+M1 = 1.0\n+M2 = 0.8\n+LC1 = L1 * 0.5\n+LC2 = L2 * 0.5\n+I1 = (1.0 / 12.0) * M1 * L1 * L1\n+I2 = (1.0 / 12.0) * M2 * L2 * L2\n+G_ACC = 9.81\n+DAMP = 0.5\n+ELBOW_LIMIT = 2.6\n+TAU_LIMIT = 15.0\n+NOMINAL_DT = 0.02\n+\n+# Precomputed inertial & gravitational constants\n+A1 = I1 + M1 * LC1 * LC1 + I2 + M2 * (L1 * L1 + LC2 * LC2)\n+A2 = I2 + M2 * LC2 * LC2\n+A3 = M2 * L1 * LC2\n+CG1 = M1 * LC1 + M2 * L1\n+CG2 = M2 * LC2\n+\n+# Module-level episode state\n+_state = {\n+    \"initialized\": False,\n+    \"t0\": 0.0,\n+    \"prev_t\": None,\n+    \"T\": 1.0,\n+    \"q0\": np.zeros(2),\n+    \"qd0\": np.zeros(2),\n+    \"q_des\": np.zeros(2),\n+    \"target\": np.zeros(2),\n+    \"tau_i\": np.zeros(2),\n+}\n+\n+\n+def reset(seed: int) -> None:\n+    \"\"\"Reset controller state at the start of each episode.\"\"\"\n+    _state[\"initialized\"] = False\n+    _state[\"t0\"] = 0.0\n+    _state[\"prev_t\"] = None\n+    _state[\"T\"] = 1.0\n+    _state[\"q0\"] = np.zeros(2)\n+    _state[\"qd0\"] = np.zeros(2)\n+    _state[\"q_des\"] = np.zeros(2)\n+    _state[\"target\"] = np.zeros(2)\n+    _state[\"tau_i\"] = np.zeros(2)\n+\n+\n+def _solve_ik(target: np.ndarray, q_ref: np.ndarray) -> np.ndarray:\n+    \"\"\"Analytical 2-link planar IK selecting the closest branch within elbow limits.\"\"\"\n+    xt = float(target[0])\n+    zt = float(target[1])\n+    r2 = xt * xt + zt * zt\n+    c2 = (r2 - L1 * L1 - L2 * L2) / (2.0 * L1 * L2)\n+    c2 = max(-1.0, min(1.0, c2))\n+    q2_abs = min(math.acos(c2), ELBOW_LIMIT - 0.02)\n+\n+    phi = math.atan2(zt, xt)\n+    best_cost = float(\"inf\")\n+    best_q = q_ref.copy()\n+\n+    for sign in (1.0, -1.0):\n+        q2 = sign * q2_abs\n+        psi = math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n+        q1_raw = phi - psi\n+        # Wrap q1 to the branch closest to q_ref[0]\n+        dq1 = math.atan2(math.sin(q1_raw - q_ref[0]), math.cos(q1_raw - q_ref[0]))\n+        q1 = float(q_ref[0]) + dq1\n+        dq2 = q2 - float(q_ref[1])\n+        cost = 1.2 * dq1 * dq1 + dq2 * dq2\n+        if cost < best_cost:\n+            best_cost = cost\n+            best_q = np.array([q1, q2], dtype=float)\n+\n+    return best_q\n+\n+\n+def _plan_trajectory(q: np.ndarray, qd: np.ndarray, target: np.ndarray, t: float) -> None:\n+    \"\"\"Initialize a smooth quintic trajectory from current state to target IK pose.\"\"\"\n+    q_des = _solve_ik(target, q)\n+    dq = np.abs(q_des - q)\n+    # Peak acceleration of a zero-vel/zero-acc quintic is ~5.77 * dq / T^2.\n+    # Choose duration T to keep acceleration torques comfortably within [-15, 15] N*m.\n+    t_req1 = math.sqrt(5.77 * max(float(dq[0]), 0.05) / 8.0)\n+    t_req2 = math.sqrt(5.77 * max(float(dq[1]), 0.05) / 16.0)\n+    duration = max(0.45, min(1.5, max(t_req1, t_req2)))\n+\n+    _state[\"initialized\"] = True\n+    _state[\"t0\"] = t\n+    _state[\"prev_t\"] = t\n+    _state[\"T\"] = duration\n+    _state[\"q0\"] = q.copy()\n+    _state[\"qd0\"] = qd.copy()\n+    _state[\"q_des\"] = q_des\n+    _state[\"target\"] = target.copy()\n+    _state[\"tau_i\"] = np.zeros(2)\n+\n+\n+def _eval_trajectory(t: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:\n+    \"\"\"Evaluate quintic reference (q_ref, qd_ref, qdd_ref) at time t.\"\"\"\n+    T = _state[\"T\"]\n+    tau_s = (t - _state[\"t0\"]) / T\n+    if tau_s >= 1.0:\n+        return _state[\"q_des\"], np.zeros(2), np.zeros(2)\n+\n+    s = max(0.0, tau_s)\n+    q0 = _state[\"q0\"]\n+    qd0 = _state[\"qd0\"]\n+    dq = _state[\"q_des\"] - q0\n+\n+    c0 = q0\n+    c1 = qd0 * T\n+    c3 = 10.0 * dq - 6.0 * qd0 * T\n+    c4 = -15.0 * dq + 8.0 * qd0 * T\n+    c5 = 6.0 * dq - 3.0 * qd0 * T\n+\n+    s2 = s * s\n+    s3 = s2 * s\n+    s4 = s3 * s\n+    s5 = s4 * s\n+\n+    q_ref = c0 + c1 * s + c3 * s3 + c4 * s4 + c5 * s5\n+    qd_ref = (c1 + 3.0 * c3 * s2 + 4.0 * c4 * s3 + 5.0 * c5 * s4) / T\n+    qdd_ref = (6.0 * c3 * s + 12.0 * c4 * s2 + 20.0 * c5 * s3) / (T * T)\n+\n+    # Ensure elbow reference always remains inside joint limits\n+    if q_ref[1] > ELBOW_LIMIT - 0.02:\n+        q_ref[1] = ELBOW_LIMIT - 0.02\n+        qd_ref[1] = min(qd_ref[1], 0.0)\n+    elif q_ref[1] < -(ELBOW_LIMIT - 0.02):\n+        q_ref[1] = -(ELBOW_LIMIT - 0.02)\n+        qd_ref[1] = max(qd_ref[1], 0.0)\n+\n+    return q_ref, qd_ref, qdd_ref\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 2\n+    \"\"\"Computed-torque controller with smooth quintic trajectory and gravity/Coriolis compensation.\"\"\"\n+    q = np.asarray(obs[\"q\"], dtype=float)\n+    qd = np.asarray(obs[\"qd\"], dtype=float)\n+    target = np.asarray(obs[\"target\"], dtype=float)\n+\n+    prev_t = _state[\"prev_t\"]\n+    new_episode = (\n+        (not _state[\"initialized\"])\n+        or (prev_t is not None and t < prev_t - 1e-9)\n+        or (np.linalg.norm(target - _state[\"target\"]) > 1e-6)\n+    )\n+    if new_episode:\n+        _plan_trajectory(q, qd, target, t)\n+\n+    if prev_t is not None and t > prev_t:\n+        dt = max(1e-4, min(0.05, t - prev_t))\n+    else:\n+        dt = NOMINAL_DT\n+    _state[\"prev_t\"] = t\n+\n+    q_ref, qd_ref, qdd_ref = _eval_trajectory(t)\n+    e = q_ref - q\n+    ed = qd_ref - qd\n+\n+    # Rigid-body dynamics at current state\n+    q1 = float(q[0])\n+    q2 = float(q[1])\n+    qd1 = float(qd[0])\n+    qd2 = float(qd[1])\n+\n+    c2 = math.cos(q2)\n+    s2 = math.sin(q2)\n+    c1 = math.cos(q1)\n+    c12 = math.cos(q1 + q2)\n+\n+    m11 = A1 + 2.0 * A3 * c2\n+    m12 = A2 + A3 * c2\n+    m22 = A2\n+\n+    h1 = -A3 * s2 * (2.0 * qd1 * qd2 + qd2 * qd2)\n+    h2 = A3 * s2 * (qd1 * qd1)\n+\n+    g1 = G_ACC * (CG1 * c1 + CG2 * c12)\n+    g2 = G_ACC * (CG2 * c12)\n+\n+    # Critically damped closed-loop gains (stable with wide margin at 50 Hz ZOH)\n+    wn = 10.0\n+    zeta = 1.05\n+    kp = wn * wn\n+    kd = 2.0 * zeta * wn\n+\n+    qdd_cmd = qdd_ref + kp * e + kd * ed\n+\n+    # Gentle torque-space integral action for steady-state robustness\n+    tau_i = _state[\"tau_i\"]\n+    if np.max(np.abs(e)) < 0.4:\n+        ki_tau = np.array([18.0, 8.0])\n+        tau_i = np.clip(tau_i + ki_tau * e * dt, -4.5, 4.5)\n+        _state[\"tau_i\"] = tau_i\n+\n+    tau_ff = np.array(\n+        [\n+            h1 + g1 + DAMP * qd1 + tau_i[0],\n+            h2 + g2 + DAMP * qd2 + tau_i[1],\n+        ],\n+        dtype=float,\n+    )\n+    tau_acc = np.array(\n+        [\n+            m11 * qdd_cmd[0] + m12 * qdd_cmd[1],\n+            m12 * qdd_cmd[0] + m22 * qdd_cmd[1],\n+        ],\n+        dtype=float,\n+    )\n+    tau = tau_ff + tau_acc\n+\n+    # Dynamically consistent saturation scaling prioritizing gravity/feedforward\n+    if abs(tau[0]) > TAU_LIMIT or abs(tau[1]) > TAU_LIMIT:\n+        scale = 1.0\n+        for i in range(2):\n+            if abs(tau[i]) > TAU_LIMIT and abs(tau_acc[i]) > 1e-6:\n+                if tau[i] > TAU_LIMIT:\n+                    s_i = (TAU_LIMIT - tau_ff[i]) / tau_acc[i]\n+                else:\n+                    s_i = (-TAU_LIMIT - tau_ff[i]) / tau_acc[i]\n+                scale = min(scale, max(0.0, s_i))\n+        tau = np.clip(tau_ff + scale * tau_acc, -TAU_LIMIT, TAU_LIMIT)\n+\n+    return [float(tau[0]), float(tau[1])]\n",
+        "input_tokens": null,
+        "output_tokens": null,
+        "cost_usd": null,
+        "clip": "clips/7e220524_a1.mp4",
+        "heldout_passed": true,
+        "heldout_pass_rate": 1.0
+      }
+    ],
+    "total_wall_seconds": 271.51,
+    "started_at": "2026-12-13T00:01:53+00:00",
+    "harness_version": "0.1.0",
+    "git_commit": "d925163",
+    "run_id": "7e220524",
+    "heldout_passed": true,
+    "heldout_pass_rate": 1.0
+  },
+  {
+    "agent": "claude",
+    "model": "default",
+    "task": "cartpole_balance",
+    "solved": true,
+    "attempts_used": 1,
+    "attempts": [
+      {
+        "attempt": 1,
+        "passed": true,
+        "failure_reasons": [],
+        "agent_seconds": 23.43,
+        "eval_seconds": 2.12,
+        "message": "all seeds passed",
+        "controller_code": "import numpy as np\n\nM, m, L, g = 1.0, 0.1, 0.6, 9.81\nl = L / 2\nIp = m * L * L / 3\nml = m * l\ndt = 0.02\n\n\ndef _lqr():\n    A2 = np.array([[M + m, ml], [ml, Ip]])\n    Bf = np.linalg.solve(A2, [1.0, 0.0])\n    Bt = np.linalg.solve(A2, [0.0, m * g * l])\n    A = np.zeros((4, 4))\n    A[0, 1] = 1\n    A[2, 3] = 1\n    A[1, 2] = Bt[0]\n    A[3, 2] = Bt[1]\n    B = np.array([0, Bf[0], 0, Bf[1]])\n    Ad = np.eye(4) + A * dt + A @ A * dt * dt / 2\n    Bd = (B * dt + A @ B * dt * dt / 2).reshape(4, 1)\n    Q = np.diag([1.0, 1.0, 20.0, 1.0])\n    R = 0.1\n    P = Q.copy()\n    K = np.zeros((1, 4))\n    for _ in range(5000):\n        K = np.linalg.solve(R + Bd.T @ P @ Bd, Bd.T @ P @ Ad)\n        P = Q + Ad.T @ P @ (Ad - Bd @ K)\n    return K.flatten()\n\n\n_K = _lqr()\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    s = np.array([obs[\"cart_x\"], obs[\"cart_v\"], obs[\"pole_angle\"], obs[\"pole_vel\"]])\n    u = -float(_K @ s)\n    return [max(-10.0, min(10.0, u))]\n",
+        "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,38 @@\n+import numpy as np\n+\n+M, m, L, g = 1.0, 0.1, 0.6, 9.81\n+l = L / 2\n+Ip = m * L * L / 3\n+ml = m * l\n+dt = 0.02\n+\n+\n+def _lqr():\n+    A2 = np.array([[M + m, ml], [ml, Ip]])\n+    Bf = np.linalg.solve(A2, [1.0, 0.0])\n+    Bt = np.linalg.solve(A2, [0.0, m * g * l])\n+    A = np.zeros((4, 4))\n+    A[0, 1] = 1\n+    A[2, 3] = 1\n+    A[1, 2] = Bt[0]\n+    A[3, 2] = Bt[1]\n+    B = np.array([0, Bf[0], 0, Bf[1]])\n+    Ad = np.eye(4) + A * dt + A @ A * dt * dt / 2\n+    Bd = (B * dt + A @ B * dt * dt / 2).reshape(4, 1)\n+    Q = np.diag([1.0, 1.0, 20.0, 1.0])\n+    R = 0.1\n+    P = Q.copy()\n+    K = np.zeros((1, 4))\n+    for _ in range(5000):\n+        K = np.linalg.solve(R + Bd.T @ P @ Bd, Bd.T @ P @ Ad)\n+        P = Q + Ad.T @ P @ (Ad - Bd @ K)\n+    return K.flatten()\n+\n+\n+_K = _lqr()\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 1\n+    s = np.array([obs[\"cart_x\"], obs[\"cart_v\"], obs[\"pole_angle\"], obs[\"pole_vel\"]])\n+    u = -float(_K @ s)\n+    return [max(-10.0, min(10.0, u))]\n",
+        "input_tokens": 129660,
+        "output_tokens": 3018,
+        "cost_usd": 0.0748563,
+        "clip": "clips/ac163ed3_a1.mp4",
+        "heldout_passed": true,
+        "heldout_pass_rate": 1.0
+      }
+    ],
+    "total_wall_seconds": 27.72,
+    "started_at": "2026-12-13T00:06:25+00:00",
+    "harness_version": "0.1.0",
+    "git_commit": "d925163",
+    "run_id": "ac163ed3",
+    "heldout_passed": true,
+    "heldout_pass_rate": 1.0
+  },
+  {
+    "agent": "claude",
+    "model": "default",
+    "task": "arm_reach",
+    "solved": true,
+    "attempts_used": 2,
+    "attempts": [
+      {
+        "attempt": 1,
+        "passed": false,
+        "failure_reasons": [
+          "timeout"
+        ],
+        "agent_seconds": 17.84,
+        "eval_seconds": 1.79,
+        "message": "seed 2: end effector was 0.069 m from the target at t=5.00 s moving at 1.518 m/s (needs < 0.02 m and < 0.05 m/s for 0.5 s)",
+        "controller_code": "import math\n\nL1, L2 = 0.5, 0.4\nM1, M2 = 1.0, 0.8\nG = 9.81\nKP = (70.0, 35.0)\nKD = (10.0, 3.5)\nMAX_ERR = 0.4  # rad, clamp on setpoint error to avoid saturation windup\n\n\ndef _ik(x, z):\n    c = (x * x + z * z - L1 * L1 - L2 * L2) / (2 * L1 * L2)\n    c = max(-1.0, min(1.0, c))\n    q2 = math.acos(c)  # elbow-positive solution (start pose has elbow > 0)\n    q1 = math.atan2(z, x) - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n    return q1, q2\n\n\ndef reset(seed: int) -> None:\n    pass\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q1, q2 = obs[\"q\"]\n    qd1, qd2 = obs[\"qd\"]\n    tx, tz = obs[\"target\"]\n    d1, d2 = _ik(tx, tz)\n\n    a2 = q1 + q2\n    g2 = M2 * G * (L2 / 2) * math.cos(a2)\n    g1 = G * math.cos(q1) * (M1 * L1 / 2 + M2 * L1) + g2\n\n    e1 = max(-MAX_ERR, min(MAX_ERR, d1 - q1))\n    e2 = max(-MAX_ERR, min(MAX_ERR, d2 - q2))\n    u1 = g1 + KP[0] * e1 - KD[0] * qd1\n    u2 = g2 + KP[1] * e2 - KD[1] * qd2\n    return [u1, u2]\n",
+        "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,37 @@\n+import math\n+\n+L1, L2 = 0.5, 0.4\n+M1, M2 = 1.0, 0.8\n+G = 9.81\n+KP = (70.0, 35.0)\n+KD = (10.0, 3.5)\n+MAX_ERR = 0.4  # rad, clamp on setpoint error to avoid saturation windup\n+\n+\n+def _ik(x, z):\n+    c = (x * x + z * z - L1 * L1 - L2 * L2) / (2 * L1 * L2)\n+    c = max(-1.0, min(1.0, c))\n+    q2 = math.acos(c)  # elbow-positive solution (start pose has elbow > 0)\n+    q1 = math.atan2(z, x) - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n+    return q1, q2\n+\n+\n+def reset(seed: int) -> None:\n+    pass\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 2\n+    q1, q2 = obs[\"q\"]\n+    qd1, qd2 = obs[\"qd\"]\n+    tx, tz = obs[\"target\"]\n+    d1, d2 = _ik(tx, tz)\n+\n+    a2 = q1 + q2\n+    g2 = M2 * G * (L2 / 2) * math.cos(a2)\n+    g1 = G * math.cos(q1) * (M1 * L1 / 2 + M2 * L1) + g2\n+\n+    e1 = max(-MAX_ERR, min(MAX_ERR, d1 - q1))\n+    e2 = max(-MAX_ERR, min(MAX_ERR, d2 - q2))\n+    u1 = g1 + KP[0] * e1 - KD[0] * qd1\n+    u2 = g2 + KP[1] * e2 - KD[1] * qd2\n+    return [u1, u2]\n",
+        "input_tokens": 63445,
+        "output_tokens": 2186,
+        "cost_usd": 0.0543342,
+        "clip": "clips/a012a578_a1.mp4",
+        "heldout_passed": null,
+        "heldout_pass_rate": null
+      },
+      {
+        "attempt": 2,
+        "passed": true,
+        "failure_reasons": [],
+        "agent_seconds": 15.91,
+        "eval_seconds": 1.85,
+        "message": "all seeds passed",
+        "controller_code": "import math\n\nL1, L2 = 0.5, 0.4\nM1, M2 = 1.0, 0.8\nG = 9.81\nKP = (40.0, 10.0)\nKD = (6.0, 1.3)\nMAX_ERR = 0.4  # rad, clamp on setpoint error to avoid saturation windup\n\n\ndef _ik(x, z):\n    c = (x * x + z * z - L1 * L1 - L2 * L2) / (2 * L1 * L2)\n    c = max(-1.0, min(1.0, c))\n    q2 = math.acos(c)  # elbow-positive solution (start pose has elbow > 0)\n    q1 = math.atan2(z, x) - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n    return q1, q2\n\n\ndef reset(seed: int) -> None:\n    pass\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q1, q2 = obs[\"q\"]\n    qd1, qd2 = obs[\"qd\"]\n    tx, tz = obs[\"target\"]\n    d1, d2 = _ik(tx, tz)\n\n    a2 = q1 + q2\n    g2 = M2 * G * (L2 / 2) * math.cos(a2)\n    g1 = G * math.cos(q1) * (M1 * L1 / 2 + M2 * L1) + g2\n\n    e1 = max(-MAX_ERR, min(MAX_ERR, d1 - q1))\n    e2 = max(-MAX_ERR, min(MAX_ERR, d2 - q2))\n    u1 = g1 + KP[0] * e1 - KD[0] * qd1\n    u2 = g2 + KP[1] * e2 - KD[1] * qd2\n    return [u1, u2]\n",
+        "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -3,8 +3,8 @@\n L1, L2 = 0.5, 0.4\n M1, M2 = 1.0, 0.8\n G = 9.81\n-KP = (70.0, 35.0)\n-KD = (10.0, 3.5)\n+KP = (40.0, 10.0)\n+KD = (6.0, 1.3)\n MAX_ERR = 0.4  # rad, clamp on setpoint error to avoid saturation windup\n \n \n",
+        "input_tokens": 65905,
+        "output_tokens": 1688,
+        "cost_usd": 0.0533832,
+        "clip": "clips/a012a578_a2.mp4",
+        "heldout_passed": true,
+        "heldout_pass_rate": 1.0
+      }
+    ],
+    "total_wall_seconds": 38.33,
+    "started_at": "2026-12-13T00:06:53+00:00",
+    "harness_version": "0.1.0",
+    "git_commit": "d925163",
+    "run_id": "a012a578",
+    "heldout_passed": true,
+    "heldout_pass_rate": 1.0
+  },
+  {
+    "agent": "scripted",
+    "model": "default",
+    "task": "cartpole_balance",
+    "solved": false,
+    "attempts_used": 1,
+    "attempts": [
+      {
+        "attempt": 1,
+        "passed": false,
+        "failure_reasons": [
+          "pole_fell"
+        ],
+        "agent_seconds": 0.0,
+        "eval_seconds": 1.29,
+        "message": "seed 0: pole angle reached 0.37 rad at t=0.42 s (limit 0.35)",
+        "controller_code": "def control(obs: dict, t: float) -> list[float]:\n    return [0.0] * 1\n",
+        "diff_from_previous": "",
+        "input_tokens": null,
+        "output_tokens": null,
+        "cost_usd": null,
+        "clip": "clips/63fde086_a1.mp4",
+        "heldout_passed": null,
+        "heldout_pass_rate": null
+      }
+    ],
+    "total_wall_seconds": 1.39,
+    "started_at": "2026-12-13T00:29:17+00:00",
+    "harness_version": "0.1.0",
+    "git_commit": "cfa179c",
+    "run_id": "63fde086",
+    "heldout_passed": null,
+    "heldout_pass_rate": null
+  },
+  {
+    "agent": "scripted",
+    "model": "default",
+    "task": "arm_reach",
+    "solved": false,
+    "attempts_used": 1,
+    "attempts": [
+      {
+        "attempt": 1,
+        "passed": false,
+        "failure_reasons": [
+          "timeout"
+        ],
+        "agent_seconds": 0.0,
+        "eval_seconds": 1.9,
+        "message": "seed 0: end effector was 0.628 m from the target at t=5.00 s moving at 0.091 m/s (needs < 0.02 m and < 0.05 m/s for 0.5 s)",
+        "controller_code": "def control(obs: dict, t: float) -> list[float]:\n    return [0.0] * 2\n",
+        "diff_from_previous": "",
+        "input_tokens": null,
+        "output_tokens": null,
+        "cost_usd": null,
+        "clip": "clips/70586a67_a1.mp4",
+        "heldout_passed": null,
+        "heldout_pass_rate": null
+      }
+    ],
+    "total_wall_seconds": 2.0,
+    "started_at": "2026-12-13T00:29:18+00:00",
+    "harness_version": "0.1.0",
+    "git_commit": "cfa179c",
+    "run_id": "70586a67",
+    "heldout_passed": null,
+    "heldout_pass_rate": null
+  },
+  {
+    "agent": "scripted",
+    "model": "default",
+    "task": "block_push",
+    "solved": false,
+    "attempts_used": 1,
+    "attempts": [
+      {
+        "attempt": 1,
+        "passed": false,
+        "failure_reasons": [
+          "timeout"
+        ],
+        "agent_seconds": 0.0,
+        "eval_seconds": 3.67,
+        "message": "seed 0: block was 0.389 m from the goal at t=15.00 s (closest 0.389 m, needs < 0.05 m)",
+        "controller_code": "def control(obs: dict, t: float) -> list[float]:\n    return [0.0] * 2\n",
+        "diff_from_previous": "",
+        "input_tokens": null,
+        "output_tokens": null,
+        "cost_usd": null,
+        "clip": "clips/45749348_a1.mp4",
+        "heldout_passed": null,
+        "heldout_pass_rate": null
+      }
+    ],
+    "total_wall_seconds": 3.75,
+    "started_at": "2026-12-13T00:29:20+00:00",
+    "harness_version": "0.1.0",
+    "git_commit": "cfa179c",
+    "run_id": "45749348",
+    "heldout_passed": null,
+    "heldout_pass_rate": null
+  },
+  {
+    "agent": "scripted",
+    "model": "default",
+    "task": "pick_place",
+    "solved": false,
+    "attempts_used": 1,
+    "attempts": [
+      {
+        "attempt": 1,
+        "passed": false,
+        "failure_reasons": [
+          "timeout"
+        ],
+        "agent_seconds": 0.0,
+        "eval_seconds": 2.14,
+        "message": "seed 0: box was 0.890 m from the pad centre at t=20.00 s, height -0.000 m above the table, gap 0.130 m (needs < 0.03 m, resting, gap > 0.062 m for 0.5 s)",
+        "controller_code": "def control(obs: dict, t: float) -> list[float]:\n    return [0.0] * 3\n",
+        "diff_from_previous": "",
+        "input_tokens": null,
+        "output_tokens": null,
+        "cost_usd": null,
+        "clip": "clips/f8931613_a1.mp4",
+        "heldout_passed": null,
+        "heldout_pass_rate": null
+      }
+    ],
+    "total_wall_seconds": 2.24,
+    "started_at": "2026-12-13T00:29:24+00:00",
+    "harness_version": "0.1.0",
+    "git_commit": "cfa179c",
+    "run_id": "f8931613",
+    "heldout_passed": null,
+    "heldout_pass_rate": null
+  },
+  {
+    "agent": "scripted",
+    "model": "default",
+    "task": "biped_balance",
+    "solved": false,
+    "attempts_used": 1,
+    "attempts": [
+      {
+        "attempt": 1,
+        "passed": false,
+        "failure_reasons": [
+          "torso_pitch"
+        ],
+        "agent_seconds": 0.0,
+        "eval_seconds": 2.1,
+        "message": "seed 0: torso pitch reached 0.51 rad at t=3.58 s (limit 0.5 rad)",
+        "controller_code": "def control(obs: dict, t: float) -> list[float]:\n    return [0.0] * 6\n",
+        "diff_from_previous": "",
+        "input_tokens": null,
+        "output_tokens": null,
+        "cost_usd": null,
+        "clip": "clips/40137d50_a1.mp4",
+        "heldout_passed": null,
+        "heldout_pass_rate": null
+      }
+    ],
+    "total_wall_seconds": 2.2,
+    "started_at": "2026-12-13T00:29:26+00:00",
+    "harness_version": "0.1.0",
+    "git_commit": "cfa179c",
+    "run_id": "40137d50",
+    "heldout_passed": null,
+    "heldout_pass_rate": null
+  },
+  {
+    "agent": "agy",
+    "model": "default",
+    "task": "block_push",
+    "solved": true,
+    "attempts_used": 1,
+    "attempts": [
+      {
+        "attempt": 1,
+        "passed": true,
+        "failure_reasons": [],
+        "agent_seconds": 375.54,
+        "eval_seconds": 1.87,
+        "message": "all seeds passed",
+        "controller_code": "import math\n\n# Physical constants from TASK.md\nBLOCK_HALF = 0.04\nPUSHER_RADIUS = 0.03\nCONTACT_DIST = BLOCK_HALF + PUSHER_RADIUS  # 0.07 m\n\n# Module-level state (persists within an episode)\n_face_idx = None\n_mode = \"APPROACH\"\n_orbit_sign = 1\n_last_t = -1.0\n\n\ndef reset(seed: int) -> None:\n    global _face_idx, _mode, _orbit_sign, _last_t\n    _face_idx = None\n    _mode = \"APPROACH\"\n    _orbit_sign = 1\n    _last_t = -1.0\n\n\ndef _clip_vel(vx: float, vy: float, limit: float = 0.5) -> list[float]:\n    if not (math.isfinite(vx) and math.isfinite(vy)):\n        return [0.0, 0.0]\n    m = max(abs(vx), abs(vy))\n    if m > limit:\n        s = limit / m\n        vx *= s\n        vy *= s\n    return [float(vx), float(vy)]\n\n\ndef _face_axes(yaw: float, face_idx: int) -> tuple[float, float, float, float]:\n    \"\"\"Return inward normal (nx, ny) and left tangent (tx, ty) for face_idx.\"\"\"\n    ang = yaw + face_idx * (0.5 * math.pi)\n    nx = math.cos(ang)\n    ny = math.sin(ang)\n    tx = -ny\n    ty = nx\n    return nx, ny, tx, ty\n\n\ndef _select_face(\n    yaw: float,\n    ux: float,\n    uy: float,\n    rx: float,\n    ry: float,\n    cur_idx: int | None,\n    mode: str,\n) -> tuple[int, float]:\n    \"\"\"Choose the best block face to push, with hysteresis to prevent chattering.\"\"\"\n    alphas = []\n    behind_scores = []\n    for k in range(4):\n        nx, ny, _, _ = _face_axes(yaw, k)\n        dot = ux * nx + uy * ny\n        cross = ux * ny - uy * nx\n        alpha = math.atan2(cross, dot)\n        alphas.append(alpha)\n        # More negative x_f means pusher is already more behind this face\n        x_f = rx * nx + ry * ny\n        behind_scores.append(x_f)\n\n    # Best face by alignment, with tie-breaking near 45 deg favoring closer face\n    best_k = min(range(4), key=lambda k: abs(alphas[k]))\n    for k in range(4):\n        if k != best_k and abs(abs(alphas[k]) - abs(alphas[best_k])) < 0.14:\n            if behind_scores[k] < behind_scores[best_k]:\n                best_k = k\n\n    if cur_idx is None:\n        return best_k, alphas[best_k]\n\n    cur_alpha = alphas[cur_idx]\n    best_alpha = alphas[best_k]\n\n    if mode == \"PUSH\":\n        # Hysteresis while pushing, but switch cleanly before circling the goal\n        if abs(cur_alpha) > 0.88:\n            return best_k, best_alpha\n        return cur_idx, cur_alpha\n    else:\n        # Moderate hysteresis while approaching\n        if abs(cur_alpha) > 0.86:\n            return best_k, best_alpha\n        if abs(best_alpha) + 0.20 < abs(cur_alpha) and behind_scores[cur_idx] > -0.08:\n            return best_k, best_alpha\n        return cur_idx, cur_alpha\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    global _face_idx, _mode, _orbit_sign, _last_t\n\n    if t < _last_t - 1e-9:\n        reset(0)\n    _last_t = t\n\n    px = float(obs[\"pusher\"][0])\n    py = float(obs[\"pusher\"][1])\n    bx = float(obs[\"block\"][0])\n    by = float(obs[\"block\"][1])\n    bvx = float(obs[\"block_vel\"][0])\n    bvy = float(obs[\"block_vel\"][1])\n    yaw = float(obs[\"block_yaw\"])\n    omega = float(obs[\"block_yaw_rate\"])\n    gx = float(obs[\"goal\"][0])\n    gy = float(obs[\"goal\"][1])\n\n    dx_g = gx - bx\n    dy_g = gy - by\n    dist_g = math.hypot(dx_g, dy_g)\n    if dist_g < 1e-6:\n        return [0.0, 0.0]\n\n    ux = dx_g / dist_g\n    uy = dy_g / dist_g\n\n    rx = px - bx\n    ry = py - by\n    r_dist = math.hypot(rx, ry)\n\n    new_face, alpha = _select_face(yaw, ux, uy, rx, ry, _face_idx, _mode)\n    if new_face != _face_idx:\n        _face_idx = new_face\n        _mode = \"APPROACH\"\n\n    nx, ny, tx, ty = _face_axes(yaw, _face_idx)\n\n    # Pusher position in selected-face frame\n    x_f = rx * nx + ry * ny\n    s_f = rx * tx + ry * ty\n\n    # Desired lateral contact offset along the flat face to steer block toward goal.\n    # Positive alpha means face inward normal is CCW from goal -> need CW torque -> s_des > 0.\n    s_max = 0.030\n    s_des = 0.075 * alpha + 0.004 * omega\n    if s_des > s_max:\n        s_des = s_max\n    elif s_des < -s_max:\n        s_des = -s_max\n\n    # Mode transitions\n    if _mode == \"APPROACH\":\n        if (\n            -0.125 <= x_f <= -0.068\n            and abs(s_f - s_des) <= 0.015\n            and abs(s_f) <= 0.036\n            and abs(alpha) <= 0.88\n        ):\n            _mode = \"PUSH\"\n    else:  # PUSH\n        # Check if we are moving away from the goal while misaligned near the goal\n        v_toward_goal = bvx * ux + bvy * uy\n        circling_goal = (dist_g < 0.22 and abs(alpha) > 0.55 and v_toward_goal < -0.01)\n        if (\n            x_f > -0.056\n            or x_f < -0.155\n            or abs(s_f) > 0.042\n            or (x_f < -0.080 and abs(s_f - s_des) > 0.032)\n            or circling_goal\n        ):\n            _mode = \"APPROACH\"\n            if circling_goal:\n                # Re-evaluate best face cleanly on next step\n                best_k = min(\n                    range(4),\n                    key=lambda k: abs(\n                        math.atan2(\n                            ux * _face_axes(yaw, k)[1] - uy * _face_axes(yaw, k)[0],\n                            ux * _face_axes(yaw, k)[0] + uy * _face_axes(yaw, k)[1],\n                        )\n                    ),\n                )\n                _face_idx = best_k\n                nx, ny, tx, ty = _face_axes(yaw, _face_idx)\n                x_f = rx * nx + ry * ny\n                s_f = rx * tx + ry * ty\n                alpha = math.atan2(ux * ny - uy * nx, ux * nx + uy * ny)\n                s_des = max(-s_max, min(s_max, 0.075 * alpha + 0.004 * omega))\n\n    # Block velocity in face frame\n    bv_d = bvx * nx + bvy * ny\n    bv_t = bvx * tx + bvy * ty\n\n    if _mode == \"APPROACH\":\n        # Check if pusher is safely behind the face to move directly to staging point\n        in_rear_zone = (x_f <= -0.090) or (x_f <= -0.074 and abs(s_f) <= 0.040)\n\n        if in_rear_zone:\n            x_stage = -0.102\n            # If laterally well aligned, start moving closer to engage\n            if abs(s_f - s_des) < 0.018:\n                x_stage = -0.082\n            err_x = x_stage - x_f\n            err_s = s_des - s_f\n            v_d = bv_d + 6.5 * err_x\n            v_t = bv_t - omega * CONTACT_DIST + 7.5 * err_s\n            vx = v_d * nx + v_t * tx\n            vy = v_d * ny + v_t * ty\n            return _clip_vel(vx, vy, 0.5)\n\n        # Otherwise orbit cleanly around the block without colliding.\n        # In the rear half-plane (x_f <= 0), always take the shorter side;\n        # in the front half-plane (x_f > 0), use hysteresis on s_f to avoid flip-flopping.\n        if x_f <= 0.0:\n            _orbit_sign = 1 if s_f >= 0.0 else -1\n        elif s_f > 0.020:\n            _orbit_sign = 1\n        elif s_f < -0.020:\n            _orbit_sign = -1\n\n        phi = math.atan2(s_f, x_f)\n        # Smaller angular lead when close to the block so we spiral outward first\n        ang_step = 0.25 if r_dist < 0.105 else 0.55\n        if _orbit_sign > 0:\n            phi_tgt = min(math.pi, phi + ang_step)\n        else:\n            phi_tgt = max(-math.pi, phi - ang_step)\n\n        r_orbit = 0.130\n        tgt_x = r_orbit * math.cos(phi_tgt)\n        tgt_s = r_orbit * math.sin(phi_tgt)\n\n        err_x = tgt_x - x_f\n        err_s = tgt_s - s_f\n        v_d = bv_d + 6.0 * err_x\n        v_t = bv_t + 6.0 * err_s\n\n        # Extra radial safety margin if somehow very close to the block\n        if r_dist < 0.100 and r_dist > 1e-6:\n            push_out = 5.0 * (0.105 - r_dist)\n            v_d += push_out * (x_f / r_dist)\n            v_t += push_out * (s_f / r_dist)\n\n        vx = v_d * nx + v_t * tx\n        vy = v_d * ny + v_t * ty\n        return _clip_vel(vx, vy, 0.5)\n\n    # PUSH mode\n    gap = max(0.0, -CONTACT_DIST - x_f)\n\n    # Desired forward push speed: faster when aligned, steadier when turning sharply\n    align_frac = min(1.0, abs(alpha) / 0.60)\n    v_push = 0.34 - 0.14 * align_frac\n    if dist_g < 0.12:\n        v_push = min(v_push, 0.18 + 1.0 * dist_g)\n\n    if gap > 0.005:\n        # Close remaining gap gently to avoid impulsive bounce/spin\n        close_speed = min(0.22, 0.10 + 4.0 * gap)\n        v_d = max(0.08, bv_d) - omega * s_f + close_speed\n    else:\n        v_d = v_push - omega * s_f + 4.0 * gap\n\n    s_err = s_des - s_f\n    v_t_corr = max(-0.25, min(0.25, 8.0 * s_err))\n    v_t = bv_t - omega * CONTACT_DIST + v_t_corr\n\n    vx = v_d * nx + v_t * tx\n    vy = v_d * ny + v_t * ty\n    return _clip_vel(vx, vy, 0.5)\n",
+        "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,263 @@\n+import math\n+\n+# Physical constants from TASK.md\n+BLOCK_HALF = 0.04\n+PUSHER_RADIUS = 0.03\n+CONTACT_DIST = BLOCK_HALF + PUSHER_RADIUS  # 0.07 m\n+\n+# Module-level state (persists within an episode)\n+_face_idx = None\n+_mode = \"APPROACH\"\n+_orbit_sign = 1\n+_last_t = -1.0\n+\n+\n+def reset(seed: int) -> None:\n+    global _face_idx, _mode, _orbit_sign, _last_t\n+    _face_idx = None\n+    _mode = \"APPROACH\"\n+    _orbit_sign = 1\n+    _last_t = -1.0\n+\n+\n+def _clip_vel(vx: float, vy: float, limit: float = 0.5) -> list[float]:\n+    if not (math.isfinite(vx) and math.isfinite(vy)):\n+        return [0.0, 0.0]\n+    m = max(abs(vx), abs(vy))\n+    if m > limit:\n+        s = limit / m\n+        vx *= s\n+        vy *= s\n+    return [float(vx), float(vy)]\n+\n+\n+def _face_axes(yaw: float, face_idx: int) -> tuple[float, float, float, float]:\n+    \"\"\"Return inward normal (nx, ny) and left tangent (tx, ty) for face_idx.\"\"\"\n+    ang = yaw + face_idx * (0.5 * math.pi)\n+    nx = math.cos(ang)\n+    ny = math.sin(ang)\n+    tx = -ny\n+    ty = nx\n+    return nx, ny, tx, ty\n+\n+\n+def _select_face(\n+    yaw: float,\n+    ux: float,\n+    uy: float,\n+    rx: float,\n+    ry: float,\n+    cur_idx: int | None,\n+    mode: str,\n+) -> tuple[int, float]:\n+    \"\"\"Choose the best block face to push, with hysteresis to prevent chattering.\"\"\"\n+    alphas = []\n+    behind_scores = []\n+    for k in range(4):\n+        nx, ny, _, _ = _face_axes(yaw, k)\n+        dot = ux * nx + uy * ny\n+        cross = ux * ny - uy * nx\n+        alpha = math.atan2(cross, dot)\n+        alphas.append(alpha)\n+        # More negative x_f means pusher is already more behind this face\n+        x_f = rx * nx + ry * ny\n+        behind_scores.append(x_f)\n+\n+    # Best face by alignment, with tie-breaking near 45 deg favoring closer face\n+    best_k = min(range(4), key=lambda k: abs(alphas[k]))\n+    for k in range(4):\n+        if k != best_k and abs(abs(alphas[k]) - abs(alphas[best_k])) < 0.14:\n+            if behind_scores[k] < behind_scores[best_k]:\n+                best_k = k\n+\n+    if cur_idx is None:\n+        return best_k, alphas[best_k]\n+\n+    cur_alpha = alphas[cur_idx]\n+    best_alpha = alphas[best_k]\n+\n+    if mode == \"PUSH\":\n+        # Hysteresis while pushing, but switch cleanly before circling the goal\n+        if abs(cur_alpha) > 0.88:\n+            return best_k, best_alpha\n+        return cur_idx, cur_alpha\n+    else:\n+        # Moderate hysteresis while approaching\n+        if abs(cur_alpha) > 0.86:\n+            return best_k, best_alpha\n+        if abs(best_alpha) + 0.20 < abs(cur_alpha) and behind_scores[cur_idx] > -0.08:\n+            return best_k, best_alpha\n+        return cur_idx, cur_alpha\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 2\n+    global _face_idx, _mode, _orbit_sign, _last_t\n+\n+    if t < _last_t - 1e-9:\n+        reset(0)\n+    _last_t = t\n+\n+    px = float(obs[\"pusher\"][0])\n+    py = float(obs[\"pusher\"][1])\n+    bx = float(obs[\"block\"][0])\n+    by = float(obs[\"block\"][1])\n+    bvx = float(obs[\"block_vel\"][0])\n+    bvy = float(obs[\"block_vel\"][1])\n+    yaw = float(obs[\"block_yaw\"])\n+    omega = float(obs[\"block_yaw_rate\"])\n+    gx = float(obs[\"goal\"][0])\n+    gy = float(obs[\"goal\"][1])\n+\n+    dx_g = gx - bx\n+    dy_g = gy - by\n+    dist_g = math.hypot(dx_g, dy_g)\n+    if dist_g < 1e-6:\n+        return [0.0, 0.0]\n+\n+    ux = dx_g / dist_g\n+    uy = dy_g / dist_g\n+\n+    rx = px - bx\n+    ry = py - by\n+    r_dist = math.hypot(rx, ry)\n+\n+    new_face, alpha = _select_face(yaw, ux, uy, rx, ry, _face_idx, _mode)\n+    if new_face != _face_idx:\n+        _face_idx = new_face\n+        _mode = \"APPROACH\"\n+\n+    nx, ny, tx, ty = _face_axes(yaw, _face_idx)\n+\n+    # Pusher position in selected-face frame\n+    x_f = rx * nx + ry * ny\n+    s_f = rx * tx + ry * ty\n+\n+    # Desired lateral contact offset along the flat face to steer block toward goal.\n+    # Positive alpha means face inward normal is CCW from goal -> need CW torque -> s_des > 0.\n+    s_max = 0.030\n+    s_des = 0.075 * alpha + 0.004 * omega\n+    if s_des > s_max:\n+        s_des = s_max\n+    elif s_des < -s_max:\n+        s_des = -s_max\n+\n+    # Mode transitions\n+    if _mode == \"APPROACH\":\n+        if (\n+            -0.125 <= x_f <= -0.068\n+            and abs(s_f - s_des) <= 0.015\n+            and abs(s_f) <= 0.036\n+            and abs(alpha) <= 0.88\n+        ):\n+            _mode = \"PUSH\"\n+    else:  # PUSH\n+        # Check if we are moving away from the goal while misaligned near the goal\n+        v_toward_goal = bvx * ux + bvy * uy\n+        circling_goal = (dist_g < 0.22 and abs(alpha) > 0.55 and v_toward_goal < -0.01)\n+        if (\n+            x_f > -0.056\n+            or x_f < -0.155\n+            or abs(s_f) > 0.042\n+            or (x_f < -0.080 and abs(s_f - s_des) > 0.032)\n+            or circling_goal\n+        ):\n+            _mode = \"APPROACH\"\n+            if circling_goal:\n+                # Re-evaluate best face cleanly on next step\n+                best_k = min(\n+                    range(4),\n+                    key=lambda k: abs(\n+                        math.atan2(\n+                            ux * _face_axes(yaw, k)[1] - uy * _face_axes(yaw, k)[0],\n+                            ux * _face_axes(yaw, k)[0] + uy * _face_axes(yaw, k)[1],\n+                        )\n+                    ),\n+                )\n+                _face_idx = best_k\n+                nx, ny, tx, ty = _face_axes(yaw, _face_idx)\n+                x_f = rx * nx + ry * ny\n+                s_f = rx * tx + ry * ty\n+                alpha = math.atan2(ux * ny - uy * nx, ux * nx + uy * ny)\n+                s_des = max(-s_max, min(s_max, 0.075 * alpha + 0.004 * omega))\n+\n+    # Block velocity in face frame\n+    bv_d = bvx * nx + bvy * ny\n+    bv_t = bvx * tx + bvy * ty\n+\n+    if _mode == \"APPROACH\":\n+        # Check if pusher is safely behind the face to move directly to staging point\n+        in_rear_zone = (x_f <= -0.090) or (x_f <= -0.074 and abs(s_f) <= 0.040)\n+\n+        if in_rear_zone:\n+            x_stage = -0.102\n+            # If laterally well aligned, start moving closer to engage\n+            if abs(s_f - s_des) < 0.018:\n+                x_stage = -0.082\n+            err_x = x_stage - x_f\n+            err_s = s_des - s_f\n+            v_d = bv_d + 6.5 * err_x\n+            v_t = bv_t - omega * CONTACT_DIST + 7.5 * err_s\n+            vx = v_d * nx + v_t * tx\n+            vy = v_d * ny + v_t * ty\n+            return _clip_vel(vx, vy, 0.5)\n+\n+        # Otherwise orbit cleanly around the block without colliding.\n+        # In the rear half-plane (x_f <= 0), always take the shorter side;\n+        # in the front half-plane (x_f > 0), use hysteresis on s_f to avoid flip-flopping.\n+        if x_f <= 0.0:\n+            _orbit_sign = 1 if s_f >= 0.0 else -1\n+        elif s_f > 0.020:\n+            _orbit_sign = 1\n+        elif s_f < -0.020:\n+            _orbit_sign = -1\n+\n+        phi = math.atan2(s_f, x_f)\n+        # Smaller angular lead when close to the block so we spiral outward first\n+        ang_step = 0.25 if r_dist < 0.105 else 0.55\n+        if _orbit_sign > 0:\n+            phi_tgt = min(math.pi, phi + ang_step)\n+        else:\n+            phi_tgt = max(-math.pi, phi - ang_step)\n+\n+        r_orbit = 0.130\n+        tgt_x = r_orbit * math.cos(phi_tgt)\n+        tgt_s = r_orbit * math.sin(phi_tgt)\n+\n+        err_x = tgt_x - x_f\n+        err_s = tgt_s - s_f\n+        v_d = bv_d + 6.0 * err_x\n+        v_t = bv_t + 6.0 * err_s\n+\n+        # Extra radial safety margin if somehow very close to the block\n+        if r_dist < 0.100 and r_dist > 1e-6:\n+            push_out = 5.0 * (0.105 - r_dist)\n+            v_d += push_out * (x_f / r_dist)\n+            v_t += push_out * (s_f / r_dist)\n+\n+        vx = v_d * nx + v_t * tx\n+        vy = v_d * ny + v_t * ty\n+        return _clip_vel(vx, vy, 0.5)\n+\n+    # PUSH mode\n+    gap = max(0.0, -CONTACT_DIST - x_f)\n+\n+    # Desired forward push speed: faster when aligned, steadier when turning sharply\n+    align_frac = min(1.0, abs(alpha) / 0.60)\n+    v_push = 0.34 - 0.14 * align_frac\n+    if dist_g < 0.12:\n+        v_push = min(v_push, 0.18 + 1.0 * dist_g)\n+\n+    if gap > 0.005:\n+        # Close remaining gap gently to avoid impulsive bounce/spin\n+        close_speed = min(0.22, 0.10 + 4.0 * gap)\n+        v_d = max(0.08, bv_d) - omega * s_f + close_speed\n+    else:\n+        v_d = v_push - omega * s_f + 4.0 * gap\n+\n+    s_err = s_des - s_f\n+    v_t_corr = max(-0.25, min(0.25, 8.0 * s_err))\n+    v_t = bv_t - omega * CONTACT_DIST + v_t_corr\n+\n+    vx = v_d * nx + v_t * tx\n+    vy = v_d * ny + v_t * ty\n+    return _clip_vel(vx, vy, 0.5)\n",
+        "input_tokens": null,
+        "output_tokens": null,
+        "cost_usd": null,
+        "clip": "clips/41ee9505_a1.mp4",
+        "heldout_passed": true,
+        "heldout_pass_rate": 1.0
+      }
+    ],
+    "total_wall_seconds": 378.14,
+    "started_at": "2026-12-13T00:33:08+00:00",
+    "harness_version": "0.1.0",
+    "git_commit": "73d9da1",
+    "run_id": "41ee9505",
+    "heldout_passed": true,
+    "heldout_pass_rate": 1.0
+  }
+]

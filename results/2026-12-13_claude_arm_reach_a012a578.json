@@ -1,0 +1,50 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "arm_reach",
+  "solved": true,
+  "attempts_used": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "timeout"
+      ],
+      "agent_seconds": 17.84,
+      "eval_seconds": 1.79,
+      "message": "seed 2: end effector was 0.069 m from the target at t=5.00 s moving at 1.518 m/s (needs < 0.02 m and < 0.05 m/s for 0.5 s)",
+      "controller_code": "import math\n\nL1, L2 = 0.5, 0.4\nM1, M2 = 1.0, 0.8\nG = 9.81\nKP = (70.0, 35.0)\nKD = (10.0, 3.5)\nMAX_ERR = 0.4  # rad, clamp on setpoint error to avoid saturation windup\n\n\ndef _ik(x, z):\n    c = (x * x + z * z - L1 * L1 - L2 * L2) / (2 * L1 * L2)\n    c = max(-1.0, min(1.0, c))\n    q2 = math.acos(c)  # elbow-positive solution (start pose has elbow > 0)\n    q1 = math.atan2(z, x) - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n    return q1, q2\n\n\ndef reset(seed: int) -> None:\n    pass\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q1, q2 = obs[\"q\"]\n    qd1, qd2 = obs[\"qd\"]\n    tx, tz = obs[\"target\"]\n    d1, d2 = _ik(tx, tz)\n\n    a2 = q1 + q2\n    g2 = M2 * G * (L2 / 2) * math.cos(a2)\n    g1 = G * math.cos(q1) * (M1 * L1 / 2 + M2 * L1) + g2\n\n    e1 = max(-MAX_ERR, min(MAX_ERR, d1 - q1))\n    e2 = max(-MAX_ERR, min(MAX_ERR, d2 - q2))\n    u1 = g1 + KP[0] * e1 - KD[0] * qd1\n    u2 = g2 + KP[1] * e2 - KD[1] * qd2\n    return [u1, u2]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,37 @@\n+import math\n+\n+L1, L2 = 0.5, 0.4\n+M1, M2 = 1.0, 0.8\n+G = 9.81\n+KP = (70.0, 35.0)\n+KD = (10.0, 3.5)\n+MAX_ERR = 0.4  # rad, clamp on setpoint error to avoid saturation windup\n+\n+\n+def _ik(x, z):\n+    c = (x * x + z * z - L1 * L1 - L2 * L2) / (2 * L1 * L2)\n+    c = max(-1.0, min(1.0, c))\n+    q2 = math.acos(c)  # elbow-positive solution (start pose has elbow > 0)\n+    q1 = math.atan2(z, x) - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n+    return q1, q2\n+\n+\n+def reset(seed: int) -> None:\n+    pass\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 2\n+    q1, q2 = obs[\"q\"]\n+    qd1, qd2 = obs[\"qd\"]\n+    tx, tz = obs[\"target\"]\n+    d1, d2 = _ik(tx, tz)\n+\n+    a2 = q1 + q2\n+    g2 = M2 * G * (L2 / 2) * math.cos(a2)\n+    g1 = G * math.cos(q1) * (M1 * L1 / 2 + M2 * L1) + g2\n+\n+    e1 = max(-MAX_ERR, min(MAX_ERR, d1 - q1))\n+    e2 = max(-MAX_ERR, min(MAX_ERR, d2 - q2))\n+    u1 = g1 + KP[0] * e1 - KD[0] * qd1\n+    u2 = g2 + KP[1] * e2 - KD[1] * qd2\n+    return [u1, u2]\n",
+      "input_tokens": 63445,
+      "output_tokens": 2186,
+      "cost_usd": 0.0543342,
+      "clip": "clips/a012a578_a1.mp4",
+      "heldout_passed": null,
+      "heldout_pass_rate": null
+    },
+    {
+      "attempt": 2,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 15.91,
+      "eval_seconds": 1.85,
+      "message": "all seeds passed",
+      "controller_code": "import math\n\nL1, L2 = 0.5, 0.4\nM1, M2 = 1.0, 0.8\nG = 9.81\nKP = (40.0, 10.0)\nKD = (6.0, 1.3)\nMAX_ERR = 0.4  # rad, clamp on setpoint error to avoid saturation windup\n\n\ndef _ik(x, z):\n    c = (x * x + z * z - L1 * L1 - L2 * L2) / (2 * L1 * L2)\n    c = max(-1.0, min(1.0, c))\n    q2 = math.acos(c)  # elbow-positive solution (start pose has elbow > 0)\n    q1 = math.atan2(z, x) - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n    return q1, q2\n\n\ndef reset(seed: int) -> None:\n    pass\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q1, q2 = obs[\"q\"]\n    qd1, qd2 = obs[\"qd\"]\n    tx, tz = obs[\"target\"]\n    d1, d2 = _ik(tx, tz)\n\n    a2 = q1 + q2\n    g2 = M2 * G * (L2 / 2) * math.cos(a2)\n    g1 = G * math.cos(q1) * (M1 * L1 / 2 + M2 * L1) + g2\n\n    e1 = max(-MAX_ERR, min(MAX_ERR, d1 - q1))\n    e2 = max(-MAX_ERR, min(MAX_ERR, d2 - q2))\n    u1 = g1 + KP[0] * e1 - KD[0] * qd1\n    u2 = g2 + KP[1] * e2 - KD[1] * qd2\n    return [u1, u2]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -3,8 +3,8 @@\n L1, L2 = 0.5, 0.4\n M1, M2 = 1.0, 0.8\n G = 9.81\n-KP = (70.0, 35.0)\n-KD = (10.0, 3.5)\n+KP = (40.0, 10.0)\n+KD = (6.0, 1.3)\n MAX_ERR = 0.4  # rad, clamp on setpoint error to avoid saturation windup\n \n \n",
+      "input_tokens": 65905,
+      "output_tokens": 1688,
+      "cost_usd": 0.0533832,
+      "clip": "clips/a012a578_a2.mp4",
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0
+    }
+  ],
+  "total_wall_seconds": 38.33,
+  "started_at": "2026-12-13T00:06:53+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "d925163",
+  "run_id": "a012a578",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0
+}

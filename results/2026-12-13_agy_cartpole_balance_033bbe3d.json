@@ -1,0 +1,32 @@
+{
+  "agent": "agy",
+  "model": "default",
+  "task": "cartpole_balance",
+  "solved": true,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 102.31,
+      "eval_seconds": 1.72,
+      "message": "all seeds passed",
+      "controller_code": "# Discrete-time LQR feedback gains for state [cart_x, cart_v, pole_angle, pole_vel]\n# Linearized uniform-rod cartpole (M=1.0 kg, m=0.1 kg, L=0.6 m, g=9.81 m/s^2, dt=0.02 s)\n# with Q = diag(1.5, 0.8, 25.0, 2.0), R = 0.5 for high robustness and minimal saturation.\nK_X = 1.50999798\nK_V = 2.74953186\nK_THETA = 31.39811953\nK_OMEGA = 6.31643033\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    x = float(obs[\"cart_x\"])\n    v = float(obs[\"cart_v\"])\n    theta = float(obs[\"pole_angle\"])\n    omega = float(obs[\"pole_vel\"])\n\n    force = K_X * x + K_V * v + K_THETA * theta + K_OMEGA * omega\n    force = max(-10.0, min(10.0, force))\n    return [force]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,18 @@\n+# Discrete-time LQR feedback gains for state [cart_x, cart_v, pole_angle, pole_vel]\n+# Linearized uniform-rod cartpole (M=1.0 kg, m=0.1 kg, L=0.6 m, g=9.81 m/s^2, dt=0.02 s)\n+# with Q = diag(1.5, 0.8, 25.0, 2.0), R = 0.5 for high robustness and minimal saturation.\n+K_X = 1.50999798\n+K_V = 2.74953186\n+K_THETA = 31.39811953\n+K_OMEGA = 6.31643033\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 1\n+    x = float(obs[\"cart_x\"])\n+    v = float(obs[\"cart_v\"])\n+    theta = float(obs[\"pole_angle\"])\n+    omega = float(obs[\"pole_vel\"])\n+\n+    force = K_X * x + K_V * v + K_THETA * theta + K_OMEGA * omega\n+    force = max(-10.0, min(10.0, force))\n+    return [force]\n",
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "clip": "clips/033bbe3d_a1.mp4",
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0
+    }
+  ],
+  "total_wall_seconds": 105.09,
+  "started_at": "2026-12-13T00:00:08+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "b00b106",
+  "run_id": "033bbe3d",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0
+}

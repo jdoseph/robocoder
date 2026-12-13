@@ -1,0 +1,32 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "cartpole_balance",
+  "solved": true,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 23.43,
+      "eval_seconds": 2.12,
+      "message": "all seeds passed",
+      "controller_code": "import numpy as np\n\nM, m, L, g = 1.0, 0.1, 0.6, 9.81\nl = L / 2\nIp = m * L * L / 3\nml = m * l\ndt = 0.02\n\n\ndef _lqr():\n    A2 = np.array([[M + m, ml], [ml, Ip]])\n    Bf = np.linalg.solve(A2, [1.0, 0.0])\n    Bt = np.linalg.solve(A2, [0.0, m * g * l])\n    A = np.zeros((4, 4))\n    A[0, 1] = 1\n    A[2, 3] = 1\n    A[1, 2] = Bt[0]\n    A[3, 2] = Bt[1]\n    B = np.array([0, Bf[0], 0, Bf[1]])\n    Ad = np.eye(4) + A * dt + A @ A * dt * dt / 2\n    Bd = (B * dt + A @ B * dt * dt / 2).reshape(4, 1)\n    Q = np.diag([1.0, 1.0, 20.0, 1.0])\n    R = 0.1\n    P = Q.copy()\n    K = np.zeros((1, 4))\n    for _ in range(5000):\n        K = np.linalg.solve(R + Bd.T @ P @ Bd, Bd.T @ P @ Ad)\n        P = Q + Ad.T @ P @ (Ad - Bd @ K)\n    return K.flatten()\n\n\n_K = _lqr()\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    s = np.array([obs[\"cart_x\"], obs[\"cart_v\"], obs[\"pole_angle\"], obs[\"pole_vel\"]])\n    u = -float(_K @ s)\n    return [max(-10.0, min(10.0, u))]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,38 @@\n+import numpy as np\n+\n+M, m, L, g = 1.0, 0.1, 0.6, 9.81\n+l = L / 2\n+Ip = m * L * L / 3\n+ml = m * l\n+dt = 0.02\n+\n+\n+def _lqr():\n+    A2 = np.array([[M + m, ml], [ml, Ip]])\n+    Bf = np.linalg.solve(A2, [1.0, 0.0])\n+    Bt = np.linalg.solve(A2, [0.0, m * g * l])\n+    A = np.zeros((4, 4))\n+    A[0, 1] = 1\n+    A[2, 3] = 1\n+    A[1, 2] = Bt[0]\n+    A[3, 2] = Bt[1]\n+    B = np.array([0, Bf[0], 0, Bf[1]])\n+    Ad = np.eye(4) + A * dt + A @ A * dt * dt / 2\n+    Bd = (B * dt + A @ B * dt * dt / 2).reshape(4, 1)\n+    Q = np.diag([1.0, 1.0, 20.0, 1.0])\n+    R = 0.1\n+    P = Q.copy()\n+    K = np.zeros((1, 4))\n+    for _ in range(5000):\n+        K = np.linalg.solve(R + Bd.T @ P @ Bd, Bd.T @ P @ Ad)\n+        P = Q + Ad.T @ P @ (Ad - Bd @ K)\n+    return K.flatten()\n+\n+\n+_K = _lqr()\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 1\n+    s = np.array([obs[\"cart_x\"], obs[\"cart_v\"], obs[\"pole_angle\"], obs[\"pole_vel\"]])\n+    u = -float(_K @ s)\n+    return [max(-10.0, min(10.0, u))]\n",
+      "input_tokens": 129660,
+      "output_tokens": 3018,
+      "cost_usd": 0.0748563,
+      "clip": "clips/ac163ed3_a1.mp4",
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0
+    }
+  ],
+  "total_wall_seconds": 27.72,
+  "started_at": "2026-12-13T00:06:25+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "d925163",
+  "run_id": "ac163ed3",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0
+}
