@@ -99,6 +99,20 @@ def cmd_eval(args: argparse.Namespace) -> int:
     return 0 if report.passed else 1
 
 
+def cmd_spec_check(args: argparse.Namespace) -> int:
+    from robocoder.spec import CustomTaskSpec, SpecError, render_english, spec_hash, validate_gate
+
+    try:
+        spec = CustomTaskSpec.from_json(Path(args.spec).read_text(encoding="utf-8"))
+        validate_gate(spec)
+    except (SpecError, OSError, UnicodeDecodeError) as exc:
+        print(f"spec invalid: {exc}", file=sys.stderr)
+        return 2
+    print(render_english(spec))
+    print(f"spec hash: {spec_hash(spec)}")
+    return 0
+
+
 def cmd_reference(args: argparse.Namespace) -> int:
     tasks = [get_task(args.task)] if args.task else list(TASKS.values())
     all_passed = True
@@ -543,6 +557,12 @@ def main(argv: list[str] | None = None) -> int:
     p_eval.add_argument("--out")
     p_eval.add_argument("--no-render", action="store_true")
     p_eval.set_defaults(func=cmd_eval)
+
+    p_spec = sub.add_parser("spec", help="custom task specs (playground, slice 2)")
+    spec_sub = p_spec.add_subparsers(dest="spec_command", required=True)
+    p_spec_check = spec_sub.add_parser("check", help="validate a spec JSON, run the zero-action gate, print its English description and hash (exit 0 ok, 2 invalid)")
+    p_spec_check.add_argument("spec", help="path to a spec JSON file")
+    p_spec_check.set_defaults(func=cmd_spec_check)
 
     p_ref = sub.add_parser("reference", help="run every reference controller")
     p_ref.add_argument("--task", type=_task_name)
