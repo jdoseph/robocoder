@@ -450,7 +450,8 @@ def cmd_leak_audit(args: argparse.Namespace) -> int:
         flagged = False
         if args.json:
             print(json.dumps({"run_id": run.run_id, "leak_audit": run.leak_audit,
-                              "attempts": {a.attempt: a.leak_audit for a in run.attempts}}, indent=2))
+                              "attempts": {a.attempt: a.leak_audit for a in run.attempts},
+                              "agent_errors": {e.attempt: e.leak_audit for e in run.agent_errors}}, indent=2))
             return 1 if (run.leak_audit or {}).get("status") == "flagged" else 0
         if run.leak_audit is None and not any(a.leak_audit for a in run.attempts):
             print(f"{path.name}: no leak audit recorded (run predates T6)")
@@ -464,9 +465,11 @@ def cmd_leak_audit(args: argparse.Namespace) -> int:
     if not path.is_dir():
         print(f"error: not a run directory or result JSON: {path}", file=sys.stderr)
         return 2
+    import re
+
     call_dirs = sorted(
-        (d for d in path.iterdir() if d.is_dir() and (d.name.startswith("attempt_") or d.name.startswith("agent_error_"))),
-        key=lambda d: (d.name.startswith("agent_error_"), int(d.name.rsplit("_", 1)[1]) if d.name.rsplit("_", 1)[1].isdigit() else 0),
+        (d for d in path.iterdir() if d.is_dir() and re.fullmatch(r"(attempt|agent_error)_\d+", d.name)),
+        key=lambda d: (d.name.startswith("agent_error_"), int(d.name.rsplit("_", 1)[1])),
     )
     if not call_dirs:
         print(f"error: no attempt_*/agent_error_* directories under {path}", file=sys.stderr)
@@ -475,8 +478,12 @@ def cmd_leak_audit(args: argparse.Namespace) -> int:
     if task_name is None:
         print(f"error: cannot infer the task from {path.name!r}; pass --task", file=sys.stderr)
         return 2
-    task = get_task(task_name)
-    cfg = resolve_heldout_config()
+    try:
+        task = get_task(task_name)
+    except KeyError as exc:
+        print(f"error: {exc.args[0]}", file=sys.stderr)
+        return 2
+    cfg = resolve_heldout_config(round_id=args.heldout_round)
     seeds = heldout_seeds(task.name, config=cfg)
     secrets = [cfg._salt] if cfg._salt else []
     audits = {d.name: audit_workdir(d, task, log_path=d / "agent.log" if (d / "agent.log").is_file() else None,
@@ -587,6 +594,7 @@ def main(argv: list[str] | None = None) -> int:
     p_leak = sub.add_parser("leak-audit", help="scan agent logs and workdirs for reads of reference controllers, task sources, held-out seeds or salt files")
     p_leak.add_argument("path", help="a run directory (runs/<stamp>_<agent>_<task>) to rescan, or a results/*.json to show its stored audit")
     p_leak.add_argument("--task", default=None, help="task name (default: inferred from the run directory name)")
+    p_leak.add_argument("--heldout-round", default=None, help="held-out round id the run was graded with (default: env/default round)")
     p_leak.add_argument("--json", action="store_true")
     p_leak.set_defaults(func=cmd_leak_audit)
 
