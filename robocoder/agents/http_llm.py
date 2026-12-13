@@ -63,7 +63,8 @@ def urllib_transport(url: str, headers: dict, body: bytes, timeout: float) -> tu
         with opener.open(req, timeout=timeout) as resp:
             return resp.status, resp.read(8_000_000)
     except urllib.error.HTTPError as e:
-        return e.code, e.read(100_000)
+        with e:
+            return e.code, e.read(100_000)
 
 
 class HttpLlmAgent:
@@ -137,7 +138,8 @@ class HttpLlmAgent:
             reply, tin, tout = self._parse(data)
         except (ValueError, AttributeError, IndexError, TypeError) as exc:
             return finish(False, f"http_llm: unparseable response ({type(exc).__name__}): {redact(text, self.secrets)[:500]}")
-        usage = dict(input_tokens=tin if isinstance(tin, int) else None, output_tokens=tout if isinstance(tout, int) else None,
+        usage = dict(input_tokens=tin if isinstance(tin, int) and not isinstance(tin, bool) else None,
+                     output_tokens=tout if isinstance(tout, int) and not isinstance(tout, bool) else None,
                      reported_model=redact(data["model"], self.secrets) if isinstance(data.get("model"), str) else None)
         code = extract_controller(reply)
         if code is None:

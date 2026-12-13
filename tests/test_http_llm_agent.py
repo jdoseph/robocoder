@@ -107,3 +107,25 @@ def test_key_validation_and_not_in_env_or_repr() -> None:
 def test_check_url_rejects_at_and_empty_port(url) -> None:
     with pytest.raises(ValueError):
         check_url(url)
+
+
+def test_bool_token_counts_rejected(tmp_path: Path) -> None:
+    body = json.dumps({"content": [{"type": "text", "text": f"```python\n{CODE}```"}],
+                       "usage": {"input_tokens": True, "output_tokens": 5}}).encode()
+    a = HttpLlmAgent("anthropic", "m", KEY, transport=lambda *x: (200, body))
+    res = a.write_controller(_wd(tmp_path), "p")
+    assert (res.input_tokens, res.output_tokens) == (None, 5)
+
+
+def test_http_error_closed(monkeypatch) -> None:
+    import io, urllib.error
+    from robocoder.agents import http_llm
+    closed = []
+    class Op:
+        def open(self, *a, **k):
+            e = urllib.error.HTTPError("https://api.anthropic.com/x", 500, "x", {}, io.BytesIO(b"boom"))
+            e.close = lambda: closed.append(1)
+            raise e
+    monkeypatch.setattr(http_llm.urllib.request, "build_opener", lambda *a: Op())
+    assert http_llm.urllib_transport("https://api.anthropic.com/v1/messages", {}, b"", 1) == (500, b"boom")
+    assert closed
