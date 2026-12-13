@@ -83,3 +83,12 @@ def test_load_results_skips_corrupt_and_foreign_json_with_warning(tmp_path: Path
     messages = "\n".join(str(w.message) for w in record)
     for bad_name in ("zz_corrupt.json", "foreign_obj.json", "foreign_list.json", "bad_attempts.json", "bad_encoding.json", "subdir.json"):
         assert bad_name in messages
+
+
+def test_load_results_dedupes_by_run_id_first_wins(tmp_path: Path) -> None:
+    results = tmp_path / "results"
+    write(results, [make_run("claude", "arm_reach", True, 1, 10, "same")])
+    (results / "claude_arm_reach_zz_copy.json").write_text(make_run("claude", "arm_reach", False, 3, 99, "same").to_json())
+    with pytest.warns(UserWarning, match="duplicate run"):
+        runs = load_results(results)
+    assert len(runs) == 1 and runs[0].solved and runs[0].attempts_used == 1
