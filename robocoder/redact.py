@@ -8,7 +8,9 @@ REDACTED = "[REDACTED]"
 MAX_SCRUB_BYTES = 8 * 1024 * 1024
 
 import json
+import os
 import re
+import tempfile
 
 # Common provider key shapes: sk-..., sk-ant-..., sk-proj-... (not preceded by a word char, so "task-x" is safe).
 _KEY_SHAPES = re.compile(r"(?<![A-Za-z0-9_])sk-[A-Za-z0-9][A-Za-z0-9_\-]{7,}")
@@ -53,12 +55,30 @@ def redact_bytes(data: bytes, secrets: Iterable[str] = ()) -> bytes:
     return _KEY_SHAPES.sub(REDACTED, data.decode("latin-1")).encode("latin-1")
 
 
-def scrub_tree(root: Path, secrets: Iterable[str] = ()) -> int:
+def _replace_file(p: Path, data: bytes, mode: int) -> None:
+    """Write data to a temp file beside p (same mode) and atomically replace p."""
+    fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=".scrub-")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.chmod(tmp, mode & 0o7777)
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def scrub_tree(root: Path, secrets: Iterable[str] = (), dropped: list | None = None) -> int:
     """Redact in place every regular file under root, whatever its encoding or mode (oversized files are left alone).
-    Symlinks are never followed or rewritten (callers copying the tree must not dereference them). Returns files changed."""
+    Symlinks are never followed or rewritten (callers copying the tree must not dereference them). A file that cannot be
+    rewritten in place is replaced via a temp file in the same directory (mode kept); only if that also fails is it
+    unlinked, and its path appended to `dropped` when given. Returns files changed."""
     secrets = tuple(secrets)
     changed = 0
-    for p in root.rglob("*"):
+    for p in list(root.rglob("*")):
         try:
             if p.is_symlink() or not p.is_file() or p.stat().st_size > MAX_SCRUB_BYTES:
                 continue
@@ -73,13 +93,20 @@ def scrub_tree(root: Path, secrets: Iterable[str] = ()) -> int:
                 p.write_bytes(new)
                 changed += 1
             except OSError:
-                try:  # cannot rewrite in place: drop the file rather than leave the secret behind
-                    p.unlink()
+                try:
+                    _replace_file(p, new, mode)
+                    changed += 1
                 except OSError:
-                    pass
+                    try:  # last resort: drop the file rather than leave the secret behind
+                        p.unlink()
+                        if dropped is not None:
+                            dropped.append(p)
+                    except OSError:
+                        pass
             finally:
                 try:
-                    p.chmod(mode)
+                    if p.exists():
+                        p.chmod(mode)
                 except OSError:
                     pass
     return changed
