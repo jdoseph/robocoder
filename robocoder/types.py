@@ -80,6 +80,11 @@ class SeedResult:
     gif: str | None = None
     render_error: str | None = None
     safety: dict[str, Any] | None = None  # SafetySummary as a dict; None when the task has no safety.toml
+    # Deterministic replay (robocoder/replay.py); all optional so pre-replay reports still load.
+    replay_file: str | None = None  # path of replay.json (or .json.gz) relative to the report dir
+    trajectory_sha256: str | None = None  # final link of the per-step obs/action sha256 chain
+    action_log_sha256: str | None = None  # sha256 of the post-safety-filter action log
+    env: dict[str, str] | None = None  # mujoco/numpy/python versions + machine the episode ran on
 
 
 @dataclass(frozen=True)
@@ -119,6 +124,7 @@ class AttemptRecord:
     heldout_passed: bool | None = None
     heldout_pass_rate: float | None = None
     safety: dict[str, Any] | None = None  # aggregate_safety() over the attempt's seeds
+    replay: dict[str, Any] | None = None  # replay.summarize(): {status, mode, steps, ...}; None if not checked
 
 
 @dataclass(frozen=True)

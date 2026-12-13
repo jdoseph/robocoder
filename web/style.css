@@ -26,3 +26,7 @@ pre { background:var(--panel); border:1px solid var(--line); padding:10px; overf
 .diff .del { background:var(--del); color:#f0a0a8 }
 .diff .hunk { color:var(--muted) }
 .error { color:#f0a0a8 }
+.replay-badge { display:inline-block; padding:1px 8px; border-radius:3px; border:1px solid currentColor }
+.replay-ok { color:#2e9e5b }
+.replay-bad { color:#d64545 }
+.replay-na { color:var(--muted) }

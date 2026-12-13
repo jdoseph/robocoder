@@ -203,6 +203,21 @@ function safetyEl(s) {
   return el("p", { id: "safety", class: s.trip_reasons.length ? "num fail" : "num muted" }, `Safety envelope: ${parts.join(" · ")}`);
 }
 
+// Replay badge from AttemptRecord.replay (robocoder/replay.py summarize()); absent when never checked.
+function replayEl(r) {
+  if (!r || typeof r !== "object") return null;
+  const map = {
+    verified: ["replay verified", "replay-ok"],
+    diverged: ["diverged", "replay-bad"],
+    task_changed: ["task changed", "replay-na"],
+    no_replay_data: ["no replay data", "replay-na"],
+  };
+  const [label, cls] = map[r.status] || ["no replay data", "replay-na"];
+  const extra = r.status === "verified" && r.mode ? ` (${r.mode})`
+    : r.status === "diverged" && r.first_divergent_step != null ? ` at step ${r.first_divergent_step}` : "";
+  return el("p", { id: "replay-badge", class: `num replay-badge ${cls}`, "data-status": String(r.status) }, `${label}${extra}`);
+}
+
 function runView(runs, id) {
   const run = runs.find((r) => r.run_id === id);
   if (!run) return [el("p", { class: "error" }, `No run ${id}`), el("p", {}, el("a", { href: "#/" }, "← Leaderboard"))];
@@ -219,6 +234,7 @@ function runView(runs, id) {
         el("span", { class: "num" }, reasons.join(", ") || (at.passed ? "" : "unknown")),
         at.message ? el("span", {}, ` ${at.message}`) : null),
       ...(at.safety ? [safetyEl(at.safety)] : []),
+      ...(at.replay ? [replayEl(at.replay)] : []),
       el("p", { id: "heldout", class: "num" }, `Held-out: ${yesNo(at.heldout_passed)}`,
         at.heldout_pass_rate != null ? ` (${pct(at.heldout_pass_rate)})` : null),
       el("h2", {}, "Diff vs previous attempt"),
@@ -289,6 +305,7 @@ function clean(data) {
       failure_reasons: Array.isArray(x.failure_reasons) ? x.failure_reasons.map(String) : [],
       controller_code: String(x.controller_code ?? ""),
       diff_from_previous: String(x.diff_from_previous ?? ""),
+      replay: x.replay && typeof x.replay === "object" && !Array.isArray(x.replay) ? x.replay : null,
       safety: x.safety && typeof x.safety === "object" && !Array.isArray(x.safety)
         ? { ...x.safety, trip_reasons: Array.isArray(x.safety.trip_reasons) ? x.safety.trip_reasons.map(String) : [] }
         : null,

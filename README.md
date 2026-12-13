@@ -63,6 +63,7 @@ Each feature has a short video in `docs/videos/`; [docs/FEATURES.md](docs/FEATUR
 - [SO-101 pick-and-place task](docs/videos/so101_pick_place.mp4)
 - [Safety envelope, part 2: workspace + floor](docs/videos/safety-envelope-2.mp4)
 - [Adapters: any coding CLI on the leaderboard](docs/videos/adapters.mp4)
+- [Deterministic replay](docs/videos/deterministic-replay.mp4)
 
 Design docs: [architecture](docs/ARCHITECTURE.md), [frontend](docs/FRONTEND.md), [harness roadmap](docs/HARNESS_ROADMAP.md), [competitors](docs/COMPETITORS.md), [QA](docs/QA.md), [harness landscape](docs/HARNESS_LANDSCAPE.md).
 
@@ -81,6 +82,7 @@ python -m venv .venv && .venv/bin/pip install -e '.[dev]'
 .venv/bin/robocoder eval arm_reach my_controller.py
 .venv/bin/robocoder run --agent claude --task cartpole_balance,arm_reach --max-attempts 3
 .venv/bin/robocoder regrade --dry-run          # rescore saved controllers under current task rules (drop --dry-run to write)
+.venv/bin/robocoder replay runs/eval_cartpole_balance   # re-simulate recorded episodes from their action logs; exit 0 only if all verified (--json, --seed N)
 .venv/bin/robocoder leaderboard               # rewrites LEADERBOARD.md and docs/index.html
 .venv/bin/pytest -q
 ```

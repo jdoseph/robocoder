@@ -12,6 +12,7 @@ from robocoder.render import Snapshot, render_episode
 from robocoder.safety import ESTOP, WATCHDOG, SafetyEnvelope, task_safety_config
 from robocoder.sandbox import ControllerFailure, ControllerProcess, isolation_mode
 from robocoder.taskversion import task_hash
+from robocoder.replay_record import ReplayRecorder
 from robocoder.types import EpisodeReport, Sample, SeedResult, TaskSpec, Verdict
 
 WALL_LIMIT_S = 30.0
@@ -34,6 +35,7 @@ def run_episode(
     verdict = Verdict("running", None, "", {})
     failure: ControllerFailure | None = None
     envelope: SafetyEnvelope | None = None
+    recorder = ReplayRecorder()
 
     # torque_off sits in the outermost finally so every exit (pass, trip, crash, timeout, jail kill, Ctrl-C,
     # a failure during startup or observe) cuts power; it is idempotent, so the extra calls are harmless.
@@ -58,6 +60,7 @@ def run_episode(
                         t = k / task.control_hz
                         obs = backend.observe()
                         history.append(Sample(t, obs))
+                        recorder.observe(obs)
                         snap = backend.snapshot(t) if hasattr(backend, "snapshot") else None
                         if snap is not None:
                             snaps.append(snap)
@@ -71,6 +74,7 @@ def run_episode(
                             raw = envelope.filter(raw, obs, t)
                             if envelope.tripped:
                                 break
+                        recorder.action(raw)  # the post-filter action actually handed to the backend
                         backend.apply(raw)
                         backend.step()
             except ControllerFailure as exc:
@@ -99,6 +103,8 @@ def run_episode(
         reason, message = envelope.trip_reason, f"{envelope.trip_message} (at t={sim_time:.2f} s)"
     else:
         reason, message = None if passed else verdict.reason, verdict.message
+    termination = "controller_failure" if failure else "safety_trip" if tripped else "verdict"
+    replay_fields = recorder.write(out_dir, seed, verdict, termination)
     return SeedResult(
         seed=seed,
         passed=passed,
@@ -113,6 +119,7 @@ def run_episode(
         gif=rendered.gif if rendered else None,
         render_error=rendered.error if rendered else None,
         safety=asdict(envelope.summary()) if envelope else None,
+        **replay_fields,
     )
 
 

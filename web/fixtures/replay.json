@@ -1,0 +1,78 @@
+[
+ {
+  "fixture": true,
+  "run_id": "fixture-replay",
+  "agent": "claude",
+  "model": "sonnet",
+  "task": "cartpole_balance",
+  "solved": true,
+  "attempts_used": 4,
+  "total_wall_seconds": 30.0,
+  "started_at": "2026-12-13T00:00:00Z",
+  "harness_version": "0.1.0",
+  "git_commit": null,
+  "attempts": [
+   {
+    "attempt": 1,
+    "passed": true,
+    "failure_reasons": [],
+    "agent_seconds": 1.0,
+    "eval_seconds": 1.0,
+    "message": "ok",
+    "controller_code": "def control(obs, t):\n    return [0.0]\n",
+    "diff_from_previous": "",
+    "replay": {
+     "status": "verified",
+     "mode": "bit-exact",
+     "seeds": 3,
+     "steps": 1500,
+     "first_divergent_step": null
+    }
+   },
+   {
+    "attempt": 2,
+    "passed": true,
+    "failure_reasons": [],
+    "agent_seconds": 1.0,
+    "eval_seconds": 1.0,
+    "message": "ok",
+    "controller_code": "def control(obs, t):\n    return [0.0]\n",
+    "diff_from_previous": "",
+    "replay": {
+     "status": "diverged",
+     "mode": "bit-exact",
+     "seeds": 3,
+     "steps": 1500,
+     "first_divergent_step": 40
+    }
+   },
+   {
+    "attempt": 3,
+    "passed": true,
+    "failure_reasons": [],
+    "agent_seconds": 1.0,
+    "eval_seconds": 1.0,
+    "message": "ok",
+    "controller_code": "def control(obs, t):\n    return [0.0]\n",
+    "diff_from_previous": "",
+    "replay": {
+     "status": "no_replay_data",
+     "mode": null,
+     "seeds": 3,
+     "steps": 1500,
+     "first_divergent_step": null
+    }
+   },
+   {
+    "attempt": 4,
+    "passed": true,
+    "failure_reasons": [],
+    "agent_seconds": 1.0,
+    "eval_seconds": 1.0,
+    "message": "ok",
+    "controller_code": "def control(obs, t):\n    return [0.0]\n",
+    "diff_from_previous": ""
+   }
+  ]
+ }
+]

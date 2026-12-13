@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 
 os.environ.setdefault("MUJOCO_GL", "egl")
@@ -739,6 +740,93 @@ def adapters(work: Path) -> Frames:
     return frames
 
 
+def _resim_frames(task, seed: int, actions: list[list[float]], work: Path, tag: str) -> Frames:
+    """Re-simulate an action log with no controller and render it (what `robocoder replay` does, plus footage)."""
+    from robocoder.backend import MujocoBackend
+    from robocoder.render import render_episode
+
+    backend = MujocoBackend(task)
+    backend.reset(seed)
+    snaps = []
+    for k in range(len(actions) + 1):
+        snaps.append(backend.snapshot(k / task.control_hz))
+        if k < len(actions):
+            backend.apply(actions[k])
+            backend.step()
+    out = work / tag
+    out.mkdir(parents=True, exist_ok=True)
+    return gif_frames(render_episode(backend.render_model, snaps, out).gif)
+
+
+def deterministic_replay(work: Path) -> Frames:
+    import shutil
+
+    from robocoder import replay as rp
+    from robocoder.replay_record import dump_json, load_json
+
+    task = get_task("cartpole_balance")
+    rec = run(task.name, task.reference_path, work, "dr_rec")
+    rep_dir = work / "dr_rec"
+    res = rp.replay(rep_dir, write=False)[0]
+    log = load_json(rep_dir / rec.seeds[0].replay_file)
+    frames = card("Deterministic replay", [
+        "Every episode records what it needs to be re-run exactly:",
+        "  seed, task version + hash, controller sha256,",
+        "  MuJoCo / numpy / python versions, machine,",
+        "  the action log (after the safety filter) and a",
+        "  per-step sha256 chain over observations + actions.",
+        "",
+        "Anyone with the run dir can re-check it. No controller needed.",
+    ], 5, ACCENT, mono=True, size=15)
+    frames += clip(gif_frames(rec.seeds[0].gif), f"Recorded run: reference controller, {'PASSED' if rec.passed else 'FAILED'}.", GOOD, dup=1)
+    frames += clip(_resim_frames(task, 0, log["actions"], work, "dr_replay"),
+                   "Replay: only the logged actions are applied. Same motion.", ACCENT, dup=1)
+    frames += card("robocoder replay runs/<run>/report.json", [
+        f"seed 0   {res.status}   mode={res.mode}",
+        f"{res.steps} steps, every per-step hash identical",
+        f"final trajectory sha256",
+        f"  {rec.seeds[0].trajectory_sha256[:32]}...",
+        "",
+        "Exit code 0 only when every seed verifies.",
+    ], 4, GOOD, mono=True, size=16)
+    bad_dir = work / "dr_tampered"
+    shutil.copytree(rep_dir, bad_dir)
+    f = bad_dir / rec.seeds[0].replay_file
+    data = load_json(f)
+    k0 = 150
+    data["actions"][k0][0] += 6.0  # one extra shove on the cart
+    dump_json(f, data)
+    rep = rep_dir / "report.json"
+    rjson = json.loads(rep.read_text())
+    rjson["seeds"][0]["action_log_sha256"] = None  # as if the attacker also rewrote the stored hashes
+    rjson["seeds"][0]["trajectory_sha256"] = None
+    (bad_dir / "report.json").write_text(json.dumps(rjson))
+    bad = rp.replay(bad_dir, write=False)[0]
+    frames += card("Tamper with one action", [
+        f"A single logged action (step {k0}) is changed by +6.0.",
+        "The action log hash is also stripped from the report.",
+        "Physics alone has to catch it.",
+    ], 4, BAD)
+    frames += clip(_resim_frames(task, 0, data["actions"], work, "dr_bad"),
+                   f"Tampered log re-simulated: the pole falls ({bad.status}).", BAD, dup=1)
+    frames += card("robocoder replay: DIVERGED", [
+        f"seed 0   {bad.status}   mode={bad.mode}",
+        f"first divergent step: {bad.first_divergent_step}",
+        *wrap(bad.differences[0], 60),
+        "",
+        "With the hashes left in place the report says",
+        "'action log tampered' instead. Exit code 1.",
+    ], 5, BAD, mono=True, size=16)
+    frames += card("Why it matters", [
+        "A leaderboard score is a claim. A replay is a proof:",
+        "same task version, same seed, same logged actions",
+        "-> bit-identical trajectory, same verdict.",
+        "Different MuJoCo/platform: numeric tolerance mode,",
+        "and the report says which mode it used.",
+    ], 4, ACCENT)
+    return frames
+
+
 FEATURES = {
     "feedback_loop": feedback_loop,
     "task_suite": task_suite,
@@ -754,6 +842,7 @@ FEATURES = {
     "so101_pick_place": so101_pick_place,
     "safety-envelope-2": safety_envelope_2,
     "adapters": adapters,
+    "deterministic-replay": deterministic_replay,
 }
 
 

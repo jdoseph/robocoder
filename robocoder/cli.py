@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import tempfile
 from pathlib import Path
@@ -284,6 +285,24 @@ def cmd_regrade(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_replay(args: argparse.Namespace) -> int:
+    from robocoder.replay import discover_reports, replay
+
+    path = Path(args.path)
+    if not path.exists() or not discover_reports(path):
+        print(f"error: no report.json found under {path}", file=sys.stderr)
+        return 2
+    results = replay(path, seed=args.seed, tolerance=args.tolerance)
+    if args.json:
+        print(json.dumps([r.to_dict() for r in results], indent=2))
+    else:
+        print(f"{'report':<40} {'seed':>4} {'status':<15} {'mode':<10} {'steps':>5}  detail")
+        for r in results:
+            detail = "; ".join(r.differences) or "-"
+            print(f"{r.report[-40:]:<40} {r.seed:>4} {r.status:<15} {r.mode or '-':<10} {r.steps:>5}  {detail}")
+    return 0 if results and all(r.status == "verified" for r in results) else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="robocoder")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -326,6 +345,13 @@ def main(argv: list[str] | None = None) -> int:
     p_salt.set_defaults(func=cmd_heldout_salt)
 
     sub.add_parser("leaderboard", help="regenerate LEADERBOARD.md and docs/index.html").set_defaults(func=cmd_leaderboard)
+
+    p_replay = sub.add_parser("replay", help="re-simulate recorded episodes from their action logs and verify them")
+    p_replay.add_argument("path", help="a report.json, a report dir, or a run dir containing report.json files")
+    p_replay.add_argument("--seed", type=int, default=None)
+    p_replay.add_argument("--tolerance", type=float, default=1e-9, help="numeric mode tolerance (default 1e-9)")
+    p_replay.add_argument("--json", action="store_true")
+    p_replay.set_defaults(func=cmd_replay)
 
     p_regrade = sub.add_parser("regrade", help="rescore saved controllers under current task rules")
     p_regrade.add_argument("--results-dir", default="results", help="results directory (default: results)")

@@ -85,7 +85,7 @@ def prepare_workdir(task: TaskSpec, workdir: Path, previous_code: str, previous:
     if previous is None or previous_eval is None:
         (workdir / "FEEDBACK.md").write_text(f"{note}No previous attempt. Write the first controller.\n")
         return
-    shutil.copytree(previous_eval, feedback, ignore=shutil.ignore_patterns("*.gif", "report.json"))
+    shutil.copytree(previous_eval, feedback, ignore=shutil.ignore_patterns("*.gif", "report.json", "replay*.json*"))
     text = report_markdown(previous).replace(str(previous_eval), "feedback")
     (workdir / "FEEDBACK.md").write_text(f"Result of your previous controller.\n\n{note}{text}")
 
@@ -249,6 +249,11 @@ def solve(
                 clip = rel if make_clip(report, results_dir / rel) else None
 
             reasons, message = summarize(report)
+            try:
+                from robocoder.replay import replay as _replay, summarize as _replay_summary
+                replay_info = _replay_summary(_replay(eval_dir))
+            except Exception:
+                replay_info = None
             heldout_passed = heldout_rate = None
             eval_note = ""
             if report.passed:
@@ -277,6 +282,7 @@ def solve(
                 heldout_passed=heldout_passed,
                 heldout_pass_rate=heldout_rate,
                 safety=aggregate_safety([r.safety for r in report.seeds]),
+                replay=replay_info,
             ))
             shutil.copytree(workdir, out_dir / f"attempt_{n}", dirs_exist_ok=True)
             code, prev_eval = new_code, eval_dir
