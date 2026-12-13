@@ -2,7 +2,7 @@
 
 ## Overall
 
-| agent | tasks solved / attempted | pass rate | mean attempts to solve | median wall time | tokens | cost | held-out pass rate |
+| agent | trials solved / complete | pass rate | mean attempts to solve | median wall time | tokens | cost | held-out pass rate |
 |---|---|---|---|---|---|---|---|
 | agy | 3 / 3 | 100% | 1.0 | 4m32s | - | - | 100% |
 | claude | 2 / 2 | 100% | 1.5 | 33s | 265,902 | $0.18 | 100% |

@@ -46,32 +46,61 @@ const bestRun = (rs) => [...rs].sort((a, b) =>
   (wallKey(a) - wallKey(b)) || cmp(a.run_id, b.run_id))[0];
 const yesNo = (v) => (v == null ? "–" : v ? "✓ pass" : "✗ fail");
 
+function cellInfo(rs) {
+  const complete = rs.filter((r) => !isIncomplete(r));
+  if (!complete.length) {
+    const b = bestRun(rs);
+    return { run: b, cls: "muted", text: `incomplete (${b.stopped_reason})` };
+  }
+  const n = complete.length;
+  const k = complete.filter((r) => r.solved).length;
+  const b = bestRun(complete);
+  if (n === 1) {
+    return b.solved
+      ? { run: b, cls: "ok", text: `✓ ${b.attempts_used} att, ${fmtDur(b.total_wall_seconds)}` }
+      : { run: b, cls: "fail", text: `✗ ${b.attempts_used} att` };
+  }
+  if (k === n) {
+    return { run: b, cls: "ok", text: `✓ ${k}/${n} (${b.attempts_used} att, ${fmtDur(b.total_wall_seconds)})` };
+  }
+  if (k === 0) {
+    return { run: b, cls: "fail", text: `✗ 0/${n} (${b.attempts_used} att)` };
+  }
+  return { run: b, cls: "", text: `${k}/${n} (${pct(k / n)}, best ${b.attempts_used} att, ${fmtDur(b.total_wall_seconds)})` };
+}
+
 function leaderboard(runs) {
   const agents = [...new Set(runs.map(agentKey))].sort();
   const tasks = [...new Set(runs.map((r) => r.task))].sort();
   const rows = agents.map((a) => {
     const rs = runs.filter((r) => agentKey(r) === a);
-    const best = tasks.map((t) => rs.filter((r) => r.task === t)).filter((x) => x.length).map(bestRun);
-    const completed = best.filter((b) => !isIncomplete(b));
-    const solved = completed.filter((b) => b.solved);
+    const completeByTask = tasks
+      .map((t) => rs.filter((r) => r.task === t && !isIncomplete(r)))
+      .filter((x) => x.length);
+    const allComplete = completeByTask.flat();
+    const allSolved = allComplete.filter((r) => r.solved);
+    const taskRates = completeByTask.map((ts) => ts.filter((r) => r.solved).length / ts.length);
     const atts = rs.flatMap((r) => [...r.attempts, ...(r.agent_errors || [])]);
     const tok = atts.filter((x) => x.input_tokens != null || x.output_tokens != null).map((x) => (x.input_tokens || 0) + (x.output_tokens || 0));
     const cst = atts.filter((x) => x.cost_usd != null && Number.isFinite(x.cost_usd)).map((x) => x.cost_usd);
-    const walls = completed.map((b) => b.total_wall_seconds).filter((x) => x != null && Number.isFinite(x));
-    const ho = completed.map((b) => b.heldout_pass_rate).filter((x) => x != null && Number.isFinite(x));
+    const walls = allComplete.map((r) => r.total_wall_seconds).filter((x) => x != null && Number.isFinite(x));
+    const taskHo = completeByTask
+      .map((ts) => ts.map((r) => r.heldout_pass_rate).filter((x) => x != null && Number.isFinite(x)))
+      .filter((xs) => xs.length)
+      .map(mean);
     return {
       a,
-      passRate: completed.length ? solved.length / completed.length : null,
-      solved: solved.length,
-      attempted: completed.length,
-      meanAtt: mean(solved.map((r) => r.attempts_used)),
+      passRate: taskRates.length ? mean(taskRates) : null,
+      solved: allSolved.length,
+      attempted: allComplete.length,
+      meanAtt: mean(allSolved.map((r) => r.attempts_used)),
       medWall: median(walls),
       tok: tok.length ? sum(tok) : null,
       cst: cst.length ? sum(cst) : null,
-      ho: ho.length ? mean(ho) : null,
+      ho: taskHo.length ? mean(taskHo) : null,
     };
   }).sort((x, y) => ((y.passRate ?? -1) - (x.passRate ?? -1)) || cmp(x.a, y.a));
-  const head = ["Agent", "Tasks solved", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost", "Held-out"];
+  const head = ["Agent", "Trials solved", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost", "Held-out"];
   const t1 = el("table", { id: "leaderboard" },
     el("thead", {}, el("tr", {}, ...head.map((h, i) => el("th", i ? { class: "num" } : {}, h)))),
     el("tbody", {}, ...rows.map((r) => el("tr", {},
@@ -89,14 +118,8 @@ function leaderboard(runs) {
     el("tbody", {}, ...agents.map((a) => el("tr", {}, el("td", {}, a), ...tasks.map((t) => {
       const rs = runs.filter((r) => agentKey(r) === a && r.task === t);
       if (!rs.length) return el("td", { class: "muted" }, "-");
-      const r = bestRun(rs);
-      const cls = r.solved ? "ok" : isIncomplete(r) ? "muted" : "fail";
-      const text = r.solved
-        ? `✓ ${r.attempts_used} att, ${fmtDur(r.total_wall_seconds)}`
-        : isIncomplete(r)
-          ? `incomplete (${r.stopped_reason})`
-          : `✗ ${r.attempts_used} att`;
-      return el("td", {}, el("a", { href: `#/run/${encodeURIComponent(r.run_id)}`, class: `num ${cls}` }, text));
+      const { run: r, cls, text } = cellInfo(rs);
+      return el("td", {}, el("a", { href: `#/run/${encodeURIComponent(r.run_id)}`, class: cls ? `num ${cls}` : "num" }, text));
     })))));
   return [el("h2", {}, "Leaderboard"), t1, el("h2", {}, "Per task"), t2];
 }

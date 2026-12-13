@@ -3,30 +3,43 @@
 Metric definitions (shared with web/app.js):
 - Agent label: ``agent`` when ``model`` is empty, None, or ``"default"``;
   otherwise ``"{agent} ({model})"``.
-- Best run per (agent, task): solved beats completed-unsolved beats incomplete
-  (``stopped_reason`` set and not solved); ties break by fewer ``attempts_used``,
+- Complete trials per (agent, task): runs that are not incomplete (incomplete
+  runs have ``stopped_reason`` set and ``solved`` False, e.g. ``agent_limit`` or
+  ``agent_error``). Incomplete runs are excluded from solve-rate, attempt, wall,
+  and held-out denominators; a task with only incomplete runs is excluded from
+  the task denominator and shown as ``incomplete (<stopped_reason>)`` in the
+  per-task matrix.
+- Best run per (agent, task): used only to pick the representative run for
+  per-cell detail and links (never for headline ranking). Solved beats
+  completed-unsolved beats incomplete; ties break by fewer ``attempts_used``,
   shorter ``total_wall_seconds``, then smaller ``run_id``.
-- Tasks solved / attempted: solved best runs over completed best runs (incomplete
-  runs stopped by ``agent_limit`` or ``agent_error`` are excluded from the
-  denominator and shown as ``incomplete (<stopped_reason>)`` in the per-task
-  matrix).
-- Pass rate: ``solved / completed``, rounded half-up to a whole percentage, or
-  ``"-"`` when no task completed.
-- Mean attempts to solve: arithmetic mean of ``attempts_used`` over solved best
-  runs (1 decimal place, half-up), or ``"-"`` if no task was solved.
-- Median wall time: median of finite ``total_wall_seconds`` over completed best
-  runs (rounded half-up to whole seconds, formatted as ``XmYYs`` or ``Xs``), or
-  ``"-"``.
+- Trials solved / complete: total solved complete trials over total complete
+  trials across all tasks for the agent.
+- Pass rate (headline): for each task with at least one complete trial, the
+  fraction of complete trials solved (``k / n``); averaged equally across those
+  tasks, rounded half-up to a whole percentage, or ``"-"`` when no task has a
+  complete trial.
+- Mean attempts to solve: arithmetic mean of ``attempts_used`` over all solved
+  complete trials (1 decimal place, half-up), or ``"-"`` if no trial was solved.
+- Median wall time: median of finite ``total_wall_seconds`` over all complete
+  trials (rounded half-up to whole seconds, formatted as ``XmYYs`` or ``Xs``),
+  or ``"-"``.
 - Tokens: sum of ``(input_tokens or 0) + (output_tokens or 0)`` across all
   attempts and agent errors of all runs for the agent where either count is
   present, or ``"-"``.
 - Cost: sum of finite ``cost_usd`` across all attempts and agent errors of all
   runs for the agent (2 decimal places, half-up), or ``"-"``.
-- Held-out pass rate: arithmetic mean of finite ``heldout_pass_rate`` over
-  completed best runs (whole percentage, half-up), or ``"-"``.
-- Ordering: overall rows by descending pass rate (agents with no completed tasks
-  last) then ascending agent label; per-task matrix rows by ascending agent label
-  and columns by ascending task name.
+- Held-out pass rate: per-task mean of finite ``heldout_pass_rate`` over
+  complete trials, averaged equally across tasks with at least one finite
+  ``heldout_pass_rate`` (whole percentage, half-up), or ``"-"``.
+- Per-task matrix cell: ``"-"`` if no runs; ``"incomplete (<stopped_reason>)"``
+  if only incomplete runs; for 1 complete trial, ``"✓ <att> att, <dur>"`` or
+  ``"✗ <att> att"``; for ``n >= 2`` complete trials with ``k`` solved,
+  ``"✓ k/n (<att> att, <dur>)"`` when ``k == n``, ``"✗ 0/n (<att> att)"`` when
+  ``k == 0``, or ``"k/n (<pct>%, best <att> att, <dur>)"`` when ``0 < k < n``.
+- Ordering: overall rows by descending headline pass rate (agents with no
+  complete trials last) then ascending agent label; per-task matrix rows by
+  ascending agent label and columns by ascending task name.
 """
 
 from __future__ import annotations
@@ -112,6 +125,25 @@ def tokens_and_cost(runs: list[RunResult]) -> tuple[str, str]:
     return (f"{sum(tokens):,}" if tokens else "-", f"${fmt_fixed(sum(costs), 2)}" if costs else "-")
 
 
+def _format_cell(runs: list[RunResult]) -> str:
+    complete = [r for r in runs if not is_incomplete(r)]
+    if not complete:
+        b = best_run(runs)
+        return f"incomplete ({b.stopped_reason})"
+    n = len(complete)
+    k = sum(1 for r in complete if r.solved)
+    b = best_run(complete)
+    if n == 1:
+        if b.solved:
+            return f"✓ {b.attempts_used} att, {fmt_duration(b.total_wall_seconds)}"
+        return f"✗ {b.attempts_used} att"
+    if k == n:
+        return f"✓ {k}/{n} ({b.attempts_used} att, {fmt_duration(b.total_wall_seconds)})"
+    if k == 0:
+        return f"✗ 0/{n} ({b.attempts_used} att)"
+    return f"{k}/{n} ({fmt_pct(k / n)}, best {b.attempts_used} att, {fmt_duration(b.total_wall_seconds)})"
+
+
 def tables(runs: list[RunResult]) -> tuple[Table, Table]:
     groups: dict[str, dict[str, list[RunResult]]] = defaultdict(lambda: defaultdict(list))
     for r in runs:
@@ -120,22 +152,35 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
 
     overall = []
     for name, by_task in groups.items():
-        best = [best_run(rs) for rs in by_task.values()]
-        completed = [b for b in best if not is_incomplete(b)]
-        solved = [b for b in completed if b.solved]
-        rate = len(solved) / len(completed) if completed else -1.0
+        complete_by_task = [
+            complete
+            for task in task_names
+            if task in by_task and (complete := [r for r in by_task[task] if not is_incomplete(r)])
+        ]
+        all_complete = [r for complete in complete_by_task for r in complete]
+        all_solved = [r for r in all_complete if r.solved]
+        task_rates = [sum(1 for r in complete if r.solved) / len(complete) for complete in complete_by_task]
+        rate = statistics.mean(task_rates) if task_rates else -1.0
         tokens, cost = tokens_and_cost([r for rs in by_task.values() for r in rs])
-        walls = [b.total_wall_seconds for b in completed if b.total_wall_seconds is not None and math.isfinite(b.total_wall_seconds)]
-        rates = [b.heldout_pass_rate for b in completed if b.heldout_pass_rate is not None and math.isfinite(b.heldout_pass_rate)]
+        walls = [
+            r.total_wall_seconds
+            for r in all_complete
+            if r.total_wall_seconds is not None and math.isfinite(r.total_wall_seconds)
+        ]
+        task_heldouts = [
+            statistics.mean(ho)
+            for complete in complete_by_task
+            if (ho := [r.heldout_pass_rate for r in complete if r.heldout_pass_rate is not None and math.isfinite(r.heldout_pass_rate)])
+        ]
         overall.append((rate, name, [
             name,
-            f"{len(solved)} / {len(completed)}",
-            fmt_pct(rate) if completed else "-",
-            fmt_fixed(statistics.mean(b.attempts_used for b in solved), 1) if solved else "-",
+            f"{len(all_solved)} / {len(all_complete)}",
+            fmt_pct(rate) if task_rates else "-",
+            fmt_fixed(statistics.mean(r.attempts_used for r in all_solved), 1) if all_solved else "-",
             fmt_duration(statistics.median(walls)) if walls else "-",
             tokens,
             cost,
-            fmt_pct(statistics.mean(rates)) if rates else "-",
+            fmt_pct(statistics.mean(task_heldouts)) if task_heldouts else "-",
         ]))
     overall.sort(key=lambda x: (-x[0], x[1]))
 
@@ -147,18 +192,11 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
             if not rs:
                 row.append("-")
                 continue
-            b = best_run(rs)
-            if b.solved:
-                cell = f"✓ {b.attempts_used} att, {fmt_duration(b.total_wall_seconds)}"
-            elif is_incomplete(b):
-                cell = f"incomplete ({b.stopped_reason})"
-            else:
-                cell = f"✗ {b.attempts_used} att"
-            row.append(cell)
+            row.append(_format_cell(rs))
         matrix.append(row)
 
     overall_table = (
-        ["agent", "tasks solved / attempted", "pass rate", "mean attempts to solve", "median wall time", "tokens", "cost", "held-out pass rate"],
+        ["agent", "trials solved / complete", "pass rate", "mean attempts to solve", "median wall time", "tokens", "cost", "held-out pass rate"],
         [row for _, _, row in overall],
     )
     return overall_table, (["agent", *task_names], matrix)

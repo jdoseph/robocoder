@@ -81,11 +81,11 @@ def test_leaderboard_metrics_and_parity_with_web() -> None:
     overall, matrix = tables(runs)
     by_agent = {row[0]: row for row in overall[1]}
     assert by_agent["beta"] == ["beta", "4 / 4", "100%", "1.3", "1m01s", "-", "-", "100%"]
-    assert by_agent["alpha"] == ["alpha", "1 / 8", "13%", "1.0", "3s", "170", "$0.13", "13%"]
+    assert by_agent["alpha"] == ["alpha", "2 / 10", "8%", "1.5", "3s", "170", "$0.13", "21%"]
 
     matrix_by_agent = {row[0]: row for row in matrix[1]}
     t1_idx = matrix[0].index("t1")
-    assert matrix_by_agent["alpha"][t1_idx] == "✓ 1 att, 3s"
+    assert matrix_by_agent["alpha"][t1_idx] == "2/3 (67%, best 1 att, 3s)"
     assert matrix_by_agent["beta"][t1_idx] == "✓ 1 att, 1m01s"
 
     driver = r"""
