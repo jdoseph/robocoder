@@ -91,6 +91,14 @@ Attempt workdirs are created in a temporary directory outside the repo, and arti
 - **Hidden from agents:** `/workspace`, the repo, reference controllers, held-out seeds, the rest of `$HOME`, sibling attempt directories, and other trials' workdirs.
 - **Not covered for agents:** agents keep outbound network (required for model API calls) and read-write access to their own CLI state dir (`~/.claude` or `~/.gemini/antigravity-cli`), with no seccomp/cgroups or domain-level egress allowlist.
 
+## Held-out seeds
+
+Controllers that pass visible seeds (`0, 1, 2`) are verified on 10 held-out seeds (`robocoder/heldout.py`) in an ephemeral temp directory with no rendering or kept output.
+
+- **Salted rotation (`salted` mode):** When a secret salt is configured via `ROBOCODER_HELDOUT_SALT` (checked first) or the gitignored file `.robocoder/heldout_salt` (created with `0600` permissions by `robocoder heldout-salt --new`), held-out seeds are derived deterministically via `HMAC-SHA256(salt, task_name + "\0" + round_id + "\0" + counter)` into `[10_000, 2**31 - 1]`, disjoint from visible seeds `0..2`. The round identifier comes from `--heldout-round`, `ROBOCODER_HELDOUT_ROUND`, or `"default"`.
+- **Fallback (`public-dev` mode):** When no salt is configured, held-out evaluation falls back to `DEFAULT_HELDOUT` (`1000..1009`) and labels the run `public-dev`.
+- **No-leak & result metadata:** `ROBOCODER_HELDOUT_SALT` is scrubbed from the environment while running agent CLIs and never written to workdirs, feedback, CLI output, or result JSON. Each `RunResult` records `heldout_mode` (`"salted"` vs `"public-dev"`), `heldout_round`, and `heldout_salt_fingerprint` (first 8 hex characters of `SHA-256(salt)`).
+
 ## Storage layout
 
 Planned, written by `loop.py` and the leaderboard step. Only real runs are committed.
@@ -120,13 +128,16 @@ Per-attempt evaluation output (`report.json`, per-seed frame directories) is wri
 Defined in `robocoder/leaderboard.py` and mirrored identically by `web/app.js`:
 
 - **Agent label**: `agent` when `model` is empty, `null`, or `"default"`, otherwise `"{agent} ({model})"`.
-- **Best run per `(agent, task)`**: solved beats completed-unsolved beats incomplete (`stopped_reason` set and not solved); ties break by fewer `attempts_used`, shorter finite `total_wall_seconds`, then lexicographically smaller `run_id`.
-- **Tasks solved / attempted** and **pass rate**: count and ratio of solved best runs over completed best runs (pass rate rounded half-up to whole percent, or `-` when none completed). Runs stopped by `agent_limit` or `agent_error` are excluded from the solve-rate denominator and shown as `incomplete (<stopped_reason>)` in the per-task matrix.
-- **Mean attempts to solve**: mean `attempts_used` over solved best runs (1 decimal place, half-up), or `-` if none solved.
-- **Median wall time**: median finite `total_wall_seconds` over completed best runs, rounded half-up to whole seconds (`XmYYs` if >= 60 s, else `Xs`), or `-`.
+- **Complete trials per `(agent, task)`**: runs that are not incomplete (incomplete runs have `stopped_reason` set and `solved` false, e.g. `agent_limit` or `agent_error`). Incomplete runs are excluded from solve-rate, attempt, wall-time, and held-out denominators; a task with only incomplete runs is excluded from the task denominator and shown as `incomplete (<stopped_reason>)` in the per-task matrix.
+- **Best run per `(agent, task)`**: used only to select the representative run for per-cell detail and links (never for headline ranking). Solved beats completed-unsolved beats incomplete; ties break by fewer `attempts_used`, shorter finite `total_wall_seconds`, then lexicographically smaller `run_id`.
+- **Trials solved / complete**: total solved complete trials over total complete trials across all tasks for the agent.
+- **Pass rate (headline)**: for each task with at least one complete trial, the fraction of complete trials solved (`k / n`), averaged equally across those tasks and rounded half-up to a whole percent (or `-` when no task has a complete trial). Adding a lucky rerun cannot turn a previously failed task into 100%, and rerunning an easy task cannot outweigh other tasks.
+- **Mean attempts to solve**: mean `attempts_used` over all solved complete trials (1 decimal place, half-up), or `-` if none solved.
+- **Median wall time**: median finite `total_wall_seconds` over all complete trials, rounded half-up to whole seconds (`XmYYs` if >= 60 s, else `Xs`), or `-`.
 - **Tokens** and **cost**: summed across all attempts and `agent_errors` of all runs for the agent (including records with only `input_tokens` or only `output_tokens`; finite `cost_usd` formatted to 2 decimal places, half-up), or `-` when absent.
-- **Held-out pass rate**: mean finite `heldout_pass_rate` over completed best runs (whole percent, half-up), or `-`.
-- **Ordering**: overall table sorted by descending pass rate (agents with no completed tasks last) then ascending agent label; per-task matrix sorted by ascending agent label and ascending task name.
+- **Held-out pass rate**: per-task mean of finite `heldout_pass_rate` over complete trials, averaged equally across tasks with at least one finite `heldout_pass_rate` (whole percent, half-up), or `-`.
+- **Per-task matrix cell**: `-` when no runs exist; `incomplete (<stopped_reason>)` when only incomplete runs exist; `✓ <att> att, <dur>` or `✗ <att> att` for a single complete trial (`n = 1`); and for `n >= 2` complete trials with `k` solved, `✓ k/n (<att> att, <dur>)` when `k == n`, `✗ 0/n (<att> att)` when `k == 0`, or `k/n (<pct>%, best <att> att, <dur>)` when `0 < k < n`.
+- **Ordering**: overall table sorted by descending headline pass rate (agents with no complete trials last) then ascending agent label; per-task matrix sorted by ascending agent label and ascending task name.
 
 ## Future: Rust sandbox runner
 

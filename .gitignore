@@ -4,3 +4,4 @@ runs/
 *.egg-info
 .pytest_cache
 .handoff-ready
+.robocoder/heldout_salt

@@ -59,10 +59,32 @@ def cmd_run(args: argparse.Namespace) -> int:
     for name in names:
         task = get_task(name)
         out_dir = Path("runs") / f"{stamp}_{agent.name}_{task.name}"
-        result = solve(task, agent, args.max_attempts, out_dir, Path("results"), jail=args.jail)
-        print(f"{task.name:<18} {'SOLVED' if result.solved else 'unsolved':<9} attempts={result.attempts_used} heldout={result.heldout_pass_rate} wall={result.total_wall_seconds:.0f}s")
+        result = solve(task, agent, args.max_attempts, out_dir, Path("results"), jail=args.jail, heldout_round=args.heldout_round)
+        print(f"{task.name:<18} {'SOLVED' if result.solved else 'unsolved':<9} attempts={result.attempts_used} heldout={result.heldout_pass_rate} mode={result.heldout_mode} wall={result.total_wall_seconds:.0f}s")
         all_solved &= result.solved
     return 0 if all_solved else 1
+
+
+def cmd_heldout_salt(args: argparse.Namespace) -> int:
+    from robocoder.heldout import create_salt_file, resolve_heldout_config
+
+    if args.force and not args.new:
+        print("error: --force requires --new", file=sys.stderr)
+        return 2
+    salt_path = Path(args.path)
+    if args.new:
+        path, fp, created = create_salt_file(salt_path, force=args.force)
+        if created:
+            print(f"created {path} (0600) fingerprint={fp}")
+        else:
+            print(f"salt file already exists at {path} fingerprint={fp} (use --force to rotate)")
+        return 0
+    cfg = resolve_heldout_config(salt_path=salt_path)
+    if cfg.mode == "salted":
+        print(f"heldout_mode=salted source={cfg.source} round={cfg.round_id} fingerprint={cfg.salt_fingerprint}")
+    else:
+        print("heldout_mode=public-dev (no salt configured; run 'robocoder heldout-salt --new' to create one)")
+    return 0
 
 
 def cmd_leaderboard(args: argparse.Namespace) -> int:
@@ -98,7 +120,14 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--model", default="default")
     p_run.add_argument("--timeout", type=float, default=600.0)
     p_run.add_argument("--jail", default="auto", choices=["auto", "bwrap", "none"])
+    p_run.add_argument("--heldout-round", default=None, help="held-out seed round identifier (overrides ROBOCODER_HELDOUT_ROUND)")
     p_run.set_defaults(func=cmd_run)
+
+    p_salt = sub.add_parser("heldout-salt", help="create or inspect the gitignored held-out seed salt")
+    p_salt.add_argument("--new", action="store_true", help="create the gitignored salt file (0600) if missing")
+    p_salt.add_argument("--force", action="store_true", help="rotate/overwrite an existing salt file (requires --new)")
+    p_salt.add_argument("--path", default=".robocoder/heldout_salt", help="salt file path (default: .robocoder/heldout_salt)")
+    p_salt.set_defaults(func=cmd_heldout_salt)
 
     sub.add_parser("leaderboard", help="regenerate LEADERBOARD.md and docs/index.html").set_defaults(func=cmd_leaderboard)
 

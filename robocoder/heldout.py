@@ -5,8 +5,15 @@ Nothing here may be written into an attempt workdir, TASK.md or FEEDBACK.md.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import os
+import secrets
 import tempfile
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Iterator, Literal
 
 import numpy as np
 
@@ -15,16 +22,207 @@ from robocoder.types import TaskSpec
 
 VISIBLE_SEEDS = [0, 1, 2]
 DEFAULT_HELDOUT = list(range(1000, 1010))
-HELDOUT_SEEDS: dict[str, list[int]] = {}  # per-task override; tasks not listed use DEFAULT_HELDOUT
+HELDOUT_SEEDS: dict[str, list[int]] = {}  # per-task override in public-dev mode
+HELDOUT_COUNT = len(DEFAULT_HELDOUT)
+
+SALT_ENV_VAR = "ROBOCODER_HELDOUT_SALT"
+ROUND_ENV_VAR = "ROBOCODER_HELDOUT_ROUND"
+DEFAULT_SALT_PATH = Path(".robocoder/heldout_salt")
+DEFAULT_ROUND_ID = "default"
+
+SALTED_SEED_MIN = 10_000
+SALTED_SEED_MAX = 2**31 - 1
+
+MODE_SALTED: Literal["salted"] = "salted"
+MODE_PUBLIC_DEV: Literal["public-dev"] = "public-dev"
+HeldoutMode = Literal["salted", "public-dev"]
+SaltSource = Literal["env", "file", "arg", "none"]
 
 
-def heldout_seeds(task_name: str) -> list[int]:
+@dataclass(frozen=True)
+class HeldoutConfig:
+    mode: HeldoutMode
+    round_id: str | None
+    salt_fingerprint: str | None
+    source: SaltSource
+    _salt: str | None = field(default=None, repr=False)
+
+
+def salt_fingerprint(salt: str) -> str:
+    """Returns the first 8 hex characters of SHA-256(salt); never the salt itself."""
+    return hashlib.sha256(salt.encode("utf-8")).hexdigest()[:8]
+
+
+def load_salt(salt_path: Path | None = None) -> tuple[str | None, SaltSource]:
+    env_salt = os.environ.get(SALT_ENV_VAR, "").strip()
+    if env_salt:
+        return env_salt, "env"
+    path = DEFAULT_SALT_PATH if salt_path is None else Path(salt_path)
+    if path.is_file():
+        try:
+            file_salt = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            file_salt = ""
+        if file_salt:
+            return file_salt, "file"
+    return None, "none"
+
+
+def resolve_heldout_config(
+    *,
+    salt: str | None = None,
+    round_id: str | None = None,
+    salt_path: Path | None = None,
+) -> HeldoutConfig:
+    if salt is not None:
+        clean = salt.strip()
+        resolved_salt, source = (clean, "arg") if clean else (None, "none")
+    else:
+        resolved_salt, source = load_salt(salt_path)
+
+    if resolved_salt is None:
+        return HeldoutConfig(
+            mode=MODE_PUBLIC_DEV,
+            round_id=None,
+            salt_fingerprint=None,
+            source="none",
+            _salt=None,
+        )
+
+    raw_round = round_id if round_id is not None else os.environ.get(ROUND_ENV_VAR, "")
+    resolved_round = raw_round.strip() or DEFAULT_ROUND_ID
+    return HeldoutConfig(
+        mode=MODE_SALTED,
+        round_id=resolved_round,
+        salt_fingerprint=salt_fingerprint(resolved_salt),
+        source=source,
+        _salt=resolved_salt,
+    )
+
+
+def derive_heldout_seeds(
+    task_name: str,
+    salt: str,
+    round_id: str = DEFAULT_ROUND_ID,
+    count: int = HELDOUT_COUNT,
+) -> list[int]:
+    """Deterministically derives `count` unique held-out seeds via HMAC-SHA256."""
+    clean_salt = salt.strip()
+    clean_round = round_id.strip()
+    if not clean_salt:
+        raise ValueError("held-out salt must be non-empty")
+    if not clean_round:
+        raise ValueError("held-out round_id must be non-empty")
+    if count < 1:
+        raise ValueError("count must be at least 1")
+
+    key = clean_salt.encode("utf-8")
+    visible = set(VISIBLE_SEEDS)
+    span = SALTED_SEED_MAX - SALTED_SEED_MIN + 1
+    seeds: list[int] = []
+    seen: set[int] = set()
+    counter = 0
+    while len(seeds) < count:
+        msg = f"{task_name}\x00{clean_round}\x00{counter}".encode("utf-8")
+        digest = hmac.new(key, msg, hashlib.sha256).digest()
+        candidate = SALTED_SEED_MIN + (int.from_bytes(digest[:8], "big") % span)
+        counter += 1
+        if candidate not in seen and candidate not in visible:
+            seen.add(candidate)
+            seeds.append(candidate)
+    return seeds
+
+
+def heldout_seeds(
+    task_name: str,
+    *,
+    salt: str | None = None,
+    round_id: str | None = None,
+    salt_path: Path | None = None,
+    config: HeldoutConfig | None = None,
+) -> list[int]:
+    cfg = config if config is not None else resolve_heldout_config(salt=salt, round_id=round_id, salt_path=salt_path)
+    if cfg.mode == MODE_SALTED and cfg._salt is not None and cfg.round_id is not None:
+        return derive_heldout_seeds(task_name, cfg._salt, cfg.round_id)
     return list(HELDOUT_SEEDS.get(task_name, DEFAULT_HELDOUT))
 
 
-def evaluate_heldout(task: TaskSpec, controller: Path) -> tuple[int, int]:
+def create_salt_file(salt_path: Path = DEFAULT_SALT_PATH, *, force: bool = False) -> tuple[Path, str, bool]:
+    """Creates a 0600 secret salt file if missing (or rotates it when force=True).
+
+    Returns (path, salt_fingerprint, created). Never returns the raw salt.
+    """
+    path = Path(salt_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    if path.exists() and not force:
+        existing = path.read_text(encoding="utf-8").strip()
+        if not existing:
+            raise ValueError(f"salt file {path} exists but is empty; pass --force to replace it")
+        return path, salt_fingerprint(existing), False
+
+    new_salt = secrets.token_hex(32)
+    payload = (new_salt + "\n").encode("utf-8")
+
+    if force:
+        fd, tmp_name = tempfile.mkstemp(prefix=".heldout_salt_", dir=str(path.parent))
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(payload)
+            os.replace(tmp_name, path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+        os.chmod(path, 0o600)
+        return path, salt_fingerprint(new_salt), True
+
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        existing = path.read_text(encoding="utf-8").strip()
+        if not existing:
+            raise ValueError(f"salt file {path} exists but is empty; pass --force to replace it")
+        return path, salt_fingerprint(existing), False
+
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(payload)
+    except BaseException:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return path, salt_fingerprint(new_salt), True
+
+
+@contextmanager
+def hide_salt_env() -> Iterator[None]:
+    """Temporarily removes ROBOCODER_HELDOUT_SALT from os.environ while running untrusted agents."""
+    saved = os.environ.pop(SALT_ENV_VAR, None)
+    try:
+        yield
+    finally:
+        if saved is not None:
+            os.environ[SALT_ENV_VAR] = saved
+
+
+def evaluate_heldout(
+    task: TaskSpec,
+    controller: Path,
+    *,
+    config: HeldoutConfig | None = None,
+    salt: str | None = None,
+    round_id: str | None = None,
+    salt_path: Path | None = None,
+) -> tuple[int, int]:
     """Returns (failed, total) on the held-out seeds. Renders nothing and keeps no output."""
-    seeds = heldout_seeds(task.name)
+    seeds = heldout_seeds(task.name, salt=salt, round_id=round_id, salt_path=salt_path, config=config)
     with tempfile.TemporaryDirectory(prefix="robocoder_heldout_") as tmp:
         report = evaluate(task, controller, seeds, Path(tmp), render=False)
     return sum(not s.passed for s in report.seeds), len(seeds)

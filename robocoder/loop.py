@@ -13,7 +13,7 @@ from pathlib import Path
 from robocoder import __version__
 from robocoder.agents.base import Agent
 from robocoder.episode import evaluate, report_markdown
-from robocoder.heldout import evaluate_heldout, feedback_note
+from robocoder.heldout import evaluate_heldout, feedback_note, hide_salt_env, resolve_heldout_config
 from robocoder.sandbox import isolation_mode, resolve_jail_mode
 from robocoder.types import AgentErrorRecord, AttemptRecord, EpisodeReport, RunResult, TaskSpec
 
@@ -140,11 +140,13 @@ def solve(
     render: bool = True,
     jail: str | None = None,
     max_consecutive_agent_errors: int = DEFAULT_MAX_CONSECUTIVE_AGENT_ERRORS,
+    heldout_round: str | None = None,
 ) -> RunResult:
     """Runs the attempt loop. With results_dir, also saves the run JSON, final controller and clips there."""
     if max_consecutive_agent_errors < 1:
         raise ValueError("max_consecutive_agent_errors must be at least 1")
     resolved_jail = resolve_jail_mode(getattr(agent, "jail", "auto") if jail is None else jail)
+    heldout_cfg = resolve_heldout_config(round_id=heldout_round)
     run_id = uuid.uuid4().hex[:8]
     started = datetime.now(timezone.utc)
     start = time.monotonic()
@@ -163,7 +165,8 @@ def solve(
             call_index += 1
             workdir = scratch / f"call_{call_index}"
             prepare_workdir(task, workdir, code, report, prev_eval, retry_note + eval_note)
-            call = agent.write_controller(workdir, PROMPT)
+            with hide_salt_env():
+                call = agent.write_controller(workdir, PROMPT)
             limit_match = detect_agent_limit(_read_agent_log(call.log_path))
 
             controller = workdir / "controller.py"
@@ -224,7 +227,7 @@ def solve(
             heldout_passed = heldout_rate = None
             eval_note = ""
             if report.passed:
-                failed, total = evaluate_heldout(task, controller)
+                failed, total = evaluate_heldout(task, controller, config=heldout_cfg)
                 heldout_passed, heldout_rate = failed == 0, round((total - failed) / total, 4)
                 if failed:
                     reasons = ["heldout_failed"]
@@ -272,6 +275,9 @@ def solve(
         isolation=isolation_mode(),
         agent_errors=agent_errors,
         stopped_reason=stopped_reason,
+        heldout_mode=heldout_cfg.mode,
+        heldout_round=heldout_cfg.round_id,
+        heldout_salt_fingerprint=heldout_cfg.salt_fingerprint,
     )
     if results_dir is not None:
         save_result(result, code, results_dir)

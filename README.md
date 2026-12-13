@@ -12,7 +12,7 @@ In plain words: AI teaches itself to make robots do things inside a video game.
 2. A coding agent (Claude Code, Antigravity, or anything with a CLI) gets the task brief and writes `controller.py`.
 3. robocoder runs the controller in MuJoCo across several random seeds. The controller runs in its own sandboxed process and only sees observations, so it can't read or edit the simulator state.
 4. The agent gets a report back: pass or fail per seed, a one-line failure reason ("pole angle reached 0.41 rad at t=1.84 s"), metrics, the traceback if it crashed, and rendered frames it can open.
-5. Repeat until it passes or runs out of attempts. A pass on the visible seeds is then checked on held-out seeds the agent never sees, so a controller that memorizes the visible cases doesn't count as solved.
+5. Repeat until it passes or runs out of attempts. A pass on the visible seeds is then checked on held-out seeds the agent never sees (rotated per round from a local secret via `robocoder heldout-salt --new` or `ROBOCODER_HELDOUT_SALT`, with `public-dev` fallback), so a controller that memorizes the visible cases doesn't count as solved.
 6. Each run is saved as JSON, and the leaderboard ranks agents as robot programmers.
 
 The controller contract:
