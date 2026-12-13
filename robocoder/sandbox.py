@@ -48,6 +48,9 @@ class ControllerProcess:
         self.wall_limit = wall_limit
         self.step_timeout = step_timeout
         self._buffer = b""
+        self._tmp: Path | None = None
+        self._proc: subprocess.Popen | None = None
+        self._stderr: Any = None
 
     def __enter__(self) -> ControllerProcess:
         self._tmp = Path(tempfile.mkdtemp(prefix="robocoder_"))
@@ -64,26 +67,29 @@ class ControllerProcess:
             "OPENBLAS_NUM_THREADS": "1",
             "OMP_NUM_THREADS": "1",
         }
-        self._proc = subprocess.Popen(
-            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr, cwd=cwd, env=env
-        )
-        self._deadline = time.monotonic() + self.wall_limit
         try:
+            self._proc = subprocess.Popen(
+                cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr, cwd=cwd, env=env
+            )
+            self._deadline = time.monotonic() + self.wall_limit
             self._raise_if_failed(self._receive(START_TIMEOUT))
-        except ControllerFailure:
+        except BaseException:
             self.__exit__()
             raise
         return self
 
     def __exit__(self, *exc: object) -> None:
         """Kill the child and clean up; __enter__ also calls this when startup fails."""
-        if self._proc.poll() is None:
-            self._proc.kill()
-        self._proc.wait()
-        self._proc.stdin.close()
-        self._proc.stdout.close()
-        self._stderr.close()
-        shutil.rmtree(self._tmp, ignore_errors=True)
+        if self._proc is not None:
+            if self._proc.poll() is None:
+                self._proc.kill()
+            self._proc.wait()
+            self._proc.stdin.close()
+            self._proc.stdout.close()
+        if self._stderr is not None:
+            self._stderr.close()
+        if self._tmp is not None:
+            shutil.rmtree(self._tmp, ignore_errors=True)
 
     def reset(self, seed: int) -> None:
         self._raise_if_failed(self._request({"op": "reset", "seed": seed}))
@@ -91,14 +97,17 @@ class ControllerProcess:
     def step(self, obs: dict[str, Any], t: float) -> list[float]:
         reply = self._request({"op": "step", "obs": obs, "t": t})
         self._raise_if_failed(reply)
-        return self._validate(reply["action"])
+        return self._validate(reply.get("action"))
 
     def _validate(self, action: Any) -> list[float]:
-        ok = (
-            isinstance(action, list)
-            and len(action) == self.action_dim
-            and all(isinstance(a, (int, float)) and not isinstance(a, bool) and math.isfinite(a) for a in action)
-        )
+        try:
+            ok = (
+                isinstance(action, list)
+                and len(action) == self.action_dim
+                and all(isinstance(a, (int, float)) and not isinstance(a, bool) and math.isfinite(a) for a in action)
+            )
+        except OverflowError:
+            ok = False
         if not ok:
             raise ControllerFailure(
                 "bad_action",
@@ -129,11 +138,17 @@ class ControllerProcess:
                 raise self._died()
             self._buffer += chunk
         line, _, self._buffer = self._buffer.partition(b"\n")
-        return json.loads(line)
+        try:
+            reply = json.loads(line)
+        except ValueError:
+            reply = None
+        if not isinstance(reply, dict) or not isinstance(reply.get("ok"), bool):
+            raise ControllerFailure("controller_exception", "controller sent a malformed reply", self._stderr_tail())
+        return reply
 
     def _raise_if_failed(self, reply: dict[str, Any]) -> None:
         if not reply["ok"]:
-            raise ControllerFailure(reply["reason"], reply["message"], self._stderr_tail())
+            raise ControllerFailure(str(reply.get("reason", "controller_exception")), str(reply.get("message", "")), self._stderr_tail())
 
     def _died(self) -> ControllerFailure:
         try:

@@ -135,3 +135,35 @@ def test_attempt_workdir_is_outside_the_repo_and_artifacts_are_copied_back(tmp_p
     saved = out_dir / "attempt_1"
     for name in ("controller.py", "TASK.md", "FEEDBACK.md", "agent.log", "eval/report.json"):
         assert (saved / name).exists(), name
+
+
+def test_huge_int_action_is_bad_action(tmp_path: Path) -> None:
+    assert failure_reason(tmp_path, "def control(obs, t):\n    return [10**400]\n") == "bad_action"
+
+
+@pytest.mark.parametrize("junk", ["garbage", '{"ok": true}', '{"ok": false}', "[1]", "\\xff\\xfe"])
+def test_malformed_reply_is_a_controller_failure(tmp_path: Path, junk: str) -> None:
+    write = f"import os\ndef control(obs, t):\n    for fd in range(3, 10):\n        try:\n            os.write(fd, b'{junk}\\n')\n        except OSError:\n            pass\n    import time\n    time.sleep(5)\n    return [0]\n"
+    assert failure_reason(tmp_path, write) in {"controller_exception", "bad_action"}
+
+
+def test_failed_start_leaks_no_tempdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import tempfile
+
+    import robocoder.sandbox as sandbox
+
+    def leftovers() -> set[str]:
+        return {p.name for p in Path(tempfile.gettempdir()).glob("robocoder_*")}
+
+    def boom(*args, **kwargs):
+        raise OSError("no exec")
+
+    monkeypatch.setattr(sandbox.subprocess, "Popen", boom)
+    path = tmp_path / "controller.py"
+    path.write_text("def control(obs, t):\n    return [0]\n")
+    before = leftovers()
+    with pytest.raises(OSError), ControllerProcess(path, 1):
+        pass
+    assert leftovers() == before
+
+
