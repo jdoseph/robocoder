@@ -137,3 +137,4 @@ Follow-ups: `summarize()` keeps every distinct `env_diff` value per key (`record
 - 2026-12-14 sec lane (agy review of playground slice 3), each finding reproduced first and fixed test-first (`tests/test_sec_f1.py`..`f7.py`):
   - Finding 1 (High): secrets leaked via in-memory report/`reported_model`/`attempt_finished`/next FEEDBACK.md/held-out report dir; now redacted after evaluate and the held-out dir is scrubbed.
   - Finding 2 (High): `http_llm` truncated before redacting; now redacts first, then truncates.
+  - Finding 3 (High): `save_result` redacted serialized JSON text (escaped secrets survived, JSON-syntax secrets corrupted the file); now redacts string values in the parsed structure (`redact_obj`) before `json.dumps`, so the file always parses.

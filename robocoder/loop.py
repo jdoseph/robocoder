@@ -553,5 +553,6 @@ def save_result(result: RunResult, final_code: str, results_dir: Path, secrets: 
     stem = f"{result.started_at[:10]}_{result.agent}_{result.task}_{result.run_id}"
     atomic_write_text(results_dir / "controllers" / f"{stem}.py", final_code)
     path = results_dir / f"{stem}.json"
-    atomic_write_text(path, redact(result.to_json(), secrets))
+    data = redact_obj(json.loads(result.to_json()), secrets)  # redact values, never the JSON syntax
+    atomic_write_text(path, json.dumps(data, indent=2))
     return path
