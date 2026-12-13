@@ -17,6 +17,15 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 | Verification skill | `.cursor/skills/verify-robocoder/scripts/doctor.sh` | mujoco, 7 tasks (doctor fixed 2026-12-13 16:20 JST, it still expected 5), EGL render, Playwright and Chrome all OK |
 | Feature videos | `scripts/make_videos.py`, checked with ffprobe | 8 H.264 MP4s incl. `jail.mp4` and `task-versioning.mp4` (20.9 s, 83 KB) |
 
+## QA pass 2026-12-14 00:16 JST (lane qa)
+
+- verify-robocoder skill end to end: setup + doctor OK (mujoco 4.1.0, 7 tasks, EGL), `drive_eval.sh cartpole_balance` exit 0 with report + frames, `drive_viewer.mjs` leaderboard/run/attempt clicks OK, 0 page errors, 0 failed requests.
+- Exploratory Playwright crawl (desktop 1280 and phone 390 px) over every `web/fixtures/*.json` and `/results/index.json`: leaderboard and every run page, every attempt button clicked. 102 page states, no NaN/undefined/null text, no horizontal overflow, no broken same-origin links, no console errors. Malformed input (object index, broken JSON, cross-origin `?data=`, unknown run id, special-character run id, null fields) shows a readable message without crashing.
+- CLI from a scratch cwd: `run --agent scripted` (exit 1, unsolved), `replay runs/<dir>` (3 seeds bit-exact verified), `regrade --dry-run`, `suite` (`--dry-run`, run, `--status`, resume skips the complete job), `env-check`, `agents`, `heldout-salt --help`. There is no `heldout` subcommand (held-out runs via `run`/`suite`) and no web playground yet (roadmap item E).
+- Bugs filed and fixed test-first: #30 (`replay` on a `results/*.json` printed a raw `KeyError: 'seeds'`; it now explains the file is a run result and points to `runs/<dir>` or a `report.json`) and #31 (the viewer and `leaderboard.py` counted duplicate run_id entries as separate trials; both now keep the first entry and the viewer shows a note about ignored duplicates).
+- Follow-ups shipped test-first: `run`/`suite` exit 2 for incomplete-only outcomes (README exit codes), and a per-job flock in `suite.py` so two concurrent `robocoder suite` runs on the same suite never run one job twice (`tests/test_exit_codes.py`, `tests/test_suite_lock.py`).
+- Notes: result filenames still use the UTC date (class 19; a run at 00:20 JST on 12-14 is named 2026-12-13). `suite --status` `attempts=` counts suite tries, not controller attempts (0 for an adopted run).
+
 ## QA pass 2026-12-13 10:03 JST
 
 - **Checked:** `verify-robocoder` skill end to end (`setup.sh`, `doctor.sh`, `drive_eval.sh` on `cartpole_balance`, `drive_viewer.mjs` on fixture and real `/results/index.json` data), `curl` checks against static server paths (`/.git/config`, `/.venv/pyvenv.cfg`, `/robocoder/...`, `/web/index.html`, `/results/index.json`, `/docs/index.html`), and corrupt/foreign JSON handling in `leaderboard.load_results`.
