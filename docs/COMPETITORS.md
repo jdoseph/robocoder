@@ -18,14 +18,22 @@ The links came from the project owner. I have not checked every claim against th
 
 **SWE-bench** (swebench.com). Not robotics. It is the general pattern we copy: a fixed task set, an automatic pass or fail check, a harness that runs the candidate's output, and a public leaderboard. The lesson is that the check must be hard to game and the environment reproducible.
 
-## What robocoder does differently
+## What makes robocoder stand out
 
-- **It benchmarks whole coding-agent CLIs as black boxes.** The unit under test is `claude -p` or `agy -p` with its own tools and loop, not a model behind a fixed prompt. We measure the agent as someone would use it.
-- **Low-level control at 50 Hz.** The controller outputs torques or forces every 20 ms from raw state. There are no grasp or move-to primitives to lean on.
-- **The controller is process-isolated from the simulator.** The check runs in the parent and the controller sees only observations, so it cannot edit the predicate or read simulator state. The limits of this isolation are in ARCHITECTURE.md.
-- **CPU only.** No GPU and no large simulator install: stock MuJoCo, numpy, and EGL rendering.
-- **Seconds per evaluation.** An episode takes a second or two of wall time, so an agent gets several feedback rounds and the suite runs on a laptop.
+The thesis, from [HARNESS_LANDSCAPE.md](HARNESS_LANDSCAPE.md#4-what-would-make-robocoder-stand-out): general coding harnesses and eval frameworks do not feed simulated physics back to the agent, and robot-coding projects do not publish results you can check. These are judgments scoped to the sources we read, not a survey of everything that exists.
+
+- **A physics-grounded fix loop.** After each attempt the agent gets time series and frames of what the robot did, not only pass or fail. Eureka feeds back training statistics; none of the coding harnesses we read feed back simulated behavior.
+- **A leaderboard you can trust.** Held-out seeds, a verifier the agent cannot reach, tamper checks, repeated trials with intervals, and a published bundle anyone can rerun. Many leaderboards show bare percentages.
+- **Whole coding-agent CLIs, head to head, with cost per success.** The unit under test is `claude -p` or `agy -p` with its own tools and loop, as black boxes, on the same physical tasks.
+- **A viewer that explains.** Video, metric traces and the controller diff on one timeline, with typed failure reasons.
+- **Tasks others can add.** A Harbor-shaped task directory with versioning and re-grading, so tasks outlive any one agent.
+
+Design choices that keep it cheap to run:
+
+- **Low-level control at 50 Hz.** The controller outputs torques or forces every 20 ms from raw state. There are no grasp or move-to primitives.
+- **The controller is process-isolated from the simulator.** The check runs in the parent and the controller sees only observations. The limits of this isolation are in ARCHITECTURE.md.
+- **CPU only, seconds per evaluation.** Stock MuJoCo, numpy and EGL rendering. An agent gets several feedback rounds and the suite runs on a laptop.
 
 ## What we do not have
 
-Their scale: CaP-Bench has over 100 tasks and we have two. We have no perception, no training loop, no hosted leaderboard, and no published results yet. The differences above are design choices. They matter only once the suite and the runs exist.
+Their scale: CaP-Bench has over 100 tasks and we have five. We have no perception, no training loop, no hosted leaderboard, and no published results yet. The differences above are design choices. They matter only once the suite and the runs exist.
