@@ -134,10 +134,31 @@ def make_clip(report: EpisodeReport, dest: Path) -> bool:
 
 
 def _copy_workdir(src: Path, dst: Path) -> None:
-    """Copy a scrubbed workdir; symlinks are dropped, never dereferenced (they could point at unscrubbed files outside it)."""
+    """Copy a scrubbed workdir. Symlinks whose resolved target stays inside src are kept as relative links (never
+    dereferenced); links escaping the tree (they could point at unscrubbed files) are dropped."""
+    root = src.resolve()
+
+    def inside(link: Path) -> bool:
+        try:
+            link.resolve().relative_to(root)
+            return True
+        except (ValueError, OSError, RuntimeError):
+            return False
+
     def ignore(d: str, names: list[str]) -> list[str]:
-        return [n for n in names if (Path(d) / n).is_symlink()]
-    shutil.copytree(src, dst, dirs_exist_ok=True, ignore=ignore)
+        return [n for n in names if (Path(d) / n).is_symlink() and not inside(Path(d) / n)]
+
+    shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True, ignore=ignore)
+    for link in src.rglob("*"):
+        if not link.is_symlink() or not inside(link):
+            continue
+        new = dst / link.relative_to(src)
+        target = dst.resolve() / link.resolve().relative_to(root)
+        try:
+            new.unlink()
+            os.symlink(os.path.relpath(target, new.parent.resolve()), new)
+        except OSError:
+            pass
 
 
 def _redact_report(report: EpisodeReport, secrets: Sequence[str]) -> EpisodeReport:
