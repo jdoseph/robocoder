@@ -10,6 +10,7 @@ import numpy as np
 
 from robocoder.render import Snapshot, render_episode, snapshot
 from robocoder.sandbox import ControllerFailure, ControllerProcess, isolation_mode
+from robocoder.taskversion import task_hash
 from robocoder.types import EpisodeReport, Sample, SeedResult, TaskSpec, Verdict
 
 WALL_LIMIT_S = 30.0
@@ -79,6 +80,8 @@ def evaluate(
         seeds=results,
         wall_seconds=round(time.monotonic() - start, 2),
         isolation=isolation_mode(),
+        task_version=task.version,
+        task_hash=task_hash(task),
     )
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "report.json").write_text(report.to_json())

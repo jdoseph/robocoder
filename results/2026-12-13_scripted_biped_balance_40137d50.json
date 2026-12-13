@@ -30,5 +30,46 @@
   "git_commit": "cfa179c",
   "run_id": "40137d50",
   "heldout_passed": null,
-  "heldout_pass_rate": null
+  "heldout_pass_rate": null,
+  "jail": null,
+  "isolation": null,
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "public-dev",
+  "heldout_round": null,
+  "heldout_salt_fingerprint": null,
+  "trial": 0,
+  "max_attempts": null,
+  "task_version": 2,
+  "task_hash": "e8ff3e56ba5cdb932dc6b3ca6a52e807f128448db2e42ac3852f1a6d3797b7fa",
+  "regrades": [
+    {
+      "regraded_at": "2026-12-13T03:36:25+00:00",
+      "git_commit": "bb6342d",
+      "previous": {
+        "solved": false,
+        "task_version": null,
+        "task_hash": null,
+        "heldout_passed": null,
+        "heldout_pass_rate": null,
+        "heldout_mode": null,
+        "heldout_round": null,
+        "heldout_salt_fingerprint": null
+      },
+      "new": {
+        "solved": false,
+        "task_version": 2,
+        "task_hash": "e8ff3e56ba5cdb932dc6b3ca6a52e807f128448db2e42ac3852f1a6d3797b7fa",
+        "heldout_passed": null,
+        "heldout_pass_rate": null,
+        "heldout_mode": "public-dev",
+        "heldout_round": null,
+        "heldout_salt_fingerprint": null
+      },
+      "failure_reasons": [
+        "torso_pitch"
+      ],
+      "message": "seed 0: torso pitch reached 0.51 rad at t=3.58 s (limit 0.5 rad)"
+    }
+  ]
 }

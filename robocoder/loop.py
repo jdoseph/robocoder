@@ -17,6 +17,7 @@ from robocoder.agents.base import Agent
 from robocoder.episode import evaluate, report_markdown
 from robocoder.heldout import MODE_PUBLIC_DEV, HeldoutConfig, evaluate_heldout, feedback_note, hide_salt_env, resolve_heldout_config
 from robocoder.sandbox import isolation_mode, resolve_jail_mode
+from robocoder.taskversion import task_hash
 from robocoder.types import AgentErrorRecord, AttemptRecord, EpisodeReport, RunResult, TaskSpec
 
 SEEDS = [0, 1, 2]
@@ -285,6 +286,8 @@ def solve(
         heldout_salt_fingerprint=heldout_cfg.salt_fingerprint,
         trial=trial,
         max_attempts=max_attempts,
+        task_version=task.version,
+        task_hash=task_hash(task),
     )
     if results_dir is not None:
         save_result(result, code, results_dir)

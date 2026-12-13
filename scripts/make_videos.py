@@ -317,6 +317,94 @@ def jail(work: Path) -> Frames:
     return frames
 
 
+T2_PARENT = "1213015^"  # last commit before the T2 grader audit changed biped_balance's rules
+
+
+def _git_show(rev_path: str) -> str:
+    return subprocess.run(["git", "show", rev_path], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+
+
+def task_versioning(work: Path) -> Frames:
+    import io
+    import types
+
+    from robocoder.regrade import regrade_results
+    from robocoder.types import AttemptRecord, RunResult
+
+    task = get_task("biped_balance")
+    rel = "robocoder/tasks/biped_balance"
+    old_ctrl = write_controller(work, "old_biped_reference", _git_show(f"{T2_PARENT}:{rel}/reference_controller.py"))
+    module = types.ModuleType("biped_balance_v1")
+    module.__file__ = str(ROOT / rel / "task.py")  # old rules, same scene file
+    exec(compile(_git_show(f"{T2_PARENT}:{rel}/task.py"), "biped_balance_v1/task.py", "exec"), module.__dict__)
+    v1 = module.TASK
+    old = evaluate(v1, old_ctrl, [0], work / "tv_v1", render=True)
+    new = run(task.name, old_ctrl, work, "tv_v2", seeds=(0,))
+    o, n = old.seeds[0], new.seeds[0]
+
+    frames = card("Task versions + regrade", [
+        "Every result now records which task rules graded it:",
+        "  task_version  (bumped by hand when a check changes)",
+        "  task_hash     (SHA-256 of task.py, scene.xml, README.md)",
+        "",
+        "Why: the grader audit (T2) tightened three tasks",
+        "(cartpole_balance, pick_place, biped_balance -> v2).",
+        "Old scores were graded under the old rules.",
+    ], 4.5)
+    frames += clip(gif_frames(o.gif), f"biped_balance v{v1.version} rules: " + ("PASS" if o.passed else f"FAIL {o.failure_reason}"),
+                   GOOD if o.passed else BAD, dup=1)
+    frames += clip(gif_frames(n.gif), f"Same controller, v{task.version} rules: " + ("PASS" if n.passed else f"FAIL {n.failure_reason}"),
+                   GOOD if n.passed else BAD, dup=1)
+
+    # A result saved before task versions existed (graded under v1 rules), then a real regrade over it.
+    results = work / "results"
+    (results / "controllers").mkdir(parents=True)
+    code = old_ctrl.read_text()
+    stem = "2026-12-13_demo_biped_balance_v1demo01"
+    (results / "controllers" / f"{stem}.py").write_text(code)
+    saved = RunResult(
+        agent="demo", model="default", task=task.name, solved=True, attempts_used=1,
+        attempts=[AttemptRecord(attempt=1, passed=True, failure_reasons=[], agent_seconds=0.0, eval_seconds=0.0,
+                                message="all seeds passed", controller_code=code, heldout_passed=True, heldout_pass_rate=1.0)],
+        total_wall_seconds=0.0, started_at="2026-12-13T00:00:00+00:00", harness_version="0.1.0", git_commit="d925163",
+        run_id="v1demo01", heldout_passed=True, heldout_pass_rate=1.0,  # saved before T3: no task_version/hash
+    )
+    (results / f"{stem}.json").write_text(saved.to_json())
+    buf = io.StringIO()
+    regrade_results(results, out=buf)
+    after = RunResult.from_json((results / f"{stem}.json").read_text())
+    entry = after.regrades[-1]
+    out_lines = [ln.replace(f"{stem}.json", "demo result").strip() for ln in buf.getvalue().splitlines() if ln.strip()][:2]
+    frames += card("$ robocoder regrade", [
+        *out_lines,
+        "",
+        f"solved:       {entry['previous']['solved']} -> {after.solved}",
+        f"task_version: {entry['previous']['task_version']} -> {after.task_version}",
+        f"task_hash:    {after.task_hash[:16]}...",
+        f"reason:       {', '.join(entry['failure_reasons'])}",
+        *wrap(f"message:      {entry['message']}", 70),
+        "",
+        "Demo result: the pre-T2 biped reference controller, saved",
+        "before task versions existed. Attempts stay as history;",
+        "the old verdict is kept in regrades[].",
+    ], 7, BAD if not after.solved else GOOD, mono=True, size=13)
+
+    real = io.StringIO()
+    regrade_results(ROOT / "results", regrade_all=True, dry_run=True, out=real)
+    summary = [ln for ln in real.getvalue().splitlines() if ln.startswith("Summary")]
+    n_runs = sum(1 for p in (ROOT / "results").glob("*.json") if p.name != "index.json")
+    frames += card("Real results/ (dry run)", [
+        f"Saved controllers of the {n_runs} runs in results/,",
+        "rescored under the current rules:",
+        "",
+        *summary,
+        "",
+        "LEADERBOARD.md flags runs graded under older or unknown",
+        "task rules until they are regraded.",
+    ], 5, GOOD)
+    return frames
+
+
 FEATURES = {
     "feedback_loop": feedback_loop,
     "task_suite": task_suite,
@@ -325,6 +413,7 @@ FEATURES = {
     "leaderboard": leaderboard,
     "heldout_seeds": heldout_seeds_video,
     "jail": jail,
+    "task-versioning": task_versioning,
 }
 
 

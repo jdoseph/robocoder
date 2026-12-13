@@ -34,9 +34,41 @@
     "isolation": null,
     "agent_errors": [],
     "stopped_reason": null,
-    "heldout_mode": null,
+    "heldout_mode": "public-dev",
     "heldout_round": null,
-    "heldout_salt_fingerprint": null
+    "heldout_salt_fingerprint": null,
+    "trial": 0,
+    "max_attempts": null,
+    "task_version": 2,
+    "task_hash": "aa0599402b074b64f97e0e0fdebefbf27991c807ecb7f0eac665b808a5d4bebc",
+    "regrades": [
+      {
+        "regraded_at": "2026-12-13T03:36:21+00:00",
+        "git_commit": "bb6342d",
+        "previous": {
+          "solved": true,
+          "task_version": null,
+          "task_hash": null,
+          "heldout_passed": true,
+          "heldout_pass_rate": 1.0,
+          "heldout_mode": null,
+          "heldout_round": null,
+          "heldout_salt_fingerprint": null
+        },
+        "new": {
+          "solved": true,
+          "task_version": 2,
+          "task_hash": "aa0599402b074b64f97e0e0fdebefbf27991c807ecb7f0eac665b808a5d4bebc",
+          "heldout_passed": true,
+          "heldout_pass_rate": 1.0,
+          "heldout_mode": "public-dev",
+          "heldout_round": null,
+          "heldout_salt_fingerprint": null
+        },
+        "failure_reasons": [],
+        "message": "all seeds passed"
+      }
+    ]
   },
   {
     "agent": "agy",
@@ -73,9 +105,41 @@
     "isolation": null,
     "agent_errors": [],
     "stopped_reason": null,
-    "heldout_mode": null,
+    "heldout_mode": "public-dev",
     "heldout_round": null,
-    "heldout_salt_fingerprint": null
+    "heldout_salt_fingerprint": null,
+    "trial": 0,
+    "max_attempts": null,
+    "task_version": 1,
+    "task_hash": "3e56b190f978744b7df198f5dd237b247ba95d8d28f868182f650ff90a7f460e",
+    "regrades": [
+      {
+        "regraded_at": "2026-12-13T03:36:19+00:00",
+        "git_commit": "bb6342d",
+        "previous": {
+          "solved": true,
+          "task_version": null,
+          "task_hash": null,
+          "heldout_passed": true,
+          "heldout_pass_rate": 1.0,
+          "heldout_mode": null,
+          "heldout_round": null,
+          "heldout_salt_fingerprint": null
+        },
+        "new": {
+          "solved": true,
+          "task_version": 1,
+          "task_hash": "3e56b190f978744b7df198f5dd237b247ba95d8d28f868182f650ff90a7f460e",
+          "heldout_passed": true,
+          "heldout_pass_rate": 1.0,
+          "heldout_mode": "public-dev",
+          "heldout_round": null,
+          "heldout_salt_fingerprint": null
+        },
+        "failure_reasons": [],
+        "message": "all seeds passed"
+      }
+    ]
   },
   {
     "agent": "claude",
@@ -112,9 +176,41 @@
     "isolation": null,
     "agent_errors": [],
     "stopped_reason": null,
-    "heldout_mode": null,
+    "heldout_mode": "public-dev",
     "heldout_round": null,
-    "heldout_salt_fingerprint": null
+    "heldout_salt_fingerprint": null,
+    "trial": 0,
+    "max_attempts": null,
+    "task_version": 2,
+    "task_hash": "aa0599402b074b64f97e0e0fdebefbf27991c807ecb7f0eac665b808a5d4bebc",
+    "regrades": [
+      {
+        "regraded_at": "2026-12-13T03:36:24+00:00",
+        "git_commit": "bb6342d",
+        "previous": {
+          "solved": true,
+          "task_version": null,
+          "task_hash": null,
+          "heldout_passed": true,
+          "heldout_pass_rate": 1.0,
+          "heldout_mode": null,
+          "heldout_round": null,
+          "heldout_salt_fingerprint": null
+        },
+        "new": {
+          "solved": true,
+          "task_version": 2,
+          "task_hash": "aa0599402b074b64f97e0e0fdebefbf27991c807ecb7f0eac665b808a5d4bebc",
+          "heldout_passed": true,
+          "heldout_pass_rate": 1.0,
+          "heldout_mode": "public-dev",
+          "heldout_round": null,
+          "heldout_salt_fingerprint": null
+        },
+        "failure_reasons": [],
+        "message": "all seeds passed"
+      }
+    ]
   },
   {
     "agent": "claude",
@@ -169,9 +265,41 @@
     "isolation": null,
     "agent_errors": [],
     "stopped_reason": null,
-    "heldout_mode": null,
+    "heldout_mode": "public-dev",
     "heldout_round": null,
-    "heldout_salt_fingerprint": null
+    "heldout_salt_fingerprint": null,
+    "trial": 0,
+    "max_attempts": null,
+    "task_version": 1,
+    "task_hash": "3e56b190f978744b7df198f5dd237b247ba95d8d28f868182f650ff90a7f460e",
+    "regrades": [
+      {
+        "regraded_at": "2026-12-13T03:36:21+00:00",
+        "git_commit": "bb6342d",
+        "previous": {
+          "solved": true,
+          "task_version": null,
+          "task_hash": null,
+          "heldout_passed": true,
+          "heldout_pass_rate": 1.0,
+          "heldout_mode": null,
+          "heldout_round": null,
+          "heldout_salt_fingerprint": null
+        },
+        "new": {
+          "solved": true,
+          "task_version": 1,
+          "task_hash": "3e56b190f978744b7df198f5dd237b247ba95d8d28f868182f650ff90a7f460e",
+          "heldout_passed": true,
+          "heldout_pass_rate": 1.0,
+          "heldout_mode": "public-dev",
+          "heldout_round": null,
+          "heldout_salt_fingerprint": null
+        },
+        "failure_reasons": [],
+        "message": "all seeds passed"
+      }
+    ]
   },
   {
     "agent": "scripted",
@@ -210,9 +338,43 @@
     "isolation": null,
     "agent_errors": [],
     "stopped_reason": null,
-    "heldout_mode": null,
+    "heldout_mode": "public-dev",
     "heldout_round": null,
-    "heldout_salt_fingerprint": null
+    "heldout_salt_fingerprint": null,
+    "trial": 0,
+    "max_attempts": null,
+    "task_version": 2,
+    "task_hash": "aa0599402b074b64f97e0e0fdebefbf27991c807ecb7f0eac665b808a5d4bebc",
+    "regrades": [
+      {
+        "regraded_at": "2026-12-13T03:36:27+00:00",
+        "git_commit": "bb6342d",
+        "previous": {
+          "solved": false,
+          "task_version": null,
+          "task_hash": null,
+          "heldout_passed": null,
+          "heldout_pass_rate": null,
+          "heldout_mode": null,
+          "heldout_round": null,
+          "heldout_salt_fingerprint": null
+        },
+        "new": {
+          "solved": false,
+          "task_version": 2,
+          "task_hash": "aa0599402b074b64f97e0e0fdebefbf27991c807ecb7f0eac665b808a5d4bebc",
+          "heldout_passed": null,
+          "heldout_pass_rate": null,
+          "heldout_mode": "public-dev",
+          "heldout_round": null,
+          "heldout_salt_fingerprint": null
+        },
+        "failure_reasons": [
+          "pole_fell"
+        ],
+        "message": "seed 0: pole angle reached 0.37 rad at t=0.42 s (limit 0.35)"
+      }
+    ]
   },
   {
     "agent": "scripted",
@@ -251,9 +413,43 @@
     "isolation": null,
     "agent_errors": [],
     "stopped_reason": null,
-    "heldout_mode": null,
+    "heldout_mode": "public-dev",
     "heldout_round": null,
-    "heldout_salt_fingerprint": null
+    "heldout_salt_fingerprint": null,
+    "trial": 0,
+    "max_attempts": null,
+    "task_version": 1,
+    "task_hash": "3e56b190f978744b7df198f5dd237b247ba95d8d28f868182f650ff90a7f460e",
+    "regrades": [
+      {
+        "regraded_at": "2026-12-13T03:36:25+00:00",
+        "git_commit": "bb6342d",
+        "previous": {
+          "solved": false,
+          "task_version": null,
+          "task_hash": null,
+          "heldout_passed": null,
+          "heldout_pass_rate": null,
+          "heldout_mode": null,
+          "heldout_round": null,
+          "heldout_salt_fingerprint": null
+        },
+        "new": {
+          "solved": false,
+          "task_version": 1,
+          "task_hash": "3e56b190f978744b7df198f5dd237b247ba95d8d28f868182f650ff90a7f460e",
+          "heldout_passed": null,
+          "heldout_pass_rate": null,
+          "heldout_mode": "public-dev",
+          "heldout_round": null,
+          "heldout_salt_fingerprint": null
+        },
+        "failure_reasons": [
+          "timeout"
+        ],
+        "message": "seed 0: end effector was 0.628 m from the target at t=5.00 s moving at 0.091 m/s (needs < 0.02 m and < 0.05 m/s for 0.5 s)"
+      }
+    ]
   },
   {
     "agent": "scripted",
@@ -292,9 +488,43 @@
     "isolation": null,
     "agent_errors": [],
     "stopped_reason": null,
-    "heldout_mode": null,
+    "heldout_mode": "public-dev",
     "heldout_round": null,
-    "heldout_salt_fingerprint": null
+    "heldout_salt_fingerprint": null,
+    "trial": 0,
+    "max_attempts": null,
+    "task_version": 1,
+    "task_hash": "b3660489debf9dd5fad654c65e2cb299c3bef0ccd045f41b0438387273554cc5",
+    "regrades": [
+      {
+        "regraded_at": "2026-12-13T03:36:27+00:00",
+        "git_commit": "bb6342d",
+        "previous": {
+          "solved": false,
+          "task_version": null,
+          "task_hash": null,
+          "heldout_passed": null,
+          "heldout_pass_rate": null,
+          "heldout_mode": null,
+          "heldout_round": null,
+          "heldout_salt_fingerprint": null
+        },
+        "new": {
+          "solved": false,
+          "task_version": 1,
+          "task_hash": "b3660489debf9dd5fad654c65e2cb299c3bef0ccd045f41b0438387273554cc5",
+          "heldout_passed": null,
+          "heldout_pass_rate": null,
+          "heldout_mode": "public-dev",
+          "heldout_round": null,
+          "heldout_salt_fingerprint": null
+        },
+        "failure_reasons": [
+          "timeout"
+        ],
+        "message": "seed 0: block was 0.389 m from the goal at t=15.00 s (closest 0.389 m, needs < 0.05 m)"
+      }
+    ]
   },
   {
     "agent": "scripted",
@@ -333,9 +563,43 @@
     "isolation": null,
     "agent_errors": [],
     "stopped_reason": null,
-    "heldout_mode": null,
+    "heldout_mode": "public-dev",
     "heldout_round": null,
-    "heldout_salt_fingerprint": null
+    "heldout_salt_fingerprint": null,
+    "trial": 0,
+    "max_attempts": null,
+    "task_version": 2,
+    "task_hash": "6d9871f9d20c404deb1af3b28f8cd447a0d650792e0b18e710ae51b09d29cf96",
+    "regrades": [
+      {
+        "regraded_at": "2026-12-13T03:36:28+00:00",
+        "git_commit": "bb6342d",
+        "previous": {
+          "solved": false,
+          "task_version": null,
+          "task_hash": null,
+          "heldout_passed": null,
+          "heldout_pass_rate": null,
+          "heldout_mode": null,
+          "heldout_round": null,
+          "heldout_salt_fingerprint": null
+        },
+        "new": {
+          "solved": false,
+          "task_version": 2,
+          "task_hash": "6d9871f9d20c404deb1af3b28f8cd447a0d650792e0b18e710ae51b09d29cf96",
+          "heldout_passed": null,
+          "heldout_pass_rate": null,
+          "heldout_mode": "public-dev",
+          "heldout_round": null,
+          "heldout_salt_fingerprint": null
+        },
+        "failure_reasons": [
+          "timeout"
+        ],
+        "message": "seed 0: box was 0.890 m from the pad centre at t=20.00 s, height -0.000 m above the table, gap 0.130 m (needs < 0.03 m, resting, gap > 0.062 m for 0.5 s)"
+      }
+    ]
   },
   {
     "agent": "scripted",
@@ -374,9 +638,43 @@
     "isolation": null,
     "agent_errors": [],
     "stopped_reason": null,
-    "heldout_mode": null,
+    "heldout_mode": "public-dev",
     "heldout_round": null,
-    "heldout_salt_fingerprint": null
+    "heldout_salt_fingerprint": null,
+    "trial": 0,
+    "max_attempts": null,
+    "task_version": 2,
+    "task_hash": "e8ff3e56ba5cdb932dc6b3ca6a52e807f128448db2e42ac3852f1a6d3797b7fa",
+    "regrades": [
+      {
+        "regraded_at": "2026-12-13T03:36:25+00:00",
+        "git_commit": "bb6342d",
+        "previous": {
+          "solved": false,
+          "task_version": null,
+          "task_hash": null,
+          "heldout_passed": null,
+          "heldout_pass_rate": null,
+          "heldout_mode": null,
+          "heldout_round": null,
+          "heldout_salt_fingerprint": null
+        },
+        "new": {
+          "solved": false,
+          "task_version": 2,
+          "task_hash": "e8ff3e56ba5cdb932dc6b3ca6a52e807f128448db2e42ac3852f1a6d3797b7fa",
+          "heldout_passed": null,
+          "heldout_pass_rate": null,
+          "heldout_mode": "public-dev",
+          "heldout_round": null,
+          "heldout_salt_fingerprint": null
+        },
+        "failure_reasons": [
+          "torso_pitch"
+        ],
+        "message": "seed 0: torso pitch reached 0.51 rad at t=3.58 s (limit 0.5 rad)"
+      }
+    ]
   },
   {
     "agent": "agy",
@@ -413,8 +711,40 @@
     "isolation": null,
     "agent_errors": [],
     "stopped_reason": null,
-    "heldout_mode": null,
+    "heldout_mode": "public-dev",
     "heldout_round": null,
-    "heldout_salt_fingerprint": null
+    "heldout_salt_fingerprint": null,
+    "trial": 0,
+    "max_attempts": null,
+    "task_version": 1,
+    "task_hash": "b3660489debf9dd5fad654c65e2cb299c3bef0ccd045f41b0438387273554cc5",
+    "regrades": [
+      {
+        "regraded_at": "2026-12-13T03:36:20+00:00",
+        "git_commit": "bb6342d",
+        "previous": {
+          "solved": true,
+          "task_version": null,
+          "task_hash": null,
+          "heldout_passed": true,
+          "heldout_pass_rate": 1.0,
+          "heldout_mode": null,
+          "heldout_round": null,
+          "heldout_salt_fingerprint": null
+        },
+        "new": {
+          "solved": true,
+          "task_version": 1,
+          "task_hash": "b3660489debf9dd5fad654c65e2cb299c3bef0ccd045f41b0438387273554cc5",
+          "heldout_passed": true,
+          "heldout_pass_rate": 1.0,
+          "heldout_mode": "public-dev",
+          "heldout_round": null,
+          "heldout_salt_fingerprint": null
+        },
+        "failure_reasons": [],
+        "message": "all seeds passed"
+      }
+    ]
   }
 ]

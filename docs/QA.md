@@ -4,18 +4,18 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 
 | check | how | result |
 |---|---|---|
-| Harness unit and integration tests | `.venv/bin/pytest -q` | 214 passed (2026-12-13 12:15 JST) |
+| Harness unit and integration tests | `.venv/bin/pytest -q` | 231 passed (2026-12-13 12:45 JST) |
 | Every task is solvable | `robocoder reference`: each reference controller on seeds 0-2 | 5/5 tasks pass |
 | Every task is non-trivial | tests run a do-nothing controller on each task | fails on every task |
 | Held-out seeds | `tests/test_heldout.py`: a controller that memorizes the visible targets passes seeds 0-2 but is not solved; held-out seed numbers appear in no workdir file | pass |
 | Sandbox | tests for infinite loops, memory blowup, `import mujoco`, sockets, name lookups, subprocesses, writes outside the work dir, a closed pipe, malformed replies, oversized replies, bad actions, print() inside control | pass |
 | Per-trial jail | `tests/test_jail.py`: `test_controller_cannot_read_reference_controller`, `test_controller_cannot_list_workspace`, `test_controller_cannot_read_home`, `test_controller_cannot_open_tcp_or_udp_socket`, `test_controller_raw_ctypes_socket_connect_fails_in_netns`, `test_agent_cannot_read_outside_workdir_or_sibling_dir`, `test_scripted_agent_end_to_end_under_jail`, `test_jail_mode_configuration_and_fallback`, `test_claude_version_starts_inside_agent_jail`, `test_agy_help_starts_inside_agent_jail` | pass |
 | Independent review | Antigravity reviewed sandbox, loop, agents, leaderboard and web app and reported 17 findings | all 17 findings (#1-#17, including leaderboard/web parity in #10, process-group cleanup in #14, missing dirs in #16, and empty seeds + strict JSON in #17) fixed, each with a failing test first |
-| Web app, fixture data | `cd web && npx playwright test`: leaderboard, open a run, attempt 2, diff and failure reason shown | 6 passed (2026-12-13 12:15 JST) |
+| Web app, fixture data | `cd web && npx playwright test`: leaderboard, open a run, attempt 2, diff and failure reason shown | 7 passed (2026-12-13 12:45 JST) |
 | Web app, real data | same suite against `results/index.json`: the real clip loads (readyState >= 1); cross-origin `?data=` rejected; bad hash tolerated | pass |
 | Real agent rounds | `robocoder run --agent claude` and `--agent agy`, results in `results/` | see LEADERBOARD.md |
 | Verification skill | `.cursor/skills/verify-robocoder/scripts/doctor.sh` | mujoco, 5 tasks, EGL render, Playwright and Chrome all OK |
-| Feature videos | `scripts/make_videos.py`, checked with ffprobe | 6 H.264 MP4s, 372 KB total |
+| Feature videos | `scripts/make_videos.py`, checked with ffprobe | 8 H.264 MP4s incl. `jail.mp4` and `task-versioning.mp4` (20.9 s, 83 KB) |
 
 ## QA pass 2026-12-13 10:03 JST
 
@@ -44,9 +44,22 @@ Scope: what changed since the 10:03 pass: T1 errored vs failed attempts (7772371
 - **Not bugs, noted:** an incomplete run (`agent_limit` or `agent_error`) also drops any real failed attempts it made before the stop. That follows T1's design: the whole trial is retried by `--resume`. Results in `results/` were graded before T2 changed the cartpole, pick_place and biped_balance checks, which is T3's job.
 - **Final suites:** `.venv/bin/pytest -q` (`214 passed`) and `cd web && npx playwright test` (`6 passed`).
 
+## T3 task versioning + regrade 2026-12-13 12:45 JST
+
+- **Built by** Antigravity (`agy -p`) from a written spec. Claude Code was at its 5-hour limit until 12:40 JST, so a separate, fresh `agy` call did the review. It reported 6 findings, and I checked each one against the code before the builder fixed them (tests first):
+  1. regrade always used the default held-out round and silently downgraded salted runs to `public-dev` when the salt was missing. Now it keeps each run's round when the salt fingerprint matches, skips salted runs whose salt is unavailable, keeps `public-dev` runs on `public-dev`, and accepts an explicit `--heldout-round` (exit 2 without a salt). `previous` and `new` now record `heldout_passed`, `heldout_round` and `heldout_salt_fingerprint`.
+  2. The LEADERBOARD.md stale-rules note counted incomplete runs, which regrade always skips, so the note could never clear. Fixed.
+  3. A 0-byte `results/controllers/<stem>.py` was scored as an empty controller. It now falls back to `attempts[-1].controller_code`.
+  4. `task_hash` hashed only 3 fixed files. It now hashes every file under the task dir except `reference_controller.py` and caches, with a length prefix on each file. I rejected the half of this finding that asked to drop README.md: README.md is the agent's brief, so changing it changes the task.
+  5. The viewer showed "not solved" above a passed attempt after a regrade flip. The run page now shows `regraded <date> under task vN: ... · was ... under vM` (`web/tests/t3-regrade.spec.mjs`).
+  6. Tests were missing for all of the above. They were added in `tests/test_t3_regrade.py`.
+- **Exercised as a user would:** `robocoder regrade --dry-run` and then `robocoder regrade` on the real `results/`: 10 regraded, 0 verdicts changed. The 5 agy/claude solves of arm_reach, block_push and cartpole_balance still pass under v2 rules. `robocoder leaderboard` then left LEADERBOARD.md unchanged and wrote no stale note. A demo result built from the pre-T2 biped reference controller passes the v1 rules and flips to unsolved under v2 (`torso_pitch_rate`, 8.70 rad/s at t=0.06 s). It is shown in `docs/videos/task-versioning.mp4`.
+- **Final suites:** `.venv/bin/pytest -q` (`231 passed`) and `cd web && npx playwright test` (`7 passed`).
+
 ## Known gaps
 
 - Per-trial bubblewrap jails isolate both controllers (`bwrap+audit_hook`) and CLI agents (`--jail auto|bwrap|none`), though seccomp-bpf, cgroup v2 limits, and agent API egress filtering are not enforced. Earlier real runs in `results/` predate the jail (their logs mention no reference controller or held-out seeds).
 - The Antigravity adapter needs `--sandbox --dangerously-skip-permissions`, because headless agy denies every unapproved tool call and ends its turn without editing.
 - Token and cost accounting exists only for Claude Code; agy's CLI doesn't report usage.
+- `task_hash` covers the files in each task's directory only. Changes to shared grading code (`episode.py`, `sandbox.py`) do not change it, so bump task versions by hand when they change. Results from before the 12:15 JST QA fix have no `max_attempts`, so `run --resume` reruns them.
 - Claude has rows for 2 tasks. Its run on the other three was lost when the box restarted, and the Claude plan hit its 5-hour limit before a rerun.

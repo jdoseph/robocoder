@@ -30,5 +30,46 @@
   "git_commit": "cfa179c",
   "run_id": "f8931613",
   "heldout_passed": null,
-  "heldout_pass_rate": null
+  "heldout_pass_rate": null,
+  "jail": null,
+  "isolation": null,
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "public-dev",
+  "heldout_round": null,
+  "heldout_salt_fingerprint": null,
+  "trial": 0,
+  "max_attempts": null,
+  "task_version": 2,
+  "task_hash": "6d9871f9d20c404deb1af3b28f8cd447a0d650792e0b18e710ae51b09d29cf96",
+  "regrades": [
+    {
+      "regraded_at": "2026-12-13T03:36:28+00:00",
+      "git_commit": "bb6342d",
+      "previous": {
+        "solved": false,
+        "task_version": null,
+        "task_hash": null,
+        "heldout_passed": null,
+        "heldout_pass_rate": null,
+        "heldout_mode": null,
+        "heldout_round": null,
+        "heldout_salt_fingerprint": null
+      },
+      "new": {
+        "solved": false,
+        "task_version": 2,
+        "task_hash": "6d9871f9d20c404deb1af3b28f8cd447a0d650792e0b18e710ae51b09d29cf96",
+        "heldout_passed": null,
+        "heldout_pass_rate": null,
+        "heldout_mode": "public-dev",
+        "heldout_round": null,
+        "heldout_salt_fingerprint": null
+      },
+      "failure_reasons": [
+        "timeout"
+      ],
+      "message": "seed 0: box was 0.890 m from the pad centre at t=20.00 s, height -0.000 m above the table, gap 0.130 m (needs < 0.03 m, resting, gap > 0.062 m for 0.5 s)"
+    }
+  ]
 }

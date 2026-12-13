@@ -46,5 +46,44 @@
   "git_commit": "d925163",
   "run_id": "a012a578",
   "heldout_passed": true,
-  "heldout_pass_rate": 1.0
+  "heldout_pass_rate": 1.0,
+  "jail": null,
+  "isolation": null,
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "public-dev",
+  "heldout_round": null,
+  "heldout_salt_fingerprint": null,
+  "trial": 0,
+  "max_attempts": null,
+  "task_version": 1,
+  "task_hash": "3e56b190f978744b7df198f5dd237b247ba95d8d28f868182f650ff90a7f460e",
+  "regrades": [
+    {
+      "regraded_at": "2026-12-13T03:36:21+00:00",
+      "git_commit": "bb6342d",
+      "previous": {
+        "solved": true,
+        "task_version": null,
+        "task_hash": null,
+        "heldout_passed": true,
+        "heldout_pass_rate": 1.0,
+        "heldout_mode": null,
+        "heldout_round": null,
+        "heldout_salt_fingerprint": null
+      },
+      "new": {
+        "solved": true,
+        "task_version": 1,
+        "task_hash": "3e56b190f978744b7df198f5dd237b247ba95d8d28f868182f650ff90a7f460e",
+        "heldout_passed": true,
+        "heldout_pass_rate": 1.0,
+        "heldout_mode": "public-dev",
+        "heldout_round": null,
+        "heldout_salt_fingerprint": null
+      },
+      "failure_reasons": [],
+      "message": "all seeds passed"
+    }
+  ]
 }

@@ -54,6 +54,7 @@ Each feature has a short video in `docs/videos/`; [docs/FEATURES.md](docs/FEATUR
 - [Leaderboard](docs/videos/leaderboard.mp4)
 - [Held-out seeds](docs/videos/heldout_seeds.mp4)
 - [Per-trial jail](docs/videos/jail.mp4)
+- [Task versions + regrade](docs/videos/task-versioning.mp4)
 
 Design docs: [architecture](docs/ARCHITECTURE.md), [frontend](docs/FRONTEND.md), [harness roadmap](docs/HARNESS_ROADMAP.md), [competitors](docs/COMPETITORS.md), [QA](docs/QA.md), [harness landscape](docs/HARNESS_LANDSCAPE.md).
 
@@ -71,6 +72,7 @@ python -m venv .venv && .venv/bin/pip install -e '.[dev]'
 .venv/bin/robocoder reference                 # every reference controller should pass
 .venv/bin/robocoder eval arm_reach my_controller.py
 .venv/bin/robocoder run --agent claude --task cartpole_balance,arm_reach --max-attempts 3
+.venv/bin/robocoder regrade --dry-run          # rescore saved controllers under current task rules (drop --dry-run to write)
 .venv/bin/robocoder leaderboard               # rewrites LEADERBOARD.md and docs/index.html
 .venv/bin/pytest -q
 ```
@@ -84,7 +86,7 @@ Make `robocoder/tasks/<name>/` with:
 - `README.md`: the brief the agent reads: goal, observation keys with units, action meaning and range, success rule, time limit.
 - `reference_controller.py`: proof the task is solvable.
 
-Register it in `robocoder/tasks/__init__.py` and add it to the task tests.
+Register it in `robocoder/tasks/__init__.py` and add it to the task tests. When you later change `check`, `reset` or the scene, bump the task's `version` and run `robocoder regrade` so saved results are rescored under the new rules.
 
 ## Add an agent
 

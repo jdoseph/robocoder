@@ -179,11 +179,26 @@ function runView(runs, id) {
   const statusText = run.solved ? "solved" : isIncomplete(run) ? `incomplete (${run.stopped_reason})` : "not solved";
   const errCount = (run.agent_errors || []).length;
   const errSuffix = errCount ? ` · ${errCount} agent error${errCount === 1 ? "" : "s"}` : "";
+  const regradeNodes = [];
+  if (run.regrades.length) {
+    const rg = run.regrades[run.regrades.length - 1];
+    const date = typeof rg.regraded_at === "string" && rg.regraded_at.length >= 10 ? rg.regraded_at.slice(0, 10) : "?";
+    const newVer = rg.new.task_version != null ? `v${rg.new.task_version}` : "v?";
+    const newStatus = (rg.new.solved ?? run.solved) ? "solved" : "not solved";
+    const reasons = rg.failure_reasons.length ? ` (${rg.failure_reasons.join(", ")})` : "";
+    const prevStatus = rg.previous.solved ? "solved" : "not solved";
+    const prevVer = rg.previous.task_version != null ? `v${rg.previous.task_version}` : "v?";
+    regradeNodes.push(
+      el("p", { class: "muted regrade" },
+        `regraded ${date} under task ${newVer}: ${newStatus}${reasons} · was ${prevStatus} under ${prevVer}`),
+    );
+  }
   return [
     el("p", {}, el("a", { href: "#/" }, "← Leaderboard")),
     el("h2", {}, `${agentKey(run)} on ${run.task}`),
     el("p", { class: "muted num" },
       `${statusText} · ${run.attempts_used} attempts${errSuffix} · ${fmtDur(run.total_wall_seconds)} · held-out ${yesNo(run.heldout_passed)}`),
+    ...regradeNodes,
     el("div", { class: "viewer" }, list, detail),
   ];
 }
@@ -199,6 +214,14 @@ function clean(data) {
     total_wall_seconds: Number(r.total_wall_seconds) || 0,
     stopped_reason: r.stopped_reason ? String(r.stopped_reason) : null,
     agent_errors: (Array.isArray(r.agent_errors) ? r.agent_errors : []).filter((x) => x && typeof x === "object"),
+    regrades: (Array.isArray(r.regrades) ? r.regrades : [])
+      .filter((x) => x && typeof x === "object" && !Array.isArray(x))
+      .map((x) => ({
+        ...x,
+        previous: x.previous && typeof x.previous === "object" && !Array.isArray(x.previous) ? x.previous : {},
+        new: x.new && typeof x.new === "object" && !Array.isArray(x.new) ? x.new : {},
+        failure_reasons: Array.isArray(x.failure_reasons) ? x.failure_reasons.map(String) : [],
+      })),
     attempts: (Array.isArray(r.attempts) ? r.attempts : []).filter((x) => x && typeof x === "object").map((x) => ({
       ...x,
       failure_reasons: Array.isArray(x.failure_reasons) ? x.failure_reasons.map(String) : [],

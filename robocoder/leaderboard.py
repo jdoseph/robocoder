@@ -53,6 +53,8 @@ from dataclasses import asdict
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
+from robocoder.tasks import TASKS
+from robocoder.taskversion import task_hash
 from robocoder.types import RunResult, to_strict_json
 
 INDEX_NAME = "index.json"
@@ -218,8 +220,23 @@ def html_table(table: Table) -> str:
     return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
-def render_markdown(overall: Table, matrix: Table) -> str:
-    return f"# Leaderboard\n\n## Overall\n\n{markdown_table(overall)}\n\n## Per task\n\n{markdown_table(matrix)}\n"
+def stale_runs_count(runs: list[RunResult]) -> int:
+    current_hashes = {name: task_hash(task) for name, task in TASKS.items()}
+    return sum(
+        1
+        for r in runs
+        if not r.stopped_reason
+        and r.attempts_used > 0
+        and r.attempts
+        and (not r.task_hash or current_hashes.get(r.task) != r.task_hash)
+    )
+
+
+def render_markdown(overall: Table, matrix: Table, stale_count: int = 0) -> str:
+    body = f"# Leaderboard\n\n## Overall\n\n{markdown_table(overall)}\n\n## Per task\n\n{markdown_table(matrix)}\n"
+    if stale_count > 0:
+        body += f"\n_{stale_count} run(s) were graded under older or unknown task rules; run `robocoder regrade` to rescore them._\n"
+    return body
 
 
 def render_html(overall: Table, matrix: Table) -> str:
@@ -239,7 +256,7 @@ def generate(results_dir: Path, markdown_path: Path, html_path: Path) -> list[Ru
     runs = load_results(results_dir)
     overall, matrix = tables(runs)
     markdown_path.parent.mkdir(parents=True, exist_ok=True)
-    markdown_path.write_text(render_markdown(overall, matrix))
+    markdown_path.write_text(render_markdown(overall, matrix, stale_count=stale_runs_count(runs)))
     html_path.parent.mkdir(parents=True, exist_ok=True)
     html_path.write_text(render_html(overall, matrix))
     results_dir.mkdir(parents=True, exist_ok=True)

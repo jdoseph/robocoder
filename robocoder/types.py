@@ -59,6 +59,8 @@ class TaskSpec:
     observe: Callable[[Any, Any], Observation]
     apply: Callable[[Any, Any, np.ndarray], None]
     check: Callable[[Sequence[Sample]], Verdict]
+    # Bump whenever check/reset/scene changes.
+    version: int = 1
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,8 @@ class EpisodeReport:
     seeds: list[SeedResult]
     wall_seconds: float
     isolation: str
+    task_version: int | None = None
+    task_hash: str | None = None
 
     def to_json(self) -> str:
         return to_strict_json(asdict(self))
@@ -148,6 +152,9 @@ class RunResult:
     heldout_salt_fingerprint: str | None = None
     trial: int = 0
     max_attempts: int | None = None
+    task_version: int | None = None
+    task_hash: str | None = None
+    regrades: list[dict[str, Any]] = field(default_factory=list)
 
     def to_json(self) -> str:
         return to_strict_json(asdict(self))
@@ -162,11 +169,15 @@ class RunResult:
         raw_errors = d.get("agent_errors", [])
         if not isinstance(raw_errors, list) or any(not isinstance(e, dict) for e in raw_errors):
             raise ValueError("RunResult agent_errors must be a list of JSON objects")
+        raw_regrades = d.get("regrades", [])
+        if not isinstance(raw_regrades, list) or any(not isinstance(r, dict) for r in raw_regrades):
+            raise ValueError("RunResult regrades must be a list of JSON objects")
         run = RunResult(
             **{
                 **d,
                 "attempts": [AttemptRecord(**a) for a in d["attempts"]],
                 "agent_errors": [AgentErrorRecord(**e) for e in raw_errors],
+                "regrades": raw_regrades,
             }
         )
         if not all(isinstance(v, str) for v in (run.agent, run.model, run.task, run.started_at, run.harness_version, run.run_id)):
@@ -183,4 +194,8 @@ class RunResult:
             raise ValueError("RunResult trial must be a non-negative integer")
         if run.max_attempts is not None and (not isinstance(run.max_attempts, int) or isinstance(run.max_attempts, bool) or run.max_attempts < 1):
             raise ValueError("RunResult max_attempts must be a positive integer or None")
+        if run.task_version is not None and (not isinstance(run.task_version, int) or isinstance(run.task_version, bool)):
+            raise ValueError("RunResult task_version must be an integer or None")
+        if run.task_hash is not None and not isinstance(run.task_hash, str):
+            raise ValueError("RunResult task_hash must be a string or None")
         return run

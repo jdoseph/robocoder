@@ -1,0 +1,236 @@
+"""Rescore saved run results under current task rules."""
+
+from __future__ import annotations
+
+import tempfile
+import warnings
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import TextIO
+import sys
+
+from robocoder import loop
+from robocoder.episode import evaluate
+from robocoder.heldout import (
+    MODE_SALTED,
+    HeldoutConfig,
+    evaluate_heldout,
+    feedback_note,
+    resolve_heldout_config,
+)
+from robocoder.leaderboard import INDEX_NAME
+from robocoder.tasks import TASKS
+from robocoder.taskversion import task_hash
+from robocoder.types import RunResult
+
+
+@dataclass(frozen=True)
+class RegradeSummary:
+    regraded: int
+    changed: int
+    skipped: int
+
+
+def _verdict_label(solved: bool) -> str:
+    return "SOLVED" if solved else "unsolved"
+
+
+def _version_label(version: int | None) -> str:
+    return "?" if version is None else f"v{version}"
+
+
+def _load_controller_bytes(results_dir: Path, json_path: Path, run: RunResult) -> bytes | None:
+    saved = results_dir / "controllers" / f"{json_path.stem}.py"
+    if saved.is_file():
+        try:
+            data = saved.read_bytes()
+            if data.strip():
+                return data
+        except OSError:
+            pass
+    if run.attempts:
+        code = run.attempts[-1].controller_code
+        if code and code.strip():
+            return code.encode("utf-8")
+    return None
+
+
+def _resolve_run_heldout(
+    run: RunResult,
+    *,
+    explicit_cfg: HeldoutConfig | None,
+    current_salted_cfg: HeldoutConfig,
+    public_dev_cfg: HeldoutConfig,
+) -> tuple[HeldoutConfig | None, str | None]:
+    if explicit_cfg is not None:
+        return explicit_cfg, None
+    if run.heldout_mode == MODE_SALTED:
+        if (
+            current_salted_cfg.mode == MODE_SALTED
+            and run.heldout_salt_fingerprint is not None
+            and current_salted_cfg.salt_fingerprint == run.heldout_salt_fingerprint
+        ):
+            return resolve_heldout_config(round_id=run.heldout_round), None
+        fp = run.heldout_salt_fingerprint or "unknown"
+        return None, f"held-out salt {fp} not available"
+    return public_dev_cfg, None
+
+
+def regrade_results(
+    results_dir: Path,
+    *,
+    task_filter: str | None = None,
+    agent_filter: str | None = None,
+    regrade_all: bool = False,
+    dry_run: bool = False,
+    heldout_round: str | None = None,
+    out: TextIO | None = None,
+) -> RegradeSummary:
+    """Rescore saved controllers in results_dir under current task rules."""
+    stream = sys.stdout if out is None else out
+    explicit_cfg: HeldoutConfig | None = None
+    if heldout_round is not None:
+        explicit_cfg = resolve_heldout_config(round_id=heldout_round)
+        if explicit_cfg.mode != MODE_SALTED:
+            raise ValueError(
+                "--heldout-round requires a configured held-out salt "
+                "(set ROBOCODER_HELDOUT_SALT or run 'robocoder heldout-salt --new')"
+            )
+    current_salted_cfg = resolve_heldout_config()
+    public_dev_cfg = resolve_heldout_config(salt="")
+    commit = loop.git_commit()
+    current_hashes = {name: task_hash(task) for name, task in TASKS.items()}
+
+    regraded = 0
+    changed = 0
+    skipped = 0
+
+    for p in sorted(results_dir.glob("*.json")):
+        if p.name == INDEX_NAME:
+            continue
+        try:
+            run = RunResult.from_json(p.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError) as exc:
+            warnings.warn(f"skipping invalid result file {p}: {exc}", stacklevel=2)
+            skipped += 1
+            continue
+
+        if task_filter is not None and run.task != task_filter:
+            continue
+        if agent_filter is not None and run.agent != agent_filter:
+            continue
+
+        if run.stopped_reason:
+            print(f"{p.name}  {run.task}  SKIP (incomplete: stopped_reason={run.stopped_reason})", file=stream)
+            skipped += 1
+            continue
+        if run.attempts_used <= 0 or not run.attempts:
+            print(f"{p.name}  {run.task}  SKIP (incomplete: zero attempts)", file=stream)
+            skipped += 1
+            continue
+
+        task = TASKS.get(run.task)
+        if task is None:
+            print(f"{p.name}  {run.task}  SKIP (unknown task)", file=stream)
+            skipped += 1
+            continue
+
+        current_hash = current_hashes[run.task]
+        if not regrade_all and run.task_hash == current_hash:
+            print(f"{p.name}  {run.task}  SKIP (up to date: v{task.version})", file=stream)
+            skipped += 1
+            continue
+
+        run_heldout_cfg, skip_reason = _resolve_run_heldout(
+            run,
+            explicit_cfg=explicit_cfg,
+            current_salted_cfg=current_salted_cfg,
+            public_dev_cfg=public_dev_cfg,
+        )
+        if run_heldout_cfg is None:
+            print(f"{p.name}  {run.task}  SKIP ({skip_reason})", file=stream)
+            skipped += 1
+            continue
+
+        controller_bytes = _load_controller_bytes(results_dir, p, run)
+        if controller_bytes is None:
+            print(f"{p.name}  {run.task}  SKIP (no saved controller)", file=stream)
+            skipped += 1
+            continue
+
+        with tempfile.TemporaryDirectory(prefix="robocoder_regrade_") as tmp_name:
+            tmp = Path(tmp_name)
+            ctrl_path = tmp / "controller.py"
+            ctrl_path.write_bytes(controller_bytes)
+            report = evaluate(task, ctrl_path, loop.SEEDS, tmp / "eval", render=False)
+            reasons, message = loop.summarize(report)
+            heldout_passed: bool | None = None
+            heldout_rate: float | None = None
+            if report.passed:
+                failed, total = evaluate_heldout(task, ctrl_path, config=run_heldout_cfg)
+                heldout_passed = failed == 0
+                heldout_rate = round((total - failed) / total, 4)
+                if failed:
+                    reasons = ["heldout_failed"]
+                    message = feedback_note(failed, total)
+
+        new_solved = bool(report.passed and heldout_passed is True)
+        verdict_changed = new_solved != run.solved
+        regraded += 1
+        if verdict_changed:
+            changed += 1
+
+        regrade_entry = {
+            "regraded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "git_commit": commit,
+            "previous": {
+                "solved": run.solved,
+                "task_version": run.task_version,
+                "task_hash": run.task_hash,
+                "heldout_passed": run.heldout_passed,
+                "heldout_pass_rate": run.heldout_pass_rate,
+                "heldout_mode": run.heldout_mode,
+                "heldout_round": run.heldout_round,
+                "heldout_salt_fingerprint": run.heldout_salt_fingerprint,
+            },
+            "new": {
+                "solved": new_solved,
+                "task_version": task.version,
+                "task_hash": current_hash,
+                "heldout_passed": heldout_passed,
+                "heldout_pass_rate": heldout_rate,
+                "heldout_mode": run_heldout_cfg.mode,
+                "heldout_round": run_heldout_cfg.round_id,
+                "heldout_salt_fingerprint": run_heldout_cfg.salt_fingerprint,
+            },
+            "failure_reasons": reasons,
+            "message": message,
+        }
+        updated = replace(
+            run,
+            solved=new_solved,
+            heldout_passed=heldout_passed,
+            heldout_pass_rate=heldout_rate,
+            heldout_mode=run_heldout_cfg.mode,
+            heldout_round=run_heldout_cfg.round_id,
+            heldout_salt_fingerprint=run_heldout_cfg.salt_fingerprint,
+            task_version=task.version,
+            task_hash=current_hash,
+            regrades=[*run.regrades, regrade_entry],
+        )
+
+        if not dry_run:
+            loop.atomic_write_text(p, updated.to_json())
+
+        dry_tag = " [dry-run]" if dry_run else ""
+        print(
+            f"{p.name}  {run.task}  {_verdict_label(run.solved)} -> {_verdict_label(new_solved)}  "
+            f"{_version_label(run.task_version)} -> {_version_label(task.version)}{dry_tag}",
+            file=stream,
+        )
+
+    suffix = " (dry-run)" if dry_run else ""
+    print(f"Summary: {regraded} regraded, {changed} changed, {skipped} skipped{suffix}", file=stream)
+    print("Run `robocoder leaderboard` to regenerate LEADERBOARD.md, docs/index.html and results/index.json.", file=stream)
+    return RegradeSummary(regraded=regraded, changed=changed, skipped=skipped)

@@ -78,4 +78,5 @@ TASK = TaskSpec(
     observe=observe,
     apply=apply,
     check=check,
+    version=1,  # bump whenever check/reset/scene changes
 )

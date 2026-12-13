@@ -12,7 +12,7 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 
 ## P0 trust and ops
 
-**Status 2026-12-13 10:35 JST:** done: O5 (bbd516c), O2 CI (af86264), T1 (7772371), T2 grader audit (1213015), T7 (5c0cc03), held-out salt T5 (f716f4b), O1 resume (106a966). Open: T3 task versioning + regrade (needed now: T2 changed cartpole, pick_place and biped_balance checks, so older results were graded under the old rules), R3.
+**Status 2026-12-13 12:45 JST:** done: O5 (bbd516c), O2 CI (af86264), T1 (7772371), T2 grader audit (1213015), T7 (5c0cc03), held-out salt T5 (f716f4b), O1 resume (106a966; budget/held-out matching fixed in bb6342d), T3 task versioning + `robocoder regrade`. Open: R3 (needed only before hardware runs). Next by build order: Trustworthy score 1-6.
 
 1. **O5 — Static server allowlist** — `S` · *DONE (`bbd516c`)* · Serve only `web/`, `results/`, and `docs/` from `web/server.mjs` · [O5](BACKLOG_RESEARCH.md#L141)
 2. **T1 — Agent errors are not attempts** — `S` · Count agent CLI failures, timeouts, and usage-limit stops as `errored` (not failed attempts) and report separately · [T1](BACKLOG_RESEARCH.md#L47)
@@ -21,7 +21,7 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 5. **T7 — Rank by mean over trials, not `best_run`** — `S` · Make mean across trials the headline metric and demote `best_run` to a secondary column · [T7](BACKLOG_RESEARCH.md#L53)
 6. **T5 — Held-out seed rotation** — `S` · Derive held-out seeds from a secret per-round salt that is never committed (gitignored file or env var) and rotate between rounds · [T5](BACKLOG_RESEARCH.md#L51)
 7. **T2 — Grader audit suite** — `M` · Keep per-task passing reference variants plus failing exploit/near-miss controllers and run them in CI · [T2](BACKLOG_RESEARCH.md#L48)
-8. **T3 — Task versioning + regrade command** — `S` · Store task version and content hash in every result and add `robocoder regrade` to rescore saved controllers after task fixes · [T3](BACKLOG_RESEARCH.md#L49)
+8. **T3 — Task versioning + regrade command** — `S` · *DONE (2026-12-13; regraded the 10 runs in results/, 0 verdicts changed)* · Store task version and content hash in every result and add `robocoder regrade` to rescore saved controllers after task fixes · [T3](BACKLOG_RESEARCH.md#L49)
 9. **R3 — Real-robot safety envelope** — `M` · *P0 before any hardware run (none exist yet)* · Enforce joint limits, default-on `max_relative_target` step clamp, speed/workspace limits, stop key, and torque-off on exit · [R3](BACKLOG_RESEARCH.md#L99)
 
 **QA baseline:** The 24 concrete QA bug classes live in [BACKLOG_RESEARCH.md](BACKLOG_RESEARCH.md#qa-risk-likely-bug-classes-to-test) and drive every QA slice.
@@ -33,7 +33,7 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 - **Episodes and reports:** `episode.py` runs seeds and writes per-seed verdicts, metrics, traceback tails, frames, contact sheets, GIFs, and controller SHA-256 (`render.py` uses CPU EGL; render errors do not fail episodes).
 - **Attempt loop:** `loop.py` gives each attempt a fresh workdir with `TASK.md`, prior `controller.py`, and `FEEDBACK.md`, keeping code, diffs, failure reasons, timings, and clips.
 - **Agent adapters:** `claude`, `agy`, and `scripted` (`claude` reports tokens and cost; `agy` token accounting is incomplete).
-- **Leaderboard, viewer, CLI:** `leaderboard.py` writes `LEADERBOARD.md` and `results/index.json`; `web/` serves the viewer with a static allowlist (`O5`, `bbd516c`, Playwright-tested); CLI has `list`, `eval`, `reference`, `run`, `leaderboard`.
+- **Leaderboard, viewer, CLI:** `leaderboard.py` writes `LEADERBOARD.md` and `results/index.json`; `web/` serves the viewer with a static allowlist (`O5`, `bbd516c`, Playwright-tested); CLI has `list`, `eval`, `reference`, `run` (`--trials`, `--resume`), `heldout-salt`, `leaderboard`, `regrade`.
 - **Held-out hidden seeds:** landed ([Landscape #1](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder)).
 
 **Known gaps:** task-level failure reasons are free-form strings; MuJoCo and numpy versions are not recorded in results; wall-clock timeouts depend on host load; the bwrap jail does not yet enforce `seccomp`, `cgroups`, or domain-restricted agent egress.

@@ -30,5 +30,46 @@
   "git_commit": "cfa179c",
   "run_id": "45749348",
   "heldout_passed": null,
-  "heldout_pass_rate": null
+  "heldout_pass_rate": null,
+  "jail": null,
+  "isolation": null,
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "public-dev",
+  "heldout_round": null,
+  "heldout_salt_fingerprint": null,
+  "trial": 0,
+  "max_attempts": null,
+  "task_version": 1,
+  "task_hash": "b3660489debf9dd5fad654c65e2cb299c3bef0ccd045f41b0438387273554cc5",
+  "regrades": [
+    {
+      "regraded_at": "2026-12-13T03:36:27+00:00",
+      "git_commit": "bb6342d",
+      "previous": {
+        "solved": false,
+        "task_version": null,
+        "task_hash": null,
+        "heldout_passed": null,
+        "heldout_pass_rate": null,
+        "heldout_mode": null,
+        "heldout_round": null,
+        "heldout_salt_fingerprint": null
+      },
+      "new": {
+        "solved": false,
+        "task_version": 1,
+        "task_hash": "b3660489debf9dd5fad654c65e2cb299c3bef0ccd045f41b0438387273554cc5",
+        "heldout_passed": null,
+        "heldout_pass_rate": null,
+        "heldout_mode": "public-dev",
+        "heldout_round": null,
+        "heldout_salt_fingerprint": null
+      },
+      "failure_reasons": [
+        "timeout"
+      ],
+      "message": "seed 0: block was 0.389 m from the goal at t=15.00 s (closest 0.389 m, needs < 0.05 m)"
+    }
+  ]
 }

@@ -159,6 +159,33 @@ def cmd_leaderboard(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_regrade(args: argparse.Namespace) -> int:
+    from robocoder.heldout import MODE_SALTED, resolve_heldout_config
+    from robocoder.regrade import regrade_results
+
+    if args.heldout_round is not None:
+        if resolve_heldout_config(round_id=args.heldout_round).mode != MODE_SALTED:
+            print(
+                "error: --heldout-round requires a configured held-out salt "
+                "(set ROBOCODER_HELDOUT_SALT or run 'robocoder heldout-salt --new')",
+                file=sys.stderr,
+            )
+            return 2
+    results_dir = Path(args.results_dir)
+    if not results_dir.is_dir():
+        print(f"error: results directory not found: {results_dir}", file=sys.stderr)
+        return 2
+    regrade_results(
+        results_dir,
+        task_filter=args.task,
+        agent_filter=args.agent,
+        regrade_all=args.regrade_all,
+        dry_run=args.dry_run,
+        heldout_round=args.heldout_round,
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="robocoder")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -196,6 +223,15 @@ def main(argv: list[str] | None = None) -> int:
     p_salt.set_defaults(func=cmd_heldout_salt)
 
     sub.add_parser("leaderboard", help="regenerate LEADERBOARD.md and docs/index.html").set_defaults(func=cmd_leaderboard)
+
+    p_regrade = sub.add_parser("regrade", help="rescore saved controllers under current task rules")
+    p_regrade.add_argument("--results-dir", default="results", help="results directory (default: results)")
+    p_regrade.add_argument("--task", default=None, help="filter to a single task name")
+    p_regrade.add_argument("--agent", default=None, help="filter to a single agent name")
+    p_regrade.add_argument("--all", dest="regrade_all", action="store_true", help="also regrade results already graded under the current task hash")
+    p_regrade.add_argument("--dry-run", action="store_true", help="print what would change without writing files")
+    p_regrade.add_argument("--heldout-round", default=None, help="rescore held-out seeds under an explicit round identifier (requires a configured salt)")
+    p_regrade.set_defaults(func=cmd_regrade)
 
     args = parser.parse_args(argv)
     return args.func(args)
