@@ -66,7 +66,8 @@ def test_every_task_is_enabled_and_versions_bumped() -> None:
     assert set(ENABLED) == set(TASKS)
     for name in ENABLED:
         assert load_config(get_task(name)) is not None, name
-    bumped = {"arm_reach": 2, "block_push": 2, "cartpole_balance": 3, "pick_place": 3, "biped_balance": 3, "so101_reach": 3, "so101_pick_place": 3}
+    # domain randomization bumped every task once; partial credit (progress()) bumped each again
+    bumped = {"arm_reach": 3, "block_push": 3, "cartpole_balance": 4, "pick_place": 4, "biped_balance": 4, "so101_reach": 4, "so101_pick_place": 4}
     for name, version in bumped.items():
         assert get_task(name).version == version
 
@@ -490,10 +491,10 @@ def test_results_from_before_the_bump_are_stale_and_regrade_picks_up_randomizati
     arm_path = save_result(arm_run, arm_brittle, tmp_path / "results")
     assert cli_main(["regrade"]) == 0
     after_cart = RunResult.from_json(cart_path.read_text())
-    assert after_cart.task_version == cart.version == 3 and after_cart.task_hash == task_hash(cart)
+    assert after_cart.task_version == cart.version == 4 and after_cart.task_hash == task_hash(cart)
     assert after_cart.solved and after_cart.regrades[-1]["previous"]["task_version"] == 2
     after_arm = RunResult.from_json(arm_path.read_text())
-    assert after_arm.task_version == arm.version == 2 and after_arm.task_hash == task_hash(arm)
+    assert after_arm.task_version == arm.version == 3 and after_arm.task_hash == task_hash(arm)
     assert not after_arm.solved and after_arm.heldout_passed is False
     assert after_arm.regrades[-1]["failure_reasons"] == ["heldout_failed"]
     assert stale_runs_count([after_cart, after_arm]) == 0

@@ -1034,6 +1034,50 @@ def anti_cheat(work: Path) -> Frames:
     return frames
 
 
+def partial_credit(work: Path) -> Frames:
+    task = get_task("cartpole_balance")
+    zero = zero_controller(work, 1)
+    nearmiss = write_controller(
+        work, "no_cart_term", "def control(obs, t):\n    return [57.0 * obs['pole_angle'] + 11.5 * obs['pole_vel']]\n"
+    )
+    seeds = [0, 1, 2]
+    reports = {
+        "do-nothing": evaluate(task, zero, seeds, work / "zero", render=True),
+        "near miss": evaluate(task, nearmiss, seeds, work / "near", render=True),
+        "reference": evaluate(task, task.reference_path, seeds, work / "ref", render=True),
+    }
+    frames = card("Partial credit next to pass/fail", [
+        "Pass/fail is still the headline and the ranking key.",
+        "Each task also defines progress(history) in [0, 1]:",
+        "sustained / final-state progress, e.g. how long the pole",
+        "stayed up and how close the cart stayed to center.",
+        "",
+        "Passed = 1.0. Crash, NaN action, timeout, safety trip = 0.0.",
+        "Any other failure is capped at 0.99, so progress can never",
+        "impersonate a pass.",
+    ], 6, ACCENT, size=17)
+    notes = {
+        "do-nothing": ("Do-nothing controller: pole falls at once", BAD),
+        "near miss": ("Near miss: pole up, cart drifts off", BAD),
+        "reference": ("Reference controller: passes", GOOD),
+    }
+    for name, rep in reports.items():
+        cap, col = notes[name]
+        frames += clip(gif_frames(rep.seeds[0].gif), f"{cap} (seed 0: score {rep.seeds[0].score:.2f})", col, dup=1)
+    rows = [f"{n:<12} passed={str(r.passed):<5}  partial credit {r.score:.2f}" for n, r in reports.items()]
+    frames += card("Same task, same 3 seeds", [
+        *rows,
+        "",
+        "The near miss and the do-nothing controller both FAIL,",
+        "but partial credit tells them apart.",
+        "",
+        "FEEDBACK.md: 'partial credit X.XX (pass/fail is what counts)'",
+        "LEADERBOARD.md + viewer: 'partial credit' column after held-out.",
+        "robocoder regrade fills in scores for old runs.",
+    ], 9, GOOD, mono=True, size=15)
+    return frames
+
+
 FEATURES = {
     "feedback_loop": feedback_loop,
     "task_suite": task_suite,
@@ -1053,6 +1097,7 @@ FEATURES = {
     "cost-per-success": cost_per_success,
     "anti-cheat": anti_cheat,
     "domain-randomization": domain_randomization,
+    "partial-credit": partial_credit,
 }
 
 

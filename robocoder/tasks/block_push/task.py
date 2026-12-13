@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from pathlib import Path
 
 import mujoco
@@ -63,6 +64,30 @@ def check(history: list[Sample]) -> Verdict:
     return Verdict("running", None, "", metrics)
 
 
+CONTACT_DIST = 0.09  # pusher radius (0.03) + block half-diagonal (~0.057)
+
+
+def progress(history: Sequence[Sample]) -> float:
+    """Final-state block-to-goal progress plus a small pusher-contact credit, capped at 0.99."""
+    if not history:
+        return 0.0
+    first, last = history[0], history[-1]
+    d0, df = distance(first), distance(last)
+    if df <= GOAL_TOL:
+        block_credit = 1.0
+    else:
+        block_credit = float(np.clip((d0 - df) / max(d0 - GOAL_TOL, GOAL_TOL), 0.0, 1.0))
+    p0 = float(np.hypot(*np.subtract(first.obs["pusher"], first.obs["block"])))
+    pf = float(np.hypot(*np.subtract(last.obs["pusher"], last.obs["block"])))
+    if pf <= CONTACT_DIST:
+        approach_credit = 1.0
+    else:
+        approach_credit = float(np.clip((p0 - pf) / max(p0 - CONTACT_DIST, 0.05), 0.0, 1.0))
+    pushed_credit = float(np.clip((d0 - df) / 0.01, 0.0, 1.0))
+    contact_credit = max(approach_credit, pushed_credit)
+    return float(np.clip(0.10 * contact_credit + 0.89 * block_credit, 0.0, 0.99))
+
+
 TASK = TaskSpec(
     name="block_push",
     difficulty="medium",
@@ -78,5 +103,6 @@ TASK = TaskSpec(
     observe=observe,
     apply=apply,
     check=check,
-    version=2,  # bump whenever check/reset/scene changes; v2: held-out seeds are domain-randomized (randomize.toml)
+    progress=progress,
+    version=3,  # bump whenever check/reset/scene changes; v2: held-out seeds domain-randomized (randomize.toml); v3: partial credit progress()
 )

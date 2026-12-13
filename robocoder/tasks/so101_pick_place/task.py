@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from pathlib import Path
 
 import mujoco
@@ -140,6 +141,103 @@ def check(history: list[Sample]) -> Verdict:
     return Verdict("running", None, "", metrics)
 
 
+APPROACH_TOL = 0.03
+
+
+def _is_resting_in_goal(sample: Sample) -> bool:
+    o = sample.obs
+    return goal_distance(sample) < GOAL_TOL and abs(o["cube"][2] - CUBE_HALF) < REST_Z_TOL
+
+
+def _last_grasp_run(history: Sequence[Sample]) -> tuple[int, int] | None:
+    end = None
+    for i in range(len(history) - 1, -1, -1):
+        if is_grasped(history[i]):
+            end = i
+            break
+    if end is None:
+        return None
+    start = end
+    while start > 0 and is_grasped(history[start - 1]):
+        start -= 1
+    return start, end
+
+
+def progress(history: Sequence[Sample]) -> float:
+    """Ordered 6-stage progress in [0, 0.99] derived from observations only:
+    0. approach: move gripper tip (ee) close to the cube.
+    1. grasp: establish two-jaw contact on the cube (is_grasped).
+    2. lift: while grasped outside the goal zone, lift cube centre above LIFT_Z.
+    3. carry: while grasped and lifted, carry the cube horizontally into the goal zone.
+    4. place: lower the validly lifted/carried cube onto the table inside the goal zone.
+    5. release_settle: release all robot contacts, settle speed < SPEED_TOL, and hold for HOLD_TIME.
+    Stages only count when completed in order and not undone by the final sample (dropping
+    the cube loses grasp/lift/carry credit; pushing/knocking it into the goal without grasping
+    and lifting outside the goal earns no carry/place/release credit).
+    """
+    if not history:
+        return 0.0
+    first, last = history[0], history[-1]
+    o0, ol = first.obs, last.obs
+    cube_z = ol["cube"][2]
+    n_stages = 6.0
+
+    if _is_resting_in_goal(last):
+        run = _last_grasp_run(history)
+        if run is not None:
+            g_start, g_end = run
+            lifted_in_run = any(
+                s.obs["cube"][2] > LIFT_Z and goal_distance(s) >= GOAL_TOL
+                for s in history[g_start : g_end + 1]
+            )
+            carried_to_goal = goal_distance(history[g_end]) < GOAL_TOL + 0.03
+            if lifted_in_run and carried_to_goal:
+                if is_placed(last):
+                    streak_start = last.t
+                    for sample in reversed(history):
+                        if not is_placed(sample):
+                            break
+                        streak_start = sample.t
+                    hold_frac = min(max(0.0, last.t - streak_start) / HOLD_TIME, 1.0)
+                    stage_val = 5.0 + 0.3 + 0.7 * hold_frac
+                else:
+                    released_frac = 1.0 if sum(ol["cube_contacts"]) == 0 else 0.0
+                    spd = float(np.linalg.norm(ol["cube_vel"]))
+                    still_frac = 1.0 if spd < SPEED_TOL else float(np.clip(1.0 - (spd - SPEED_TOL) / 0.2, 0.0, 1.0))
+                    stage_val = 5.0 + 0.3 * (0.6 * released_frac + 0.4 * still_frac)
+                return float(np.clip(stage_val / n_stages, 0.0, 0.99))
+
+    if is_grasped(last):
+        run = _last_grasp_run(history)
+        assert run is not None
+        g_start, g_end = run
+        run_samples = history[g_start : g_end + 1]
+        lifted_outside = any(s.obs["cube"][2] > LIFT_Z and goal_distance(s) >= GOAL_TOL for s in run_samples)
+        peak_z = max(s.obs["cube"][2] for s in run_samples)
+        gd = goal_distance(last)
+        has_lift = lifted_outside and (cube_z > LIFT_Z or gd < GOAL_TOL + 0.02)
+        if not has_lift:
+            lift_frac = float(np.clip((cube_z - CUBE_HALF) / (LIFT_Z - CUBE_HALF), 0.0, 1.0)) if gd >= GOAL_TOL else 0.0
+            return float(np.clip((2.0 + lift_frac) / n_stages, 0.0, 0.99))
+        if gd >= GOAL_TOL:
+            gd0 = goal_distance(first)
+            carry_frac = float(np.clip((gd0 - gd) / max(gd0 - GOAL_TOL, 0.05), 0.0, 1.0))
+            return float(np.clip((3.0 + carry_frac) / n_stages, 0.0, 0.99))
+        lower_frac = float(np.clip(1.0 - (cube_z - (CUBE_HALF + REST_Z_TOL)) / max(peak_z - (CUBE_HALF + REST_Z_TOL), 0.02), 0.0, 1.0))
+        return float(np.clip((4.0 + lower_frac) / n_stages, 0.0, 0.99))
+
+    ee_d = float(np.linalg.norm(np.subtract(ol["ee"], ol["cube"])))
+    if ee_d <= APPROACH_TOL:
+        c = ol["cube_contacts"]
+        contact_frac = 0.5 if (c[0] > 0 or c[1] > 0) else 0.0
+        close_frac = 0.4 * float(np.clip(1.0 - ee_d / APPROACH_TOL, 0.0, 1.0))
+        return float(np.clip((1.0 + contact_frac + close_frac) / n_stages, 0.0, 0.99))
+
+    ee_d0 = float(np.linalg.norm(np.subtract(o0["ee"], o0["cube"])))
+    approach_frac = float(np.clip((ee_d0 - ee_d) / max(ee_d0 - APPROACH_TOL, 0.05), 0.0, 1.0))
+    return float(np.clip(approach_frac / n_stages, 0.0, 0.99))
+
+
 TASK = TaskSpec(
     name="so101_pick_place",
     difficulty="hard",
@@ -155,6 +253,7 @@ TASK = TaskSpec(
     observe=observe,
     apply=apply,
     check=check,
-    version=3,  # bump whenever check/reset/scene changes; v3: held-out seeds are domain-randomized (randomize.toml)
+    progress=progress,
+    version=4,  # bump whenever check/reset/scene changes; v3: held-out seeds domain-randomized (randomize.toml); v4: partial credit progress()
     shared_dirs=(HERE.parent / "so101_reach",),
 )

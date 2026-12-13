@@ -98,3 +98,9 @@ Scope: what changed since the 10:03 pass: T1 errored vs failed attempts (7772371
 - not_lifted only fires after a full HOLD_TIME rest in the zone (synthetic-history test replaces the push test's reliance).
 - taskversion: shared_dirs must exist and have unique basenames (ValueError); tested.
 - Reference controller: duplicate ik() removed, unused pan_for removed.
+
+## partial credit review fixes (claude review, rebased on domain randomization)
+- Rebased onto domain randomization keeping both features: `evaluate_heldout_scored` now wraps `heldout_report`, so scores and per-seed randomization are both recorded. Every task `version` was bumped again (arm_reach/block_push 3, others 4); `test_task_defines_progress_and_bumps_version` and the domrand version test pin this.
+- Viewer clamps `score` to `[0, 1]` in `clean()` (run, attempt); `web/tests/partial-credit.spec.mjs` + `web/fixtures/partial-credit-oob.json` cover 7.5 / -3 / 2.0. Python side rejects out-of-range scores already.
+- Video `docs/videos/partial-credit.mp4` (cartpole: do-nothing 0.04, near miss 0.70, reference 1.00) from `scripts/make_videos.py partial-credit`.
+- Known limits: `progress()` weights are hand-chosen, not calibrated; partial credit is not part of the ranking; leaderboard `results/` predating this have no score (`-`).

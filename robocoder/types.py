@@ -59,6 +59,9 @@ class TaskSpec:
     observe: Callable[[Any, Any], Observation]
     apply: Callable[[Any, Any, np.ndarray], None]
     check: Callable[[Sequence[Sample]], Verdict]
+    # Partial credit: graded progress in [0, 1] from the same history check() sees (pure, deterministic).
+    # The harness forces 1.0 for a passed episode and caps every other episode below 1.0; see episode.py.
+    progress: Callable[[Sequence[Sample]], float] | None = None
     # Bump whenever check/reset/scene changes.
     version: int = 1
     # Extra directories (outside the task dir) whose files the scene includes; hashed by task_hash.
@@ -80,6 +83,7 @@ class SeedResult:
     gif: str | None = None
     render_error: str | None = None
     safety: dict[str, Any] | None = None  # SafetySummary as a dict; None when the task has no safety.toml
+    score: float | None = None  # partial credit in [0, 1]; 1.0 iff passed; None when the task defines no progress() or the report predates it
     # Deterministic replay (robocoder/replay.py); all optional so pre-replay reports still load.
     replay_file: str | None = None  # path of replay.json (or .json.gz) relative to the report dir
     trajectory_sha256: str | None = None  # final link of the per-step obs/action sha256 chain
@@ -100,6 +104,7 @@ class EpisodeReport:
     task_version: int | None = None
     task_hash: str | None = None
     anti_cheat: dict[str, Any] | None = None  # aggregated AntiCheatResult as a dict; None for old reports
+    score: float | None = None  # mean partial credit across seeds in [0, 1]; 1.0 iff passed; None when unscored
 
     def to_json(self) -> str:
         return to_strict_json(asdict(self))
@@ -130,6 +135,7 @@ class AttemptRecord:
     replay: dict[str, Any] | None = None  # replay.summarize(): {status, mode, steps, ...}; None if not checked
     anti_cheat: dict[str, Any] | None = None  # AntiCheatResult as a dict; None for old runs
     heldout_randomization: list[dict[str, Any]] | None = None  # sampled physics per held-out seed (no seed ids)
+    score: float | None = None  # mean partial credit over all seeds evaluated in the attempt; 1.0 iff passed; None when unscored
 
 
 @dataclass(frozen=True)
@@ -169,6 +175,7 @@ class RunResult:
     max_attempts: int | None = None
     task_version: int | None = None
     task_hash: str | None = None
+    score: float | None = None  # final attempt's partial credit (mean across seeds) in [0, 1]; 1.0 iff solved; None when unscored or no attempts
     regrades: list[dict[str, Any]] = field(default_factory=list)
     reported_model: str | None = None  # model name the agent CLI reported; omitted from JSON when None
 
@@ -217,4 +224,11 @@ class RunResult:
             raise ValueError("RunResult task_version must be an integer or None")
         if run.task_hash is not None and not isinstance(run.task_hash, str):
             raise ValueError("RunResult task_hash must be a string or None")
+        for label, v in [("RunResult", run.score), *[("AttemptRecord", a.score) for a in run.attempts]]:
+            if v is None:
+                continue
+            if not isinstance(v, (int, float)) or isinstance(v, bool):
+                raise ValueError(f"{label} score must be a number or None")
+            if not (0.0 <= v <= 1.0):
+                raise ValueError(f"{label} score must be finite and within [0, 1]")
         return run

@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from pathlib import Path
 
 import mujoco
@@ -138,6 +139,29 @@ def check(history: list[Sample]) -> Verdict:
     return Verdict("running", None, "", metrics)
 
 
+def progress(history: Sequence[Sample]) -> float:
+    """Graded progress in [0, 0.99] from final state and trailing settled-hold streak."""
+    if not history:
+        return 0.0
+    last = history[-1]
+    d0 = distance(history[0])
+    df = distance(last)
+    if df <= DISTANCE_TOL:
+        dist_credit = 1.0
+    else:
+        dist_credit = float(np.clip((d0 - df) / max(d0 - DISTANCE_TOL, DISTANCE_TOL), 0.0, 1.0))
+    vf = speed(last)
+    speed_credit = float(np.clip(1.0 - max(0.0, vf - SPEED_TOL) / 0.5, 0.0, 1.0))
+    streak_start = None
+    for sample in reversed(history):
+        if not is_settled(sample):
+            break
+        streak_start = sample.t
+    hold_frac = min(max(0.0, last.t - streak_start) / HOLD_TIME, 1.0) if streak_start is not None else 0.0
+    raw = 0.60 * dist_credit + 0.20 * dist_credit * speed_credit + 0.19 * hold_frac
+    return float(np.clip(raw, 0.0, 0.99))
+
+
 TASK = TaskSpec(
     name="so101_reach",
     difficulty="medium",
@@ -153,5 +177,6 @@ TASK = TaskSpec(
     observe=observe,
     apply=apply,
     check=check,
-    version=3,  # bump whenever check/reset/scene changes; v3: held-out seeds are domain-randomized (randomize.toml)
+    progress=progress,
+    version=4,  # bump whenever check/reset/scene changes; v3: held-out seeds domain-randomized (randomize.toml); v4: partial credit progress()
 )

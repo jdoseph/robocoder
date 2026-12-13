@@ -6,7 +6,7 @@ test("leaderboard shows cost / solve and tokens / solve, honest about unknowns",
   await page.goto(url);
   await expect(page.locator("#leaderboard thead th")).toHaveText([
     "Agent", "Trials solved", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost",
-    "Cost / solve", "Tokens / solve", "Held-out",
+    "Cost / solve", "Tokens / solve", "Held-out", "Partial credit",
   ]);
   const rows = page.locator("#leaderboard tbody tr");
   const byAgent = {};

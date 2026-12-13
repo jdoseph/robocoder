@@ -7,7 +7,7 @@ from robocoder.leaderboard import render_markdown, tables
 from robocoder.types import AgentErrorRecord, AttemptRecord, RunResult
 from tests.test_t7_mean_trials import _run_web_leaderboard
 
-HEADER_TAIL = ["tokens", "cost", "cost / solve", "tokens / solve", "held-out pass rate"]
+HEADER_TAIL = ["tokens", "cost", "cost / solve", "tokens / solve", "held-out pass rate", "partial credit"]
 
 
 def _att(i=1, passed=False, ti=None, to=None, c=None) -> AttemptRecord:

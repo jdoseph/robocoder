@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import difflib
+import math
 import os
 import re
 import shutil
@@ -16,8 +17,17 @@ from typing import Sequence
 from robocoder import __version__
 from robocoder.agents.base import Agent
 from robocoder.agents.generic import regex_problem
-from robocoder.episode import evaluate, report_markdown
-from robocoder.heldout import MODE_PUBLIC_DEV, HeldoutConfig, feedback_note, heldout_randomization, heldout_report, hide_salt_env, resolve_heldout_config
+from robocoder.episode import MAX_UNSOLVED_SCORE, evaluate, report_markdown
+from robocoder.heldout import (
+    MODE_PUBLIC_DEV,
+    HeldoutConfig,
+    HeldoutEval,
+    evaluate_heldout_scored,
+    feedback_note,
+    heldout_randomization,
+    hide_salt_env,
+    resolve_heldout_config,
+)
 from robocoder.safety import aggregate_safety
 from robocoder.sandbox import isolation_mode, resolve_jail_mode
 from robocoder.taskversion import task_hash
@@ -118,6 +128,26 @@ def summarize(report: EpisodeReport) -> tuple[list[str], str]:
     reasons = sorted({s.failure_reason for s in report.seeds if s.failure_reason})
     failing = next((s for s in report.seeds if not s.passed), None)
     return reasons, (f"seed {failing.seed}: {failing.message}" if failing else "all seeds passed")
+
+
+def attempt_score(report: EpisodeReport, heldout: HeldoutEval | None, passed: bool) -> float | None:
+    """Mean score over all seeds evaluated in an attempt (visible + held-out); 1.0 iff passed, capped at 0.99 otherwise."""
+    vis = [float(s.score) for s in report.seeds if s.score is not None and math.isfinite(s.score)]
+    if not vis:
+        return None
+    if passed:
+        return 1.0
+    total_score = sum(vis)
+    total_seeds = len(vis)
+    if (
+        heldout is not None
+        and heldout.total > 0
+        and heldout.mean_score is not None
+        and math.isfinite(heldout.mean_score)
+    ):
+        total_score += heldout.mean_score * heldout.total
+        total_seeds += heldout.total
+    return min(MAX_UNSOLVED_SCORE, max(0.0, total_score / total_seeds))
 
 
 def detect_agent_limit(log_text: str, extra_patterns: Sequence[str] = ()) -> str | None:
@@ -255,22 +285,24 @@ def solve(
             except Exception:
                 replay_info = None
             heldout_passed = heldout_rate = heldout_rand = None
+            heldout_eval: HeldoutEval | None = None
             eval_note = ""
             if report.passed:
-                ho_report = heldout_report(task, controller, config=heldout_cfg)
-                failed, total = sum(not s.passed for s in ho_report.seeds), len(ho_report.seeds)
-                heldout_rand = heldout_randomization(ho_report)
+                heldout_eval = evaluate_heldout_scored(task, controller, config=heldout_cfg)
+                failed, total = heldout_eval.failed, heldout_eval.total
+                heldout_rand = heldout_randomization(heldout_eval.report) if heldout_eval.report else None
                 heldout_passed, heldout_rate = failed == 0, round((total - failed) / total, 4)
                 if failed:
                     reasons = ["heldout_failed"]
                     message = feedback_note(failed, total)
                     eval_note = message + "\n\n"
+            attempt_passed = report.passed and heldout_passed is True
             diff = "".join(difflib.unified_diff(
                 code.splitlines(keepends=True), new_code.splitlines(keepends=True), "previous/controller.py", "controller.py"
             ))
             attempts.append(AttemptRecord(
                 attempt=n,
-                passed=report.passed and heldout_passed is True,
+                passed=attempt_passed,
                 failure_reasons=reasons,
                 agent_seconds=round(call.seconds, 2),
                 eval_seconds=round(eval_seconds, 2),
@@ -287,6 +319,7 @@ def solve(
                 safety=aggregate_safety([r.safety for r in report.seeds]),
                 replay=replay_info,
                 anti_cheat=report.anti_cheat,
+                score=attempt_score(report, heldout_eval, attempt_passed),
             ))
             shutil.copytree(workdir, out_dir / f"attempt_{n}", dirs_exist_ok=True)
             code, prev_eval = new_code, eval_dir
@@ -319,6 +352,7 @@ def solve(
         max_attempts=max_attempts,
         task_version=task.version,
         task_hash=task_hash(task),
+        score=attempts[-1].score if attempts else None,
     )
     if results_dir is not None:
         save_result(result, code, results_dir)

@@ -179,6 +179,10 @@ function leaderboard(runs) {
       .map((ts) => ts.map((r) => r.heldout_pass_rate).filter((x) => x != null && Number.isFinite(x)))
       .filter((xs) => xs.length)
       .map(mean);
+    const taskScores = completeByTask
+      .map((ts) => ts.map((r) => r.score).filter((x) => typeof x === "number" && Number.isFinite(x)))
+      .filter((xs) => xs.length)
+      .map(mean);
     return {
       a,
       passRate: taskRates.length ? mean(taskRates) : null,
@@ -191,9 +195,10 @@ function leaderboard(runs) {
       costPer: per.cost,
       tokPer: per.tokens,
       ho: taskHo.length ? mean(taskHo) : null,
+      score: taskScores.length ? mean(taskScores) : null,
     };
   }).sort((x, y) => ((y.passRate ?? -1) - (x.passRate ?? -1)) || cmp(x.a, y.a));
-  const head = ["Agent", "Trials solved", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost", "Cost / solve", "Tokens / solve", "Held-out"];
+  const head = ["Agent", "Trials solved", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost", "Cost / solve", "Tokens / solve", "Held-out", "Partial credit"];
   const t1 = el("table", { id: "leaderboard" },
     el("thead", {}, el("tr", {}, ...head.map((h, i) => el("th", i ? { class: "num" } : {}, h)))),
     el("tbody", {}, ...rows.map((r) => el("tr", {},
@@ -207,6 +212,7 @@ function leaderboard(runs) {
       el("td", { class: "num" }, r.costPer),
       el("td", { class: "num" }, r.tokPer),
       el("td", { class: "num heldout" }, r.ho == null ? "-" : pct(r.ho)),
+      el("td", { class: "num partial-credit" }, r.score == null ? "-" : pct(r.score)),
     ))));
   const t2 = el("table", { id: "matrix" },
     el("thead", {}, el("tr", {}, el("th", {}, "Agent"), ...tasks.map((t) => el("th", {}, t)))),
@@ -320,6 +326,9 @@ function runView(runs, id) {
       el("p", { id: "heldout", class: "num" }, `Held-out: ${yesNo(at.heldout_passed)}`,
         at.heldout_pass_rate != null ? ` (${pct(at.heldout_pass_rate)})` : null),
       ...(phys ? [phys] : []),
+      ...(typeof at.score === "number" && Number.isFinite(at.score)
+        ? [el("p", { id: "partial-credit", class: "num muted" }, `Partial credit: ${pct(at.score)}`)]
+        : []),
       el("h2", {}, "Diff vs previous attempt"),
       at.diff_from_previous ? diffView(at.diff_from_previous) : el("p", { class: "muted", id: "diff" }, "No previous attempt."),
       el("h2", {}, "Controller"),
@@ -328,10 +337,11 @@ function runView(runs, id) {
   };
   run.attempts.forEach((at, i) => {
     const n = at.attempt ?? i + 1;
+    const attScore = typeof at.score === "number" && Number.isFinite(at.score) ? ` · ${pct(at.score)}` : "";
     const b = el("button", { "data-attempt": String(n), "aria-pressed": "false" },
       el("span", { class: `num ${at.passed ? "ok" : "fail"}` }, `${at.passed ? "✓" : "✗"} Attempt ${n}`),
       el("br"),
-      el("span", { class: "muted num" }, `${fmtDur(at.agent_seconds)} agent · ${fmtDur(at.eval_seconds)} eval`));
+      el("span", { class: "muted num" }, `${fmtDur(at.agent_seconds)} agent · ${fmtDur(at.eval_seconds)} eval${attScore}`));
     b.addEventListener("click", () => show(at));
     buttons.push(b);
     list.append(el("li", {}, b));
@@ -354,15 +364,18 @@ function runView(runs, id) {
         `regraded ${date} under task ${newVer}: ${newStatus}${reasons} · was ${prevStatus} under ${prevVer}`),
     );
   }
+  const scoreSuffix = typeof run.score === "number" && Number.isFinite(run.score) ? ` · partial credit ${pct(run.score)}` : "";
   return [
     el("p", {}, el("a", { href: "#/" }, "← Leaderboard")),
     el("h2", {}, `${agentKey(run)} on ${run.task}`),
     el("p", { class: "muted num" },
-      `${statusText} · ${run.attempts_used} attempts${errSuffix} · ${fmtDur(run.total_wall_seconds)} · held-out ${yesNo(run.heldout_passed)}`),
+      `${statusText} · ${run.attempts_used} attempts${errSuffix} · ${fmtDur(run.total_wall_seconds)} · held-out ${yesNo(run.heldout_passed)}${scoreSuffix}`),
     ...regradeNodes,
     el("div", { class: "viewer" }, list, detail),
   ];
 }
+
+const unit = (v) => (typeof v === "number" && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : null);
 
 function clean(data) {
   if (!Array.isArray(data)) throw new Error("index is not a list");
@@ -374,6 +387,7 @@ function clean(data) {
     attempts_used: Number(r.attempts_used) || 0,
     total_wall_seconds: Number(r.total_wall_seconds) || 0,
     stopped_reason: r.stopped_reason ? String(r.stopped_reason) : null,
+    score: unit(r.score),
     agent_errors: (Array.isArray(r.agent_errors) ? r.agent_errors : []).filter((x) => x && typeof x === "object"),
     regrades: (Array.isArray(r.regrades) ? r.regrades : [])
       .filter((x) => x && typeof x === "object" && !Array.isArray(x))
@@ -388,6 +402,7 @@ function clean(data) {
       failure_reasons: Array.isArray(x.failure_reasons) ? x.failure_reasons.map(String) : [],
       controller_code: String(x.controller_code ?? ""),
       diff_from_previous: String(x.diff_from_previous ?? ""),
+      score: unit(x.score),
       replay: x.replay && typeof x.replay === "object" && !Array.isArray(x.replay) ? x.replay : null,
       anti_cheat: x.anti_cheat && typeof x.anti_cheat === "object" && !Array.isArray(x.anti_cheat)
         ? { ...x.anti_cheat, findings: Array.isArray(x.anti_cheat.findings) ? x.anti_cheat.findings.filter((f) => f && typeof f === "object") : [] }

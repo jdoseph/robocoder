@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from pathlib import Path
 
 import mujoco
@@ -46,6 +47,16 @@ def check(history: list[Sample]) -> Verdict:
     return Verdict("running", None, "", metrics)
 
 
+def progress(history: Sequence[Sample]) -> float:
+    """Fraction of the time limit survived before the first failure sample, capped at 0.99."""
+    if not history:
+        return 0.0
+    for s in history:
+        if abs(s.obs["pole_angle"]) >= ANGLE_LIMIT or abs(s.obs["cart_x"]) >= CART_LIMIT:
+            return float(np.clip(s.t / DURATION, 0.0, 0.99))
+    return float(np.clip(history[-1].t / DURATION, 0.0, 0.99))
+
+
 TASK = TaskSpec(
     name="cartpole_balance",
     difficulty="easy",
@@ -61,5 +72,6 @@ TASK = TaskSpec(
     observe=observe,
     apply=apply,
     check=check,
-    version=3,  # bump whenever check/reset/scene changes; v3: held-out seeds are domain-randomized (randomize.toml)
+    progress=progress,
+    version=4,  # bump whenever check/reset/scene changes; v3: held-out seeds domain-randomized (randomize.toml); v4: partial credit progress()
 )

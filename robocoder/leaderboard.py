@@ -6,9 +6,9 @@ Metric definitions (shared with web/app.js):
 - Complete trials per (agent, task): runs that are not incomplete (incomplete
   runs have ``stopped_reason`` set and ``solved`` False, e.g. ``agent_limit`` or
   ``agent_error``). Incomplete runs are excluded from solve-rate, attempt, wall,
-  and held-out denominators; a task with only incomplete runs is excluded from
-  the task denominator and shown as ``incomplete (<stopped_reason>)`` in the
-  per-task matrix.
+  held-out, and partial-credit denominators; a task with only incomplete runs is
+  excluded from the task denominator and shown as ``incomplete (<stopped_reason>)``
+  in the per-task matrix.
 - Best run per (agent, task): used only to pick the representative run for
   per-cell detail and links (never for headline ranking). Solved beats
   completed-unsolved beats incomplete; ties break by fewer ``attempts_used``,
@@ -45,6 +45,11 @@ Metric definitions (shared with web/app.js):
 - Held-out pass rate: per-task mean of finite ``heldout_pass_rate`` over
   complete trials, averaged equally across tasks with at least one finite
   ``heldout_pass_rate`` (whole percentage, half-up), or ``"-"``.
+- Partial credit (secondary, never used for ranking): for each task with at
+  least one complete trial that has a finite ``score``, the arithmetic mean of
+  ``score`` over those scored complete trials; averaged equally across those
+  tasks, formatted as a whole percentage half-up (via ``fmt_pct``, same
+  6-decimal snap as pass rate), or ``"-"`` when no complete trial is scored.
 - Per-task matrix cell: ``"-"`` if no runs; ``"incomplete (<stopped_reason>)"``
   if only incomplete runs; for 1 complete trial, ``"✓ <att> att, <dur>"`` or
   ``"✗ <att> att"``; for ``n >= 2`` complete trials with ``k`` solved,
@@ -252,6 +257,11 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
             for complete in complete_by_task
             if (ho := [r.heldout_pass_rate for r in complete if r.heldout_pass_rate is not None and math.isfinite(r.heldout_pass_rate)])
         ]
+        task_scores = [
+            statistics.mean(sc)
+            for complete in complete_by_task
+            if (sc := [r.score for r in complete if r.score is not None and math.isfinite(r.score)])
+        ]
         overall.append((rate, name, [
             name,
             f"{len(all_solved)} / {len(all_complete)}",
@@ -263,6 +273,7 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
             cost_per,
             tokens_per,
             fmt_pct(statistics.mean(task_heldouts)) if task_heldouts else "-",
+            fmt_pct(statistics.mean(task_scores)) if task_scores else "-",
         ]))
     overall.sort(key=lambda x: (-x[0], x[1]))
 
@@ -278,7 +289,7 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
         matrix.append(row)
 
     overall_table = (
-        ["agent", "trials solved / complete", "pass rate", "mean attempts to solve", "median wall time", "tokens", "cost", "cost / solve", "tokens / solve", "held-out pass rate"],
+        ["agent", "trials solved / complete", "pass rate", "mean attempts to solve", "median wall time", "tokens", "cost", "cost / solve", "tokens / solve", "held-out pass rate", "partial credit"],
         [row for _, _, row in overall],
     )
     return overall_table, (["agent", *task_names], matrix)

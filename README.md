@@ -43,7 +43,7 @@ Every task ships a reference controller that passes all seeds, and a test that a
 
 ## Leaderboard
 
-See [LEADERBOARD.md](LEADERBOARD.md). Only real runs are recorded in `results/`. The web app in `web/` shows the same leaderboard plus an episode viewer: each attempt's clip, failure reason, controller code, and the diff from the previous attempt. Serve the repo root (`node web/server.mjs`) and open `/web/`.
+See [LEADERBOARD.md](LEADERBOARD.md). Only real runs are recorded in `results/`. Alongside headline binary pass rate, `LEADERBOARD.md` and the web viewer report a secondary `partial credit` column (`100%` only on solved runs, failures capped at `99%`, crashes and safety trips `0%`). The web app in `web/` shows the same leaderboard plus an episode viewer: each attempt's clip, failure reason, controller code, and the diff from the previous attempt. Serve the repo root (`node web/server.mjs`) and open `/web/`.
 
 ## Features and videos
 
@@ -67,6 +67,7 @@ Each feature has a short video in `docs/videos/`; [docs/FEATURES.md](docs/FEATUR
 - [Cost per success](docs/videos/cost-per-success.mp4)
 - [Anti-cheat detectors](docs/videos/anti-cheat.mp4)
 - [Domain randomization on held-out seeds](docs/videos/domain-randomization.mp4)
+- [Partial credit](docs/videos/partial-credit.mp4)
 
 Design docs: [architecture](docs/ARCHITECTURE.md), [frontend](docs/FRONTEND.md), [harness roadmap](docs/HARNESS_ROADMAP.md), [competitors](docs/COMPETITORS.md), [QA](docs/QA.md), [harness landscape](docs/HARNESS_LANDSCAPE.md).
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import time
 from collections import deque
 from pathlib import Path
@@ -19,6 +20,35 @@ from robocoder.replay_record import ReplayRecorder
 from robocoder.types import EpisodeReport, Sample, SeedResult, TaskSpec, Verdict
 
 WALL_LIMIT_S = 30.0
+MAX_UNSOLVED_SCORE = 0.99
+
+
+def _seed_score(
+    task: TaskSpec,
+    history: Sequence[Sample],
+    passed: bool,
+    failure: ControllerFailure | None,
+    tripped: bool,
+) -> float | None:
+    if task.progress is None:
+        return None
+    if failure is not None or tripped:
+        return 0.0
+    if passed:
+        return 1.0
+    raw = float(task.progress(history))
+    if not math.isfinite(raw):
+        return 0.0
+    return min(MAX_UNSOLVED_SCORE, max(0.0, raw))
+
+
+def aggregate_seed_scores(scores: Sequence[float | None], passed: bool) -> float | None:
+    finite = [float(s) for s in scores if s is not None and math.isfinite(s)]
+    if not finite:
+        return None
+    if passed:
+        return 1.0
+    return min(MAX_UNSOLVED_SCORE, max(0.0, sum(finite) / len(finite)))
 
 
 def run_episode(
@@ -133,6 +163,7 @@ def run_episode(
         reason, message = None if passed else verdict.reason, verdict.message
     termination = "controller_failure" if failure else "safety_trip" if tripped else "anti_cheat" if anti_cheat_failed else "verdict"
     replay_fields = recorder.write(out_dir, seed, verdict, termination)
+    score = _seed_score(task, history, passed, failure, tripped)
     return SeedResult(
         seed=seed,
         passed=passed,
@@ -148,6 +179,7 @@ def run_episode(
         render_error=rendered.error if rendered else None,
         safety=asdict(envelope.summary()) if envelope else None,
         anti_cheat=ac,
+        score=score,
         **replay_fields,
         randomization=randomization,
     )
@@ -166,16 +198,18 @@ def evaluate(
         raise ValueError("seeds must not be empty")
     start = time.monotonic()
     results = [run_episode(task, controller_path, seed, render, out_dir / f"seed_{seed}", rand_salt=rand_salt) for seed in seeds]
+    passed = bool(results) and all(r.passed for r in results)
     report = EpisodeReport(
         task=task.name,
         controller_sha256=hashlib.sha256(controller_path.read_bytes()).hexdigest(),
-        passed=bool(results) and all(r.passed for r in results),
+        passed=passed,
         seeds=results,
         wall_seconds=round(time.monotonic() - start, 2),
         isolation=isolation_mode(),
         task_version=task.version,
         task_hash=task_hash(task),
         anti_cheat=aggregate_anti_cheat([r.anti_cheat for r in results]),
+        score=aggregate_seed_scores([r.score for r in results], passed),
     )
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "report.json").write_text(report.to_json())
@@ -200,6 +234,10 @@ def report_markdown(report: EpisodeReport) -> str:
         "",
         f"controller sha256 `{report.controller_sha256[:12]}`, isolation `{report.isolation}`, "
         f"wall time {wall}",
+    ]
+    if report.score is not None and math.isfinite(report.score):
+        lines += ["", f"partial credit {report.score:.2f} (pass/fail is what counts)"]
+    lines += [
         "",
         "| seed | result | failure reason | sim time (s) | metrics |",
         "|---|---|---|---|---|",

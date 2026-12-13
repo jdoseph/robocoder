@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import math
 import os
 import secrets
 import tempfile
@@ -239,6 +240,31 @@ def heldout_randomization(report: EpisodeReport) -> list[dict] | None:
     return params or None
 
 
+@dataclass(frozen=True)
+class HeldoutEval:
+    failed: int
+    total: int
+    mean_score: float | None  # uncapped mean partial credit over held-out seeds; None when unscored
+    report: EpisodeReport | None = None
+
+
+def evaluate_heldout_scored(
+    task: TaskSpec,
+    controller: Path,
+    *,
+    config: HeldoutConfig | None = None,
+    salt: str | None = None,
+    round_id: str | None = None,
+    salt_path: Path | None = None,
+) -> HeldoutEval:
+    """Returns HeldoutEval(failed, total, mean_score, report) on the held-out seeds. Renders nothing and keeps no output."""
+    report = heldout_report(task, controller, config=config, salt=salt, round_id=round_id, salt_path=salt_path)
+    failed = sum(not s.passed for s in report.seeds)
+    scores = [float(s.score) for s in report.seeds if s.score is not None and math.isfinite(s.score)]
+    mean_score = (sum(scores) / len(scores)) if scores else None
+    return HeldoutEval(failed=failed, total=len(report.seeds), mean_score=mean_score, report=report)
+
+
 def evaluate_heldout(
     task: TaskSpec,
     controller: Path,
@@ -249,8 +275,10 @@ def evaluate_heldout(
     salt_path: Path | None = None,
 ) -> tuple[int, int]:
     """Returns (failed, total) on the held-out seeds. Renders nothing and keeps no output."""
-    report = heldout_report(task, controller, config=config, salt=salt, round_id=round_id, salt_path=salt_path)
-    return sum(not s.passed for s in report.seeds), len(report.seeds)
+    ev = evaluate_heldout_scored(
+        task, controller, config=config, salt=salt, round_id=round_id, salt_path=salt_path
+    )
+    return ev.failed, ev.total
 
 
 def feedback_note(failed: int, total: int) -> str:

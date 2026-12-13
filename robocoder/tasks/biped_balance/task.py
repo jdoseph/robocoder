@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from pathlib import Path
 
 import mujoco
@@ -80,6 +81,26 @@ def check(history: list[Sample]) -> Verdict:
     return Verdict("running", None, "", metrics)
 
 
+def _failed(sample: Sample) -> bool:
+    obs = sample.obs
+    return bool(
+        obs["body_contact"]
+        or obs["torso_height"] < MIN_HEIGHT
+        or abs(obs["torso_pitch"]) > MAX_PITCH
+        or abs(obs.get("torso_pitch_rate", 0.0)) > MAX_PITCH_RATE
+    )
+
+
+def progress(history: Sequence[Sample]) -> float:
+    """Fraction of the time limit survived before the first failure sample, capped at 0.99."""
+    if not history:
+        return 0.0
+    for s in history:
+        if _failed(s):
+            return float(np.clip(s.t / TIME_LIMIT, 0.0, 0.99))
+    return float(np.clip(history[-1].t / TIME_LIMIT, 0.0, 0.99))
+
+
 TASK = TaskSpec(
     name="biped_balance",
     difficulty="hard",
@@ -95,5 +116,6 @@ TASK = TaskSpec(
     observe=observe,
     apply=apply,
     check=check,
-    version=3,  # bump whenever check/reset/scene changes; v3: held-out seeds are domain-randomized (randomize.toml)
+    progress=progress,
+    version=4,  # bump whenever check/reset/scene changes; v3: held-out seeds domain-randomized (randomize.toml); v4: partial credit progress()
 )

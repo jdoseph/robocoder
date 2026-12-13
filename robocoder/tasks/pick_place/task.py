@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from pathlib import Path
 
 import mujoco
@@ -86,6 +87,112 @@ def check(history: list[Sample]) -> Verdict:
     return Verdict("running", None, "", metrics)
 
 
+APPROACH_TOL = 0.05
+LIFT_Z = 0.13  # box centre height so bottom clears the 0.10 m wall
+WALL_CLEAR_X = 0.05
+
+
+def _is_grasped(sample: Sample) -> bool:
+    o = sample.obs
+    return (
+        abs(o["gripper"][0] - o["box"][0]) < 0.04
+        and abs(o["gripper"][1] - o["box"][1]) < 0.04
+        and 0.051 <= o["gap"] <= MIN_GAP
+    )
+
+
+def _is_resting_on_pad(sample: Sample) -> bool:
+    o = sample.obs
+    return abs(o["box"][0] - o["pad_x"]) < PAD_TOL and BOX_HALF - 0.01 < o["box"][1] < BOX_HALF + 0.005
+
+
+def _last_grasp_run(history: Sequence[Sample]) -> tuple[int, int] | None:
+    end = None
+    for i in range(len(history) - 1, -1, -1):
+        if _is_grasped(history[i]):
+            end = i
+            break
+    if end is None:
+        return None
+    start = end
+    while start > 0 and _is_grasped(history[start - 1]):
+        start -= 1
+    return start, end
+
+
+def progress(history: Sequence[Sample]) -> float:
+    """Ordered 6-stage progress in [0, 0.99] derived from observations only:
+    0. approach: move gripper to the box.
+    1. grasp: close fingers onto the box while aligned with it.
+    2. lift: while grasped, lift the box to wall-clearing height (z >= 0.13 m).
+    3. carry: while grasped and lifted, carry the box horizontally to the pad.
+    4. place: lower the validly lifted/carried box onto the pad resting height.
+    5. release_settle: open gripper (> MIN_GAP), keep box still, and hold for HOLD_TIME.
+    Credit requires stages to be completed in order without being undone by the final sample
+    (dropping the box loses grasp/lift/carry credit; knocking it onto the pad without a grasp
+    and lift earns no place credit).
+    """
+    if not history:
+        return 0.0
+    first, last = history[0], history[-1]
+    o0, ol = first.obs, last.obs
+    pad_x = ol["pad_x"]
+    bx, bz = ol["box"]
+    gx, gz = ol["gripper"]
+    n_stages = 6.0
+
+    if _is_resting_on_pad(last):
+        run = _last_grasp_run(history)
+        if run is not None:
+            g_start, g_end = run
+            lifted_in_run = any(s.obs["box"][1] >= LIFT_Z for s in history[g_start : g_end + 1])
+            carried_to_pad = abs(history[g_end].obs["box"][0] - pad_x) < PAD_TOL + 0.05
+            if lifted_in_run and carried_to_pad:
+                if is_placed(last):
+                    streak_start = last.t
+                    for sample in reversed(history):
+                        if not is_placed(sample):
+                            break
+                        streak_start = sample.t
+                    hold_frac = min(max(0.0, last.t - streak_start) / HOLD_TIME, 1.0)
+                    stage_val = 5.0 + 0.3 + 0.7 * hold_frac
+                else:
+                    open_frac = 1.0 if ol["gap"] > MIN_GAP else float(np.clip((ol["gap"] - 0.055) / (MIN_GAP - 0.055), 0.0, 1.0))
+                    spd = box_speed(last)
+                    still_frac = 1.0 if spd < MAX_BOX_SPEED else float(np.clip(1.0 - (spd - MAX_BOX_SPEED) / 0.2, 0.0, 1.0))
+                    stage_val = 5.0 + 0.3 * (0.5 * open_frac + 0.5 * still_frac)
+                return float(np.clip(stage_val / n_stages, 0.0, 0.99))
+
+    if _is_grasped(last):
+        run = _last_grasp_run(history)
+        assert run is not None
+        g_start, g_end = run
+        run_samples = history[g_start : g_end + 1]
+        peak_z = max(s.obs["box"][1] for s in run_samples)
+        lifted_in_run = peak_z >= LIFT_Z
+        has_lift = lifted_in_run and (bz >= LIFT_Z or bx > WALL_CLEAR_X or abs(bx - pad_x) < PAD_TOL)
+        if not has_lift:
+            lift_frac = float(np.clip((bz - BOX_HALF) / (LIFT_Z - BOX_HALF), 0.0, 1.0))
+            return float(np.clip((2.0 + lift_frac) / n_stages, 0.0, 0.99))
+        if abs(bx - pad_x) >= PAD_TOL:
+            d0 = abs(o0["box"][0] - pad_x)
+            df = abs(bx - pad_x)
+            carry_frac = float(np.clip((d0 - df) / max(d0 - PAD_TOL, 0.1), 0.0, 1.0))
+            return float(np.clip((3.0 + carry_frac) / n_stages, 0.0, 0.99))
+        lower_frac = float(np.clip(1.0 - (bz - (BOX_HALF + 0.005)) / max(peak_z - (BOX_HALF + 0.005), 0.1), 0.0, 1.0))
+        return float(np.clip((4.0 + lower_frac) / n_stages, 0.0, 0.99))
+
+    if abs(gx - bx) < 0.04 and abs(gz - bz) < 0.04:
+        full_open = 2.0 * FINGER_INNER_OPEN
+        close_frac = 0.0 if ol["gap"] < 0.051 else float(np.clip((full_open - ol["gap"]) / (full_open - MIN_GAP), 0.0, 0.95))
+        return float(np.clip((1.0 + close_frac) / n_stages, 0.0, 0.99))
+
+    d0 = float(np.hypot(o0["gripper"][0] - o0["box"][0], o0["gripper"][1] - o0["box"][1]))
+    df = float(np.hypot(gx - bx, gz - bz))
+    approach_frac = 1.0 if df <= APPROACH_TOL else float(np.clip((d0 - df) / max(d0 - APPROACH_TOL, 0.05), 0.0, 1.0))
+    return float(np.clip(approach_frac / n_stages, 0.0, 0.99))
+
+
 TASK = TaskSpec(
     name="pick_place",
     difficulty="medium-hard",
@@ -101,5 +208,6 @@ TASK = TaskSpec(
     observe=observe,
     apply=apply,
     check=check,
-    version=3,  # bump whenever check/reset/scene changes; v3: held-out seeds are domain-randomized (randomize.toml)
+    progress=progress,
+    version=4,  # bump whenever check/reset/scene changes; v3: held-out seeds domain-randomized (randomize.toml); v4: partial credit progress()
 )

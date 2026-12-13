@@ -7,7 +7,7 @@ Status: built (`web/index.html`, `web/app.js`). The rest of this file is the ori
 
 Implemented notes:
 - Leaderboard metrics mirror `robocoder/leaderboard.py`: best run per agent and task, pass rate over tasks, mean attempts over solved, median wall time of best runs, tokens and cost summed over all runs, held-out column is the mean `heldout_pass_rate` of best runs. Durations are rounded to whole seconds first (`1m00s`, never `1m60s`).
-- The viewer shows `heldout_passed` / `heldout_pass_rate` per attempt and per run.
+- The viewer shows `heldout_passed` / `heldout_pass_rate` per attempt and per run, and secondary partial credit (`score`) on the leaderboard (`Partial credit` after `Held-out`, `-` when unscored), run header, attempt buttons, and `#partial-credit` when present.
 - Safety: `?data=` and clip paths must be same-origin relative URLs (no scheme, `//`, or backslashes); all text goes in via text nodes; malformed JSON, shapes, or hashes degrade to an error message.
 - Tests: `cd web && npm ci && npx playwright test` (uses system Chrome for H.264 clips; set `PW_PORT` to change the port). `tests/real-data.spec.mjs` runs against the real `results/index.json`.
 
@@ -27,17 +27,18 @@ Leaderboard numbers are computed in the browser from the index: tasks solved ove
 
 ### Leaderboard (`index.html`)
 
-- Overall table: one row per agent and model. Columns: trials solved / complete, pass rate, mean attempts to solve, median wall time, tokens, cost, cost / solve, tokens / solve, held-out. `cost / solve` and `tokens / solve` divide spend over every attempt and agent-error record of all runs by solved complete trials; `unknown` when any record lacks the figure or has a negative or non-finite value, `no solves` at zero successes (`perSolve` in `app.js`, mirroring `leaderboard.per_solve`; fixture `fixtures/cost-per-success.json`, spec `tests/cost-per-success.spec.mjs`). Sortable by clicking a header.
+- Overall table: one row per agent and model. Columns: trials solved / complete, pass rate, mean attempts to solve, median wall time, tokens, cost, cost / solve, tokens / solve, held-out, partial credit. `cost / solve` and `tokens / solve` divide spend over every attempt and agent-error record of all runs by solved complete trials; `unknown` when any record lacks the figure or has a negative or non-finite value, `no solves` at zero successes (`perSolve` in `app.js`, mirroring `leaderboard.per_solve`; fixture `fixtures/cost-per-success.json`, spec `tests/cost-per-success.spec.mjs`). `Partial credit` is a secondary column after `Held-out` (never used for ranking): per-task mean of finite `score` over complete trials, averaged equally across tasks with at least one scored complete trial, formatted half-up as a whole percent (`-` when unscored), mirroring `robocoder/leaderboard.py` (`fixtures/partial-credit.json`, `tests/partial-credit.spec.mjs`). Sortable by clicking a header.
 - Task matrix below it: rows are agents, columns are tasks. A cell reads `✓ 2 att, 3m10s` or `✗ 4 att`. Clicking a cell opens the viewer for that run. If an agent has several runs of a task, the cell shows the best one and a count.
 - Trials table (`#trials`, below the matrix): one row per `(agent, model, task)` with trial count n, `pass@1 (95% CI)` such as `60% [23%, 88%]`, and `pass^k` (`-` when n < k); `#trials-note` states k. Computed by `trialsView` in `app.js`, mirroring `robocoder/stats.py`; covered by `tests/multi-trial.spec.mjs` with `fixtures/multi-trial.json` and by the Python/JS parity test in `tests/test_multitrial.py`.
 - Filters: task and agent. Nothing else.
 
 ### Episode viewer (`run.html?id=<run id>`)
 
-- Header: agent, model, task, solved or not, attempts used, wall time, commit.
-- Attempt strip: one tab per attempt, labelled with its number and a pass or fail mark. The selected attempt drives everything below.
+- Header: agent, model, task, solved or not, attempts used, wall time, commit, and `partial credit N%` when scored.
+- Attempt strip: one tab per attempt, labelled with its number, pass or fail mark, timings, and partial credit `%` when scored. The selected attempt drives everything below.
 - Clip: the GIF of the selected attempt and seed, with a seed switcher. The contact sheet is linked under it.
 - Safety line (only when the attempt has `safety`): `Safety envelope: N% of steps clamped`, plus `tripped: <code>` in the failure colour when the envelope hard-tripped. Rendered by `safetyEl` in `app.js`; covered by `tests/safety.spec.mjs` with `fixtures/safety.json`.
+- Partial credit line (only when the attempt has a finite `score`): `#partial-credit` (`Partial credit: N%`) beneath `#heldout`, omitted on unscored runs.
 - Failure reason: the reason code, the one-sentence message from the report, and the metrics as a small table. For a passed attempt, the success message.
 - Controller code: the attempt's `controller.py`, monospace, with line numbers. No syntax highlighting in v1.
 - Diff vs previous attempt: unified diff with added and removed lines marked. Attempt 1 has no diff and shows only the code. A toggle switches between code and diff.

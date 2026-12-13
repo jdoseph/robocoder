@@ -15,7 +15,8 @@ from robocoder.episode import evaluate
 from robocoder.heldout import (
     MODE_SALTED,
     HeldoutConfig,
-    evaluate_heldout,
+    HeldoutEval,
+    evaluate_heldout_scored,
     feedback_note,
     resolve_heldout_config,
 )
@@ -186,8 +187,10 @@ def regrade_results(
             reasons, message = loop.summarize(report)
             heldout_passed: bool | None = None
             heldout_rate: float | None = None
+            heldout_eval: HeldoutEval | None = None
             if report.passed:
-                failed, total = evaluate_heldout(task, ctrl_path, config=run_heldout_cfg)
+                heldout_eval = evaluate_heldout_scored(task, ctrl_path, config=run_heldout_cfg)
+                failed, total = heldout_eval.failed, heldout_eval.total
                 heldout_passed = failed == 0
                 heldout_rate = round((total - failed) / total, 4)
                 if failed:
@@ -195,6 +198,7 @@ def regrade_results(
                     message = feedback_note(failed, total)
 
         new_solved = bool(report.passed and heldout_passed is True)
+        new_score = loop.attempt_score(report, heldout_eval, new_solved)
         verdict_changed = new_solved != run.solved
         regraded += 1
         if verdict_changed:
@@ -205,6 +209,7 @@ def regrade_results(
             "git_commit": commit,
             "previous": {
                 "solved": run.solved,
+                "score": run.score,
                 "task_version": run.task_version,
                 "task_hash": run.task_hash,
                 "heldout_passed": run.heldout_passed,
@@ -215,6 +220,7 @@ def regrade_results(
             },
             "new": {
                 "solved": new_solved,
+                "score": new_score,
                 "task_version": task.version,
                 "task_hash": current_hash,
                 "heldout_passed": heldout_passed,
@@ -229,6 +235,7 @@ def regrade_results(
         updated = replace(
             run,
             solved=new_solved,
+            score=new_score,
             heldout_passed=heldout_passed,
             heldout_pass_rate=heldout_rate,
             heldout_mode=run_heldout_cfg.mode,
@@ -238,6 +245,9 @@ def regrade_results(
             task_hash=current_hash,
             regrades=[*run.regrades, regrade_entry],
         )
+        if updated.attempts:
+            # keep the last attempt's score in step with the run score
+            updated = replace(updated, attempts=[*updated.attempts[:-1], replace(updated.attempts[-1], score=new_score)])
 
         if not dry_run:
             loop.atomic_write_text(p, updated.to_json())

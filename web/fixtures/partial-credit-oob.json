@@ -1,0 +1,70 @@
+[
+ {
+  "agent": "oob",
+  "model": "default",
+  "task": "cartpole_balance",
+  "solved": false,
+  "attempts_used": 2,
+  "attempts": [
+   {
+    "attempt": 1,
+    "passed": false,
+    "failure_reasons": [
+     "pole_fell"
+    ],
+    "agent_seconds": 1.0,
+    "eval_seconds": 1.0,
+    "message": "pole fell early",
+    "controller_code": "def control(obs, t):\n    return [0.0]\n",
+    "diff_from_previous": "",
+    "input_tokens": null,
+    "output_tokens": null,
+    "cost_usd": null,
+    "clip": null,
+    "heldout_passed": null,
+    "heldout_pass_rate": null,
+    "safety": null,
+    "score": -3
+   },
+   {
+    "attempt": 2,
+    "passed": false,
+    "failure_reasons": [],
+    "agent_seconds": 1.0,
+    "eval_seconds": 1.0,
+    "message": "all seeds passed",
+    "controller_code": "def control(obs, t):\n    return [obs['pole_angle'] * 20.0]\n",
+    "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,2 @@\n def control(obs, t):\n-    return [0.0]\n+    return [obs['pole_angle'] * 20.0]\n",
+    "input_tokens": null,
+    "output_tokens": null,
+    "cost_usd": null,
+    "clip": null,
+    "heldout_passed": true,
+    "heldout_pass_rate": 1.0,
+    "safety": null,
+    "score": 2.0
+   }
+  ],
+  "total_wall_seconds": 10.0,
+  "started_at": "2026-01-01T00:00:00+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": null,
+  "run_id": "oob-1",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": null,
+  "isolation": null,
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": null,
+  "heldout_round": null,
+  "heldout_salt_fingerprint": null,
+  "trial": 0,
+  "max_attempts": null,
+  "task_version": null,
+  "task_hash": null,
+  "regrades": [],
+  "score": 7.5,
+  "fixture": true
+ }
+]
