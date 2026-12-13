@@ -55,10 +55,12 @@ def prepare_workdir(task: TaskSpec, workdir: Path, previous_code: str, previous:
     contract = CONTRACT.format(action_dim=task.action_dim, low=low, high=high)
     (workdir / "TASK.md").write_text(task.readme_path.read_text() + "\n" + contract)
     (workdir / "controller.py").write_text(previous_code)
-    if previous is None or previous_eval is None:
-        (workdir / "FEEDBACK.md").write_text("No previous attempt. Write the first controller.\n")
-        return
     feedback = workdir / "feedback"
+    if feedback.exists():
+        shutil.rmtree(feedback)
+    if previous is None or previous_eval is None:
+        (workdir / "FEEDBACK.md").write_text(f"{note}No previous attempt. Write the first controller.\n")
+        return
     shutil.copytree(previous_eval, feedback, ignore=shutil.ignore_patterns("*.gif", "report.json"))
     text = report_markdown(previous).replace(str(previous_eval), "feedback")
     (workdir / "FEEDBACK.md").write_text(f"Result of your previous controller.\n\n{note}{text}")
@@ -118,7 +120,31 @@ def solve(
             call = agent.write_controller(workdir, PROMPT)
 
             controller = workdir / "controller.py"
-            new_code = controller.read_text()
+            failure: tuple[str, str] | None = None
+            new_code = ""
+            if not call.ok:
+                failure = ("agent_failed", "agent call failed")
+            else:
+                try:
+                    new_code = controller.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError) as exc:
+                    failure = ("controller_unreadable", f"controller.py could not be read: {exc}")
+            if failure is not None:
+                reason, message = failure
+                attempts.append(AttemptRecord(
+                    attempt=n,
+                    passed=False,
+                    failure_reasons=[reason],
+                    agent_seconds=round(call.seconds, 2),
+                    eval_seconds=0.0,
+                    message=message,
+                    input_tokens=call.input_tokens,
+                    output_tokens=call.output_tokens,
+                    cost_usd=call.cost_usd,
+                ))
+                shutil.copytree(workdir, out_dir / workdir.name, dirs_exist_ok=True)
+                note = message + "\n\n"
+                continue
             eval_dir = workdir / "eval"
             eval_start = time.monotonic()
             report = evaluate(task, controller, SEEDS, eval_dir, render=render)
@@ -136,6 +162,7 @@ def solve(
                 failed, total = evaluate_heldout(task, controller)
                 heldout_passed, heldout_rate = failed == 0, round((total - failed) / total, 4)
                 if failed:
+                    reasons = ["heldout_failed"]
                     message = feedback_note(failed, total)
                     note = message + "\n\n"
             diff = "".join(difflib.unified_diff(

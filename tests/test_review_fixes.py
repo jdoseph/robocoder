@@ -216,3 +216,73 @@ def test_dataclass_with_future_annotations_loads(tmp_path: Path) -> None:
         "def control(obs, t):\n    return [Gains().kp]\n"
     )
     assert run_controller(tmp_path, source) == [2.0]
+
+
+class ScriptedFileAgent:
+    name = "files"
+    model = "default"
+
+    def __init__(self, action) -> None:
+        self.action = action
+        self.calls = 0
+
+    def write_controller(self, workdir: Path, prompt: str):
+        from robocoder.agents.base import AgentCallResult
+
+        self.calls += 1
+        ok = self.action(workdir, self.calls)
+        log = workdir / "agent.log"
+        log.write_text("x")
+        return AgentCallResult(ok, 0.1, log)
+
+
+def solve_with(tmp_path: Path, action, attempts: int = 2, task_name: str = "cartpole_balance"):
+    from robocoder.loop import solve
+    from robocoder.tasks import get_task
+
+    agent = ScriptedFileAgent(action)
+    return solve(get_task(task_name), agent, attempts, tmp_path / "runs", render=False)
+
+
+def test_agent_failure_is_recorded_and_not_evaluated(tmp_path: Path) -> None:
+    run = solve_with(tmp_path, lambda workdir, n: False)
+    assert not run.solved and run.attempts_used == 2
+    assert all(a.failure_reasons == ["agent_failed"] for a in run.attempts)
+
+
+@pytest.mark.parametrize("damage", ["missing", "corrupt"])
+def test_missing_or_corrupt_controller_does_not_crash_the_loop(tmp_path: Path, damage: str) -> None:
+    def action(workdir: Path, n: int) -> bool:
+        if damage == "missing":
+            (workdir / "controller.py").unlink()
+        else:
+            (workdir / "controller.py").write_bytes(b"\xff\xfe\x00")
+        return True
+
+    run = solve_with(tmp_path, action)
+    assert run.attempts_used == 2 and not run.solved
+    assert run.attempts[0].failure_reasons == ["controller_unreadable"]
+
+
+def test_prepare_workdir_tolerates_an_existing_feedback_dir(tmp_path: Path) -> None:
+    from robocoder.loop import prepare_workdir, SEEDS
+    from robocoder.episode import evaluate
+    from robocoder.tasks import get_task
+
+    task = get_task("cartpole_balance")
+    controller = tmp_path / "controller.py"
+    controller.write_text("def control(obs, t):\n    return [0.0]\n")
+    report = evaluate(task, controller, SEEDS[:1], tmp_path / "eval", render=False)
+    workdir = tmp_path / "work"
+    prepare_workdir(task, workdir, "x", report, tmp_path / "eval")
+    prepare_workdir(task, workdir, "x", report, tmp_path / "eval")
+
+
+def test_heldout_failure_keeps_a_failure_reason(tmp_path: Path) -> None:
+    from robocoder.heldout import overfit_arm_reach_source
+    from robocoder.tasks import get_task
+
+    source = overfit_arm_reach_source(get_task("arm_reach"))
+    run = solve_with(tmp_path, lambda workdir, n: (workdir / "controller.py").write_text(source) and True, 1, "arm_reach")
+    assert not run.solved
+    assert run.attempts[0].failure_reasons == ["heldout_failed"]
