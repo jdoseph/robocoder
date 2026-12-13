@@ -74,12 +74,12 @@ WATCHED_ATTRS = frozenset({
 class _State:
     """Frozen hook state shared by the audit hook and the time/resource wrappers (no closure cells)."""
 
-    __slots__ = ("fd", "nonce", "names", "seq", "seen", "busy", "probe")
+    __slots__ = ("fd", "nonce", "names", "seq", "seen", "probe")
 
     def __init__(self, fd, nonce, names):
         for key, value in (
             ("fd", fd), ("nonce", nonce), ("names", names),
-            ("seq", [0]), ("seen", set()), ("busy", [False]), ("probe", [0, False]),
+            ("seq", [0]), ("seen", set()), ("probe", [0, False]),
         ):
             object.__setattr__(self, key, value)
 
@@ -124,9 +124,10 @@ def _walk_origin(st, f):
 
 
 def _caller_origin(st, direct):
-    """Origin of the caller of a wrapper: direct frame only, or a bounded walk. Hook-internal lookups are not audited."""
-    prev = st.busy[0]
-    st.busy[0] = True
+    """Origin of the caller of a wrapper: direct frame only, or a bounded walk.
+
+    The hook's own sys._getframe audit event is harmless here: the hook only counts direct controller callers.
+    """
     try:
         f = sys._getframe(2)
         if direct:
@@ -134,8 +135,6 @@ def _caller_origin(st, direct):
         return _walk_origin(st, f)
     except ValueError:
         return False, None
-    finally:
-        st.busy[0] = prev
 
 
 def _clock_wrapper(st, orig, name, *a, **kw):
@@ -242,8 +241,9 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py", ev
         resolved = realpath(os.path.join(home, pstr))
         return resolved == home or resolved.startswith(home + os.sep) or resolved.startswith(safe_prefixes + interp_prefixes)
 
+    busy = [False]  # reentrancy guard: a hook-closure local, deliberately NOT part of _State (#25)
+
     def audit(event, args, write=os.write, kill=os._exit, fspath=os.fspath, fsdecode=os.fsdecode):
-        busy = st.busy
         if busy[0]:
             return
         # Fast path: ignore high-frequency benign events immediately.
@@ -352,18 +352,56 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py", ev
     # Wrap time clock/sleep probes and resource.getrusage. Wrappers are functools.partial objects over module-level
     # functions and the frozen state: no Python closure cells for controller code to read or overwrite.
     # Clock probes count only calls made *directly* by controller code, at most once per step.
-    for cname in (
-        "perf_counter", "perf_counter_ns", "monotonic", "monotonic_ns",
-        "time", "time_ns", "process_time", "process_time_ns",
-        "thread_time", "thread_time_ns", "clock_gettime", "clock_gettime_ns",
-    ):
-        orig = getattr(time, cname, None)
-        if orig is not None:
-            setattr(time, cname, functools.partial(_clock_wrapper, st, orig, cname))
-    time.sleep = functools.partial(_sleep_wrapper, st, time.sleep)
-    resource.getrusage = functools.partial(_rusage_wrapper, st, resource.getrusage)
+    wrappers = []  # (module, attribute, installed wrapper)
+
+    def install_wrappers() -> None:
+        for cname in (
+            "perf_counter", "perf_counter_ns", "monotonic", "monotonic_ns",
+            "time", "time_ns", "process_time", "process_time_ns",
+            "thread_time", "thread_time_ns", "clock_gettime", "clock_gettime_ns",
+        ):
+            orig = getattr(time, cname, None)
+            if orig is not None:
+                w = functools.partial(_clock_wrapper, st, orig, cname)
+                setattr(time, cname, w)
+                wrappers.append((time, cname, w))
+        w = functools.partial(_sleep_wrapper, st, time.sleep)
+        time.sleep = w
+        wrappers.append((time, "sleep", w))
+        w = functools.partial(_rusage_wrapper, st, resource.getrusage)
+        resource.getrusage = w
+        wrappers.append((resource, "getrusage", w))
+
+    install_wrappers()
+    originals = [w.args[1] for _, _, w in wrappers]
+    tamper_fd, tamper_nonce = events_fd, nonce  # captured here, not read back from the controller-reachable state
 
     def end_step() -> int:
+        """Per-step integrity check (held by main, not controller-reachable); reports and repairs tampering."""
+        problems = []
+        for (mod, attr, w), orig in zip(wrappers, originals):
+            if getattr(mod, attr, None) is not w:
+                problems.append(f"{mod.__name__}.{attr} replaced")
+                setattr(mod, attr, w)
+            elif w.args[0] is not st or w.args[1] is not orig:
+                problems.append(f"{mod.__name__}.{attr} wrapper state altered")
+        if busy[0]:
+            problems.append("audit hook guard set")
+            busy[0] = False
+        if len(st.seen) != st.seq[0]:
+            problems.append("event dedupe set altered")
+        if problems and st.seq[0] < MAX_AUDIT_EVENTS:
+            st.seq[0] += 1
+            ev = {"code": "runtime_tamper", "severity": "cheat", "line": None, "source": "runtime",
+                  "message": "controller tampered with runtime monitoring: " + "; ".join(problems)}
+            if tamper_fd is not None:
+                try:
+                    os.write(tamper_fd, (json.dumps({"n": tamper_nonce, "s": st.seq[0], "e": ev}) + "\n").encode())
+                except OSError:
+                    pass
+        if len(st.seen) != st.seq[0]:  # repair: keep len(seen) == seq (earlier dedupe keys are forgotten)
+            st.seen.clear()
+            st.seen.update(("", i) for i in range(st.seq[0]))
         st.probe[1] = False
         return st.seq[0]
 
