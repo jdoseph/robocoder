@@ -21,3 +21,39 @@ test("leaderboard to run to attempt 2", async ({ page }) => {
   await expect(page.locator("#failure")).toContainText("pole_fell");
   await expect(page.locator("#failure")).toContainText("0.41 rad");
 });
+
+test("fixture run pages make no failed requests", async ({ page }) => {
+  const failed = [];
+  page.on("response", (res) => {
+    if (res.status() >= 400) failed.push(`${res.status()} ${res.url()}`);
+  });
+  page.on("requestfailed", (req) => {
+    failed.push(`FAILED ${req.url()}`);
+  });
+
+  await page.goto(url);
+  await expect(page.locator("#leaderboard tbody tr")).toHaveCount(2);
+
+  for (const runId of ["fixture-claude-cartpole", "fixture-scripted-arm"]) {
+    await page.goto(`${url}#/run/${runId}`);
+    const buttons = page.locator(".attempts button");
+    const count = await buttons.count();
+    expect(count).toBeGreaterThan(0);
+    for (let i = 1; i <= count; i++) {
+      await page.locator(`button[data-attempt="${i}"]`).click();
+      const video = page.locator("video");
+      if (await video.count()) {
+        await video.evaluate((v) =>
+          v.readyState >= 1 || v.error
+            ? null
+            : new Promise((resolve) => {
+                v.addEventListener("loadedmetadata", () => resolve(), { once: true });
+                v.addEventListener("error", () => resolve(), { once: true });
+              }),
+        );
+        expect(await video.evaluate((v) => v.readyState)).toBeGreaterThanOrEqual(1);
+      }
+    }
+  }
+  expect(failed).toEqual([]);
+});

@@ -35,7 +35,7 @@ for (let i = 1; i <= state.attemptButtons; i++) {
   };
   await page.screenshot({ path: `${evid}/03_attempt${i}.png` });
 }
-state.pageErrors = errors; state.failedRequests = missing; // fixture mp4s 404 (known); real data should have none
+state.pageErrors = errors; state.failedRequests = missing;
 writeFileSync(`${evid}/viewer_state.json`, JSON.stringify(state, null, 2));
 await browser.close();
 console.log(JSON.stringify(state, null, 2));
