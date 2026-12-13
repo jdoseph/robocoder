@@ -1299,7 +1299,7 @@ def suite_resume(work: Path) -> Frames:
     out2, code2 = _suite_cli(demo, "suite", "example.toml")
     frames += _term_card("Run it again: nothing left to do", "$ robocoder suite example.toml", out2, code2, 4)
     frames += card("How it stays safe", [
-        "results/suites/<suite>.state.json: status per job,",
+        "results/suites/<suite>-<hash>.state.json: per job,",
         "rewritten atomically (tmp + fsync + os.replace).",
         "Result JSONs decide what is finished: same agent,",
         "model, task, commit, trial, budget and held-out mode.",
