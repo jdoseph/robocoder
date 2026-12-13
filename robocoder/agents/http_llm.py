@@ -34,7 +34,7 @@ _FENCE = re.compile(r"```[ \t]*([A-Za-z0-9_+-]*)[ \t]*\r?\n(.*?)```", re.DOTALL)
 def check_url(url: str) -> None:
     """Raises ValueError unless url is https on an allowlisted provider host (default port, no userinfo)."""
     parts = urlsplit(url)
-    if parts.scheme != "https" or parts.hostname not in ALLOWED_HOSTS or parts.username or parts.password or parts.port not in (None, 443):
+    if "@" in parts.netloc or parts.netloc.endswith(":") or parts.scheme != "https" or parts.hostname not in ALLOWED_HOSTS or parts.username or parts.password or parts.port not in (None, 443):
         raise ValueError(f"URL not allowed: host must be one of {', '.join(ALLOWED_HOSTS)} over https")
 
 

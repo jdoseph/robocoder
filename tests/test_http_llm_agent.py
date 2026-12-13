@@ -100,3 +100,10 @@ def test_key_validation_and_not_in_env_or_repr() -> None:
     for bad in ("", "has space", "line\nbreak"):
         with pytest.raises(ValueError):
             HttpLlmAgent("openai", "m", bad)
+
+
+@pytest.mark.parametrize("url", ["https://api.anthropic.com@evil.com/v1", "https://api.anthropic.com:/v1/messages",
+                                 "https://evil.com@api.anthropic.com/v1"])
+def test_check_url_rejects_at_and_empty_port(url) -> None:
+    with pytest.raises(ValueError):
+        check_url(url)
