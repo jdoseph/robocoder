@@ -161,6 +161,20 @@ def _summary_line(results: list) -> str:
     return f"Summary: {solved} solved, {len(results) - solved - incomplete} unsolved, {incomplete} incomplete ({errors} agent errors)"
 
 
+def outcome_exit_code(failed: bool, incomplete: bool) -> int:
+    """0 solved, 1 graded and not solved (any such job wins), 2 only incomplete (agent error/usage limit)."""
+    return 1 if failed else 2 if incomplete else 0
+
+
+def _classify(result: "RunResult") -> tuple[bool, bool]:
+    """(failed_on_merit, incomplete) for one result."""
+    from robocoder.loop import is_complete_result
+
+    if result.solved:
+        return False, False
+    return (True, False) if is_complete_result(result) else (False, True)
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     from datetime import datetime
 
@@ -180,7 +194,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
         heldout_cfg = resolve_heldout_config(round_id=args.heldout_round)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    all_solved = True
+    failed = incomplete = False
     all_results: list = []
     jobs: list[dict] = []
     for agent_name in agent_names:
@@ -204,7 +218,9 @@ def cmd_run(args: argparse.Namespace) -> int:
                             f"{task.name:<18} {'SOLVED' if existing.solved else 'unsolved':<9} "
                             f"SKIPPED (complete run_id={existing.run_id} trial={trial})"
                         )
-                        all_solved &= existing.solved
+                        f, i = _classify(existing)
+                        failed |= f
+                        incomplete |= i
                         continue
                 suffix = f"_t{trial}" if trials > 1 else ""
                 jobs.append({
@@ -218,7 +234,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             _, result = _run_trial_job(job)
             _print_result(job, result, trials)
             all_results.append(result)
-            all_solved &= result.solved
+            f, i = _classify(result)
+            failed |= f
+            incomplete |= i
     else:
         import multiprocessing
         from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -231,13 +249,15 @@ def cmd_run(args: argparse.Namespace) -> int:
                     job, result = fut.result()
                     _print_result(job, result, trials)
                     all_results.append(result)
-                    all_solved &= result.solved
+                    f, i = _classify(result)
+                    failed |= f
+                    incomplete |= i
             except BaseException:
                 pool.shutdown(wait=True, cancel_futures=True)
                 raise
     if len(all_results) > 1:
         print(_summary_line(all_results), flush=True)
-    return 0 if all_solved else 1
+    return outcome_exit_code(failed, incomplete)
 
 
 def agent_rows() -> list[dict]:

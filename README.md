@@ -96,6 +96,8 @@ python -m venv .venv && .venv/bin/pip install -r requirements.lock && .venv/bin/
 .venv/bin/pytest -q
 ```
 
+Exit codes for `run` and `suite`: `0` every job solved, `1` at least one job was graded and not solved, `2` nothing failed on merit but at least one job was incomplete (agent error, usage/rate limit, or no graded attempt) or the command was misused (usage error). Failed beats incomplete: a mix of both exits `1`. Rerun incomplete jobs with `--resume` / `robocoder suite`.
+
 ## Add a task
 
 Make `robocoder/tasks/<name>/` with:

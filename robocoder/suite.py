@@ -191,7 +191,7 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
     from datetime import datetime as _dt
 
     stamp = _dt.now().strftime("%Y%m%d_%H%M%S")
-    all_solved = True
+    failed = incomplete = False
     results: list = []
     for job, key, plan, existing in rows:
         rec = state["jobs"].setdefault(key, {})
@@ -201,7 +201,9 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
             rec.pop("error", None)
             rec.setdefault("attempts", 0)
             save_state(sp, state)
-            all_solved &= existing.solved
+            f, i = cli._classify(existing)
+            failed |= f
+            incomplete |= i
             continue
         rec.pop("error", None)
         rec.update(status="running", run_id=None, attempts=int(rec.get("attempts", 0)) + 1, updated_at=_now())
@@ -215,15 +217,17 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
         except Exception as exc:
             rec.update(status="error", error=f"{type(exc).__name__}: {exc}", updated_at=_now())
             print(f"{job['task']:<18} ERROR      {type(exc).__name__}: {exc}", flush=True)
-            all_solved = False
+            incomplete = True
         else:
             rec.update(status="complete" if loop.is_complete_result(result) else "incomplete", run_id=result.run_id, updated_at=_now())
             rec.pop("error", None)
             cli._print_result(job, result, job["trials"])
             results.append(result)
-            all_solved &= result.solved
+            f, i = cli._classify(result)
+            failed |= f
+            incomplete |= i
         save_state(sp, state)
     if results:
         print(cli._summary_line(results))
     save_state(sp, state)
-    return 0 if all_solved else 1
+    return cli.outcome_exit_code(failed, incomplete)
