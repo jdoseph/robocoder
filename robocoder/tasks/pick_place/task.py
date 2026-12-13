@@ -54,7 +54,7 @@ def is_placed(sample: Sample) -> bool:
     obs = sample.obs
     return (
         abs(obs["box"][0] - obs["pad_x"]) < PAD_TOL
-        and obs["box"][1] < BOX_HALF + 0.005
+        and BOX_HALF - 0.01 < obs["box"][1] < BOX_HALF + 0.005
         and box_speed(sample) < MAX_BOX_SPEED
         and obs["gap"] > MIN_GAP
     )

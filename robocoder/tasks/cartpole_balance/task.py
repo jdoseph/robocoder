@@ -34,12 +34,13 @@ def check(history: list[Sample]) -> Verdict:
     max_angle = max(abs(s.obs["pole_angle"]) for s in history)
     max_x = max(abs(s.obs["cart_x"]) for s in history)
     metrics = {"max_angle": max_angle, "max_cart_x": max_x}
-    angle = abs(last.obs["pole_angle"])
-    if angle >= ANGLE_LIMIT:
-        return Verdict("failed", "pole_fell", f"pole angle reached {angle:.2f} rad at t={last.t:.2f} s (limit {ANGLE_LIMIT})", metrics)
-    x = abs(last.obs["cart_x"])
-    if x >= CART_LIMIT:
-        return Verdict("failed", "cart_out_of_range", f"cart reached x={x:.2f} m at t={last.t:.2f} s (limit {CART_LIMIT})", metrics)
+    for s in history:
+        angle = abs(s.obs["pole_angle"])
+        if angle >= ANGLE_LIMIT:
+            return Verdict("failed", "pole_fell", f"pole angle reached {angle:.2f} rad at t={s.t:.2f} s (limit {ANGLE_LIMIT})", metrics)
+        x = abs(s.obs["cart_x"])
+        if x >= CART_LIMIT:
+            return Verdict("failed", "cart_out_of_range", f"cart reached x={x:.2f} m at t={s.t:.2f} s (limit {CART_LIMIT})", metrics)
     if last.t >= DURATION - 1e-9:
         return Verdict("passed", None, f"pole stayed up for {DURATION:g} s (max angle {max_angle:.2f} rad)", metrics)
     return Verdict("running", None, "", metrics)

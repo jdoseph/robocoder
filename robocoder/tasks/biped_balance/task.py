@@ -9,6 +9,7 @@ HERE = Path(__file__).parent
 TIME_LIMIT = 8.0
 MIN_HEIGHT = 0.5
 MAX_PITCH = 0.5
+MAX_PITCH_RATE = 6.0
 PUSH_TIMES = (2.0, 5.0)
 PUSH_DURATION = 0.1
 PUSH_FORCE_RANGE = (60.0, 64.0)
@@ -70,6 +71,10 @@ def check(history: list[Sample]) -> Verdict:
         if abs(s.obs["torso_pitch"]) > MAX_PITCH:
             message = f"torso pitch reached {abs(s.obs['torso_pitch']):.2f} rad at t={s.t:.2f} s (limit {MAX_PITCH} rad)"
             return Verdict("failed", "torso_pitch", message, metrics)
+        pitch_rate = abs(s.obs.get("torso_pitch_rate", 0.0))
+        if pitch_rate > MAX_PITCH_RATE:
+            message = f"torso pitch rate reached {pitch_rate:.2f} rad/s at t={s.t:.2f} s (limit {MAX_PITCH_RATE} rad/s)"
+            return Verdict("failed", "torso_pitch_rate", message, metrics)
     if last.t >= TIME_LIMIT - 1e-9:
         return Verdict("passed", None, f"stayed upright for {last.t:.1f} s through both pushes", metrics)
     return Verdict("running", None, "", metrics)

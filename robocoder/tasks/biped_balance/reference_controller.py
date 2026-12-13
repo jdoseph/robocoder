@@ -1,12 +1,8 @@
-ANKLE_P = 1.0
-ANKLE_D = 0.5
-HIP_P = 4.0
-HIP_D = 0.5
+ANKLE_P = 0.5
+ANKLE_D = 0.05
+ANKLE_V = 0.2
 
 
 def control(obs, t):
-    pitch = obs["torso_pitch"]
-    rate = obs["torso_pitch_rate"]
-    ankle = ANKLE_P * pitch + ANKLE_D * rate
-    hip = HIP_P * pitch + HIP_D * rate
-    return [hip, 0.05, ankle, hip, 0.05, ankle]
+    ankle = ANKLE_P * obs["torso_pitch"] + ANKLE_D * obs["torso_pitch_rate"] + ANKLE_V * obs["torso_vel"][0]
+    return [0.0, 0.0, ankle, 0.0, 0.0, ankle]

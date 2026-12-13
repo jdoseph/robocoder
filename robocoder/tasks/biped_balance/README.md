@@ -26,4 +26,4 @@ Total mass about 10.6 kg (torso 5.5, each leg 2.9). Thigh 0.3 m, shin 0.3 m to t
 The biped stands with straight legs and the sole just touching the floor. The only randomness is the push direction and size.
 
 ## Success
-For the whole 8 s: `torso_height` stays above 0.5 m, `|torso_pitch|` stays below 0.5 rad, and no part other than a foot touches the floor. The episode ends as soon as one of these is broken.
+For the whole 8 s: `torso_height` stays above 0.5 m, `|torso_pitch|` stays below 0.5 rad, `|torso_pitch_rate|` stays below 6.0 rad/s, and no part other than a foot touches the floor. The episode ends as soon as one of these is broken.
