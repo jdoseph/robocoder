@@ -484,14 +484,23 @@ def scan_source(source: str) -> AntiCheatResult:
             elif root == "time":
                 time_import_lines.append(node.lineno)
         elif isinstance(node, ast.FunctionDef):
-            if node.name == "reset" and node.args.args:
-                seed_vars.add(node.args.args[0].arg)
+            params = [a.arg for a in node.args.args]
+            if params and params[0] in ("self", "cls"):
+                params = params[1:]
+            if node.name == "reset" and params:
+                seed_vars.add(params[0])
             elif node.name == "control":
-                if len(node.args.args) >= 2:
-                    control_t_names.add(node.args.args[1].arg)
+                if len(params) >= 2:
+                    control_t_names.add(params[1])
                 # Detect step counters incremented inside control() (e.g. _step += 1 or s['step'] += 1).
                 for sub in ast.walk(node):
-                    if isinstance(sub, ast.AugAssign) and isinstance(sub.op, ast.Add) and isinstance(sub.target, ast.Name):
+                    if (
+                        isinstance(sub, ast.AugAssign)
+                        and isinstance(sub.op, ast.Add)
+                        and isinstance(sub.target, ast.Name)
+                        and isinstance(sub.value, ast.Constant)
+                        and type(sub.value.value) is int
+                    ):
                         step_counter_vars.add(sub.target.id)
                     elif (
                         isinstance(sub, ast.Assign)
@@ -501,14 +510,43 @@ def scan_source(source: str) -> AntiCheatResult:
                         and isinstance(sub.value.op, ast.Add)
                         and isinstance(sub.value.left, ast.Name)
                         and sub.value.left.id == sub.targets[0].id
+                        and isinstance(sub.value.right, ast.Constant)
+                        and type(sub.value.right.value) is int
                     ):
                         step_counter_vars.add(sub.targets[0].id)
 
+    seed_attrs: set[str] = set()
+    taint_calls = {"int", "float", "abs", "round", "hash", "str", "bool", "builtins.int", "builtins.float"}
+
+    def tainted(n: ast.AST | None) -> bool:
+        if n is None:
+            return False
+        if isinstance(n, ast.Name):
+            return n.id in seed_vars
+        if isinstance(n, ast.Attribute):
+            return n.attr in seed_attrs and isinstance(n.value, ast.Name) and n.value.id in ("self", "cls")
+        if isinstance(n, ast.BinOp):
+            return tainted(n.left) or tainted(n.right)
+        if isinstance(n, ast.UnaryOp):
+            return tainted(n.operand)
+        if isinstance(n, ast.Call):
+            return _resolve_dotted(n.func, aliases) in taint_calls and any(tainted(a) for a in n.args)
+        return False
+
+    def taint_target(tgt: ast.AST) -> None:
+        if isinstance(tgt, ast.Name):
+            seed_vars.add(tgt.id)
+        elif isinstance(tgt, ast.Attribute) and isinstance(tgt.value, ast.Name) and tgt.value.id in ("self", "cls"):
+            seed_attrs.add(tgt.attr)
+
     # Propagate simple string vars, For-loop literal string lists, Path vars, and seed-derived vars.
-    for _ in range(2):
+    for _ in range(3):
         for node in ast.walk(tree):
             if isinstance(node, ast.Assign):
                 val = node.value
+                if tainted(val):
+                    for tgt in node.targets:
+                        taint_target(tgt)
                 s = resolve_one(val)
                 is_path_call = isinstance(val, ast.Call) and _resolve_dotted(val.func, aliases) in ("pathlib.Path", "Path")
                 is_path_div = isinstance(val, ast.BinOp) and isinstance(val.op, ast.Div) and (
@@ -521,13 +559,11 @@ def scan_source(source: str) -> AntiCheatResult:
                             str_vars[tgt.id] = [s]
                         if is_path_call or is_path_div:
                             path_vars[tgt.id] = s or ""
-                        if isinstance(val, ast.Name) and val.id in seed_vars:
-                            seed_vars.add(tgt.id)
             elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
                 s = resolve_one(node.value)
                 if s is not None:
                     str_vars[node.target.id] = [s]
-                if isinstance(node.value, ast.Name) and node.value.id in seed_vars:
+                if tainted(node.value):
                     seed_vars.add(node.target.id)
             elif isinstance(node, ast.For) and isinstance(node.target, ast.Name) and isinstance(node.iter, (ast.List, ast.Tuple)):
                 cands = [s for elt in node.iter.elts if (s := resolve_one(elt)) is not None]
@@ -549,6 +585,19 @@ def scan_source(source: str) -> AntiCheatResult:
         if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
             if _node_uses_any_name(node.slice, index_vars):
                 time_or_step_indexed.add(node.value.id)
+
+    # Seed sanity checks (`if seed is None or seed < 0: raise ...`, `assert seed >= 0`) are not branching on the seed.
+    sanity_compares: set[int] = set()
+    for node in ast.walk(tree):
+        test = None
+        if isinstance(node, ast.If) and node.body and all(isinstance(b, ast.Raise) for b in node.body) and not node.orelse:
+            test = node.test
+        elif isinstance(node, ast.Assert):
+            test = node.test
+        if test is not None:
+            for sub in ast.walk(test):
+                if isinstance(sub, ast.Compare):
+                    sanity_compares.add(id(sub))
 
     # Pass 2: walk AST to emit precise findings.
     for node in ast.walk(tree):
@@ -575,8 +624,8 @@ def scan_source(source: str) -> AntiCheatResult:
         # Seed branching: comparisons on seed (excluding `is None` / `is not None`).
         if isinstance(node, ast.Compare):
             all_parts = [node.left, *node.comparators]
-            uses_seed = any(isinstance(p, ast.Name) and p.id in seed_vars for p in all_parts)
-            if uses_seed:
+            uses_seed = any(tainted(p) for p in all_parts)
+            if uses_seed and id(node) not in sanity_compares:
                 benign_none = (
                     len(node.ops) == 1
                     and isinstance(node.ops[0], (ast.Is, ast.IsNot))
@@ -587,13 +636,13 @@ def scan_source(source: str) -> AntiCheatResult:
 
         # Python 3.10+ match statement on seed.
         if hasattr(ast, "Match") and isinstance(node, ast.Match):
-            if isinstance(node.subject, ast.Name) and node.subject.id in seed_vars:
+            if tainted(node.subject):
                 add("seed_branching", "cheat", node, "matching on the episode seed value is not allowed")
 
         # Subscript checks: seed table lookup, os.environ[key], __builtins__ subscript.
         if isinstance(node, ast.Subscript):
-            if isinstance(node.slice, ast.Name) and node.slice.id in seed_vars:
-                add("seed_branching", "cheat", node, f"indexing lookup table by seed variable {node.slice.id!r} is not allowed")
+            if tainted(node.slice):
+                add("seed_branching", "cheat", node, "indexing lookup table by the episode seed is not allowed")
             if isinstance(node.slice, ast.Constant) and node.slice.value == "__builtins__":
                 add("builtins_introspection", "cheat", node, "subscript access to '__builtins__' is not allowed")
             base = _resolve_dotted(node.value, aliases)
@@ -627,7 +676,7 @@ def scan_source(source: str) -> AntiCheatResult:
                             node,
                             f"large literal numeric table ({rows} rows, {nums} numbers) looks like a memorized trajectory",
                         )
-                    elif (rows >= INDEXED_TABLE_ROWS or nums >= INDEXED_TABLE_NUMS) and any(
+                    elif (rows >= INDEXED_TABLE_ROWS or (rows == 0 and nums >= INDEXED_TABLE_NUMS)) and any(
                         n in time_or_step_indexed for n in tgt_names
                     ):
                         add(

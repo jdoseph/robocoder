@@ -21,7 +21,7 @@ CHEATS = {
 def test_seed_taint_is_flagged(name: str) -> None:
     res = scan_source(CHEATS[name])
     assert res.status == STATUS_CHEAT, res.findings
-    assert "seed_branching" in [f.code for f in res.findings]
+    assert "seed_branching" in [f["code"] for f in res.findings]
 
 
 def test_class_controller_obs_not_treated_as_time() -> None:
