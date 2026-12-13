@@ -1,0 +1,7 @@
+# robocoder suite suites/example.toml   (rerun after a crash: finished jobs are skipped)
+max_attempts = 1
+trials = 1
+
+[[job]]
+agent = "scripted"
+tasks = ["cartpole_balance", "arm_reach"]

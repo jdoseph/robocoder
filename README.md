@@ -59,6 +59,7 @@ Each feature has a short video in `docs/videos/`; [docs/FEATURES.md](docs/FEATUR
 - [Task versions + regrade](docs/videos/task-versioning.mp4)
 - [Safety envelope](docs/videos/safety-envelope.mp4)
 - [Multi-trial scores](docs/videos/multi-trial.mp4)
+- [Suite resume](docs/videos/suite-resume.mp4)
 - [SO-101 reach task](docs/videos/so101.mp4)
 - [SO-101 pick-and-place task](docs/videos/so101_pick_place.mp4)
 - [Safety envelope, part 2: workspace + floor](docs/videos/safety-envelope-2.mp4)

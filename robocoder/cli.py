@@ -268,6 +268,16 @@ def agent_rows() -> list[dict]:
     return rows
 
 
+def cmd_suite(args: argparse.Namespace) -> int:
+    from robocoder.suite import run_suite
+
+    try:
+        return run_suite(Path(args.suite), status=args.status, dry_run=args.dry_run)
+    except (OSError, ValueError) as exc:
+        print(f"robocoder suite: {exc}", file=sys.stderr)
+        return 2
+
+
 def cmd_agents(args: argparse.Namespace) -> int:
     import json
 
@@ -415,6 +425,12 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--workers", type=_positive_int, default=1, help="run up to N (agent, task, trial) jobs in parallel worker processes (default 1: serial)")
     p_run.add_argument("--resume", action="store_true", help="skip (agent, model, task, commit, trial) jobs that already have a complete result in results/ with the same --max-attempts and held-out mode/round/salt")
     p_run.set_defaults(func=cmd_run)
+
+    p_suite = sub.add_parser("suite", help="run a suite TOML of agent/task jobs; always resumes (skips complete, retries the rest)")
+    p_suite.add_argument("suite", help="suite TOML (see suites/example.toml)")
+    p_suite.add_argument("--status", action="store_true", help="print the job table from state + results; run nothing")
+    p_suite.add_argument("--dry-run", action="store_true", help="list what would run or skip; run nothing")
+    p_suite.set_defaults(func=cmd_suite)
 
     p_agents = sub.add_parser("agents", help="list built-in and agents/*.toml adapters and whether their binary is on PATH")
     p_agents.add_argument("--json", action="store_true", help="machine-readable output")
