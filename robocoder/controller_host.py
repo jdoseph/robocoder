@@ -14,9 +14,13 @@ import traceback
 
 BLOCKED_MODULES = {"mujoco", "robocoder"}
 FORBIDDEN_EVENTS = {
+    "socket.__new__",
     "socket.connect",
     "socket.bind",
     "socket.getaddrinfo",
+    "socket.gethostbyname",
+    "socket.gethostbyaddr",
+    "socket.getnameinfo",
     "subprocess.Popen",
     "os.system",
     "os.exec",

@@ -89,3 +89,17 @@ def test_closed_ipc_pipe_without_exit_does_not_hang(tmp_path: Path) -> None:
         assert time.monotonic() - start < 10
     finally:
         signal.alarm(0)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "import socket\n    socket.socket(socket.AF_INET, socket.SOCK_DGRAM)",
+        "import socket\n    socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)",
+        "import socket\n    socket.socketpair()",
+        "import socket\n    socket.gethostbyname('localhost')",
+        "import _socket\n    _socket.socket()",
+    ],
+)
+def test_socket_creation_is_blocked(tmp_path: Path, body: str) -> None:
+    assert failure_reason(tmp_path, f"def control(obs, t):\n    {body}\n    return [0]\n") == "sandbox_violation"

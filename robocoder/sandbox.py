@@ -140,7 +140,7 @@ class ControllerProcess:
             code = self._proc.wait(timeout=1.0)
         except subprocess.TimeoutExpired:
             self._proc.kill()
-            code = self._proc.wait()
+            self._proc.wait()
             return ControllerFailure("controller_exception", "controller closed its output channel but kept running", self._stderr_tail())
         tail = self._stderr_tail()
         if code == -signal.SIGXCPU:
