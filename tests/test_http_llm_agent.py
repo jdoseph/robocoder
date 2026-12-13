@@ -1,0 +1,102 @@
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from robocoder.agents.http_llm import ALLOWED_HOSTS, HttpLlmAgent, check_url, extract_controller
+
+KEY = "sk-test-CANARY-0000"
+CODE = "def control(obs, t):\n    return [1.0, 2.0]\n"
+
+
+def _wd(tmp_path: Path) -> Path:
+    (tmp_path / "TASK.md").write_text("TASK TEXT")
+    (tmp_path / "FEEDBACK.md").write_text("FEEDBACK TEXT")
+    (tmp_path / "controller.py").write_text("PREVIOUS CODE")
+    return tmp_path
+
+
+def test_extract_controller() -> None:
+    assert extract_controller(f"hi\n```python\n{CODE}```\nbye") == CODE
+    assert extract_controller(f"```\n{CODE}```") == CODE
+    assert extract_controller("```python\nx=1\n```\n```python\n" + CODE + "```") == CODE
+    assert extract_controller("no fence at all") is None
+    assert extract_controller("```python\nunterminated") is None
+
+
+def test_anthropic_request_and_response(tmp_path: Path) -> None:
+    seen = {}
+
+    def transport(url, headers, body, timeout):
+        seen.update(url=url, headers=headers, body=json.loads(body))
+        return 200, json.dumps({"model": "claude-x", "content": [{"type": "text", "text": f"```python\n{CODE}```"}],
+                                "usage": {"input_tokens": 11, "output_tokens": 22}}).encode()
+
+    agent = HttpLlmAgent("anthropic", "claude-test", KEY, transport=transport)
+    res = agent.write_controller(_wd(tmp_path), "prompt")
+    assert res.ok and (tmp_path / "controller.py").read_text() == CODE
+    assert (res.input_tokens, res.output_tokens, res.reported_model) == (11, 22, "claude-x")
+    assert seen["url"].startswith("https://api.anthropic.com/") and KEY not in seen["url"]
+    assert seen["headers"]["x-api-key"] == KEY
+    user = json.dumps(seen["body"])
+    assert "TASK TEXT" in user and "FEEDBACK TEXT" in user and "PREVIOUS CODE" in user
+    assert KEY not in res.log_path.read_text()
+
+
+def test_openai_request_and_response(tmp_path: Path) -> None:
+    seen = {}
+
+    def transport(url, headers, body, timeout):
+        seen.update(url=url, headers=headers)
+        return 200, json.dumps({"choices": [{"message": {"content": f"```python\n{CODE}```"}}],
+                                "usage": {"prompt_tokens": 3, "completion_tokens": 4}}).encode()
+
+    res = HttpLlmAgent("openai", "gpt-test", KEY, transport=transport).write_controller(_wd(tmp_path), "p")
+    assert res.ok and (res.input_tokens, res.output_tokens) == (3, 4)
+    assert seen["url"].startswith("https://api.openai.com/")
+    assert seen["headers"]["Authorization"] == f"Bearer {KEY}"
+
+
+@pytest.mark.parametrize("reply", [
+    (200, b'{"content":[{"type":"text","text":"sorry, no code"}]}'),
+    (200, b"not json"),
+    (500, b"boom"),
+])
+def test_bad_replies_are_agent_errors_not_crashes(tmp_path: Path, reply) -> None:
+    agent = HttpLlmAgent("anthropic", "m", KEY, transport=lambda *a: reply)
+    res = agent.write_controller(_wd(tmp_path), "p")
+    assert not res.ok and (tmp_path / "controller.py").read_text() == "PREVIOUS CODE"
+    assert res.log_path.read_text().strip()
+
+
+def test_transport_exception_is_agent_error(tmp_path: Path) -> None:
+    def boom(*a):
+        raise OSError(f"connect failed for key {KEY}")
+
+    res = HttpLlmAgent("anthropic", "m", KEY, transport=boom).write_controller(_wd(tmp_path), "p")
+    assert not res.ok and KEY not in res.log_path.read_text()
+
+
+def test_allowlist_and_no_base_url() -> None:
+    assert set(ALLOWED_HOSTS) == {"api.anthropic.com", "api.openai.com"}
+    with pytest.raises(ValueError):
+        HttpLlmAgent("evil", "m", KEY)
+    with pytest.raises(TypeError):
+        HttpLlmAgent("openai", "m", KEY, base_url="https://evil.example")  # type: ignore[call-arg]
+    for bad in ("http://api.openai.com/v1", "https://evil.example/v1", "https://api.openai.com.evil.example/x",
+                "https://user@evil.example/", "https://api.openai.com:8443/x"):
+        with pytest.raises(ValueError):
+            check_url(bad)
+    check_url("https://api.openai.com/v1/chat/completions")
+
+
+def test_key_validation_and_not_in_env_or_repr() -> None:
+    before = dict(os.environ)
+    agent = HttpLlmAgent("openai", "m", KEY, transport=lambda *a: (500, b""))
+    assert dict(os.environ) == before
+    assert KEY not in repr(agent) and KEY not in str(vars(agent).get("name"))
+    assert agent.secrets == (KEY,)
+    for bad in ("", "has space", "line\nbreak"):
+        with pytest.raises(ValueError):
+            HttpLlmAgent("openai", "m", bad)

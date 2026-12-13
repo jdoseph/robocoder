@@ -83,7 +83,7 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 - **O7** — Usage-limit detection in agent logs to stop suites cleanly and record a resume time — `S` · [O7](BACKLOG_RESEARCH.md#L143)
 - **O8** — Flake detector re-running reference controllers under load to catch timeout/nondeterminism regressions — `S` · [O8](BACKLOG_RESEARCH.md#L144)
 - **O9** — Result JSON schema validation on load, skipping malformed files with a warning — `S` · [O9](BACKLOG_RESEARCH.md#L145)
-- **O10** — Agent log redaction stripping API keys and tokens before commit or publish — `S` · [O10](BACKLOG_RESEARCH.md#L146)
+- **O10** — Agent log redaction stripping API keys and tokens before commit or publish — `S` · *DONE (2026-12-14; `robocoder/redact.py`, applied by `loop.solve` to agent workdirs and saved results using `agent.secrets` plus generic `sk-` key shapes; canary test in `tests/test_redaction.py`. Not a scan of old committed results.)* · [O10](BACKLOG_RESEARCH.md#L146)
 - **T8** *(P2)* — Private unpublished task set to score submitted agents without training-data contamination — `M` · [T8](BACKLOG_RESEARCH.md#L54)
 - **T9** *(P2)* — Procedural task variants (seeded masses, geometry, goal layouts, obstacles) — `L` · [T9](BACKLOG_RESEARCH.md#L55)
 - **T11** *(P2)* — Controller safety score (joint limits, peak force, forbidden collisions, jerk) alongside pass/fail — `M` · [T11](BACKLOG_RESEARCH.md#L57)
