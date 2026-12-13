@@ -144,3 +144,25 @@ def test_tasks_all_and_defaults_expand(env):
     from robocoder.tasks import TASKS
     assert len(jobs) == 2 * len(TASKS) + 1
     assert all(j["model"] == "m" for j in jobs)
+
+
+def test_duplicate_keys_run_once_and_listed_once(env, monkeypatch, capsys):
+    (env / "d.toml").write_text(
+        'max_attempts = 1\n[[job]]\nagent = "scripted"\ntasks = ["arm_reach", "arm_reach"]\n'
+        '[[job]]\nagent = "scripted"\ntasks = ["arm_reach"]\n'
+    )
+    calls = _calls(monkeypatch)
+    cli_main(["suite", "d.toml", "--dry-run"])
+    assert capsys.readouterr().out.count("arm_reach") == 1
+    cli_main(["suite", "d.toml", "--status"])
+    assert capsys.readouterr().out.count("arm_reach") == 1
+    cli_main(["suite", "d.toml"])
+    assert len(calls) == 1
+
+
+def test_state_uses_is_complete_result(env, monkeypatch):
+    import robocoder.loop as loop
+
+    monkeypatch.setattr(loop, "is_complete_result", lambda r: False)
+    cli_main(["suite", "s.toml"])
+    assert {j["status"] for j in _state(env)["jobs"].values()} == {"incomplete"}

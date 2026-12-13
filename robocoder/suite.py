@@ -94,19 +94,27 @@ def _context(jobs: list[dict]):
 
 
 def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, results_dir: Path = Path("results")) -> int:
-    from robocoder import cli
+    from robocoder import cli, loop
 
     jobs = load_suite(suite_path)
     commit, heldout_for = _context(jobs)
     sp = state_path(suite_path, results_dir)
     state = load_state(sp)
     rows: list[tuple[dict, str, str, object]] = []  # job, key, plan, existing
+    seen: set[str] = set()
     for job in jobs:
+        dup_key = job_key(job["agent"], job["model"], job["task"], job["trial"])
+        if dup_key in seen:
+            continue
         try:
             key, existing = _find(job, results_dir, commit, heldout_for(job["heldout_round"]))
         except Exception as exc:  # unknown agent etc.: the job fails, the suite carries on
             key, existing = job_key(job["agent"], job["model"], job["task"], job["trial"]), None
             state["jobs"].setdefault(key, {})["error"] = f"{type(exc).__name__}: {exc}"
+        if key in seen:
+            continue
+        seen.add(key)
+        seen.add(dup_key)
         rows.append((job, key, "skip" if existing is not None else "run", existing))
 
     if status or dry_run:
@@ -151,8 +159,7 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
             print(f"{job['task']:<18} ERROR      {type(exc).__name__}: {exc}", flush=True)
             all_solved = False
         else:
-            incomplete = bool(result.stopped_reason) and not result.solved
-            rec.update(status="incomplete" if incomplete else "complete", run_id=result.run_id, updated_at=_now())
+            rec.update(status="complete" if loop.is_complete_result(result) else "incomplete", run_id=result.run_id, updated_at=_now())
             rec.pop("error", None)
             cli._print_result(job, result, job["trials"])
             results.append(result)
