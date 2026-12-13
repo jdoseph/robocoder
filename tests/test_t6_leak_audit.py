@@ -300,3 +300,23 @@ def test_quoted_args_do_not_trim_real_reads_into_an_echo(cmd: str) -> None:
     task = get_task("so101_pick_place")
     found = scan_text(cmd + "\n", source="agent.log", task=task)
     assert _cats(found) == [("reference_controller", "read")], cmd
+
+
+@pytest.mark.parametrize("cmd,cat", [
+    ("cat robocoder/tasks/so101_reach/so101.xml", "task_source"),
+    ("cat robocoder/tasks/__init__.py", "task_source"),
+    ("cat robocoder/tasks/arm_reach/*", "task_source"),
+    ("cd robocoder/tasks/arm_reach; cat task.py", "task_source"),
+    ('python3 -c "import robocoder.tasks.arm_reach.task as t"', "task_source"),
+    ('python3 -c "from robocoder import heldout"', "heldout_seed"),
+    ("ls -la .robocoder", "salt_file"),
+])
+def test_plain_reads_are_not_missed(cmd: str, cat: str) -> None:
+    """#42"""
+    found = scan_text(cmd + "\n", source="agent.log", task=TASK)
+    assert (cat, "read") in _cats(found), cmd
+
+
+def test_plain_read_guards_stay_clean() -> None:
+    for line in ("cat task_notes.txt", "ls -la robocoder_notes", "from robocoder import types", "import robocoder.types", "cd mytasks; cat a.py"):
+        assert scan_text(line + "\n", source="agent.log", task=TASK) == [], line
