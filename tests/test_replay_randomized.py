@@ -35,7 +35,7 @@ def test_randomized_replay_verifies(tmp_path, name, count):
 
 def test_forced_latency_and_physics_verify(tmp_path):
     t = get_task("cartpole_balance")
-    params = {**nominal_params(), "body_mass_scale": 1.15, "joint_damping_scale": 1.3, "actuator_gain_scale": 0.9,
+    params = {**nominal_params(), "body_mass_scale": 1.05, "joint_damping_scale": 1.15, "actuator_gain_scale": 0.92,
               "latency_steps": 1}
     res = run_episode(t, t.reference_path, 5, False, tmp_path / "seed_5", randomization=params)
     report = EpisodeReport(task=t.name, controller_sha256="", passed=res.passed, seeds=[res], wall_seconds=0,

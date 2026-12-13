@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from robocoder.backend import MujocoBackend
-from robocoder.randomize import LATENCY_KEY, PARAM_KEYS, SCALE_KEYS, nominal_params
+from robocoder.randomize import LATENCY_KEY, NOISE_KEYS, PARAM_KEYS, load_config
 from robocoder.replay_record import (
     CHAIN_SEED,
     action_log_hash,
@@ -135,24 +135,40 @@ def replay_seed(report: EpisodeReport, report_dir: Path, seed_result, tolerance:
         )
 
 
-def _randomization(seed_result) -> tuple[dict | None, int]:
-    """The recorded domain-randomization params (None for nominal/visible/older logs) and its latency in control steps."""
+def _randomization(seed_result, task) -> tuple[dict | None, int, list[str]]:
+    """The recorded domain-randomization params (None for nominal/visible/older logs), its latency in control steps, and
+    a list of validation errors against the task's randomize.toml (empty when the recording is acceptable)."""
     raw = getattr(seed_result, "randomization", None)
     if raw is None:
-        return None, 0
+        return None, 0, []
     if not isinstance(raw, dict):
-        raise ValueError("recorded randomization is not an object")
-    params = {**nominal_params(), **raw}
+        return None, 0, ["recorded randomization is not an object"]
+    config = load_config(task)
+    if config is None:
+        return None, 0, [f"recorded randomization but task {task.name!r} has randomization disabled (no active randomize.toml)"]
+    errors: list[str] = []
+    for key in sorted(map(str, set(raw) - set(PARAM_KEYS))):
+        errors.append(f"recorded randomization has unknown key {key!r}")
     for key in PARAM_KEYS:
-        v = params[key]
+        if key not in raw:
+            errors.append(f"recorded randomization is missing {key}")
+            continue
+        v = raw[key]
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
-            raise ValueError(f"recorded randomization {key}={v!r} is not a finite number")
-    latency = params[LATENCY_KEY]
-    if latency != int(latency) or not 0 <= latency <= MAX_LATENCY_STEPS:
-        raise ValueError(f"recorded randomization latency_steps={latency!r} is out of range")
-    if any(params[k] <= 0 for k in SCALE_KEYS):
-        raise ValueError("recorded randomization has a non-positive physics scale")
-    return params, int(latency)
+            errors.append(f"recorded randomization {key}={v!r} is not a finite number")
+            continue
+        lo, hi = config.ranges[key]
+        if key == LATENCY_KEY and v != int(v):
+            errors.append(f"recorded randomization {key}={v!r} is not a whole number of control steps")
+        elif key in NOISE_KEYS and v < 0:
+            errors.append(f"recorded randomization {key}={v!r} is negative")
+        elif not lo <= v <= hi:
+            errors.append(f"recorded randomization {key}={v!r} is outside the task's configured range [{lo}, {hi}]")
+        elif key == LATENCY_KEY and v > MAX_LATENCY_STEPS:
+            errors.append(f"recorded randomization {key}={v!r} exceeds {MAX_LATENCY_STEPS}")
+    if errors:
+        return None, 0, errors
+    return dict(raw), int(raw[LATENCY_KEY]), []
 
 
 def _replay_seed(report: EpisodeReport, report_dir: Path, seed_result, tolerance: float) -> SeedReplayResult:
@@ -221,6 +237,11 @@ def _replay_seed(report: EpisodeReport, report_dir: Path, seed_result, tolerance
         diffs.append("replay file does not match report.json trajectory_sha256")
     if n - 1 != seed_result.steps:
         diffs.append(f"replay has {n - 1} steps but report.json recorded {seed_result.steps}")
+    # Validate the recorded randomization now, after the tamper checks, so a malformed one cannot mask `tampered`.
+    params, latency, rand_errors = _randomization(seed_result, task)
+    if rand_errors:
+        diffs.extend(rand_errors)
+        return SeedReplayResult(seed, "diverged", None, n - 1, None, diffs, tampered, str(rpath), ediff)
     max_steps = round(task.time_limit * task.control_hz)
     if n - 1 > max_steps:
         diffs.append(f"replay has {n - 1} steps, beyond the task limit of {max_steps}")
@@ -236,7 +257,6 @@ def _replay_seed(report: EpisodeReport, report_dir: Path, seed_result, tolerance
     # Held-out seeds ran under recorded domain randomization: re-apply the physics and reproduce the latency queue.
     # The log holds the actions the controller issued (before the latency queue), exactly as the episode loop saw them.
     # Sensor noise only perturbs what the controller saw, never the sim, so it needs no replay. Visible/older logs: None.
-    params, latency = _randomization(seed_result)
     backend.randomize(params)
     pending: deque = deque()
     backend.reset(seed)
