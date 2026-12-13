@@ -17,7 +17,7 @@ All scripts source `scripts/env.sh`. It sets `REPO=/workspace/robocoder`, `VENV=
 
 ## Doctor
 
-`scripts/doctor.sh` is read-only. It checks that the venv imports mujoco, `robocoder list` prints 5 tasks, a tiny EGL render returns a 64x64x3 image, playwright-core and chrome exist, and (if the viewer was started) that port 4173 is owned by the pid in our pidfile. If the port is served by something that is not ours, it fails. Exit 0 means ready. A "WARN viewer not started" line is normal before step 3 of Launch.
+`scripts/doctor.sh` is read-only. It checks that the venv imports mujoco, `robocoder list` prints 7 tasks, a tiny EGL render returns a 64x64x3 image, playwright-core and chrome exist, and (if the viewer was started) that port 4173 is owned by the pid in our pidfile. If the port is served by something that is not ours, it fails. Exit 0 means ready. A "WARN viewer not started" line is normal before step 3 of Launch.
 
 ## Drive
 
