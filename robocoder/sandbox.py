@@ -12,11 +12,12 @@ import tempfile
 import time
 from functools import cache
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 HOST_SCRIPT = Path(__file__).with_name("controller_host.py")
 STDERR_TAIL_LINES = 40
 START_TIMEOUT = 15.0
+ABORT_POLL_S = 0.02  # how often a waiting _receive re-checks the abort (e-stop) callback
 MAX_REPLY_BYTES = 1 << 20
 JAIL_MODES = ("auto", "bwrap", "none")
 
@@ -142,12 +143,14 @@ class ControllerProcess:
         wall_limit: float = 30.0,
         step_timeout: float = 0.5,
         allow_nonfinite: bool = False,
+        abort: Callable[[], bool] | None = None,
     ) -> None:
         self.controller_path = Path(controller_path).resolve()
         self.action_dim = action_dim
         self.wall_limit = wall_limit
         self.step_timeout = step_timeout
         self.allow_nonfinite = allow_nonfinite  # let a safety envelope see NaN/inf instead of bad_action
+        self.abort = abort  # polled while waiting on the controller; True kills the wait at once (e-stop)
         self._buffer = b""
         self._tmp: Path | None = None
         self._proc: subprocess.Popen | None = None
@@ -257,7 +260,11 @@ class ControllerProcess:
         while b"\n" not in self._buffer:
             now = time.monotonic()
             limit = min(step_deadline, self._deadline)
-            if now >= limit or not select.select([fd], [], [], limit - now)[0]:
+            if self.abort is not None and self.abort():
+                raise ControllerFailure("aborted", "aborted by emergency stop while waiting for the controller")
+            if now >= limit or not select.select([fd], [], [], min(limit - now, ABORT_POLL_S))[0]:
+                if now < limit:
+                    continue  # a poll slice elapsed with time left: re-check abort and the deadlines
                 if time.monotonic() >= self._deadline:
                     message = f"episode exceeded the {self.wall_limit:g} s wall-clock limit"
                     raise ControllerFailure("wall_timeout", message, self._stderr_tail())

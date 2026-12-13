@@ -43,11 +43,14 @@ def run_episode(
             fk = ShadowKinematics(task.xml_path, config.fk_sites, config.fk_joints)
         timeouts = {"step_timeout": config.watchdog_s} if config and config.watchdog_s else {}
         with SigintEstop(enabled=config is not None) as sigint:
+            stop = None
             if config is not None:
-                envelope = SafetyEnvelope(config, task.action_dim, combine_estops(estop, sigint), fk)
+                stop = combine_estops(estop, sigint)
+                envelope = SafetyEnvelope(config, task.action_dim, stop, fk)
             try:
                 with ControllerProcess(
-                    controller_path, task.action_dim, WALL_LIMIT_S, allow_nonfinite=envelope is not None, **timeouts
+                    controller_path, task.action_dim, WALL_LIMIT_S, allow_nonfinite=envelope is not None,
+                    abort=stop if envelope is not None else None, **timeouts
                 ) as controller:
                     backend.reset(seed)
                     controller.reset(seed)
@@ -71,9 +74,11 @@ def run_episode(
                         backend.apply(raw)
                         backend.step()
             except ControllerFailure as exc:
-                if envelope is not None and exc.reason == "step_timeout":
-                    if sigint():  # Ctrl-C during a blocked step is an e-stop, not a hung controller
-                        envelope.trip(ESTOP, "emergency stop (SIGINT) during a controller step")
+                if envelope is not None and exc.reason == "aborted":
+                    envelope.trip(ESTOP, "emergency stop while waiting for the controller")
+                elif envelope is not None and exc.reason == "step_timeout":
+                    if stop():  # an e-stop (Ctrl-C or external) during a blocked step is not a hung controller
+                        envelope.trip(ESTOP, "emergency stop during a controller step")
                     else:
                         envelope.trip(WATCHDOG, exc.message)
                 else:

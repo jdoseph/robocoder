@@ -191,23 +191,26 @@ def test_envelope_module_does_not_import_mujoco() -> None:
 
 # --- integration with the arm task --------------------------------------------------------------------------------
 
+# A passive/gravity-compensated hold that stays inside arm_reach's real workspace box and above table_z, so these
+# integration tests run against the unmodified safety envelope. Mirrors the reference controller's gravity terms.
+HOLD = """
+import math
+L1, L2, M1, M2, G = 0.5, 0.4, 1.0, 0.8, 9.81
+def hold(obs):
+    q1, q2 = obs["q"]
+    qd1, qd2 = obs["qd"]
+    return [
+        G * ((M1 * L1 / 2 + M2 * L1) * math.cos(q1) + M2 * L2 / 2 * math.cos(q1 + q2)) - 8.0 * qd1,
+        G * M2 * L2 / 2 * math.cos(q1 + q2) - 1.0 * qd2,
+    ]
+"""
+
+
 def run_arm(tmp_path: Path, source: str, seeds=(0,)) -> EpisodeReport:
     tmp_path.mkdir(parents=True, exist_ok=True)
     path = tmp_path / "c.py"
-    path.write_text(source)
-    # these tests exercise the clamp/trip stages; workspace/floor have their own tests (test_r3b_envelope.py), and a
-    # falling or spinning arm would otherwise reach the table or leave the box first
-    import robocoder.episode as episode
-    from dataclasses import replace
-
-    real = episode.task_safety_config
-    episode.task_safety_config = lambda task: replace(
-        real(task), fk_sites=None, ee_box_min=None, ee_box_max=None, table_z=None
-    )
-    try:
-        return evaluate(get_task("arm_reach"), path, list(seeds), tmp_path / "out", render=False)
-    finally:
-        episode.task_safety_config = real
+    path.write_text(HOLD + source)
+    return evaluate(get_task("arm_reach"), path, list(seeds), tmp_path / "out", render=False)
 
 
 def test_arm_reach_declares_safety_and_reference_has_no_trips(tmp_path: Path) -> None:
@@ -226,7 +229,7 @@ def test_tasks_without_safety_toml_are_unchanged(tmp_path: Path) -> None:
 
 
 def test_adversarial_jump_is_clamped_not_failed_by_clamp(tmp_path: Path) -> None:
-    src = "def control(obs, t):\n    return [1e6, 0.0] if t < 0.01 else [0.0, 0.0]\n"
+    src = "def control(obs, t):\n    return [1e6, 0.0] if t < 0.01 else hold(obs)\n"
     s = run_arm(tmp_path, src).seeds[0]
     assert s.safety["clamp_counts"].get("bounds") == 1 and s.safety["trip_reason"] is None
     assert s.failure_reason == "timeout"  # lost on the task, not because of the clamp
@@ -237,9 +240,17 @@ def test_adversarial_nan_trips_nonfinite(tmp_path: Path) -> None:
     assert s.failure_reason == "safety_nonfinite" and s.safety["trip_reason"] == "safety_nonfinite" and not s.passed
 
 
-def test_adversarial_spin_trips_velocity(tmp_path: Path) -> None:
+def test_adversarial_spin_out_of_the_box_trips_workspace(tmp_path: Path) -> None:
+    # a constant full-torque spin leaves the workspace box before joint speed reaches qd_max
     s = run_arm(tmp_path, "def control(obs, t):\n    return [15.0, 15.0]\n").seeds[0]
-    assert s.failure_reason == "safety_vel_limit" and not s.passed
+    assert s.failure_reason == "safety_workspace" and not s.passed
+
+
+def test_adversarial_swing_inside_the_box_trips_velocity(tmp_path: Path) -> None:
+    # a real controller can exceed qd_max without leaving the box (not true of every spin), on the unmodified task
+    src = "def control(obs, t):\n    return [5.0, 15.0] if t < 0.2 else [15.0, -15.0]\n"
+    s = run_arm(tmp_path, src).seeds[0]
+    assert s.failure_reason == "safety_vel_limit" and not s.passed and s.steps > 0
 
 
 def test_slow_controller_trips_watchdog(tmp_path: Path) -> None:
@@ -249,7 +260,7 @@ def test_slow_controller_trips_watchdog(tmp_path: Path) -> None:
 
 
 def test_feedback_markdown_shows_clamps_and_trip(tmp_path: Path) -> None:
-    clamped = run_arm(tmp_path / "a", "def control(obs, t):\n    return [1e6, 0.0] if t < 0.01 else [0.0, 0.0]\n")
+    clamped = run_arm(tmp_path / "a", "def control(obs, t):\n    return [1e6, 0.0] if t < 0.01 else hold(obs)\n")
     md = report_markdown(clamped)
     assert "Safety envelope" in md and "1 of" in md and "bounds=1" in md
     tripped = run_arm(tmp_path / "b", "def control(obs, t):\n    return [float('nan'), 0.0]\n")
@@ -307,7 +318,7 @@ def test_huge_int_action_in_envelope_trips_nonfinite() -> None:
 
 
 def test_near_float_max_is_finite_and_clamped(tmp_path: Path) -> None:
-    s = run_arm(tmp_path, "def control(obs, t):\n    return [1.7e308, 0.0] if t < 0.01 else [0.0, 0.0]\n").seeds[0]
+    s = run_arm(tmp_path, "def control(obs, t):\n    return [1.7e308, 0.0] if t < 0.01 else hold(obs)\n").seeds[0]
     assert s.safety["trip_reason"] is None and s.safety["clamp_counts"].get("bounds", 0) >= 1
 
 

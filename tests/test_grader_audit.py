@@ -217,11 +217,15 @@ def test_cartpole_hold_then_leave_fails(tmp_path: Path) -> None:
     assert 5.0 < res.sim_time < task.time_limit
 
 
-def test_arm_reach_goal_then_leave_before_hold_fails(tmp_path: Path, monkeypatch) -> None:
+def test_arm_reach_goal_then_leave_before_hold_fails(tmp_path: Path) -> None:
     task = get_task("arm_reach")
     code = (
         task.reference_path.read_text()
         + "\n_ref = control\n"
+        + "def _leave(obs, t):\n"
+        + "    tx, tz = obs['target']\n"
+        + "    far = max([(0.3, 0.3), (0.7, -0.3), (0.3, -0.3)], key=lambda p: math.hypot(p[0] - tx, p[1] - tz))\n"
+        + "    return _ref({**obs, 'target': list(far)}, t)\n"
         + "_settled = 0\n"
         + "_left = False\n"
         + "def reset(seed):\n"
@@ -236,12 +240,10 @@ def test_arm_reach_goal_then_leave_before_hold_fails(tmp_path: Path, monkeypatch
         + "        if _settled >= 10:\n"
         + "            _left = True\n"
         + "    if _left:\n"
-        + "        return [15.0, 15.0]\n"
+        + "        return _leave(obs, t)\n"
         + "    return _ref(obs, t)\n"
     )
     ctrl = _write_controller(tmp_path, "arm_leave", code)
-    # the grader is under test, not the envelope: leaving the arm_reach workspace box would trip first
-    monkeypatch.setattr("robocoder.episode.task_safety_config", lambda t: None)
     res = run_episode(task, ctrl, 0, False, tmp_path / "out")
     assert not res.passed
     assert res.failure_reason == "timeout"

@@ -3,6 +3,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -296,6 +297,79 @@ def test_second_sigint_raises_and_still_cuts_torque(tmp_path: Path) -> None:
             os.kill(os.getpid(), signal.SIGINT)
 
 
+def _fire_sigint_when_armed(delay: float) -> threading.Timer:
+    """SIGINT `delay` s after SigintEstop has replaced the default handler (never before: that would raise)."""
+
+    def fire() -> None:
+        while signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+            time.sleep(0.005)
+        time.sleep(delay)
+        os.kill(os.getpid(), signal.SIGINT)
+
+    timer = threading.Timer(0, fire)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
+def test_sigint_during_controller_startup_stops_promptly(tmp_path: Path) -> None:
+    import time
+
+    be = FakeBackend(2, q0=Q0)
+    src = write(tmp_path, "import time\ntime.sleep(30)\ndef control(obs, t):\n    return [0.0, 0.0]\n")
+    timer = _fire_sigint_when_armed(0.1)
+    start = time.monotonic()
+    try:
+        r = run_episode(ARM, src, 0, False, tmp_path, backend=be)
+    finally:
+        timer.cancel()
+    assert time.monotonic() - start < 2.0
+    assert r.failure_reason == "safety_estop"
+    assert be.torque_off_calls >= 1
+
+
+def test_sigint_during_blocked_step_stops_promptly(tmp_path: Path) -> None:
+    import time
+
+    src = write(
+        tmp_path,
+        "import time\ndef control(obs, t):\n    if t >= 0.04:\n        time.sleep(30)\n    return [0.0, 0.0]\n",
+    )
+    sent: list[float] = []
+
+    def fire() -> None:
+        sent.append(time.monotonic())
+        os.kill(os.getpid(), signal.SIGINT)
+
+    # the controller blocks from t=0.04 (step 2); SIGINT lands 0.1 s later, mid-step
+    timers: list[threading.Timer] = []
+
+    def on_step(b: FakeBackend) -> None:
+        if b.steps == 2:
+            timers.append(threading.Timer(0.1, fire))
+            timers[-1].start()
+
+    be = FakeBackend(2, q0=Q0, on_step=on_step)
+    # a long watchdog so only the e-stop (not the step timeout) can end the blocked step quickly
+    from dataclasses import replace
+
+    real = task_safety_config(ARM)
+    import robocoder.episode as episode
+
+    orig = episode.task_safety_config
+    episode.task_safety_config = lambda t: replace(real, watchdog_s=10.0)
+    try:
+        r = run_episode(ARM, src, 0, False, tmp_path, backend=be)
+    finally:
+        episode.task_safety_config = orig
+        for t in timers:
+            t.cancel()
+    done = time.monotonic()
+    assert sent and done - sent[0] < 1.0
+    assert r.failure_reason == "safety_estop"
+    assert be.torque_off_calls >= 1
+
+
 def test_sigint_estop_off_main_thread_is_inert() -> None:
     before = signal.getsignal(signal.SIGINT)
     seen = {}
@@ -389,3 +463,21 @@ def test_sigint_during_blocked_step_is_estop_not_watchdog(tmp_path: Path) -> Non
     finally:
         timer.cancel()
     assert r.failure_reason == "safety_estop"
+
+
+def test_external_estop_aborts_blocked_step_as_estop_not_watchdog(tmp_path: Path) -> None:
+    import time
+
+    src = write(tmp_path, "import time\ndef control(obs, t):\n    time.sleep(30)\n    return [0.0, 0.0]\n")
+    start = time.monotonic()
+    r = run_episode(ARM, src, 0, False, tmp_path, estop=lambda: True, backend=FakeBackend(2, q0=Q0))
+    assert r.failure_reason == "safety_estop" and time.monotonic() - start < 2.0
+
+
+def test_external_estop_aborts_controller_startup(tmp_path: Path) -> None:
+    import time
+
+    src = write(tmp_path, "import time\ntime.sleep(30)\ndef control(obs, t):\n    return [0.0, 0.0]\n")
+    start = time.monotonic()
+    r = run_episode(ARM, src, 0, False, tmp_path, estop=lambda: True, backend=FakeBackend(2, q0=Q0))
+    assert r.failure_reason == "safety_estop" and time.monotonic() - start < 2.0
