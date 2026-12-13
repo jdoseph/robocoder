@@ -377,14 +377,14 @@ function runView(runs, id) {
   if (run.regrades.length) {
     const rg = run.regrades[run.regrades.length - 1];
     const date = typeof rg.regraded_at === "string" && rg.regraded_at.length >= 10 ? rg.regraded_at.slice(0, 10) : "?";
-    const newVer = rg.new.task_version != null ? `v${rg.new.task_version}` : "v?";
+    const newVer = rg.new.task_version != null ? ` under task v${rg.new.task_version}` : "";
     const newStatus = (rg.new.solved ?? run.solved) ? "solved" : "not solved";
     const reasons = rg.failure_reasons.length ? ` (${rg.failure_reasons.join(", ")})` : "";
     const prevStatus = rg.previous.solved ? "solved" : "not solved";
     const prevVer = rg.previous.task_version != null ? `v${rg.previous.task_version}` : "";
     regradeNodes.push(
       el("p", { class: "muted regrade" },
-        `regraded ${date} under task ${newVer}: ${newStatus}${reasons} · was ${prevStatus}${prevVer ? ` under ${prevVer}` : ""}`),
+        `regraded ${date}${newVer}: ${newStatus}${reasons} · was ${prevStatus}${prevVer ? ` under ${prevVer}` : ""}`),
     );
   }
   const scoreSuffix = typeof run.score === "number" && Number.isFinite(run.score) ? ` · partial credit ${pct(run.score)}` : "";
