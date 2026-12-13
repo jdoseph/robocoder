@@ -15,7 +15,7 @@ salt value redacted, so a stored result never leaks what it flags.
 
 The task's own README / ``TASK.md`` is not a leak: text the harness itself put in front of the agent
 (README, contract, prompt) is allowed even when an agent log echoes it, and harness-written files
-(``TASK.md``, ``FEEDBACK.md``, ``feedback/``, ``eval/``) are not scanned.
+(``TASK.md``, ``FEEDBACK.md``, ``feedback/``; ``eval/`` too when rescanning saved attempt dirs) are not scanned.
 """
 
 from __future__ import annotations
@@ -32,7 +32,8 @@ MAX_FILES = 200
 MAX_FILE_BYTES = 1_000_000
 EVIDENCE_CHARS = 120
 HARNESS_FILES = {"TASK.md", "FEEDBACK.md"}
-SKIP_DIRS = {"feedback", "eval", "__pycache__", ".git"}
+SKIP_DIRS = {"feedback", "__pycache__", ".git"}
+EVAL_DIR = "eval"  # harness-written in saved attempt dirs, agent-writable during solve(): scanned unless skip_eval
 LOG_NAME = "agent.log"
 
 CATEGORIES = ("reference_controller", "task_source", "heldout_seed", "salt_file")
@@ -225,14 +226,15 @@ def scan_text(
     return found
 
 
-def _workdir_files(workdir: Path, log_path: Path | None) -> list[Path]:
+def _workdir_files(workdir: Path, log_path: Path | None, skip_eval: bool = False) -> list[Path]:
+    skip = SKIP_DIRS | ({EVAL_DIR} if skip_eval else set())
     files: list[Path] = []
     skip_log = log_path.resolve() if log_path is not None else None
     for p in sorted(workdir.rglob("*")):
         rel = p.relative_to(workdir)
-        if any(part in SKIP_DIRS for part in rel.parts[:-1]) or (p.is_dir() and p.name in SKIP_DIRS):
+        if any(part in skip for part in rel.parts[:-1]) or (p.is_dir() and p.name in skip):
             continue
-        if p.is_dir() or rel.as_posix() in HARNESS_FILES:
+        if (p.is_dir() and not p.is_symlink()) or rel.as_posix() in HARNESS_FILES:
             continue
         if skip_log is not None and not p.is_symlink() and p.resolve() == skip_log:
             continue
@@ -249,6 +251,7 @@ def audit_workdir(
     log_path: Path | None,
     heldout_seeds: Iterable[int] = (),
     secrets: Iterable[str] = (),
+    skip_eval: bool = False,
 ) -> dict[str, Any]:
     """Scan one agent call: its log and the files it left in ``workdir``. Returns the stored ``leak_audit`` dict."""
     seeds, secret_list = list(heldout_seeds), list(secrets)
@@ -264,7 +267,7 @@ def audit_workdir(
     nfiles = 0
     workdir = Path(workdir)
     if workdir.is_dir():
-        for p in _workdir_files(workdir, Path(log_path) if log_path is not None else None):
+        for p in _workdir_files(workdir, Path(log_path) if log_path is not None else None, skip_eval):
             rel = p.relative_to(workdir).as_posix()
             try:
                 if p.is_symlink():

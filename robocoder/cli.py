@@ -487,7 +487,7 @@ def cmd_leak_audit(args: argparse.Namespace) -> int:
     seeds = heldout_seeds(task.name, config=cfg)
     secrets = [cfg._salt] if cfg._salt else []
     audits = {d.name: audit_workdir(d, task, log_path=d / "agent.log" if (d / "agent.log").is_file() else None,
-                                    heldout_seeds=seeds, secrets=secrets) for d in call_dirs}
+                                    heldout_seeds=seeds, secrets=secrets, skip_eval=True) for d in call_dirs}
     attempt_names = [n for n in audits if n.startswith("attempt_")]
     summary = summarize_attempts(
         [audits[n] for n in attempt_names], [int(n.split("_")[1]) for n in attempt_names],
