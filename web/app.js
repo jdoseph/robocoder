@@ -520,6 +520,8 @@ async function main() {
         const play = parsePlayHash(location.hash);
         if (play && /^#\/play(\/|$)/.test(location.hash)) {
           app.replaceChildren(...playView(runs, { el, diffView, clipEl, failureP, fmtDur, agentKey, pct }, play));
+        } else if (!play && /^#\/play(\/|$)/.test(location.hash)) {
+          app.replaceChildren(el("p", { class: "error" }, "Invalid playground link: expected #/play, #/play/<run id> or #/play/<run id>/<attempt number>."), el("p", {}, el("a", { href: "#/play" }, "Open the playground")));
         }
       });
       return;

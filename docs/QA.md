@@ -157,3 +157,11 @@ Follow-ups: `summarize()` keeps every distinct `env_diff` value per key (`record
 - #60 `solve` treats a symlinked/outside-workdir `controller.py` as unreadable and a symlinked `agent.log` as empty; both reads are redacted with `agent.secrets`.
 - #61 `redact_obj` redacts values only (keys untouched); `_redact_report` never falls back to the unredacted report.
 - #62 `scrub_tree` redacts `*.json` structurally (load/redact_obj/dump), falling back to bytes only for invalid JSON.
+
+## Playground (#/play) fixes (fm3-web)
+
+- #63 clicking a template after opening a run no longer shows a false "No saved run" error (`route` is cleared with the run).
+- #64 malformed `#/play/...` hashes (`/x/notanumber`, `/a/b/c`, `//1`) show an "Invalid playground link" message instead of staying on "Loading…".
+- #65 arrow-key focus uses an index lookup, not an unescaped `data-attempt` selector, so odd attempt values cannot throw.
+- #66 a run with no attempts keeps the hash at `#/play/<id>` instead of appending a nonexistent `/1`.
+- Tests: `web/tests/play-bugs.spec.mjs`.

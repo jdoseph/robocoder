@@ -40,7 +40,8 @@ export function playView(runs, deps, route) {
   const codePane = el("section", { id: "pane-code", class: "pane" }, el("h2", {}, "3 · Code diff + why it failed"));
 
   const syncHash = () => {
-    if (state.run) history.replaceState(null, "", `#/play/${encodeURIComponent(state.run.run_id)}/${state.run.attempts[state.at]?.attempt ?? state.at + 1}`);
+    if (state.run && state.at != null && state.run.attempts[state.at]) history.replaceState(null, "", `#/play/${encodeURIComponent(state.run.run_id)}/${state.run.attempts[state.at].attempt ?? state.at + 1}`);
+    else if (state.run) history.replaceState(null, "", `#/play/${encodeURIComponent(state.run.run_id)}`);
     else history.replaceState(null, "", "#/play");
   };
 
@@ -57,7 +58,7 @@ export function playView(runs, deps, route) {
       const b = el("button", { type: "button", "aria-pressed": String(state.task === task) }, el("span", { class: "num" }, task));
       b.addEventListener("click", () => {
         state.task = state.task === task ? null : task;
-        if (state.run && state.task && state.run.task !== state.task) { state.run = null; state.at = null; }
+        if (state.run && state.task && state.run.task !== state.task) { state.run = null; state.at = null; route = { id: null, attempt: null }; }
         renderAll();
       });
       return el("li", { "data-task": task }, b, el("span", { class: "goal" }, goal), el("span", { class: "muted count" }, `${n} saved run${n === 1 ? "" : "s"}`));
@@ -125,7 +126,7 @@ export function playView(runs, deps, route) {
   const pick = (i, refocus = false) => {
     state.at = i;
     renderAll();
-    if (refocus) replayPane.querySelector(`button[data-attempt="${state.run.attempts[i].attempt ?? i + 1}"]`)?.focus();
+    if (refocus) replayPane.querySelectorAll("#play-attempts button")[i]?.focus();
   };
   select.addEventListener("change", () => {
     state.run = runById(select.value);
