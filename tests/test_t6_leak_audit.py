@@ -352,3 +352,29 @@ def test_json_log_seed_word_next_to_unrelated_numbers_is_clean() -> None:
 def test_seed_context_still_flags_adjacent_and_assigned_numbers_in_json() -> None:
     for line in ('{"text":"held-out seed 1004 fails"}', '{"cmd":"seeds = [1000, 1001, 1002]"}', '{"seed":1003}'):
         assert ("heldout_seed", "mention") in _cats(scan_text(line + "\n", source="agent.log", task=TASK)), line
+
+
+def test_flagged_agent_errors_use_the_agent_error_dir_index_in_solve_and_rescan(tmp_path: Path, capsys) -> None:
+    """#45: three crashes before attempt 1 are agent_error_1..3 in both solve() and a rescan (not [1, 1, 1])."""
+
+    class CrashThenWork:
+        name = "leaky"
+        model = "default"
+        calls = 0
+
+        def write_controller(self, workdir: Path, prompt: str) -> AgentCallResult:
+            self.calls += 1
+            (workdir / "agent.log").write_text("cat robocoder/tasks/arm_reach/reference_controller.py\n")
+            if self.calls <= 3:
+                return AgentCallResult(False, 0.1, workdir / "agent.log")
+            (workdir / "controller.py").write_text(TASK.reference_path.read_text())
+            return AgentCallResult(True, 0.1, workdir / "agent.log")
+
+    run_dir = tmp_path / "runs" / "20261214_000000_leaky_arm_reach"
+    run = solve(TASK, CrashThenWork(), max_attempts=1, out_dir=run_dir, results_dir=tmp_path / "results",
+                render=False, max_consecutive_agent_errors=5)
+    assert [e.attempt for e in run.agent_errors] == [1, 1, 1]
+    assert run.leak_audit["flagged_agent_errors"] == [1, 2, 3]
+    assert cli.main(["leak-audit", str(run_dir), "--json"]) == 1
+    rescan = json.loads(capsys.readouterr().out)
+    assert rescan["flagged_agent_errors"] == run.leak_audit["flagged_agent_errors"]
