@@ -6,7 +6,7 @@ Status: the core harness (types, sandbox, episode, render, two tasks, CLI list/e
 
 | Module | Role | State |
 |---|---|---|
-| `types.py` | Frozen dataclasses: `TaskSpec`, `Sample`, `Verdict`, `SeedResult`, `EpisodeReport`, `AttemptRecord`, `RunResult`. Reports and run results have `to_json`/`from_json`. | exists |
+| `types.py` | Frozen dataclasses: `TaskSpec`, `Sample`, `Verdict`, `SeedResult`, `EpisodeReport`, `AttemptRecord`, `AgentErrorRecord`, `RunResult`. Reports and run results have `to_json`/`from_json`. | exists |
 | `tasks/<name>/` | `scene.xml`, `task.py` (builds the `TaskSpec`), `README.md` (the brief the agent reads), `reference_controller.py`. Registered in `tasks/__init__.py`. | `cartpole_balance`, `arm_reach` |
 | `episode.py` | `run_episode` runs one seed; `evaluate` runs a list of seeds and writes `report.json`; `report_markdown` renders feedback for the agent. | exists |
 | `sandbox.py` | `ControllerProcess`: spawns the controller child, JSON-lines IPC, timeouts, failure mapping. | exists |
@@ -26,7 +26,7 @@ One evaluation of one controller on one seed:
 3. Otherwise the harness sends a `step` request with the observation and time to the child, reads back an action, validates it (list of the right length, finite numbers), clips it to `action_range`, calls `task.apply`, and steps the physics `1 / (control_hz * timestep)` times.
 4. After the loop, frames are rendered from the saved snapshots and a `SeedResult` is built. `evaluate` collects the seeds into an `EpisodeReport` with the SHA-256 of the controller file and the isolation mode used.
 
-One attempt in the planned loop: the agent edits `controller.py` in `attempt_N/`, the harness evaluates it, the report is rendered to `FEEDBACK.md` with frame PNGs beside it, and the next attempt starts from that directory. `solve` stops at the first pass or after `max_attempts`.
+One attempt in the loop: the agent edits `controller.py`, the harness evaluates it, the report is rendered to `FEEDBACK.md` with frame PNGs beside it, and the next attempt starts from that state. `solve` stops at the first pass or after `max_attempts` evaluated attempts. Agent CLI failures (`agent_failed`) and unreadable controllers (`controller_unreadable`) are recorded in `RunResult.agent_errors` without consuming `attempts_used` or `max_attempts`; consecutive agent errors are capped (default 3, setting `stopped_reason='agent_error'`). Usage/rate-limit phrases in the agent log (`rate limit`, `usage limit`, `quota`, `too many requests`, `resource exhausted`, HTTP `429`) stop the run immediately with `stopped_reason='agent_limit'`.
 
 ## Contracts
 
@@ -120,13 +120,13 @@ Per-attempt evaluation output (`report.json`, per-seed frame directories) is wri
 Defined in `robocoder/leaderboard.py` and mirrored identically by `web/app.js`:
 
 - **Agent label**: `agent` when `model` is empty, `null`, or `"default"`, otherwise `"{agent} ({model})"`.
-- **Best run per `(agent, task)`**: solved beats unsolved; ties break by fewer `attempts_used`, shorter finite `total_wall_seconds`, then lexicographically smaller `run_id`.
-- **Tasks solved / attempted** and **pass rate**: count and ratio of solved best runs over attempted tasks (pass rate rounded half-up to whole percent).
+- **Best run per `(agent, task)`**: solved beats completed-unsolved beats incomplete (`stopped_reason` set and not solved); ties break by fewer `attempts_used`, shorter finite `total_wall_seconds`, then lexicographically smaller `run_id`.
+- **Tasks solved / attempted** and **pass rate**: count and ratio of solved best runs over completed best runs (pass rate rounded half-up to whole percent, or `-` when none completed). Runs stopped by `agent_limit` or `agent_error` are excluded from the solve-rate denominator and shown as `incomplete (<stopped_reason>)` in the per-task matrix.
 - **Mean attempts to solve**: mean `attempts_used` over solved best runs (1 decimal place, half-up), or `-` if none solved.
-- **Median wall time**: median finite `total_wall_seconds` over best runs, rounded half-up to whole seconds (`XmYYs` if >= 60 s, else `Xs`), or `-`.
-- **Tokens** and **cost**: summed across all attempts of all runs for the agent (including attempts with only `input_tokens` or only `output_tokens`; finite `cost_usd` formatted to 2 decimal places, half-up), or `-` when absent.
-- **Held-out pass rate**: mean finite `heldout_pass_rate` over best runs (whole percent, half-up), or `-`.
-- **Ordering**: overall table sorted by descending pass rate then ascending agent label; per-task matrix sorted by ascending agent label and ascending task name.
+- **Median wall time**: median finite `total_wall_seconds` over completed best runs, rounded half-up to whole seconds (`XmYYs` if >= 60 s, else `Xs`), or `-`.
+- **Tokens** and **cost**: summed across all attempts and `agent_errors` of all runs for the agent (including records with only `input_tokens` or only `output_tokens`; finite `cost_usd` formatted to 2 decimal places, half-up), or `-` when absent.
+- **Held-out pass rate**: mean finite `heldout_pass_rate` over completed best runs (whole percent, half-up), or `-`.
+- **Ordering**: overall table sorted by descending pass rate (agents with no completed tasks last) then ascending agent label; per-task matrix sorted by ascending agent label and ascending task name.
 
 ## Future: Rust sandbox runner
 

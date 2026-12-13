@@ -246,8 +246,11 @@ def solve_with(tmp_path: Path, action, attempts: int = 2, task_name: str = "cart
 
 def test_agent_failure_is_recorded_and_not_evaluated(tmp_path: Path) -> None:
     run = solve_with(tmp_path, lambda workdir, n: False)
-    assert not run.solved and run.attempts_used == 2
-    assert all(a.failure_reasons == ["agent_failed"] for a in run.attempts)
+    assert not run.solved and run.attempts_used == 0
+    assert run.attempts == []
+    assert run.stopped_reason == "agent_error"
+    assert len(run.agent_errors) == 3
+    assert all(e.reason == "agent_failed" for e in run.agent_errors)
 
 
 @pytest.mark.parametrize("damage", ["missing", "corrupt"])
@@ -260,8 +263,11 @@ def test_missing_or_corrupt_controller_does_not_crash_the_loop(tmp_path: Path, d
         return True
 
     run = solve_with(tmp_path, action)
-    assert run.attempts_used == 2 and not run.solved
-    assert run.attempts[0].failure_reasons == ["controller_unreadable"]
+    assert run.attempts_used == 0 and not run.solved
+    assert run.attempts == []
+    assert run.stopped_reason == "agent_error"
+    assert len(run.agent_errors) == 3
+    assert all(e.reason == "controller_unreadable" for e in run.agent_errors)
 
 
 def test_prepare_workdir_tolerates_an_existing_feedback_dir(tmp_path: Path) -> None:

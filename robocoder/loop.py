@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import difflib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -14,9 +15,23 @@ from robocoder.agents.base import Agent
 from robocoder.episode import evaluate, report_markdown
 from robocoder.heldout import evaluate_heldout, feedback_note
 from robocoder.sandbox import isolation_mode, resolve_jail_mode
-from robocoder.types import AttemptRecord, EpisodeReport, RunResult, TaskSpec
+from robocoder.types import AgentErrorRecord, AttemptRecord, EpisodeReport, RunResult, TaskSpec
 
 SEEDS = [0, 1, 2]
+DEFAULT_MAX_CONSECUTIVE_AGENT_ERRORS = 3
+
+_JSON_NON_STATUS_NUM = re.compile(
+    r'"[^"]*(?:token|ms|sec|byte|size|count|id|pid|port|line)[^"]*"\s*:\s*\d+',
+    re.IGNORECASE,
+)
+_LIMIT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("rate limit", re.compile(r"\brate[\s_-]*limit(?:ed|ing|s)?\b", re.IGNORECASE)),
+    ("usage limit", re.compile(r"\busage[\s_-]*limit(?:ed|s)?\b", re.IGNORECASE)),
+    ("quota", re.compile(r"\bquota\b", re.IGNORECASE)),
+    ("too many requests", re.compile(r"\btoo\s+many\s+requests\b", re.IGNORECASE)),
+    ("resource exhausted", re.compile(r"\bresource[\s_-]*exhausted\b", re.IGNORECASE)),
+    ("429", re.compile(r"(?<![.\d])\b429\b(?![.\d])")),
+)
 
 CONTRACT = """# Controller contract
 
@@ -97,6 +112,25 @@ def summarize(report: EpisodeReport) -> tuple[list[str], str]:
     return reasons, (f"seed {failing.seed}: {failing.message}" if failing else "all seeds passed")
 
 
+def detect_agent_limit(log_text: str) -> str | None:
+    if not log_text:
+        return None
+    cleaned = _JSON_NON_STATUS_NUM.sub("", log_text)
+    for label, pattern in _LIMIT_PATTERNS:
+        if pattern.search(cleaned):
+            return label
+    return None
+
+
+def _read_agent_log(log_path: Path | None) -> str:
+    if log_path is None:
+        return ""
+    try:
+        return log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 def solve(
     task: TaskSpec,
     agent: Agent,
@@ -105,49 +139,77 @@ def solve(
     results_dir: Path | None = None,
     render: bool = True,
     jail: str | None = None,
+    max_consecutive_agent_errors: int = DEFAULT_MAX_CONSECUTIVE_AGENT_ERRORS,
 ) -> RunResult:
     """Runs the attempt loop. With results_dir, also saves the run JSON, final controller and clips there."""
+    if max_consecutive_agent_errors < 1:
+        raise ValueError("max_consecutive_agent_errors must be at least 1")
     resolved_jail = resolve_jail_mode(getattr(agent, "jail", "auto") if jail is None else jail)
     run_id = uuid.uuid4().hex[:8]
     started = datetime.now(timezone.utc)
     start = time.monotonic()
     stub = STUB.format(action_dim=task.action_dim)
-    code, report, prev_eval, note = stub, None, None, ""
+    code, report, prev_eval, eval_note, retry_note = stub, None, None, "", ""
     attempts: list[AttemptRecord] = []
+    agent_errors: list[AgentErrorRecord] = []
+    stopped_reason: str | None = None
+    consecutive_errors = 0
+    call_index = 0
 
     with tempfile.TemporaryDirectory(prefix="robocoder_attempts_") as scratch_name:
         scratch = Path(scratch_name)
-        for n in range(1, max_attempts + 1):
-            workdir = scratch / f"attempt_{n}"
-            prepare_workdir(task, workdir, code, report, prev_eval, note)
+        while len(attempts) < max_attempts:
+            n = len(attempts) + 1
+            call_index += 1
+            workdir = scratch / f"call_{call_index}"
+            prepare_workdir(task, workdir, code, report, prev_eval, retry_note + eval_note)
             call = agent.write_controller(workdir, PROMPT)
+            limit_match = detect_agent_limit(_read_agent_log(call.log_path))
 
             controller = workdir / "controller.py"
-            failure: tuple[str, str] | None = None
+            error: tuple[str, str] | None = None
             new_code = ""
             if not call.ok:
-                failure = ("agent_failed", "agent call failed")
+                if limit_match is not None:
+                    error = ("agent_limit", f"agent stopped due to usage/rate limit ({limit_match})")
+                else:
+                    error = ("agent_failed", "agent call failed")
             else:
                 try:
                     new_code = controller.read_text(encoding="utf-8")
                 except (OSError, UnicodeDecodeError) as exc:
-                    failure = ("controller_unreadable", f"controller.py could not be read: {exc}")
-            if failure is not None:
-                reason, message = failure
-                attempts.append(AttemptRecord(
+                    if limit_match is not None:
+                        error = ("agent_limit", f"agent stopped due to usage/rate limit ({limit_match})")
+                    else:
+                        error = ("controller_unreadable", f"controller.py could not be read: {exc}")
+                else:
+                    if new_code == code and limit_match is not None:
+                        error = ("agent_limit", f"agent stopped due to usage/rate limit ({limit_match})")
+
+            if error is not None:
+                reason, message = error
+                agent_errors.append(AgentErrorRecord(
                     attempt=n,
-                    passed=False,
-                    failure_reasons=[reason],
-                    agent_seconds=round(call.seconds, 2),
-                    eval_seconds=0.0,
+                    reason=reason,
                     message=message,
+                    agent_seconds=round(call.seconds, 2),
                     input_tokens=call.input_tokens,
                     output_tokens=call.output_tokens,
                     cost_usd=call.cost_usd,
                 ))
-                shutil.copytree(workdir, out_dir / workdir.name, dirs_exist_ok=True)
-                note = message + "\n\n"
+                shutil.copytree(workdir, out_dir / f"agent_error_{len(agent_errors)}", dirs_exist_ok=True)
+                if reason == "agent_limit":
+                    stopped_reason = "agent_limit"
+                    break
+                consecutive_errors += 1
+                if consecutive_errors >= max_consecutive_agent_errors:
+                    stopped_reason = "agent_error"
+                    break
+                retry_note = message + "\n\n"
                 continue
+
+            consecutive_errors = 0
+            retry_note = ""
             eval_dir = workdir / "eval"
             eval_start = time.monotonic()
             report = evaluate(task, controller, SEEDS, eval_dir, render=render)
@@ -160,14 +222,14 @@ def solve(
 
             reasons, message = summarize(report)
             heldout_passed = heldout_rate = None
-            note = ""
+            eval_note = ""
             if report.passed:
                 failed, total = evaluate_heldout(task, controller)
                 heldout_passed, heldout_rate = failed == 0, round((total - failed) / total, 4)
                 if failed:
                     reasons = ["heldout_failed"]
                     message = feedback_note(failed, total)
-                    note = message + "\n\n"
+                    eval_note = message + "\n\n"
             diff = "".join(difflib.unified_diff(
                 code.splitlines(keepends=True), new_code.splitlines(keepends=True), "previous/controller.py", "controller.py"
             ))
@@ -187,7 +249,7 @@ def solve(
                 heldout_passed=heldout_passed,
                 heldout_pass_rate=heldout_rate,
             ))
-            shutil.copytree(workdir, out_dir / workdir.name, dirs_exist_ok=True)
+            shutil.copytree(workdir, out_dir / f"attempt_{n}", dirs_exist_ok=True)
             code, prev_eval = new_code, eval_dir
             if attempts[-1].passed:
                 break
@@ -208,6 +270,8 @@ def solve(
         heldout_pass_rate=attempts[-1].heldout_pass_rate if attempts else None,
         jail=resolved_jail,
         isolation=isolation_mode(),
+        agent_errors=agent_errors,
+        stopped_reason=stopped_reason,
     )
     if results_dir is not None:
         save_result(result, code, results_dir)

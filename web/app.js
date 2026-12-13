@@ -39,43 +39,45 @@ const fmtNum = (x, d = 1) => (x == null ? "-" : x.toFixed(d));
 const pct = (x) => `${(x * 100).toFixed(0)}%`;
 const agentKey = (r) => (r.model && r.model !== "default" ? `${r.agent} (${r.model})` : r.agent);
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-// Mirrors leaderboard.best_run: solved first, then fewer attempts, less time, run_id.
+const isIncomplete = (r) => Boolean(r.stopped_reason) && !r.solved;
+const wallKey = (r) => (r.total_wall_seconds != null && Number.isFinite(r.total_wall_seconds) ? r.total_wall_seconds : Infinity);
 const bestRun = (rs) => [...rs].sort((a, b) =>
-  (!a.solved - !b.solved) || (a.attempts_used - b.attempts_used) ||
-  (a.total_wall_seconds - b.total_wall_seconds) || cmp(a.run_id, b.run_id))[0];
+  (!a.solved - !b.solved) || (isIncomplete(a) - isIncomplete(b)) || (a.attempts_used - b.attempts_used) ||
+  (wallKey(a) - wallKey(b)) || cmp(a.run_id, b.run_id))[0];
 const yesNo = (v) => (v == null ? "–" : v ? "✓ pass" : "✗ fail");
 
-// Mirrors leaderboard.tables: per agent, best run per task; tokens/cost over all runs.
 function leaderboard(runs) {
   const agents = [...new Set(runs.map(agentKey))].sort();
   const tasks = [...new Set(runs.map((r) => r.task))].sort();
   const rows = agents.map((a) => {
     const rs = runs.filter((r) => agentKey(r) === a);
     const best = tasks.map((t) => rs.filter((r) => r.task === t)).filter((x) => x.length).map(bestRun);
-    const solved = best.filter((b) => b.solved);
-    const atts = rs.flatMap((r) => r.attempts);
+    const completed = best.filter((b) => !isIncomplete(b));
+    const solved = completed.filter((b) => b.solved);
+    const atts = rs.flatMap((r) => [...r.attempts, ...(r.agent_errors || [])]);
     const tok = atts.filter((x) => x.input_tokens != null || x.output_tokens != null).map((x) => (x.input_tokens || 0) + (x.output_tokens || 0));
     const cst = atts.filter((x) => x.cost_usd != null && Number.isFinite(x.cost_usd)).map((x) => x.cost_usd);
-    const ho = best.map((b) => b.heldout_pass_rate).filter((x) => x != null && Number.isFinite(x));
+    const walls = completed.map((b) => b.total_wall_seconds).filter((x) => x != null && Number.isFinite(x));
+    const ho = completed.map((b) => b.heldout_pass_rate).filter((x) => x != null && Number.isFinite(x));
     return {
       a,
-      passRate: solved.length / best.length,
+      passRate: completed.length ? solved.length / completed.length : null,
       solved: solved.length,
-      attempted: best.length,
+      attempted: completed.length,
       meanAtt: mean(solved.map((r) => r.attempts_used)),
-      medWall: median(best.map((r) => r.total_wall_seconds)),
+      medWall: median(walls),
       tok: tok.length ? sum(tok) : null,
       cst: cst.length ? sum(cst) : null,
       ho: ho.length ? mean(ho) : null,
     };
-  }).sort((x, y) => (y.passRate - x.passRate) || cmp(x.a, y.a));
+  }).sort((x, y) => ((y.passRate ?? -1) - (x.passRate ?? -1)) || cmp(x.a, y.a));
   const head = ["Agent", "Tasks solved", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost", "Held-out"];
   const t1 = el("table", { id: "leaderboard" },
     el("thead", {}, el("tr", {}, ...head.map((h, i) => el("th", i ? { class: "num" } : {}, h)))),
     el("tbody", {}, ...rows.map((r) => el("tr", {},
       el("td", {}, r.a),
       el("td", { class: "num" }, `${r.solved} / ${r.attempted}`),
-      el("td", { class: "num" }, pct(r.passRate)),
+      el("td", { class: "num" }, r.passRate == null ? "-" : pct(r.passRate)),
       el("td", { class: "num" }, fmtNum(r.meanAtt)),
       el("td", { class: "num" }, fmtDur(r.medWall)),
       el("td", { class: "num" }, r.tok == null ? "-" : r.tok.toLocaleString("en-US")),
@@ -88,8 +90,13 @@ function leaderboard(runs) {
       const rs = runs.filter((r) => agentKey(r) === a && r.task === t);
       if (!rs.length) return el("td", { class: "muted" }, "-");
       const r = bestRun(rs);
-      return el("td", {}, el("a", { href: `#/run/${encodeURIComponent(r.run_id)}`, class: `num ${r.solved ? "ok" : "fail"}` },
-        r.solved ? `✓ ${r.attempts_used} att, ${fmtDur(r.total_wall_seconds)}` : `✗ ${r.attempts_used} att`));
+      const cls = r.solved ? "ok" : isIncomplete(r) ? "muted" : "fail";
+      const text = r.solved
+        ? `✓ ${r.attempts_used} att, ${fmtDur(r.total_wall_seconds)}`
+        : isIncomplete(r)
+          ? `incomplete (${r.stopped_reason})`
+          : `✗ ${r.attempts_used} att`;
+      return el("td", {}, el("a", { href: `#/run/${encodeURIComponent(r.run_id)}`, class: `num ${cls}` }, text));
     })))));
   return [el("h2", {}, "Leaderboard"), t1, el("h2", {}, "Per task"), t2];
 }
@@ -145,16 +152,18 @@ function runView(runs, id) {
     list.append(el("li", {}, b));
   });
   if (run.attempts.length) show(run.attempts[0]);
+  const statusText = run.solved ? "solved" : isIncomplete(run) ? `incomplete (${run.stopped_reason})` : "not solved";
+  const errCount = (run.agent_errors || []).length;
+  const errSuffix = errCount ? ` · ${errCount} agent error${errCount === 1 ? "" : "s"}` : "";
   return [
     el("p", {}, el("a", { href: "#/" }, "← Leaderboard")),
     el("h2", {}, `${agentKey(run)} on ${run.task}`),
     el("p", { class: "muted num" },
-      `${run.solved ? "solved" : "not solved"} · ${run.attempts_used} attempts · ${fmtDur(run.total_wall_seconds)} · held-out ${yesNo(run.heldout_passed)}`),
+      `${statusText} · ${run.attempts_used} attempts${errSuffix} · ${fmtDur(run.total_wall_seconds)} · held-out ${yesNo(run.heldout_passed)}`),
     el("div", { class: "viewer" }, list, detail),
   ];
 }
 
-// Tolerate malformed JSON shapes: drop non-objects, default missing fields.
 function clean(data) {
   if (!Array.isArray(data)) throw new Error("index is not a list");
   return data.filter((r) => r && typeof r === "object").map((r) => ({
@@ -164,6 +173,8 @@ function clean(data) {
     task: String(r.task ?? "?"),
     attempts_used: Number(r.attempts_used) || 0,
     total_wall_seconds: Number(r.total_wall_seconds) || 0,
+    stopped_reason: r.stopped_reason ? String(r.stopped_reason) : null,
+    agent_errors: (Array.isArray(r.agent_errors) ? r.agent_errors : []).filter((x) => x && typeof x === "object"),
     attempts: (Array.isArray(r.attempts) ? r.attempts : []).filter((x) => x && typeof x === "object").map((x) => ({
       ...x,
       failure_reasons: Array.isArray(x.failure_reasons) ? x.failure_reasons.map(String) : [],

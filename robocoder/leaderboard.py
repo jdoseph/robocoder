@@ -3,22 +3,30 @@
 Metric definitions (shared with web/app.js):
 - Agent label: ``agent`` when ``model`` is empty, None, or ``"default"``;
   otherwise ``"{agent} ({model})"``.
-- Best run per (agent, task): solved beats unsolved; ties break by fewer
-  ``attempts_used``, shorter ``total_wall_seconds``, then smaller ``run_id``.
-- Tasks solved / attempted: solved best runs over attempted tasks.
-- Pass rate: ``solved / attempted``, rounded half-up to a whole percentage.
+- Best run per (agent, task): solved beats completed-unsolved beats incomplete
+  (``stopped_reason`` set and not solved); ties break by fewer ``attempts_used``,
+  shorter ``total_wall_seconds``, then smaller ``run_id``.
+- Tasks solved / attempted: solved best runs over completed best runs (incomplete
+  runs stopped by ``agent_limit`` or ``agent_error`` are excluded from the
+  denominator and shown as ``incomplete (<stopped_reason>)`` in the per-task
+  matrix).
+- Pass rate: ``solved / completed``, rounded half-up to a whole percentage, or
+  ``"-"`` when no task completed.
 - Mean attempts to solve: arithmetic mean of ``attempts_used`` over solved best
   runs (1 decimal place, half-up), or ``"-"`` if no task was solved.
-- Median wall time: median of finite ``total_wall_seconds`` over best runs
-  (rounded half-up to whole seconds, formatted as ``XmYYs`` or ``Xs``), or ``"-"``.
+- Median wall time: median of finite ``total_wall_seconds`` over completed best
+  runs (rounded half-up to whole seconds, formatted as ``XmYYs`` or ``Xs``), or
+  ``"-"``.
 - Tokens: sum of ``(input_tokens or 0) + (output_tokens or 0)`` across all
-  attempts of all runs for the agent where either count is present, or ``"-"``.
-- Cost: sum of finite ``cost_usd`` across all attempts of all runs for the
-  agent (2 decimal places, half-up), or ``"-"``.
-- Held-out pass rate: arithmetic mean of finite ``heldout_pass_rate`` over best
-  runs (whole percentage, half-up), or ``"-"``.
-- Ordering: overall rows by descending pass rate then ascending agent label;
-  per-task matrix rows by ascending agent label and columns by ascending task name.
+  attempts and agent errors of all runs for the agent where either count is
+  present, or ``"-"``.
+- Cost: sum of finite ``cost_usd`` across all attempts and agent errors of all
+  runs for the agent (2 decimal places, half-up), or ``"-"``.
+- Held-out pass rate: arithmetic mean of finite ``heldout_pass_rate`` over
+  completed best runs (whole percentage, half-up), or ``"-"``.
+- Ordering: overall rows by descending pass rate (agents with no completed tasks
+  last) then ascending agent label; per-task matrix rows by ascending agent label
+  and columns by ascending task name.
 """
 
 from __future__ import annotations
@@ -75,12 +83,17 @@ def fmt_duration(seconds: float | None) -> str:
     return f"{s // 60}m{s % 60:02d}s" if s >= 60 else f"{s}s"
 
 
+def is_incomplete(run: RunResult) -> bool:
+    return bool(run.stopped_reason) and not run.solved
+
+
 def best_run(runs: list[RunResult]) -> RunResult:
-    """Solved runs beat unsolved ones; among solved, fewer attempts, then less time."""
+    """Solved beats completed-unsolved beats incomplete; then fewer attempts, less time."""
     return min(
         runs,
         key=lambda r: (
             not r.solved,
+            is_incomplete(r),
             r.attempts_used,
             r.total_wall_seconds if r.total_wall_seconds is not None and math.isfinite(r.total_wall_seconds) else math.inf,
             r.run_id,
@@ -89,13 +102,13 @@ def best_run(runs: list[RunResult]) -> RunResult:
 
 
 def tokens_and_cost(runs: list[RunResult]) -> tuple[str, str]:
-    attempts = [a for r in runs for a in r.attempts]
+    records = [rec for r in runs for rec in (*r.attempts, *r.agent_errors)]
     tokens = [
         (a.input_tokens or 0) + (a.output_tokens or 0)
-        for a in attempts
+        for a in records
         if a.input_tokens is not None or a.output_tokens is not None
     ]
-    costs = [a.cost_usd for a in attempts if a.cost_usd is not None and math.isfinite(a.cost_usd)]
+    costs = [a.cost_usd for a in records if a.cost_usd is not None and math.isfinite(a.cost_usd)]
     return (f"{sum(tokens):,}" if tokens else "-", f"${fmt_fixed(sum(costs), 2)}" if costs else "-")
 
 
@@ -108,15 +121,16 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
     overall = []
     for name, by_task in groups.items():
         best = [best_run(rs) for rs in by_task.values()]
-        solved = [b for b in best if b.solved]
-        rate = len(solved) / len(best)
+        completed = [b for b in best if not is_incomplete(b)]
+        solved = [b for b in completed if b.solved]
+        rate = len(solved) / len(completed) if completed else -1.0
         tokens, cost = tokens_and_cost([r for rs in by_task.values() for r in rs])
-        walls = [b.total_wall_seconds for b in best if b.total_wall_seconds is not None and math.isfinite(b.total_wall_seconds)]
-        rates = [b.heldout_pass_rate for b in best if b.heldout_pass_rate is not None and math.isfinite(b.heldout_pass_rate)]
+        walls = [b.total_wall_seconds for b in completed if b.total_wall_seconds is not None and math.isfinite(b.total_wall_seconds)]
+        rates = [b.heldout_pass_rate for b in completed if b.heldout_pass_rate is not None and math.isfinite(b.heldout_pass_rate)]
         overall.append((rate, name, [
             name,
-            f"{len(solved)} / {len(best)}",
-            fmt_pct(rate),
+            f"{len(solved)} / {len(completed)}",
+            fmt_pct(rate) if completed else "-",
             fmt_fixed(statistics.mean(b.attempts_used for b in solved), 1) if solved else "-",
             fmt_duration(statistics.median(walls)) if walls else "-",
             tokens,
@@ -134,7 +148,13 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
                 row.append("-")
                 continue
             b = best_run(rs)
-            row.append(f"✓ {b.attempts_used} att, {fmt_duration(b.total_wall_seconds)}" if b.solved else f"✗ {b.attempts_used} att")
+            if b.solved:
+                cell = f"✓ {b.attempts_used} att, {fmt_duration(b.total_wall_seconds)}"
+            elif is_incomplete(b):
+                cell = f"incomplete ({b.stopped_reason})"
+            else:
+                cell = f"✗ {b.attempts_used} att"
+            row.append(cell)
         matrix.append(row)
 
     overall_table = (

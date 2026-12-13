@@ -114,6 +114,17 @@ class AttemptRecord:
 
 
 @dataclass(frozen=True)
+class AgentErrorRecord:
+    attempt: int
+    reason: str
+    message: str
+    agent_seconds: float
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cost_usd: float | None = None
+
+
+@dataclass(frozen=True)
 class RunResult:
     agent: str
     model: str
@@ -130,6 +141,8 @@ class RunResult:
     heldout_pass_rate: float | None = None
     jail: str | None = None
     isolation: str | None = None
+    agent_errors: list[AgentErrorRecord] = field(default_factory=list)
+    stopped_reason: str | None = None
 
     def to_json(self) -> str:
         return to_strict_json(asdict(self))
@@ -141,11 +154,22 @@ class RunResult:
             raise ValueError("expected a RunResult JSON object with an 'attempts' list")
         if any(not isinstance(a, dict) for a in d["attempts"]):
             raise ValueError("each attempt must be a JSON object")
-        run = RunResult(**{**d, "attempts": [AttemptRecord(**a) for a in d["attempts"]]})
+        raw_errors = d.get("agent_errors", [])
+        if not isinstance(raw_errors, list) or any(not isinstance(e, dict) for e in raw_errors):
+            raise ValueError("RunResult agent_errors must be a list of JSON objects")
+        run = RunResult(
+            **{
+                **d,
+                "attempts": [AttemptRecord(**a) for a in d["attempts"]],
+                "agent_errors": [AgentErrorRecord(**e) for e in raw_errors],
+            }
+        )
         if not all(isinstance(v, str) for v in (run.agent, run.model, run.task, run.started_at, run.harness_version, run.run_id)):
             raise ValueError("RunResult string fields must be strings")
         if not isinstance(run.solved, bool) or not isinstance(run.attempts_used, int) or isinstance(run.attempts_used, bool):
             raise ValueError("RunResult solved/attempts_used have invalid types")
         if run.total_wall_seconds is not None and (not isinstance(run.total_wall_seconds, (int, float)) or isinstance(run.total_wall_seconds, bool)):
             raise ValueError("RunResult total_wall_seconds must be a number or None")
+        if run.stopped_reason is not None and not isinstance(run.stopped_reason, str):
+            raise ValueError("RunResult stopped_reason must be a string or None")
         return run
