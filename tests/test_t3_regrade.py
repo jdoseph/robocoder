@@ -845,3 +845,74 @@ def test_regrade_two_sequential_all_runs_append_two_entries(
     assert len(after.regrades) == 2
     assert after.regrades[0]["new"]["solved"] is True
     assert after.regrades[1]["new"]["solved"] is True
+
+
+def test_regrade_summary_reports_runs_that_could_not_be_regraded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(SALT_ENV_VAR, raising=False)
+    results_dir = tmp_path / "results"
+    cp = get_task("cartpole_balance")
+    ref_code = cp.reference_path.read_text()
+
+    good = _make_run(solved=True, controller_code=ref_code, run_id="good0001")
+    good_path = save_result(good, ref_code, results_dir)
+    nocode = _make_run(solved=True, controller_code="", run_id="nocode01", agent="other")
+    nocode_path = save_result(nocode, "", results_dir)
+    (results_dir / "controllers" / f"{nocode_path.stem}.py").unlink(missing_ok=True)
+    current = _make_run(
+        task="arm_reach", solved=True, controller_code=ref_code, run_id="current1", agent="cur",
+        task_version=get_task("arm_reach").version, task_hash_val=task_hash(get_task("arm_reach")),
+    )
+    save_result(current, ref_code, results_dir)
+
+    assert cli_main(["regrade", "--results-dir", str(results_dir)]) == 0
+    out = capsys.readouterr().out
+    assert "1 regraded" in out
+    assert "1 could not be regraded" in out and "no saved controller" in out
+    assert "1 up to date" in out
+
+    from robocoder.leaderboard import load_results
+
+    runs = {r.run_id: r for r in load_results(results_dir)}
+    assert stale_runs_count([runs["good0001"], runs["current1"]]) == 0
+    assert stale_runs_count([runs["nocode01"]]) == 1
+
+
+def test_regrade_all_current_run_that_skips_is_not_counted_as_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(SALT_ENV_VAR, raising=False)
+    results_dir = tmp_path / "results"
+    cp = get_task("cartpole_balance")
+    ref_code = cp.reference_path.read_text()
+    current = _make_run(
+        solved=True, controller_code="", run_id="cur00001",
+        task_version=cp.version, task_hash_val=task_hash(cp),
+    )
+    path = save_result(current, "", results_dir)
+    (results_dir / "controllers" / f"{path.stem}.py").unlink(missing_ok=True)
+
+    assert cli_main(["regrade", "--all", "--results-dir", str(results_dir)]) == 0
+    out = capsys.readouterr().out
+    assert "stay flagged as stale" not in out
+    assert "could not be regraded" not in out
+    assert "1 up to date" in out
+
+
+def test_regrade_summary_reports_unreadable_files_separately(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(SALT_ENV_VAR, raising=False)
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    (results_dir / "broken.json").write_text("{not json", encoding="utf-8")
+
+    with pytest.warns(UserWarning):
+        assert cli_main(["regrade", "--results-dir", str(results_dir), "--task", "arm_reach"]) == 0
+    out = capsys.readouterr().out
+    assert "stay flagged as stale" not in out
+    assert "1 unreadable" in out

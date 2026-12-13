@@ -345,7 +345,8 @@ def task_versioning(work: Path) -> Frames:
     frames = card("Task versions + regrade", [
         "Every result now records which task rules graded it:",
         "  task_version  (bumped by hand when a check changes)",
-        "  task_hash     (SHA-256 of task.py, scene.xml, README.md)",
+        "  task_hash     (SHA-256 of whole task folder,",
+        "                 minus reference_controller.py)",
         "",
         "Why: the grader audit (T2) tightened three tasks",
         "(cartpole_balance, pick_place, biped_balance -> v2).",

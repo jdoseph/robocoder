@@ -30,6 +30,9 @@ class RegradeSummary:
     regraded: int
     changed: int
     skipped: int
+    up_to_date: int = 0
+    not_regraded: int = 0  # skipped but still graded under older/unknown rules
+    unreadable: int = 0  # invalid result files; ignored by the leaderboard, never flagged stale
 
 
 def _verdict_label(solved: bool) -> str:
@@ -105,6 +108,17 @@ def regrade_results(
     regraded = 0
     changed = 0
     skipped = 0
+    up_to_date = 0
+    unreadable = 0
+    unresolved: dict[str, int] = {}
+
+    def _unresolved(run: RunResult, reason: str) -> None:
+        # Only runs the leaderboard would flag as stale count as "stay flagged".
+        if run.task_hash and current_hashes.get(run.task) == run.task_hash:
+            nonlocal up_to_date
+            up_to_date += 1
+            return
+        unresolved[reason] = unresolved.get(reason, 0) + 1
 
     for p in sorted(results_dir.glob("*.json")):
         if p.name == INDEX_NAME:
@@ -114,6 +128,7 @@ def regrade_results(
         except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError) as exc:
             warnings.warn(f"skipping invalid result file {p}: {exc}", stacklevel=2)
             skipped += 1
+            unreadable += 1
             continue
 
         if task_filter is not None and run.task != task_filter:
@@ -134,12 +149,14 @@ def regrade_results(
         if task is None:
             print(f"{p.name}  {run.task}  SKIP (unknown task)", file=stream)
             skipped += 1
+            _unresolved(run, "unknown task")
             continue
 
         current_hash = current_hashes[run.task]
         if not regrade_all and run.task_hash == current_hash:
             print(f"{p.name}  {run.task}  SKIP (up to date: v{task.version})", file=stream)
             skipped += 1
+            up_to_date += 1
             continue
 
         run_heldout_cfg, skip_reason = _resolve_run_heldout(
@@ -151,12 +168,14 @@ def regrade_results(
         if run_heldout_cfg is None:
             print(f"{p.name}  {run.task}  SKIP ({skip_reason})", file=stream)
             skipped += 1
+            _unresolved(run, str(skip_reason))
             continue
 
         controller_bytes = _load_controller_bytes(results_dir, p, run)
         if controller_bytes is None:
             print(f"{p.name}  {run.task}  SKIP (no saved controller)", file=stream)
             skipped += 1
+            _unresolved(run, "no saved controller")
             continue
 
         with tempfile.TemporaryDirectory(prefix="robocoder_regrade_") as tmp_name:
@@ -231,6 +250,18 @@ def regrade_results(
         )
 
     suffix = " (dry-run)" if dry_run else ""
-    print(f"Summary: {regraded} regraded, {changed} changed, {skipped} skipped{suffix}", file=stream)
+    not_regraded = sum(unresolved.values())
+    detail = ""
+    if up_to_date:
+        detail += f", {up_to_date} up to date"
+    if not_regraded:
+        why = "; ".join(f"{n} {r}" for r, n in sorted(unresolved.items()))
+        detail += f", {not_regraded} could not be regraded and stay flagged as stale ({why})"
+    if unreadable:
+        detail += f", {unreadable} unreadable (ignored by the leaderboard)"
+    print(f"Summary: {regraded} regraded, {changed} changed, {skipped} skipped{detail}{suffix}", file=stream)
     print("Run `robocoder leaderboard` to regenerate LEADERBOARD.md, docs/index.html and results/index.json.", file=stream)
-    return RegradeSummary(regraded=regraded, changed=changed, skipped=skipped)
+    return RegradeSummary(
+        regraded=regraded, changed=changed, skipped=skipped, up_to_date=up_to_date,
+        not_regraded=not_regraded, unreadable=unreadable,
+    )
