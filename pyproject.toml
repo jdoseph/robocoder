@@ -18,7 +18,7 @@ robocoder = "robocoder.cli:main"
 include = ["robocoder*"]
 
 [tool.setuptools.package-data]
-"*" = ["*.xml", "*.md"]
+"*" = ["*.xml", "*.md", "*.stl", "*.toml", "LICENSE", "NOTICE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

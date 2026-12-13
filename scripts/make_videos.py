@@ -520,6 +520,55 @@ def multi_trial(work: Path) -> Frames:
         "",
         "robocoder run --trials 5 --workers 4",
     ], 6, GOOD)
+SO101_JERKY = (
+    "def control(obs, t):\n"
+    "    s = 100.0 if int(t * 50) // 5 % 2 == 0 else -100.0\n"
+    "    return [s, -s, s, -s, s, 50.0]\n"
+)
+
+
+def so101_reach(work: Path) -> Frames:
+    task = get_task("so101_reach")
+    ref = run(task.name, task.reference_path, work, "so_ref", seeds=(0, 1, 2))
+    jerky = run(task.name, write_controller(work, "jerky", SO101_JERKY), work, "so_jerky")
+    held = evaluate(task, task.reference_path, heldout_seeds(task.name), work / "so_held", render=False)
+    frames = card("so101_reach", [
+        "A coding agent writes a controller for a simulated SO-101",
+        "arm (MuJoCo Menagerie robotstudio_so101, 6 STS3215 servos).",
+        "Goal: put the gripper tip on a 3-D target and hold it.",
+        "",
+        "Sim only. Nothing here has run on a physical arm.",
+    ], 3)
+    frames += card("LeRobot-compatible interface", [
+        "joints, in order:",
+        "  shoulder_pan  shoulder_lift  elbow_flex",
+        "  wrist_flex    wrist_roll     gripper",
+        "keys: shoulder_pan.pos ... gripper.pos",
+        "arm joints -100..100 over the joint range,",
+        "gripper 0..100; raw radians also in the obs.",
+        "Assumed: calibration midpoint = MJCF range centre.",
+    ], 5, ACCENT, mono=True, size=16)
+    frames += card("Safety envelope (position control)", [
+        "targets clamped to the joint ranges",
+        "max 15 units/step from the measured position",
+        "joint speed limit 5.0 rad/s (STS3215 no-load",
+        "  0.222 s/60 deg at 7.4 V = 4.71 rad/s)",
+        "stall torque ~2.9 N*m (model force limit)",
+        "watchdog 0.5 s, sustained-clamp trip",
+    ], 5, GOOD, mono=True, size=16)
+    frames += clip(gif_frames(jerky.seeds[0].gif), f"Jerky +/-100 bang-bang: {jerky.seeds[0].failure_reason}", BAD, dup=1)
+    for r in ref.seeds:
+        frames += clip(gif_frames(r.gif), f"Reference controller, seed {r.seed}: {'held on target' if r.passed else 'FAILED'}", GOOD, dup=1)
+    n_ok = sum(s.passed for s in held.seeds)
+    trips = sum(1 for s in [*ref.seeds, *held.seeds] if s.safety and s.safety["trip_reason"])
+    frames += card("Reference results", [
+        f"visible seeds {', '.join(str(r.seed) for r in ref.seeds)}: "
+        f"{sum(r.passed for r in ref.seeds)}/{len(ref.seeds)} pass",
+        f"held-out seeds: {n_ok}/{len(held.seeds)} pass",
+        f"safety trips: {trips}",
+        "",
+        "Next: pick-and-place, then hardware.",
+    ], 4, GOOD, mono=True, size=16)
     return frames
 
 
@@ -534,6 +583,7 @@ FEATURES = {
     "task-versioning": task_versioning,
     "safety-envelope": safety_envelope,
     "multi-trial": multi_trial,
+    "so101": so101_reach,
 }
 
 
