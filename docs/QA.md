@@ -14,7 +14,7 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 | Web app, fixture data | `cd web && npx playwright test`: leaderboard, open a run, attempt 2, diff and failure reason shown | 7 passed (2026-12-13 12:45 JST) |
 | Web app, real data | same suite against `results/index.json`: the real clip loads (readyState >= 1); cross-origin `?data=` rejected; bad hash tolerated | pass |
 | Real agent rounds | `robocoder run --agent claude` and `--agent agy`, results in `results/` | see LEADERBOARD.md |
-| Verification skill | `.cursor/skills/verify-robocoder/scripts/doctor.sh` | mujoco, 7 tasks (doctor fixed 2026-12-13 16:50 JST, it still expected 5), EGL render, Playwright and Chrome all OK |
+| Verification skill | `.cursor/skills/verify-robocoder/scripts/doctor.sh` | mujoco, 7 tasks (doctor fixed 2026-12-13 16:20 JST, it still expected 5), EGL render, Playwright and Chrome all OK |
 | Feature videos | `scripts/make_videos.py`, checked with ffprobe | 8 H.264 MP4s incl. `jail.mp4` and `task-versioning.mp4` (20.9 s, 83 KB) |
 
 ## QA pass 2026-12-13 10:03 JST
@@ -60,7 +60,7 @@ Scope: what changed since the 10:03 pass: T1 errored vs failed attempts (7772371
 - **Exercised as a user would:** `robocoder regrade --dry-run` and then `robocoder regrade` on the real `results/`: 10 regraded, 0 verdicts changed. The 5 agy/claude solves of arm_reach, block_push and cartpole_balance still pass under v2 rules. `robocoder leaderboard` then left LEADERBOARD.md unchanged and wrote no stale note. A demo result built from the pre-T2 biped reference controller passes the v1 rules and flips to unsolved under v2 (`torso_pitch_rate`, 8.70 rad/s at t=0.06 s). It is shown in `docs/videos/task-versioning.mp4`.
 - **Final suites:** `.venv/bin/pytest -q` (`231 passed`) and `cd web && npx playwright test` (`7 passed`).
 
-## QA pass 2026-12-13 16:50 JST
+## QA pass 2026-12-13 16:20 JST
 
 - **Checked:** `verify-robocoder` skill end to end (`setup.sh`, `doctor.sh`, CLI `eval` of the cartpole reference on seeds 0,1 with report/frames/replay files, `drive_viewer.mjs` on fixture and real `/results/index.json` data: no page errors, no failed requests). A Playwright click-through of every run and attempt in all 6 fixtures plus real results at 1280 px and 375 px (looking for `undefined`/`NaN`/`null` text, page overflow, console errors, bad hash routes). CLI edge cases: unknown task, missing controller file, malformed or negative `--seeds`, `--max-attempts 0`, `--trials 0`, `replay` on missing paths. Issues #1-#10 were already fixed on main (#1-#7 in earlier passes, #8 in 6218825, #9 and #10 in 2edbdfd). The token cannot close issues, so they are still open on GitHub.
 - **Found and fixed (4 bugs, each with a test seen failing first):**
