@@ -7,12 +7,14 @@ import re
 import shutil
 import subprocess
 import tempfile
+import logging
+import threading
 import time
 import uuid
 import warnings
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Callable, Sequence
 
 from robocoder import __version__
 from robocoder.agents.base import Agent
@@ -31,12 +33,14 @@ from robocoder.heldout import (
     hide_salt_env,
     resolve_heldout_config,
 )
+from robocoder.redact import redact, scrub_tree
 from robocoder.leakaudit import audit_workdir, summarize_attempts
 from robocoder.safety import aggregate_safety
 from robocoder.sandbox import isolation_mode, resolve_jail_mode
 from robocoder.taskversion import task_hash
 from robocoder.types import AgentErrorRecord, AttemptRecord, EpisodeReport, RunResult, TaskSpec
 
+log = logging.getLogger(__name__)
 SEEDS = [0, 1, 2]
 DEFAULT_MAX_CONSECUTIVE_AGENT_ERRORS = 3
 LIMIT_WINDOW_BYTES = 16384  # agent-config limit regexes only see the tail of the log, one capped line at a time
@@ -201,8 +205,16 @@ def solve(
     max_consecutive_agent_errors: int = DEFAULT_MAX_CONSECUTIVE_AGENT_ERRORS,
     heldout_round: str | None = None,
     trial: int = 0,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+    cancel: threading.Event | Callable[[], bool] | None = None,
 ) -> RunResult:
-    """Runs the attempt loop. With results_dir, also saves the run JSON, final controller and clips there."""
+    """Runs the attempt loop. With results_dir, also saves the run JSON, final controller and clips there.
+
+    on_event receives structured dicts (`type`: run_started, attempt_started, agent_done, eval_done, attempt_finished,
+    cancelled, run_finished); exceptions it raises are logged and ignored. cancel is a threading.Event or a callable,
+    checked before each attempt, after each agent call and after each evaluation; a cancelled run is recorded with
+    stopped_reason='cancelled' (an attempt whose agent call finished but was not evaluated is discarded).
+    Anything the agent wrote is scrubbed of the agent's `secrets` and generic API-key shapes (robocoder/redact.py)."""
     if max_consecutive_agent_errors < 1:
         raise ValueError("max_consecutive_agent_errors must be at least 1")
     if trial < 0:
@@ -223,16 +235,45 @@ def solve(
     leak_seeds = _leak_seeds(task, heldout_cfg)
     leak_secrets = [heldout_cfg._salt] if heldout_cfg._salt else []
     error_audits: list[dict] = []
+    secrets = tuple(getattr(agent, "secrets", ()) or ())
 
+    def emit(type_: str, **fields: Any) -> None:
+        if on_event is None:
+            return
+        try:
+            on_event({"type": type_, **fields})
+        except Exception:
+            log.exception("on_event callback failed for %s; continuing", type_)
+
+    def cancelled() -> bool:
+        if cancel is None:
+            return False
+        try:
+            return bool(cancel() if callable(cancel) else cancel.is_set())
+        except Exception:
+            log.exception("cancel check failed; continuing")
+            return False
+
+    emit("run_started", run_id=run_id, task=task.name, agent=agent.name, model=agent.model, max_attempts=max_attempts)
     with tempfile.TemporaryDirectory(prefix="robocoder_attempts_") as scratch_name:
         scratch = Path(scratch_name)
         while len(attempts) < max_attempts:
+            if cancelled():
+                stopped_reason = "cancelled"
+                break
             n = len(attempts) + 1
             call_index += 1
             workdir = scratch / f"call_{call_index}"
             prepare_workdir(task, workdir, code, report, prev_eval, retry_note + eval_note)
+            emit("attempt_started", attempt=n, call=call_index)
             with hide_salt_env():
                 call = agent.write_controller(workdir, PROMPT)
+            scrub_tree(workdir, secrets)
+            emit("agent_done", attempt=n, ok=call.ok, seconds=round(call.seconds, 2),
+                 input_tokens=call.input_tokens, output_tokens=call.output_tokens, cost_usd=call.cost_usd)
+            if cancelled():
+                stopped_reason = "cancelled"
+                break
             log_text = _read_agent_log(call.log_path)
             leak = audit_workdir(workdir, task, log_path=call.log_path, heldout_seeds=leak_seeds, secrets=leak_secrets)
             scan = getattr(agent, "limit_text", None)
@@ -276,12 +317,15 @@ def solve(
                 shutil.copytree(workdir, out_dir / f"agent_error_{len(agent_errors)}", dirs_exist_ok=True)
                 if reason == "agent_limit":
                     stopped_reason = "agent_limit"
+                    emit("attempt_finished", attempt=n, passed=False, error=reason, message=message)
                     break
                 consecutive_errors += 1
                 if consecutive_errors >= max_consecutive_agent_errors:
                     stopped_reason = "agent_error"
+                    emit("attempt_finished", attempt=n, passed=False, error=reason, message=message)
                     break
                 retry_note = message + "\n\n"
+                emit("attempt_finished", attempt=n, passed=False, error=reason, message=message)
                 continue
 
             consecutive_errors = 0
@@ -290,6 +334,10 @@ def solve(
             eval_start = time.monotonic()
             report = evaluate(task, controller, SEEDS, eval_dir, render=render)
             eval_seconds = time.monotonic() - eval_start
+            scrub_tree(workdir, secrets)
+            emit("eval_done", attempt=n, passed=report.passed, seconds=round(eval_seconds, 2), seeds=[
+                {"seed": s.seed, "passed": s.passed, "score": s.score, "message": redact(s.message, secrets),
+                 "failure_reason": s.failure_reason} for s in report.seeds])
 
             clip = None
             if results_dir is not None and render:
@@ -348,6 +396,7 @@ def solve(
             ))
             shutil.copytree(workdir, out_dir / f"attempt_{n}", dirs_exist_ok=True)
             code, prev_eval = new_code, eval_dir
+            emit("attempt_finished", attempt=n, passed=attempts[-1].passed, score=attempts[-1].score, message=message)
             if attempts[-1].passed:
                 break
 
@@ -383,8 +432,11 @@ def solve(
             error_audits,  # numbered by agent_error_<k> index, same as `robocoder leak-audit` rescans
         ) if attempts or error_audits else None,
     )
+    if stopped_reason == "cancelled":
+        emit("cancelled", run_id=run_id, attempts_used=len(attempts))
     if results_dir is not None:
-        save_result(result, code, results_dir)
+        save_result(result, code, results_dir, secrets)
+    emit("run_finished", run_id=run_id, solved=result.solved, attempts_used=result.attempts_used, stopped_reason=stopped_reason)
     return result
 
 
@@ -480,9 +532,10 @@ def find_completed_result(
     return matches[-1]
 
 
-def save_result(result: RunResult, final_code: str, results_dir: Path) -> Path:
+def save_result(result: RunResult, final_code: str, results_dir: Path, secrets: Sequence[str] = ()) -> Path:
+    final_code = redact(final_code, secrets)
     stem = f"{result.started_at[:10]}_{result.agent}_{result.task}_{result.run_id}"
     atomic_write_text(results_dir / "controllers" / f"{stem}.py", final_code)
     path = results_dir / f"{stem}.json"
-    atomic_write_text(path, result.to_json())
+    atomic_write_text(path, redact(result.to_json(), secrets))
     return path

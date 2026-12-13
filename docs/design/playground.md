@@ -64,7 +64,7 @@ Keys: browser memory (optional `sessionStorage`, never `localStorage`), sent per
 1. **E0 (S):** read-only playground shell: templates (I), replay of a saved run next to the code diff and F summaries on existing data. No execution.
 2. **D6 + compiler (M), first cut landed 2026-12-14 (not user-visible):** `robocoder/spec.py` + `tests/test_spec.py` cover schema, bounds (annulus and `safety.toml` ee box), canonical hash (-0.0 normalized, duplicate keys rejected), English renderer and the zero-action gate for `arm_reach` reach. Still open in this slice: compile to a runnable `TaskSpec`, push goal, check-term AST, preview render.
    Original scope: `CustomTaskSpec` schema, catalog, one rig (`arm_reach`), reach and push, template English renderer, validation gate, unit tests. Form-built, no LLM.
-3. **`HttpLlmAgent` + streaming `solve()` (M):** Anthropic/OpenAI adapter, O10 redaction and canary test, `on_event` and cancel in `solve`.
+3. **`HttpLlmAgent` + streaming `solve()` (M), landed 2026-12-14 (library only, no CLI/serve yet; fake-transport tests, never run against a real provider):** Anthropic/OpenAI adapter, O10 redaction and canary test, `on_event` and cancel in `solve`.
 4. **`robocoder serve` + `#/play` run flow (M):** SSE, BYO key, cost estimate, preview/confirm, Playwright e2e against a scripted backend (no secrets in CI).
 5. **NL translator (S):** structured output, repair loop, mocked round-trip tests; second rig (`so101`/`arm_2link`) and keyless demo mode.
 6. **Hosted hardening (M, launch gate):** container, cgroups v2, seccomp, T4 CPU-time timeouts, per-IP limits, queue, GC, kill switch; invite-only first.
