@@ -142,6 +142,14 @@ function clipEl(clip) {
   return u ? el("video", { controls: "", preload: "metadata", src: u.href }) : el("p", { class: "muted" }, "No clip");
 }
 
+// Mirrors episode.safety_line / safety.aggregate_safety: clamp share of steps plus any typed trip code.
+function safetyEl(s) {
+  if (!s) return null;
+  const parts = [`${Number(s.clamp_pct ?? 0).toFixed(1)}% of steps clamped`];
+  if (s.trip_reasons.length) parts.push(`tripped: ${s.trip_reasons.join(", ")}`);
+  return el("p", { id: "safety", class: s.trip_reasons.length ? "num fail" : "num muted" }, `Safety envelope: ${parts.join(" · ")}`);
+}
+
 function runView(runs, id) {
   const run = runs.find((r) => r.run_id === id);
   if (!run) return [el("p", { class: "error" }, `No run ${id}`), el("p", {}, el("a", { href: "#/" }, "← Leaderboard"))];
@@ -157,6 +165,7 @@ function runView(runs, id) {
       el("p", { id: "failure" },
         el("span", { class: "num" }, reasons.join(", ") || (at.passed ? "" : "unknown")),
         at.message ? el("span", {}, ` ${at.message}`) : null),
+      ...(at.safety ? [safetyEl(at.safety)] : []),
       el("p", { id: "heldout", class: "num" }, `Held-out: ${yesNo(at.heldout_passed)}`,
         at.heldout_pass_rate != null ? ` (${pct(at.heldout_pass_rate)})` : null),
       el("h2", {}, "Diff vs previous attempt"),
@@ -227,6 +236,9 @@ function clean(data) {
       failure_reasons: Array.isArray(x.failure_reasons) ? x.failure_reasons.map(String) : [],
       controller_code: String(x.controller_code ?? ""),
       diff_from_previous: String(x.diff_from_previous ?? ""),
+      safety: x.safety && typeof x.safety === "object" && !Array.isArray(x.safety)
+        ? { ...x.safety, trip_reasons: Array.isArray(x.safety.trip_reasons) ? x.safety.trip_reasons.map(String) : [] }
+        : null,
     })),
   }));
 }

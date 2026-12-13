@@ -36,6 +36,7 @@ Leaderboard numbers are computed in the browser from the index: tasks solved ove
 - Header: agent, model, task, solved or not, attempts used, wall time, commit.
 - Attempt strip: one tab per attempt, labelled with its number and a pass or fail mark. The selected attempt drives everything below.
 - Clip: the GIF of the selected attempt and seed, with a seed switcher. The contact sheet is linked under it.
+- Safety line (only when the attempt has `safety`): `Safety envelope: N% of steps clamped`, plus `tripped: <code>` in the failure colour when the envelope hard-tripped. Rendered by `safetyEl` in `app.js`; covered by `tests/safety.spec.mjs` with `fixtures/safety.json`.
 - Failure reason: the reason code, the one-sentence message from the report, and the metrics as a small table. For a passed attempt, the success message.
 - Controller code: the attempt's `controller.py`, monospace, with line numbers. No syntax highlighting in v1.
 - Diff vs previous attempt: unified diff with added and removed lines marked. Attempt 1 has no diff and shows only the code. A toggle switches between code and diff.

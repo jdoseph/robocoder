@@ -55,6 +55,7 @@ Each feature has a short video in `docs/videos/`; [docs/FEATURES.md](docs/FEATUR
 - [Held-out seeds](docs/videos/heldout_seeds.mp4)
 - [Per-trial jail](docs/videos/jail.mp4)
 - [Task versions + regrade](docs/videos/task-versioning.mp4)
+- [Safety envelope](docs/videos/safety-envelope.mp4)
 
 Design docs: [architecture](docs/ARCHITECTURE.md), [frontend](docs/FRONTEND.md), [harness roadmap](docs/HARNESS_ROADMAP.md), [competitors](docs/COMPETITORS.md), [QA](docs/QA.md), [harness landscape](docs/HARNESS_LANDSCAPE.md).
 

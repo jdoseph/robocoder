@@ -77,6 +77,7 @@ class SeedResult:
     contact_sheet: str | None = None
     gif: str | None = None
     render_error: str | None = None
+    safety: dict[str, Any] | None = None  # SafetySummary as a dict; None when the task has no safety.toml
 
 
 @dataclass(frozen=True)
@@ -115,6 +116,7 @@ class AttemptRecord:
     clip: str | None = None
     heldout_passed: bool | None = None
     heldout_pass_rate: float | None = None
+    safety: dict[str, Any] | None = None  # aggregate_safety() over the attempt's seeds
 
 
 @dataclass(frozen=True)

@@ -3,12 +3,14 @@ from __future__ import annotations
 import hashlib
 import time
 from pathlib import Path
-from typing import Sequence
+from dataclasses import asdict
+from typing import Callable, Sequence
 
 import mujoco
 import numpy as np
 
 from robocoder.render import Snapshot, render_episode, snapshot
+from robocoder.safety import WATCHDOG, SafetyEnvelope, task_safety_config
 from robocoder.sandbox import ControllerFailure, ControllerProcess, isolation_mode
 from robocoder.taskversion import task_hash
 from robocoder.types import EpisodeReport, Sample, SeedResult, TaskSpec, Verdict
@@ -16,7 +18,14 @@ from robocoder.types import EpisodeReport, Sample, SeedResult, TaskSpec, Verdict
 WALL_LIMIT_S = 30.0
 
 
-def run_episode(task: TaskSpec, controller_path: Path, seed: int, render: bool, out_dir: Path) -> SeedResult:
+def run_episode(
+    task: TaskSpec,
+    controller_path: Path,
+    seed: int,
+    render: bool,
+    out_dir: Path,
+    estop: Callable[[], bool] | None = None,
+) -> SeedResult:
     model = mujoco.MjModel.from_xml_path(str(task.xml_path))
     data = mujoco.MjData(model)
     task.reset(model, data, np.random.default_rng(seed))
@@ -28,9 +37,14 @@ def run_episode(task: TaskSpec, controller_path: Path, seed: int, render: bool, 
     snaps: list[Snapshot] = []
     verdict = Verdict("running", None, "", {})
     failure: ControllerFailure | None = None
+    config = task_safety_config(task)
+    envelope = SafetyEnvelope(config, task.action_dim, estop) if config else None
+    timeouts = {"step_timeout": config.watchdog_s} if config and config.watchdog_s else {}
 
     try:
-        with ControllerProcess(controller_path, task.action_dim, WALL_LIMIT_S) as controller:
+        with ControllerProcess(
+            controller_path, task.action_dim, WALL_LIMIT_S, allow_nonfinite=envelope is not None, **timeouts
+        ) as controller:
             controller.reset(seed)
             for k in range(max_steps + 1):
                 t = k / task.control_hz
@@ -39,22 +53,39 @@ def run_episode(task: TaskSpec, controller_path: Path, seed: int, render: bool, 
                 snaps.append(snapshot(data, t))
                 verdict = task.check(history)
                 if verdict.status != "running":
+                    if envelope is not None and verdict.status == "passed":
+                        envelope.check_state(obs, t)  # a final-step violation must not be accepted as success
                     break
-                action = np.clip(controller.step(obs, t), *task.action_range)
+                raw = controller.step(obs, t)
+                if envelope is not None:
+                    raw = envelope.filter(raw, obs, t)
+                    if envelope.tripped:
+                        break
+                action = np.clip(raw, *task.action_range)
                 task.apply(model, data, action)
                 for _ in range(substeps):
                     mujoco.mj_step(model, data)
     except ControllerFailure as exc:
-        failure = exc
+        if envelope is not None and exc.reason == "step_timeout":
+            envelope.trip(WATCHDOG, exc.message)
+        else:
+            failure = exc
 
     rendered = render_episode(model, snaps, out_dir) if render and snaps else None
     sim_time = history[-1].t if history else 0.0
-    passed = failure is None and verdict.status == "passed"
+    tripped = envelope is not None and envelope.tripped
+    passed = failure is None and not tripped and verdict.status == "passed"
+    if failure:
+        reason, message = failure.reason, f"{failure.message} (at t={sim_time:.2f} s)"
+    elif tripped:
+        reason, message = envelope.trip_reason, f"{envelope.trip_message} (at t={sim_time:.2f} s)"
+    else:
+        reason, message = None if passed else verdict.reason, verdict.message
     return SeedResult(
         seed=seed,
         passed=passed,
-        failure_reason=failure.reason if failure else None if passed else verdict.reason,
-        message=f"{failure.message} (at t={sim_time:.2f} s)" if failure else verdict.message,
+        failure_reason=reason,
+        message=message,
         metrics=verdict.metrics,
         sim_time=sim_time,
         steps=max(len(history) - 1, 0),
@@ -63,6 +94,7 @@ def run_episode(task: TaskSpec, controller_path: Path, seed: int, render: bool, 
         contact_sheet=rendered.contact_sheet if rendered else None,
         gif=rendered.gif if rendered else None,
         render_error=rendered.error if rendered else None,
+        safety=asdict(envelope.summary()) if envelope else None,
     )
 
 
@@ -88,6 +120,15 @@ def evaluate(
     return report
 
 
+def safety_line(s: dict) -> str:
+    total, clamped = s["total_steps"], s["clamped_steps"]
+    counts = ", ".join(f"{k}={v}" for k, v in sorted(s["clamp_counts"].items()))
+    text = f"Safety envelope: {clamped} of {total} steps clamped" + (f" ({counts})" if counts else "")
+    if s["trip_reason"]:
+        text += f"; TRIPPED: {s['trip_reason']}"
+    return text + ". Clamping did not change the verdict; a trip ends the episode as a failure."
+
+
 def report_markdown(report: EpisodeReport) -> str:
     n_passed = sum(r.passed for r in report.seeds)
     verdict = "PASSED" if report.passed else "FAILED"
@@ -111,6 +152,8 @@ def report_markdown(report: EpisodeReport) -> str:
         lines += ["", f"## Seed {r.seed}", r.message]
         if r.traceback_tail:
             lines += ["", "Controller stderr (tail):", "```", r.traceback_tail, "```"]
+        if r.safety:
+            lines += ["", safety_line(r.safety)]
         if r.contact_sheet:
             lines += ["", f"Contact sheet: {r.contact_sheet}"]
         if r.frames:

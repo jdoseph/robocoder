@@ -1,0 +1,28 @@
+[
+  {
+    "fixture": true,
+    "run_id": "fixture-safety",
+    "agent": "claude", "model": "sonnet", "task": "arm_reach",
+    "solved": false, "attempts_used": 2, "total_wall_seconds": 60.0,
+    "started_at": "2026-12-13T00:00:00Z", "harness_version": "0.1.0", "git_commit": null,
+    "attempts": [
+      {
+        "attempt": 1, "passed": false, "failure_reasons": ["safety_vel_limit"],
+        "agent_seconds": 20.0, "eval_seconds": 3.0,
+        "message": "seed 0: joint speed 31.40 exceeded the 30 limit at t=0.60 s",
+        "controller_code": "def control(obs, t):\n    return [15.0, 15.0]\n", "diff_from_previous": "",
+        "safety": {"total_steps": 90, "clamped_steps": 9, "clamp_pct": 10.0, "trip_reasons": ["safety_vel_limit"]}
+      },
+      {
+        "attempt": 2, "passed": false, "failure_reasons": ["timeout"],
+        "agent_seconds": 20.0, "eval_seconds": 3.0, "message": "seed 0: end effector was 0.2 m from the target",
+        "controller_code": "def control(obs, t):\n    return [0.0, 0.0]\n", "diff_from_previous": "",
+        "safety": {"total_steps": 750, "clamped_steps": 30, "clamp_pct": 4.0, "trip_reasons": []}
+      },
+      {
+        "attempt": 3, "passed": true, "failure_reasons": [], "agent_seconds": 20.0, "eval_seconds": 3.0,
+        "controller_code": "def control(obs, t):\n    return [0.0, 0.0]\n", "diff_from_previous": ""
+      }
+    ]
+  }
+]

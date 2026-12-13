@@ -17,7 +17,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from robocoder.heldout import heldout_seeds, overfit_arm_reach_source
-from robocoder.episode import evaluate, report_markdown
+from robocoder.episode import evaluate, report_markdown, safety_line
 from robocoder.tasks import TASKS, get_task
 from robocoder.types import EpisodeReport
 
@@ -406,6 +406,62 @@ def task_versioning(work: Path) -> Frames:
     return frames
 
 
+SAFETY_AGGRESSIVE = (
+    "def control(obs, t):\n"
+    "    s = 1.0 if int(t * 50) // 6 % 2 == 0 else -1.0\n"
+    "    return [40.0 * s, -40.0 * s]\n"
+)
+
+
+def _run_without_envelope(work: Path, controller: Path, tag: str) -> EpisodeReport:
+    import robocoder.episode as episode
+
+    saved = episode.task_safety_config
+    episode.task_safety_config = lambda task: None
+    try:
+        return run("arm_reach", controller, work, tag)
+    finally:
+        episode.task_safety_config = saved
+
+
+def safety_envelope(work: Path) -> Frames:
+    aggressive = write_controller(work, "aggressive", SAFETY_AGGRESSIVE)
+    spin = write_controller(work, "spin", "def control(obs, t):\n    return [15.0, 15.0]\n")
+    bare = _run_without_envelope(work, aggressive, "se_bare")
+    guarded = run("arm_reach", aggressive, work, "se_guarded")
+    tripped = run("arm_reach", spin, work, "se_trip")
+    s, trip = guarded.seeds[0].safety, tripped.seeds[0]
+    frames = card("Safety envelope", [
+        "Agent-written code must never reach the motors unclamped.",
+        "The harness filters every action before it is applied:",
+        "  torque bounds, slew limit, joint speed limit,",
+        "  watchdog, e-stop latch, typed trip codes.",
+        "Declared per task in safety.toml. Same code for sim now,",
+        "a real arm later.",
+    ], 4)
+    frames += clip(gif_frames(bare.seeds[0].gif), "No envelope: +/-40 bang-bang torque flips every 0.12 s.", BAD, dup=2)
+    frames += clip(gif_frames(guarded.seeds[0].gif), "With envelope: every step clamped, then a sustained-clamp trip.", GOOD, dup=2)
+    frames += card("What the agent sees in FEEDBACK.md", [
+        *wrap(safety_line(s), 62),
+        "",
+        f"steps clamped: {s['clamped_steps']} of {s['total_steps']}",
+        *[f"  {k}: {v}" for k, v in sorted(s["clamp_counts"].items())],
+        "",
+        "Clamping never changes pass/fail by itself.",
+    ], 5, ACCENT, mono=True, size=16)
+    frames += clip(gif_frames(trip.gif), "Constant full torque: joint speed climbs past the hard limit.", BAD, dup=2)
+    frames += card("Hard trip", [
+        f"failure_reason: {trip.failure_reason}",
+        *wrap(trip.message, 60),
+        "",
+        "A trip latches, applies a safe hold action and ends",
+        "the episode as a failure. Typed codes:",
+        "safety_nonfinite  safety_joint_limit  safety_vel_limit",
+        "safety_watchdog  safety_estop  safety_sustained_clamp",
+    ], 6, BAD)
+    return frames
+
+
 FEATURES = {
     "feedback_loop": feedback_loop,
     "task_suite": task_suite,
@@ -415,6 +471,7 @@ FEATURES = {
     "heldout_seeds": heldout_seeds_video,
     "jail": jail,
     "task-versioning": task_versioning,
+    "safety-envelope": safety_envelope,
 }
 
 

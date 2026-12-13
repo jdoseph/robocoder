@@ -55,6 +55,10 @@ The success predicate is computed from observations the harness produced, in the
 
 Failure reasons so far: the task's own codes (for example `timeout`), plus the sandbox codes `controller_import_error`, `controller_exception`, `bad_action`, `step_timeout`, `wall_timeout`, `memory_limit`, `sandbox_violation`.
 
+### Safety envelope
+
+`robocoder/safety.py` filters each controller action in the harness process, between the sandbox reply and `task.apply` (`episode.run_episode`). It is never inside the jailed controller host and does not import MuJoCo, so the same code can wrap a future hardware backend. A task opts in by shipping `safety.toml` next to its scene (it is therefore part of `task_hash`); tasks without one behave exactly as before. Stages, in order: e-stop, sanitize (non-finite or wrong shape trips), bounds (`torque_max` or `q_min`/`q_max`), `max_relative_target` against the measured `q` (position control), slew limit `max_action_delta` (effort control), measured `qd_max` (trips). `mode = "clamp"` counts and continues, `"strict"` trips on any clamp, `consecutive_clamp_trip` trips on a stuck controller. A trip latches, returns a hold action (zeros, or the last measured `q`) and ends the episode. The sandbox step timeout becomes `safety_watchdog` when an envelope is active (`watchdog_s` sets the deadline). Each `SeedResult.safety` holds the summary (`total_steps`, `clamped_steps`, `clamp_counts`, `trip_reason`); `AttemptRecord.safety` aggregates seeds. Trip codes are failure reasons: `safety_nonfinite`, `safety_joint_limit`, `safety_vel_limit`, `safety_watchdog`, `safety_estop`, `safety_sustained_clamp`. Both fields default to `None`, so old JSON still loads. Not covered yet: workspace/FK bounds, collisions, hardware backend, torque-off on exit.
+
 ## Sandbox model
 
 Why it exists: the agent writes code and is rewarded for passing. If that code ran in the simulator's process it could read `data`, set state, or patch the check. So the sim and the predicate stay in the parent, and the controller gets a copy of the observation each step and nothing else.

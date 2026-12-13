@@ -12,7 +12,7 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 
 ## P0 trust and ops
 
-**Status 2026-12-13 12:45 JST:** done: O5 (bbd516c), O2 CI (af86264), T1 (7772371), T2 grader audit (1213015), T7 (5c0cc03), held-out salt T5 (f716f4b), O1 resume (106a966; budget/held-out matching fixed in bb6342d), T3 task versioning + `robocoder regrade`. Open: R3 (needed only before hardware runs). Next by build order: Trustworthy score 1-6.
+**Status 2026-12-13 12:45 JST:** done: O5 (bbd516c), O2 CI (af86264), T1 (7772371), T2 grader audit (1213015), T7 (5c0cc03), held-out salt T5 (f716f4b), O1 resume (106a966; budget/held-out matching fixed in bb6342d), T3 task versioning + `robocoder regrade`. R3 sim slice done (see item 9; hardware parts open). Next by build order: Trustworthy score 1-6.
 
 1. **O5 — Static server allowlist** — `S` · *DONE (`bbd516c`)* · Serve only `web/`, `results/`, and `docs/` from `web/server.mjs` · [O5](BACKLOG_RESEARCH.md#L141)
 2. **T1 — Agent errors are not attempts** — `S` · Count agent CLI failures, timeouts, and usage-limit stops as `errored` (not failed attempts) and report separately · [T1](BACKLOG_RESEARCH.md#L47)
@@ -22,7 +22,7 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 6. **T5 — Held-out seed rotation** — `S` · Derive held-out seeds from a secret per-round salt that is never committed (gitignored file or env var) and rotate between rounds · [T5](BACKLOG_RESEARCH.md#L51)
 7. **T2 — Grader audit suite** — `M` · Keep per-task passing reference variants plus failing exploit/near-miss controllers and run them in CI · [T2](BACKLOG_RESEARCH.md#L48)
 8. **T3 — Task versioning + regrade command** — `S` · *DONE (2026-12-13; regraded the 10 runs in results/, 0 verdicts changed)* · Store task version and content hash in every result and add `robocoder regrade` to rescore saved controllers after task fixes · [T3](BACKLOG_RESEARCH.md#L49)
-9. **R3 — Real-robot safety envelope** — `M` · *P0 before any hardware run (none exist yet)* · Enforce joint limits, default-on `max_relative_target` step clamp, speed/workspace limits, stop key, and torque-off on exit · [R3](BACKLOG_RESEARCH.md#L99)
+9. **R3 — Real-robot safety envelope** — `M` · *PARTIALLY DONE (2026-12-13): `robocoder/safety.py` sim slice, opt-in per task via `safety.toml`, `arm_reach` declares one. **Not done yet:** workspace/forward-kinematics bounds, collision checks, a real hardware backend with `torque_off` on exit, a SIGINT stop key (only an e-stop callable exists), wiring it to SO-101. Still P0 before any hardware run (none exist yet).* · Enforce joint limits, default-on `max_relative_target` step clamp, speed/workspace limits, stop key, and torque-off on exit · [R3](BACKLOG_RESEARCH.md#L99)
 
 **QA baseline:** The 24 concrete QA bug classes live in [BACKLOG_RESEARCH.md](BACKLOG_RESEARCH.md#qa-risk-likely-bug-classes-to-test) and drive every QA slice.
 

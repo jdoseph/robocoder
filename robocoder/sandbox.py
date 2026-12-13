@@ -119,6 +119,13 @@ def _controller_bwrap_cmd(cwd: Path, wall_limit: float) -> list[str]:
     ]
 
 
+def _to_float(a: int | float) -> float:
+    try:
+        return float(a)
+    except OverflowError:  # an int beyond float range: keep the sign, treat as infinite
+        return math.inf if a > 0 else -math.inf
+
+
 class ControllerFailure(Exception):
     def __init__(self, reason: str, message: str, traceback_tail: str = "") -> None:
         super().__init__(message)
@@ -129,12 +136,18 @@ class ControllerFailure(Exception):
 
 class ControllerProcess:
     def __init__(
-        self, controller_path: Path, action_dim: int, wall_limit: float = 30.0, step_timeout: float = 0.5
+        self,
+        controller_path: Path,
+        action_dim: int,
+        wall_limit: float = 30.0,
+        step_timeout: float = 0.5,
+        allow_nonfinite: bool = False,
     ) -> None:
         self.controller_path = Path(controller_path).resolve()
         self.action_dim = action_dim
         self.wall_limit = wall_limit
         self.step_timeout = step_timeout
+        self.allow_nonfinite = allow_nonfinite  # let a safety envelope see NaN/inf instead of bad_action
         self._buffer = b""
         self._tmp: Path | None = None
         self._proc: subprocess.Popen | None = None
@@ -212,11 +225,14 @@ class ControllerProcess:
         return self._validate(reply.get("action"))
 
     def _validate(self, action: Any) -> list[float]:
+        def finite(a: Any) -> bool:
+            return self.allow_nonfinite or math.isfinite(a)
+
         try:
             ok = (
                 isinstance(action, list)
                 and len(action) == self.action_dim
-                and all(isinstance(a, (int, float)) and not isinstance(a, bool) and math.isfinite(a) for a in action)
+                and all(isinstance(a, (int, float)) and not isinstance(a, bool) and finite(a) for a in action)
             )
         except OverflowError:
             ok = False
@@ -225,7 +241,7 @@ class ControllerProcess:
                 "bad_action",
                 f"control() returned {json.dumps(action)[:100]}; expected a list of {self.action_dim} finite numbers",
             )
-        return [float(a) for a in action]
+        return [_to_float(a) for a in action]
 
     def _request(self, msg: dict[str, Any]) -> dict[str, Any]:
         try:

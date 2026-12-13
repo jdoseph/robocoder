@@ -1,0 +1,9 @@
+# Opt-in safety envelope for this task (see docs/ARCHITECTURE.md). Limits are deliberately loose: the reference
+# controller must run with zero trips. A real arm would get tighter, per-joint values.
+control = "effort"
+mode = "clamp"
+torque_max = 15.0         # N*m, same as the actuator range
+max_action_delta = 20.0   # N*m per 20 ms step
+qd_max = 30.0             # rad/s (reference peaks near 20), hard limit on measured joint speed
+watchdog_s = 0.5          # controller must reply within this
+consecutive_clamp_trip = 100  # 2 s of back-to-back clamping is a stuck controller, not a transient
