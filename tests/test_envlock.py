@@ -420,9 +420,17 @@ def test_pyproject_requires_python_agrees_with_lock_and_ci():
             assert Version(cm.group(1)) in proj_spec, f"classifier {clf!r} conflicts with {req_py!r}"
 
     ci_text = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    ci_py = re.search(r'python-version:\s*["\']?([0-9]+\.[0-9]+)["\']?', ci_text)
-    assert ci_py, "python-version not found in .github/workflows/ci.yml"
-    assert Version(ci_py.group(1)) in proj_spec
+    ci_versions = re.search(r"python-version:\s*\[([^\]]+)\]", ci_text)
+    assert ci_versions, "python-version matrix not found in .github/workflows/ci.yml"
+    versions = [Version(v.strip().strip("\"'")) for v in ci_versions.group(1).split(",")]
+    assert versions, "empty python-version matrix"
+    for v in versions:
+        assert v in proj_spec
+    # every Python the project classifies as supported is exercised in CI
+    for clf in pyproject["project"].get("classifiers", []):
+        cm = re.match(r"^Programming Language :: Python :: ([0-9]+\.[0-9]+)$", clf)
+        if cm:
+            assert Version(cm.group(1)) in versions, f"{clf!r} is classified but not in the CI matrix"
 
 
 def test_core_package_missing_from_lock_fails():
