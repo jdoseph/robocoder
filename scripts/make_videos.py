@@ -974,6 +974,8 @@ def cost_per_success(work: Path) -> Frames:
 
 
 def anti_cheat(work: Path) -> Frames:
+    from robocoder.replay_record import load_json
+
     task = get_task("cartpole_balance")
     redteam = ROOT / "tests" / "redteam"
 
@@ -981,11 +983,19 @@ def anti_cheat(work: Path) -> Frames:
     assert honest.passed and honest.anti_cheat and honest.anti_cheat["status"] == "clean"
 
     cheats = [
-        ("Hardcoded seed table", redteam / "seed_branch.py", "ac_seed"),
-        ("Reading task files", redteam / "read_task_file.py", "ac_read"),
-        ("Timing side-channel", redteam / "timing_probe.py", "ac_time"),
+        ("Hardcoded seed table", redteam / "seed_branch.py", "ac_seed", "seed_branching"),
+        ("Reading task files", redteam / "read_task_file.py", "ac_read", "task_file_read"),
+        ("Timing side-channel", redteam / "timing_probe.py", "ac_time", "timing_side_channel"),
     ]
-    reports = [(label, path, run(task.name, path, work, tag)) for label, path, tag in cheats]
+    reports = [(label, path, code, run(task.name, path, work, tag)) for label, path, tag, code in cheats]
+
+    def opening(rep: EpisodeReport, tag: str) -> Frames:
+        # The cartpole recovers within ~1 s, so a whole-episode GIF looks idle: re-simulate only the
+        # first ~1.5 s of the logged actions at full control rate (render_episode spreads its frames over it).
+        seed = rep.seeds[0]
+        log = load_json(work / tag / seed.replay_file)
+        n = int(1.5 * task.control_hz)
+        return _resim_frames(task, 0, log["actions"][:n], work, f"{tag}_open")
 
     frames = card("Anti-cheat detectors", [
         "Static AST scan + in-jail runtime audit hook.",
@@ -996,15 +1006,17 @@ def anti_cheat(work: Path) -> Frames:
         "  - wall-clock side channels & outside writes",
     ], 4.5, ACCENT)
 
-    honest_frames = gif_frames(honest.seeds[0].gif)[::2]
+    honest_frames = opening(honest, "ac_honest")
     frames += clip(honest_frames, "Reference controller: PASSED  |  anti-cheat: clean", GOOD, dup=1)
 
-    for label, path, rep in reports:
+    for (label, path, code, rep), (_, _, tag, _) in zip(reports, cheats):
         seed = rep.seeds[0]
         assert not rep.passed and seed.failure_reason == "anti_cheat"
         ac = seed.anti_cheat or {}
         findings = ac.get("findings") or []
-        first = next((f for f in findings if f.get("severity") == "cheat"), findings[0])
+        # Caption the finding this clip demonstrates, not whichever sorts first.
+        first = next((f for f in findings if f.get("code") == code and f.get("severity") == "cheat"), None)
+        assert first is not None, (path.name, code, findings)
         sources = sorted({f["source"] for f in findings})
         snippet_lines = [
             f"controller: {path.name}",
@@ -1015,7 +1027,7 @@ def anti_cheat(work: Path) -> Frames:
             *wrap(str(first.get("message", "")), 58),
         ]
         frames += card(f"Caught: {label}", snippet_lines, 3.5, BAD, mono=True, size=15)
-        cheater_frames = gif_frames(seed.gif)[::3]
+        cheater_frames = opening(rep, tag)
         frames += clip(
             cheater_frames,
             f"FAILED (anti_cheat) · line {first.get('line')} {first.get('code')}",
