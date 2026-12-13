@@ -12,8 +12,22 @@ Status = Literal["ok", "mismatch", "missing", "unlocked"]
 
 CORE_PACKAGES: tuple[str, ...] = ("mujoco", "numpy", "imageio", "pillow")
 
+_COMMENT_RE = re.compile(r"(^|\s+)#.*$")
+
+_DIST_NAME = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+_EXTRAS = rf"(?:\[\s*{_DIST_NAME}(?:\s*,\s*{_DIST_NAME})*\s*\])?"
+_PEP440_VERSION = (
+    r"v?"
+    r"(?:[0-9]+!)?"
+    r"[0-9]+(?:\.[0-9]+)*"
+    r"(?:[-_.]?(?:a|b|c|rc|alpha|beta|pre|preview)[-_.]?[0-9]*)?"
+    r"(?:-[0-9]+|[-_.]?(?:post|rev|r)[-_.]?[0-9]*)?"
+    r"(?:[-_.]?dev[-_.]?[0-9]*)?"
+    r"(?:\+[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*)?"
+)
 _PIN_RE = re.compile(
-    r"^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*==\s*([A-Za-z0-9._!+-]+)\s*$"
+    rf"^\s*({_DIST_NAME})\s*{_EXTRAS}\s*==\s*({_PEP440_VERSION})\s*$",
+    re.IGNORECASE,
 )
 
 
@@ -53,13 +67,17 @@ def parse_lock_text(text: str, source: str = "<lock>") -> list[tuple[str, str]]:
     entries: list[tuple[str, str]] = []
     seen: dict[str, int] = {}
     for lineno, raw in enumerate(text.splitlines(), start=1):
-        line = raw.split("#", 1)[0].strip()
+        line = _COMMENT_RE.sub("", raw).strip()
         if not line:
             continue
+        if ";" in line:
+            raise LockFileError(
+                f"{source}: line {lineno}: environment markers (';') are not supported in lock files: {raw.strip()!r}"
+            )
         match = _PIN_RE.match(line)
         if not match:
             raise LockFileError(
-                f"{source}: line {lineno}: expected 'package==version', got {raw.strip()!r}"
+                f"{source}: line {lineno}: expected 'package==version' (PEP 440), got {raw.strip()!r}"
             )
         pkg, version = match.group(1), match.group(2)
         norm = normalize_name(pkg)
@@ -69,6 +87,8 @@ def parse_lock_text(text: str, source: str = "<lock>") -> list[tuple[str, str]]:
             )
         seen[norm] = lineno
         entries.append((pkg, version))
+    if not entries:
+        raise LockFileError(f"{source}: lock file contains no package pins")
     return entries
 
 

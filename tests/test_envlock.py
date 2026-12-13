@@ -41,6 +41,18 @@ def test_parse_lock_valid_comments_blanks_and_inline_comments(tmp_path: Path):
         "-r other.txt",
         "-e .",
         "not a valid line",
+        "other_pkg==foobar",
+        "numpy==---",
+        "numpy==...",
+        "numpy==!+-",
+        "numpy==1.2.",
+        "numpy==.1.2",
+        "numpy==1.2+",
+        "numpy==1.2++a",
+        "other_pkg==4.1.0#bad",
+        "other_pkg==4.1.0#egg=foo",
+        "imageio[]==2.38.2",
+        "imageio[ffmpeg,]==2.38.2",
     ],
 )
 def test_parse_lock_rejects_unparsable_lines(tmp_path: Path, bad_line: str):
@@ -50,6 +62,67 @@ def test_parse_lock_rejects_unparsable_lines(tmp_path: Path, bad_line: str):
     lock.write_text(f"mujoco==4.1.0\n{bad_line}\n")
     with pytest.raises(LockFileError):
         parse_lock(lock)
+
+
+def test_parse_lock_accepts_pep440_versions_and_extras(tmp_path: Path):
+    from robocoder.envlock import parse_lock
+
+    lock = tmp_path / "pep440.lock"
+    lock.write_text(
+        "imageio[ffmpeg]==2.38.2\n"
+        "multi-extra[foo, bar_1]==1!2.0.post1.dev0+local.1\n"
+        "pre_pkg==1.2.3a1\n"
+        "v_pkg==v1.0.0\n"
+        "post_dash==1.0-1\n"
+    )
+    assert parse_lock(lock) == [
+        ("imageio", "2.38.2"),
+        ("multi-extra", "1!2.0.post1.dev0+local.1"),
+        ("pre_pkg", "1.2.3a1"),
+        ("v_pkg", "v1.0.0"),
+        ("post_dash", "1.0-1"),
+    ]
+
+
+def test_parse_lock_rejects_duplicate_with_extras(tmp_path: Path):
+    from robocoder.envlock import LockFileError, parse_lock
+
+    lock = tmp_path / "dup_extra.lock"
+    lock.write_text("imageio==2.38.2\nimageio[ffmpeg]==2.38.2\n")
+    with pytest.raises(LockFileError, match="duplicate"):
+        parse_lock(lock)
+
+
+def test_parse_lock_rejects_environment_markers_with_clear_error(tmp_path: Path, capsys):
+    from robocoder.envlock import LockFileError, parse_lock
+
+    lock = tmp_path / "marker.lock"
+    lock.write_text('colorama==0.4.6 ; sys_platform == "win32"\n')
+    with pytest.raises(LockFileError, match="(?i)marker"):
+        parse_lock(lock)
+    assert main(["env-check", "--lock", str(lock)]) == 2
+    assert "marker" in capsys.readouterr().err.lower()
+
+
+@pytest.mark.parametrize("content", ["", "   \n\t\n", "# only comments\n  # another comment\n"])
+def test_parse_lock_rejects_empty_or_comment_only_lock(tmp_path: Path, content: str, capsys):
+    from robocoder.envlock import LockFileError, parse_lock
+
+    lock = tmp_path / "empty.lock"
+    lock.write_text(content)
+    with pytest.raises(LockFileError, match="(?i)no package pins"):
+        parse_lock(lock)
+    assert main(["env-check", "--lock", str(lock)]) == 2
+    assert "no package pins" in capsys.readouterr().err.lower()
+
+
+def test_cli_env_check_invalid_version_and_unspaced_comment_exit_2(tmp_path: Path, capsys):
+    for content in ("mujoco==foobar\n", "mujoco==4.1.0#bad\n"):
+        lock = tmp_path / "invalid.lock"
+        lock.write_text(content)
+        assert main(["env-check", "--lock", str(lock)]) == 2
+        err = capsys.readouterr().err
+        assert "invalid.lock" in err or "line 1" in err
 
 
 def test_parse_lock_rejects_duplicate_normalized_names(tmp_path: Path):
