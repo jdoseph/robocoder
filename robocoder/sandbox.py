@@ -17,6 +17,7 @@ from typing import Any
 HOST_SCRIPT = Path(__file__).with_name("controller_host.py")
 STDERR_TAIL_LINES = 40
 START_TIMEOUT = 15.0
+MAX_REPLY_BYTES = 1 << 20
 
 
 @cache
@@ -125,9 +126,11 @@ class ControllerProcess:
 
     def _receive(self, step_limit: float) -> dict[str, Any]:
         fd = self._proc.stdout.fileno()
+        step_deadline = time.monotonic() + step_limit
         while b"\n" not in self._buffer:
-            remaining = self._deadline - time.monotonic()
-            if remaining <= 0 or not select.select([fd], [], [], min(step_limit, remaining))[0]:
+            now = time.monotonic()
+            limit = min(step_deadline, self._deadline)
+            if now >= limit or not select.select([fd], [], [], limit - now)[0]:
                 if time.monotonic() >= self._deadline:
                     message = f"episode exceeded the {self.wall_limit:g} s wall-clock limit"
                     raise ControllerFailure("wall_timeout", message, self._stderr_tail())
@@ -137,6 +140,8 @@ class ControllerProcess:
             if not chunk:
                 raise self._died()
             self._buffer += chunk
+            if len(self._buffer) > MAX_REPLY_BYTES and b"\n" not in self._buffer:
+                raise ControllerFailure("controller_exception", "controller sent an oversized reply", self._stderr_tail())
         line, _, self._buffer = self._buffer.partition(b"\n")
         try:
             reply = json.loads(line)

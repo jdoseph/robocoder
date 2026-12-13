@@ -167,3 +167,31 @@ def test_failed_start_leaks_no_tempdir(tmp_path: Path, monkeypatch: pytest.Monke
     assert leftovers() == before
 
 
+
+
+def run_step(tmp_path: Path, source: str, wall_limit: float = 6.0) -> tuple[ControllerFailure, float]:
+    path = tmp_path / "controller.py"
+    path.write_text(source)
+    start = time.monotonic()
+    with pytest.raises(ControllerFailure) as info, ControllerProcess(path, 1, wall_limit=wall_limit) as proc:
+        proc.reset(0)
+        proc.step({}, 0.0)
+    return info.value, time.monotonic() - start
+
+
+WRITE_ALL = "for fd in range(3, 10):\n            try:\n                os.write(fd, {data})\n            except OSError:\n                pass\n"
+
+
+def test_dripping_bytes_cannot_extend_the_step_timeout(tmp_path: Path) -> None:
+    source = "import os, time\ndef control(obs, t):\n    while True:\n        " + WRITE_ALL.format(data="b'x'") + "        time.sleep(0.1)\n"
+    failure, elapsed = run_step(tmp_path, source)
+    assert failure.reason == "step_timeout"
+    assert elapsed < 3
+
+
+def test_oversized_reply_is_rejected_without_buffering_it_all(tmp_path: Path) -> None:
+    source = "import os\ndef control(obs, t):\n    while True:\n        " + WRITE_ALL.format(data="b'x' * 65536")
+    failure, elapsed = run_step(tmp_path, source)
+    assert failure.reason == "controller_exception"
+    assert "reply" in failure.message
+    assert elapsed < 3
