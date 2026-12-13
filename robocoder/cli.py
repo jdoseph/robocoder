@@ -17,8 +17,46 @@ if TYPE_CHECKING:
 DEFAULT_SEEDS = "0,1,2"
 
 
-def parse_seeds(text: str) -> list[int]:
-    return [int(s) for s in text.split(",")]
+def parse_seeds(text: str | list[int]) -> list[int]:
+    """Comma-separated non-negative seed list; raises ArgumentTypeError (a usage error) on bad input."""
+    if isinstance(text, list):
+        return text
+    parts = [s.strip() for s in text.split(",")]
+    if not text.strip() or any(not p for p in parts):
+        raise argparse.ArgumentTypeError(f"expected comma-separated seeds like 0,1,2, got {text!r}")
+    seeds = []
+    for p in parts:
+        try:
+            value = int(p)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(f"invalid seed {p!r} (seeds are integers >= 0)") from exc
+        if value < 0:
+            raise argparse.ArgumentTypeError(f"invalid seed {value} (seeds are integers >= 0)")
+        seeds.append(value)
+    return seeds
+
+
+def _task_name(text: str) -> str:
+    if text not in TASKS:
+        raise argparse.ArgumentTypeError(f"unknown task {text!r}; available: {', '.join(TASKS)}")
+    return text
+
+
+def _task_list(text: str) -> str:
+    if text.strip() == "all":
+        return "all"
+    names = [t.strip() for t in text.split(",") if t.strip()]
+    if not names:
+        raise argparse.ArgumentTypeError("at least one task is required")
+    for name in names:
+        _task_name(name)
+    return ",".join(names)
+
+
+def _existing_file(text: str) -> str:
+    if not Path(text).is_file():
+        raise argparse.ArgumentTypeError(f"controller file not found: {text}")
+    return text
 
 
 def _parse_agents(text: str) -> str:
@@ -310,21 +348,21 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("list", help="list tasks").set_defaults(func=cmd_list)
 
     p_eval = sub.add_parser("eval", help="evaluate a controller on a task")
-    p_eval.add_argument("task")
-    p_eval.add_argument("controller")
-    p_eval.add_argument("--seeds", default=DEFAULT_SEEDS)
+    p_eval.add_argument("task", type=_task_name)
+    p_eval.add_argument("controller", type=_existing_file)
+    p_eval.add_argument("--seeds", type=parse_seeds, default=DEFAULT_SEEDS)
     p_eval.add_argument("--out")
     p_eval.add_argument("--no-render", action="store_true")
     p_eval.set_defaults(func=cmd_eval)
 
     p_ref = sub.add_parser("reference", help="run every reference controller")
-    p_ref.add_argument("--task")
+    p_ref.add_argument("--task", type=_task_name)
     p_ref.set_defaults(func=cmd_reference)
 
     p_run = sub.add_parser("run", help="let a coding agent solve tasks")
     p_run.add_argument("--agent", required=True, type=_parse_agents, help="agent name or comma-separated list: claude, agy, scripted or any agents/*.toml (see `robocoder agents`)")
-    p_run.add_argument("--task", required=True)
-    p_run.add_argument("--max-attempts", type=int, default=4)
+    p_run.add_argument("--task", required=True, type=_task_list, help="task name, comma-separated list, or 'all'")
+    p_run.add_argument("--max-attempts", type=_positive_int, default=4)
     p_run.add_argument("--model", default="default")
     p_run.add_argument("--timeout", type=float, default=None, help="seconds per agent call (default: 600, or the agent TOML timeout)")
     p_run.add_argument("--jail", default="auto", choices=["auto", "bwrap", "none"])
