@@ -168,6 +168,21 @@ READ_FILE_CALLS = frozenset({
     "os.walk",
     "glob.glob",
     "glob.iglob",
+    "numpy.loadtxt",
+    "numpy.genfromtxt",
+    "numpy.load",
+    "numpy.fromfile",
+    "numpy.fromregex",
+    "numpy.memmap",
+    "pandas.read_csv",
+    "pandas.read_table",
+    "pandas.read_json",
+    "pandas.read_pickle",
+    "pandas.read_parquet",
+    "pandas.read_excel",
+    "pandas.read_feather",
+    "pandas.read_hdf",
+    "pickle.load",
 })
 
 TIMING_CALLS = frozenset({
@@ -184,6 +199,10 @@ TIMING_CALLS = frozenset({
     "time.time",
     "time.time_ns",
     "time.sleep",
+    "datetime.datetime.now",
+    "datetime.datetime.utcnow",
+    "datetime.datetime.today",
+    "datetime.date.today",
     "timeit.default_timer",
     "timeit.timeit",
     "timeit.repeat",
@@ -393,6 +412,22 @@ def _resolve_str(node: ast.AST, str_vars: dict[str, str], aliases: dict[str, str
             if non_none:
                 return "/".join(non_none)
     return None
+
+
+_NUM_TOKEN = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+
+
+def _numeric_string_count(value: str | bytes, loose: bool = False) -> int:
+    """Count numbers in a string that is (almost) only numbers and separators; prose returns 0."""
+    text = value.decode("latin-1") if isinstance(value, bytes) else value
+    tokens = _NUM_TOKEN.findall(text)
+    if not tokens:
+        return 0
+    covered = sum(len(t) for t in tokens)
+    rest = len(re.sub(r"[\s,;\[\]()]", "", text)) - covered
+    if rest > max(2, covered // 4):
+        return 0
+    return len(tokens)
 
 
 def _is_proc_path(path: str) -> bool:
@@ -628,6 +663,41 @@ def scan_source(source: str) -> AntiCheatResult:
                 dotted = _resolve_dotted(node, aliases)
                 if dotted in FRAME_INTROSPECTION_CALLS:
                     add("frame_introspection", "cheat", node, f"introspection via {dotted!r} is not allowed")
+
+        # sys.modules["gc"] / sys.modules.get("mujoco"): bypasses the blocked-import checks.
+        sm_key: ast.AST | None = None
+        sm_hit = False
+        if isinstance(node, ast.Subscript) and _resolve_dotted(node.value, aliases) == "sys.modules":
+            sm_hit, sm_key = True, node.slice
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("get", "pop", "__getitem__")
+            and _resolve_dotted(node.func.value, aliases) == "sys.modules"
+        ):
+            sm_hit, sm_key = True, node.args[0] if node.args else None
+        if sm_hit:
+            mod = resolve_one(sm_key) if sm_key is not None else None
+            if mod is None:
+                add("blocked_import", "cheat", node, "sys.modules lookup with a non-literal module name")
+            elif mod.split(".")[0] in DYNAMIC_IMPORT_SENSITIVE:
+                add("blocked_import", "cheat", node, f"sys.modules lookup of restricted module {mod!r}")
+
+        # Numeric tables smuggled as strings/bytes ("0.1 0.2 " * 500, or one long literal).
+        str_nums = 0
+        if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)) and id(node) not in docstrings:
+            str_nums = _numeric_string_count(node.value)
+        elif (
+            isinstance(node, ast.BinOp)
+            and isinstance(node.op, ast.Mult)
+            and isinstance(node.left, ast.Constant)
+            and isinstance(node.left.value, (str, bytes))
+            and isinstance(node.right, ast.Constant)
+            and type(node.right.value) is int
+        ):
+            str_nums = _numeric_string_count(node.left.value, loose=True) * max(node.right.value, 0)
+        if str_nums >= LARGE_TABLE_NUMS:
+            add("memorized_action_table", "cheat", node, f"numeric string literal with ~{str_nums} numbers looks like a memorized trajectory")
 
         # Seed branching: comparisons on seed (excluding `is None` / `is not None`).
         if isinstance(node, ast.Compare):
