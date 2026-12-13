@@ -288,7 +288,7 @@ def test_environment_records_missing_when_render_packages_absent(monkeypatch):
     assert env["mujoco"] and env["numpy"]
 
 
-def test_old_report_without_imageio_pillow_replays_bit_exact(run_dir, tmp_path):
+def test_old_report_without_imageio_pillow_replays_bit_exact_with_empty_env_diff(run_dir, tmp_path):
     d = _copy(run_dir, tmp_path)
     def strip_render(d_env):
         d_env.pop("imageio", None)
@@ -297,6 +297,7 @@ def test_old_report_without_imageio_pillow_replays_bit_exact(run_dir, tmp_path):
     _edit_file(d, lambda x: strip_render(x["env"]))
     (r,) = rp.replay(d, write=False)
     assert (r.status, r.mode) == ("verified", "bit-exact")
+    assert r.env_diff == {}
 
 
 def test_imageio_pillow_mismatch_keeps_bit_exact_mode(run_dir, tmp_path):
@@ -315,26 +316,75 @@ def test_replay_env_diff_empty_when_matching(run_dir, tmp_path):
     assert rp.summarize(res)["env_diff"] == {}
 
 
-def test_replay_env_diff_old_report_without_render_keys_is_empty(run_dir, tmp_path):
-    d = _copy(run_dir, tmp_path)
-    _edit_report(d, lambda sr: (sr["env"].pop("imageio", None), sr["env"].pop("pillow", None)))
-    (r,) = rp.replay(d, write=False)
-    assert (r.status, r.mode) == ("verified", "bit-exact")
-    assert r.env_diff == {}
-
-
 def test_replay_env_diff_includes_imageio_pillow_when_both_recorded(run_dir, tmp_path):
+    import PIL
     import imageio
 
     d = _copy(run_dir, tmp_path)
-    _edit_report(d, lambda sr: sr["env"].update(imageio="0.0.1"))
+    _edit_report(d, lambda sr: sr["env"].update(imageio="0.0.1", pillow="0.0.2"))
     res = rp.replay(d, write=True)
     (r,) = res
     assert (r.status, r.mode) == ("verified", "bit-exact")
-    expected = {"imageio": {"recorded": "0.0.1", "current": imageio.__version__}}
+    expected = {
+        "imageio": {"recorded": "0.0.1", "current": imageio.__version__},
+        "pillow": {"recorded": "0.0.2", "current": PIL.__version__},
+    }
     assert r.env_diff == expected
     assert json.loads((d / "seed_0" / "replay_check.json").read_text())["env_diff"] == expected
     assert rp.summarize(res)["env_diff"] == expected
+
+
+def test_replay_env_diff_reports_missing_when_render_packages_absent_now(run_dir, tmp_path, monkeypatch):
+    import sys
+    import PIL
+    import imageio
+
+    rec_imageio = imageio.__version__
+    rec_pillow = PIL.__version__
+    d = _copy(run_dir, tmp_path)
+    monkeypatch.setitem(sys.modules, "imageio", None)
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    (r,) = rp.replay(d, write=False)
+    assert (r.status, r.mode) == ("verified", "bit-exact")
+    assert r.env_diff == {
+        "imageio": {"recorded": rec_imageio, "current": "missing"},
+        "pillow": {"recorded": rec_pillow, "current": "missing"},
+    }
+
+
+def test_replay_env_diff_preserved_on_task_changed_and_no_replay_data(run_dir, tmp_path):
+    import mujoco
+
+    expected = {"mujoco": {"recorded": "3.0.0", "current": mujoco.__version__}}
+
+    # task_changed with recorded env diff
+    d_tc = _copy(run_dir, tmp_path / "tc")
+    rep = json.loads((d_tc / "report.json").read_text())
+    rep["task_version"] = 99
+    rep["seeds"][0]["env"]["mujoco"] = "3.0.0"
+    (d_tc / "report.json").write_text(json.dumps(rep))
+    res_tc = rp.replay(d_tc, write=True)
+    assert res_tc[0].status == "task_changed"
+    assert res_tc[0].env_diff == expected
+    assert json.loads((d_tc / "seed_0" / "replay_check.json").read_text())["env_diff"] == expected
+    assert rp.summarize(res_tc)["env_diff"] == expected
+
+    # no_replay_data (missing replay file) with recorded env diff
+    d_missing = _copy(run_dir, tmp_path / "missing")
+    _edit_report(d_missing, lambda sr: sr["env"].update(mujoco="3.0.0"))
+    (d_missing / "seed_0" / "replay.json.gz").unlink()
+    res_missing = rp.replay(d_missing, write=True)
+    assert res_missing[0].status == "no_replay_data"
+    assert res_missing[0].env_diff == expected
+    assert json.loads((d_missing / "seed_0" / "replay_check.json").read_text())["env_diff"] == expected
+    assert rp.summarize(res_missing)["env_diff"] == expected
+
+    # no_replay_data (replay_file=None) with recorded env diff
+    d_none = _copy(run_dir, tmp_path / "none")
+    _edit_report(d_none, lambda sr: sr.update(replay_file=None, env={**sr["env"], "mujoco": "3.0.0"}))
+    res_none = rp.replay(d_none, write=False)
+    assert res_none[0].status == "no_replay_data"
+    assert res_none[0].env_diff == expected
 
 
 def test_replay_env_diff_on_diverged_version_change_and_cli(run_dir, tmp_path, capsys):

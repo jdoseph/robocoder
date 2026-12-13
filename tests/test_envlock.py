@@ -133,6 +133,45 @@ def test_parse_lock_rejects_duplicate_normalized_names(tmp_path: Path):
     with pytest.raises(LockFileError, match="duplicate"):
         parse_lock(lock)
 
+    dot_lock = tmp_path / "dup_dot.lock"
+    dot_lock.write_text("a.b==1.0.0\na-b==2.0.0\n")
+    with pytest.raises(LockFileError, match="duplicate"):
+        parse_lock(dot_lock)
+
+
+def test_installed_versions_preserves_sys_path_precedence(monkeypatch):
+    import importlib.metadata
+    from robocoder.envlock import installed_versions
+
+    class FakeDist:
+        def __init__(self, name: str, version: str):
+            self.metadata = {"Name": name}
+            self.name = name
+            self.version = version
+
+    monkeypatch.setattr(
+        importlib.metadata,
+        "distributions",
+        lambda: [FakeDist("My_Pkg", "2.0.0"), FakeDist("my-pkg", "1.0.0"), FakeDist("a.b", "3.0.0")],
+    )
+    versions = installed_versions()
+    assert versions["my-pkg"] == "2.0.0"
+    assert versions["a-b"] == "3.0.0"
+
+
+def test_compare_lock_preserves_first_installed_precedence():
+    from robocoder.envlock import compare_lock
+
+    results = compare_lock(
+        [("my-pkg", "2.0.0"), ("a.b", "1.0.0")],
+        installed={"My_Pkg": "2.0.0", "my-pkg": "1.0.0", "a-b": "1.0.0"},
+        tracked=(),
+    )
+    assert [(r.package, r.installed, r.status) for r in results] == [
+        ("my-pkg", "2.0.0", "ok"),
+        ("a.b", "1.0.0", "ok"),
+    ]
+
 
 def test_compare_lock_statuses_and_name_normalization():
     from robocoder.envlock import compare_lock
@@ -250,6 +289,39 @@ def test_cli_env_check_missing_and_unparsable_lock_exit_2(tmp_path: Path, capsys
     err = capsys.readouterr().err
     assert "bad.lock" in err or "line 1" in err
 
+    lock_dir = tmp_path / "dir.lock"
+    lock_dir.mkdir()
+    assert main(["env-check", "--lock", str(lock_dir)]) == 2
+    err = capsys.readouterr().err
+    assert "not a regular file" in err.lower()
+
+
+def test_default_lock_path_and_cli_without_lock_flag(tmp_path: Path, monkeypatch, capsys):
+    import robocoder.envlock as envlock
+
+    # 1. CWD has requirements.lock -> prefers cwd lock
+    monkeypatch.chdir(tmp_path)
+    cwd_lock = tmp_path / "requirements.lock"
+    cwd_lock.write_text("custom_pkg==1.2.3\n")
+    assert envlock.default_lock_path() == Path("requirements.lock")
+    monkeypatch.setattr(envlock, "installed_versions", lambda: {"custom-pkg": "1.2.3"})
+    assert main(["env-check", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == [
+        {"package": "custom_pkg", "locked": "1.2.3", "installed": "1.2.3", "status": "ok"}
+    ]
+
+    # 2. CWD has a directory named requirements.lock -> returns cwd path (fails with exit 2, does not fall back)
+    cwd_lock.unlink()
+    cwd_lock.mkdir()
+    assert envlock.default_lock_path() == Path("requirements.lock")
+    assert main(["env-check"]) == 2
+    assert "not a regular file" in capsys.readouterr().err.lower()
+
+    # 3. CWD has no requirements.lock -> falls back to repo root lock
+    cwd_lock.rmdir()
+    repo_lock = Path(envlock.__file__).resolve().parent.parent / "requirements.lock"
+    assert envlock.default_lock_path() == repo_lock
+
 
 def test_repo_requirements_lock_matches_current_venv(capsys):
     from robocoder.envlock import CORE_PACKAGES, check_lock, normalize_name
@@ -261,7 +333,7 @@ def test_repo_requirements_lock_matches_current_venv(capsys):
     entries = check_lock(lock_path)
     by_norm = {normalize_name(e.package): e for e in entries}
     for pkg in CORE_PACKAGES:
-        assert pkg in by_norm, f"{pkg} not pinned in requirements.lock"
+        assert pkg in by_norm and by_norm[pkg].locked is not None, f"{pkg} not pinned in requirements.lock"
     assert entries
     assert all(e.status == "ok" for e in entries), [e.to_dict() for e in entries if e.status != "ok"]
 
@@ -273,6 +345,7 @@ def test_repo_requirements_lock_matches_current_venv(capsys):
 def test_pyproject_lower_bounds_consistent_with_lock():
     import re
     import tomllib
+    from packaging.version import Version
     from robocoder.envlock import CORE_PACKAGES, normalize_name, parse_lock
 
     repo_root = Path(__file__).resolve().parent.parent
@@ -280,27 +353,40 @@ def test_pyproject_lower_bounds_consistent_with_lock():
     pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
     deps = pyproject["project"]["dependencies"]
 
-    def _ver_tuple(v: str) -> tuple[int, ...]:
-        return tuple(int(p) for p in v.split("."))
-
     parsed_bounds: dict[str, str] = {}
     for dep in deps:
         assert "==" not in dep, f"pyproject.toml should keep loose ranges, not exact pin: {dep}"
-        m = re.match(r"^([A-Za-z0-9._-]+)\s*>=\s*([0-9]+(?:\.[0-9]+)*)$", dep.strip())
+        m = re.match(r"^([A-Za-z0-9._-]+)\s*>=\s*([A-Za-z0-9._!+-]+)$", dep.strip())
         assert m, f"expected lower bound >= on {dep!r}"
         parsed_bounds[normalize_name(m.group(1))] = m.group(2)
 
     for pkg in CORE_PACKAGES:
         assert pkg in parsed_bounds, f"{pkg} missing from pyproject.toml dependencies"
-        assert _ver_tuple(locked[pkg]) >= _ver_tuple(parsed_bounds[pkg])
+    for pkg, min_ver in parsed_bounds.items():
+        assert pkg in locked, f"{pkg} in pyproject.toml is missing from requirements.lock"
+        assert Version(locked[pkg]) >= Version(min_ver), f"{pkg}: locked {locked[pkg]} < pyproject >={min_ver}"
 
 
 def test_ci_workflow_installs_from_requirements_lock():
     repo_root = Path(__file__).resolve().parent.parent
     ci_text = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert "requirements.lock" in ci_text
-    assert "pip install -r requirements.lock" in ci_text
-    assert "pip install -e . --no-deps" in ci_text
+    idx_lock = ci_text.find("pip install -r requirements.lock")
+    idx_editable = ci_text.find("pip install -e . --no-deps")
+    idx_pytest = ci_text.find("pip install -c requirements.lock pytest")
+    idx_check = ci_text.find("pip check")
+    idx_env_check = ci_text.find("robocoder env-check")
+    assert idx_lock != -1, "CI must install -r requirements.lock"
+    assert idx_editable != -1 and idx_lock < idx_editable, "CI must install requirements.lock before -e . --no-deps"
+    assert idx_pytest != -1 and idx_editable < idx_pytest, "CI must constrain pytest install with -c requirements.lock"
+    assert idx_check != -1 and idx_pytest < idx_check, "CI must run pip check"
+    assert idx_env_check != -1 and idx_check < idx_env_check, "CI must run robocoder env-check"
+
+
+def test_requirements_lock_regen_header_strips_direct_url():
+    repo_root = Path(__file__).resolve().parent.parent
+    header = (repo_root / "requirements.lock").read_text(encoding="utf-8")
+    assert "grep -v '^robocoder=='" not in header
+    assert "robocoder(==| @)" in header or "pip install -e ." in header
 
 
 def test_pyproject_requires_python_agrees_with_lock_and_ci():

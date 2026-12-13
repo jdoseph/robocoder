@@ -93,8 +93,14 @@ def _close(a, b, tol: float) -> bool:
     return abs(a - b) <= tol * (1 + abs(b))
 
 
-def _no_data(seed, why: str, report: Path) -> SeedReplayResult:
-    return SeedReplayResult(seed if isinstance(seed, int) else -1, "no_replay_data", differences=[why], report=str(report))
+def _no_data(seed, why: str, report: Path, env_diff: dict[str, dict[str, str]] | None = None) -> SeedReplayResult:
+    return SeedReplayResult(
+        seed if isinstance(seed, int) else -1,
+        "no_replay_data",
+        differences=[why],
+        report=str(report),
+        env_diff=dict(env_diff) if env_diff else {},
+    )
 
 
 def _within(base: Path, rel: str) -> Path | None:
@@ -120,13 +126,15 @@ def replay_seed(report: EpisodeReport, report_dir: Path, seed_result, tolerance:
 
 def _replay_seed(report: EpisodeReport, report_dir: Path, seed_result, tolerance: float) -> SeedReplayResult:
     seed, rpath = seed_result.seed, report_dir / "report.json"
+    now_env = environment()
+    ediff = diff_environments(seed_result.env, now_env)
     if isinstance(seed, bool) or not isinstance(seed, int):
-        return _no_data(seed, f"seed {seed!r} is not an integer", rpath)
+        return _no_data(seed, f"seed {seed!r} is not an integer", rpath, ediff)
     if not seed_result.replay_file:
-        return _no_data(seed, "no replay data recorded (report predates deterministic replay)", rpath)
+        return _no_data(seed, "no replay data recorded (report predates deterministic replay)", rpath, ediff)
     file = _within(report_dir, str(seed_result.replay_file))
     if file is None:
-        return _no_data(seed, f"replay_file {seed_result.replay_file!r} resolves outside the report directory", rpath)
+        return _no_data(seed, f"replay_file {seed_result.replay_file!r} resolves outside the report directory", rpath, ediff)
     try:
         rec = load_json(file)
         if not isinstance(rec, dict):
@@ -141,13 +149,15 @@ def _replay_seed(report: EpisodeReport, report_dir: Path, seed_result, tolerance
         if not flat_ok:
             raise ValueError("non-numeric obs/actions")
     except Exception as exc:  # corrupt gzip/zlib, bad JSON, wrong shapes, oversize
-        return _no_data(seed, f"replay file unreadable: {file.name}: {type(exc).__name__}: {exc}", rpath)
+        return _no_data(seed, f"replay file unreadable: {file.name}: {type(exc).__name__}: {exc}", rpath, ediff)
     if not rec_obs:
-        return _no_data(seed, "episode ended before step 0 (no observations recorded)", rpath)
+        return _no_data(seed, "episode ended before step 0 (no observations recorded)", rpath, ediff)
     try:
         task = get_task(report.task)
     except KeyError:
-        return SeedReplayResult(seed, "task_changed", differences=[f"task {report.task!r} no longer exists"], report=str(rpath))
+        return SeedReplayResult(
+            seed, "task_changed", differences=[f"task {report.task!r} no longer exists"], report=str(rpath), env_diff=ediff
+        )
     now_hash = task_hash(task)
     if task.version != report.task_version or now_hash != report.task_hash:
         return SeedReplayResult(
@@ -155,6 +165,7 @@ def _replay_seed(report: EpisodeReport, report_dir: Path, seed_result, tolerance
             differences=[f"recorded task version {report.task_version} hash {str(report.task_hash)[:12]}; "
                          f"current version {task.version} hash {now_hash[:12]}"],
             report=str(rpath),
+            env_diff=ediff,
         )
 
     diffs: list[str] = []
@@ -179,8 +190,6 @@ def _replay_seed(report: EpisodeReport, report_dir: Path, seed_result, tolerance
         diffs.append("replay file does not match report.json trajectory_sha256")
     if n - 1 != seed_result.steps:
         diffs.append(f"replay has {n - 1} steps but report.json recorded {seed_result.steps}")
-    now_env = environment()
-    ediff = diff_environments(seed_result.env, now_env)
     max_steps = round(task.time_limit * task.control_hz)
     if n - 1 > max_steps:
         diffs.append(f"replay has {n - 1} steps, beyond the task limit of {max_steps}")

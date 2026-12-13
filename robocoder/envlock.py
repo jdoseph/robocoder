@@ -54,7 +54,7 @@ def normalize_name(name: str) -> str:
 def default_lock_path() -> Path:
     """Resolve requirements.lock from cwd first, falling back to the repo root."""
     cwd_lock = Path("requirements.lock")
-    if cwd_lock.is_file():
+    if cwd_lock.exists():
         return cwd_lock
     repo_lock = Path(__file__).resolve().parent.parent / "requirements.lock"
     if repo_lock.is_file():
@@ -116,7 +116,7 @@ def installed_versions() -> dict[str, str]:
         if not name:
             name = getattr(dist, "name", None)
         if name:
-            versions[normalize_name(name)] = dist.version
+            versions.setdefault(normalize_name(name), dist.version)
     return versions
 
 
@@ -133,7 +133,7 @@ def compare_lock(
     orig_names: dict[str, str] = {}
     for name, ver in raw_installed.items():
         norm = normalize_name(name)
-        norm_installed[norm] = ver
+        norm_installed.setdefault(norm, ver)
         orig_names.setdefault(norm, name)
 
     results: list[LockCheckEntry] = []
