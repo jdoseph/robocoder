@@ -77,10 +77,11 @@ The core stays in Python because MuJoCo, the robotics tooling, and the controlle
 
 ## Quickstart
 
-CPU only. Rendering uses EGL (`MUJOCO_GL=egl`); without it, reports still have all metrics, just no frames.
+Python 3.12+, CPU only. Rendering uses EGL (`MUJOCO_GL=egl`); without it, reports still have all metrics, just no frames.
 
 ```bash
-python -m venv .venv && .venv/bin/pip install -e '.[dev]'
+python -m venv .venv && .venv/bin/pip install -r requirements.lock && .venv/bin/pip install -e . --no-deps && .venv/bin/pip install -c requirements.lock pytest
+.venv/bin/robocoder env-check                   # verify installed packages match requirements.lock (--json, --lock PATH)
 .venv/bin/robocoder list
 .venv/bin/robocoder reference                 # every reference controller should pass
 .venv/bin/robocoder eval arm_reach my_controller.py
