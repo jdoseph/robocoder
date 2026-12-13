@@ -142,3 +142,11 @@ Follow-ups: `summarize()` keeps every distinct `env_diff` value per key (`record
   - Finding 5 (Medium): `HttpLlmAgent.write_controller` wrote unredacted `controller.py`; now redacted.
   - Finding 6 (Medium): cancel was not checked after evaluation; `solve()` now checks it right after `eval_done` (before clip, replay, held-out), records `stopped_reason='cancelled'` and discards that evaluated attempt.
   - Finding 7 (Medium): `urllib_transport` honoured HTTPS_PROXY; the opener now uses `ProxyHandler({})`. Findings 8-10 (Low) were not in scope and are untouched.
+
+## Security review fixes (sec2)
+
+- #53 `redact`/`redact_bytes` also redact JSON-escaped forms of explicit secrets (`tests/test_issue53.py`).
+- #54 `scrub_tree` replaces unwritable files via a same-dir temp file (mode kept) before unlinking; optional `dropped` list (`tests/test_issue54.py`).
+- #55 `_copy_workdir` keeps in-tree symlinks as relative links and drops escaping ones (`tests/test_issue55.py`).
+- #56 `check_url` rejects `@` in netloc and an empty port; #57 bool token counts rejected and `HTTPError` closed (`tests/test_http_llm_agent.py`).
+- #58 replay latency docs: tolerance-mode edits in the last L actions are `diverged`/`tampered` with `first_divergent_step` None.
