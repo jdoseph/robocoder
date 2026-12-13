@@ -1,0 +1,5 @@
+The robot model (so101.xml) and its meshes are NOT duplicated here: scene.xml includes ../so101_reach/so101.xml and reads
+../so101_reach/assets. They are vendored (so101.xml, LICENSE unmodified; meshes decimated, see ../so101_reach/NOTICE) from MuJoCo
+Menagerie robotstudio_so101, commit 526cc497b73413ecd990200b926be9357c6e6b26, Apache-2.0 (see ../so101_reach/LICENSE).
+scene.xml, task.py, README.md, safety.toml and reference_controller.py are robocoder's own. task_hash covers the shared
+so101_reach directory (TaskSpec.shared_dirs).

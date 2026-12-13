@@ -4,9 +4,10 @@ from robocoder.tasks.block_push.task import TASK as BLOCK_PUSH
 from robocoder.tasks.cartpole_balance.task import TASK as CARTPOLE_BALANCE
 from robocoder.tasks.pick_place.task import TASK as PICK_PLACE
 from robocoder.tasks.so101_reach.task import TASK as SO101_REACH
+from robocoder.tasks.so101_pick_place.task import TASK as SO101_PICK_PLACE
 from robocoder.types import TaskSpec
 
-TASKS: dict[str, TaskSpec] = {t.name: t for t in (CARTPOLE_BALANCE, ARM_REACH, BLOCK_PUSH, PICK_PLACE, BIPED_BALANCE, SO101_REACH)}
+TASKS: dict[str, TaskSpec] = {t.name: t for t in (CARTPOLE_BALANCE, ARM_REACH, BLOCK_PUSH, PICK_PLACE, BIPED_BALANCE, SO101_REACH, SO101_PICK_PLACE)}
 
 
 def get_task(name: str) -> TaskSpec:

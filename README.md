@@ -37,6 +37,7 @@ Controllers may import numpy, math, and the standard library. Each seed runs in 
 | pick_place | medium-hard | Lift a box with a gantry gripper, carry it over a wall, and set it on a pad. |
 | biped_balance | hard | Keep a planar biped standing for 8 s while it gets pushed twice. |
 | so101_reach | medium | Put an SO-101 arm's gripper tip (LeRobot joint names and normalized actions, safety envelope on) on a 3-D target. Sim only. |
+| so101_pick_place | hard | Pick a randomly placed cube with the SO-101 gripper, carry it to a randomized goal zone and release it (same LeRobot interface, safety envelope on). Sim only. |
 
 Every task ships a reference controller that passes all seeds, and a test that a do-nothing controller fails.
 
@@ -59,6 +60,7 @@ Each feature has a short video in `docs/videos/`; [docs/FEATURES.md](docs/FEATUR
 - [Safety envelope](docs/videos/safety-envelope.mp4)
 - [Multi-trial scores](docs/videos/multi-trial.mp4)
 - [SO-101 reach task](docs/videos/so101.mp4)
+- [SO-101 pick-and-place task](docs/videos/so101_pick_place.mp4)
 
 Design docs: [architecture](docs/ARCHITECTURE.md), [frontend](docs/FRONTEND.md), [harness roadmap](docs/HARNESS_ROADMAP.md), [competitors](docs/COMPETITORS.md), [QA](docs/QA.md), [harness landscape](docs/HARNESS_LANDSCAPE.md).
 

@@ -61,6 +61,8 @@ class TaskSpec:
     check: Callable[[Sequence[Sample]], Verdict]
     # Bump whenever check/reset/scene changes.
     version: int = 1
+    # Extra directories (outside the task dir) whose files the scene includes; hashed by task_hash.
+    shared_dirs: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)

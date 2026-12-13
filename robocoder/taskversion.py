@@ -24,6 +24,15 @@ def _grading_files(task: TaskSpec) -> list[tuple[str, Path]]:
         if resolved == ref_path or rel_path.as_posix() == "reference_controller.py":
             continue
         by_name[rel_path.as_posix()] = resolved
+    for shared in task.shared_dirs:
+        shared = Path(shared).resolve()
+        for path in shared.rglob("*"):
+            rel_path = path.relative_to(shared)
+            if not path.is_file() or "__pycache__" in rel_path.parts or path.suffix == ".pyc":
+                continue
+            if rel_path.as_posix() == "reference_controller.py":
+                continue
+            by_name[f"shared/{shared.name}/{rel_path.as_posix()}"] = path.resolve()
     return sorted(by_name.items(), key=lambda item: item[0])
 
 
@@ -31,7 +40,8 @@ def task_hash(task: TaskSpec) -> str:
     """SHA-256 hex digest over all files recursively under the task directory.
 
     Excludes reference_controller.py, __pycache__ directories, and *.pyc files;
-    keeps README.md (the agent brief) plus helper modules and mesh/include assets.
+    keeps README.md (the agent brief) plus helper modules and mesh/include assets, and
+    the files of any ``shared_dirs`` (hashed under ``shared/<dir name>/``).
     Each entry is sorted by relative POSIX path and length-prefixed as
     ``name_bytes + NUL + 8-byte big-endian length + content``.
     """

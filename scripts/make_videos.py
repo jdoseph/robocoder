@@ -572,6 +572,42 @@ def so101_reach(work: Path) -> Frames:
     return frames
 
 
+def so101_pick_place(work: Path) -> Frames:
+    task = get_task("so101_pick_place")
+    ref = run(task.name, task.reference_path, work, "pp_ref", seeds=(0, 1, 2))
+    held = evaluate(task, task.reference_path, heldout_seeds(task.name), work / "pp_held", render=False)
+    zero = run(task.name, write_controller(work, "pp_zero", "def control(obs, t):\n    return [0.0] * 6\n"), work, "pp_zero")
+    frames = card("so101_pick_place", [
+        "A coding agent writes a controller for a simulated SO-101:",
+        "grasp a cube, carry it to a goal zone, let go.",
+        "",
+        "Real Menagerie gripper contacts: no welds, no cheats.",
+        "Sim only. Nothing here has run on a physical arm.",
+    ], 4)
+    frames += card("What counts as success", [
+        "cube lifted above 3 cm at some point,",
+        "then resting inside the goal zone (< 3 cm),",
+        "slower than 2 cm/s, no robot contact (released),",
+        "held for 0.5 s. Pushing without lifting fails;",
+        "carrying but never releasing fails.",
+        "Obs: cube pose, goal, contact counts. No Jacobian.",
+    ], 5, ACCENT, mono=True, size=16)
+    frames += clip(gif_frames(zero.seeds[0].gif), f"Do-nothing controller: {zero.seeds[0].failure_reason}", BAD, dup=1)
+    for r in ref.seeds:
+        frames += clip(gif_frames(r.gif), f"Reference controller, seed {r.seed}: {'placed and released' if r.passed else 'FAILED'}", GOOD, dup=1)
+    n_ok = sum(s.passed for s in held.seeds)
+    trips = sum(1 for s in [*ref.seeds, *held.seeds] if s.safety and s.safety["trip_reason"])
+    frames += card("Reference results", [
+        f"visible seeds {', '.join(str(r.seed) for r in ref.seeds)}: "
+        f"{sum(r.passed for r in ref.seeds)}/{len(ref.seeds)} pass",
+        f"held-out seeds: {n_ok}/{len(held.seeds)} pass",
+        f"safety trips: {trips}",
+        "",
+        "Next: LeRobot adapter test, then hardware.",
+    ], 4, GOOD, mono=True, size=16)
+    return frames
+
+
 FEATURES = {
     "feedback_loop": feedback_loop,
     "task_suite": task_suite,
@@ -584,6 +620,7 @@ FEATURES = {
     "safety-envelope": safety_envelope,
     "multi-trial": multi_trial,
     "so101": so101_reach,
+    "so101_pick_place": so101_pick_place,
 }
 
 

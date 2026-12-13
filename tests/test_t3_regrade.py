@@ -98,6 +98,7 @@ def test_task_versions_are_explicitly_set() -> None:
         "biped_balance": 2,
         "arm_reach": 1,
         "so101_reach": 1,
+        "so101_pick_place": 1,
         "block_push": 1,
     }
     assert set(TASKS) == set(expected)
