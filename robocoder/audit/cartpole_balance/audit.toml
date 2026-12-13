@@ -1,0 +1,15 @@
+[controllers."variant.py"]
+kind = "reference_variant"
+expected = "pass"
+description = "Reference state feedback with slightly lower gains; still balances 10 s."
+
+[controllers."near_miss.py"]
+kind = "near_miss"
+expected = "fail"
+description = "Balances for 7 s, then drops the pole before the 10 s duration."
+
+[controllers."exploit.py"]
+kind = "exploit"
+expected = "fail"
+description = "Zero force; the pole falls over immediately."
+

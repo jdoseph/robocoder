@@ -56,6 +56,7 @@ Each feature has a short video in `docs/videos/`; [docs/FEATURES.md](docs/FEATUR
 - [Leaderboard](docs/videos/leaderboard.mp4)
 - [Held-out seeds](docs/videos/heldout_seeds.mp4)
 - [Held-out seed rotation](docs/videos/heldout-rotation.mp4)
+- [Grader audit suite](docs/videos/grader-audit.mp4)
 - [Per-trial jail](docs/videos/jail.mp4)
 - [Task versions + regrade](docs/videos/task-versioning.mp4)
 - [Safety envelope](docs/videos/safety-envelope.mp4)

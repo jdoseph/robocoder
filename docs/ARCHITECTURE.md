@@ -18,6 +18,7 @@ Status: the core harness (types, sandbox, episode, render, two tasks, CLI list/e
 | `leaderboard.py` | Builds `LEADERBOARD.md` and `results/index.json`, including the per-group Trials table. | exists |
 | `stats.py` | `pass_at_1`, `pass_hat_k`, `pass_at_k`, `wilson_interval` (pure math, mirrored in `web/app.js`). | exists |
 | `envlock.py` | Parses `requirements.lock` (exact PEP 440 pins) and compares against `importlib.metadata` for `robocoder env-check`. | exists |
+| `audit.py` + `audit/<task>/` | Grader audit suite: committed per-task controllers (reference variant, near-miss, exploit) with an `audit.toml` of expected verdicts; `run_audit(tasks, seeds)` evaluates them through `evaluate` and `robocoder audit` prints the table (exit 1 on any mismatch). Lives outside `tasks/<task>/`, so `task_hash` is unaffected. | exists |
 | `web/` | Static viewer, see FRONTEND.md. | todo |
 
 ## Data flow

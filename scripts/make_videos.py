@@ -1358,6 +1358,38 @@ def suite_resume(work: Path) -> Frames:
     return frames
 
 
+def grader_audit(work: Path) -> Frames:
+    from robocoder.audit import AUDIT_DIR
+
+    task = get_task("arm_reach")
+    good = run(task.name, AUDIT_DIR / task.name / "variant.py", work, "ga_variant").seeds[0]
+    bad = run(task.name, AUDIT_DIR / task.name / "near_miss.py", work, "ga_near").seeds[0]
+    assert good.passed and not bad.passed
+    frames = card("Grader audit suite (T2)", [
+        "How do we know a grader is neither too strict nor too loose?",
+        "",
+        "Every task ships audit controllers in robocoder/audit/<task>/:",
+        "  - a reference variant   -> must PASS",
+        "  - a near-miss           -> must FAIL",
+        "  - an exploit            -> must FAIL",
+        "",
+        "robocoder audit runs them all; CI fails on any mismatch.",
+    ], 6, ACCENT, mono=True, size=15)
+    frames += clip(gif_frames(good.gif), "arm_reach, seed 0: reference variant (softer gains) PASSES", GOOD, dup=2)
+    frames += clip(gif_frames(bad.gif), f"Same seed, near-miss (3.5 cm off) FAILS: {bad.failure_reason}", BAD, dup=2)
+    out, code = _cli("audit", "--task", "arm_reach", "--task", "so101_reach", "--task", "cartpole_balance")
+    # The full table is wider than the 72-column card: drop the kind column (the file name already says it).
+    rows = [ln.replace("seeds passed", "seeds").split() for ln in out.splitlines()[:-1]]
+    table = [r[:2] + r[3:] for r in rows if len(r) == 7]
+    widths = [max(len(r[i]) for r in table) for i in range(6)]
+    out = "\n".join("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip() for r in table) + "\n" + out.splitlines()[-1]
+    frames += _term_card("robocoder audit (3 of 7 tasks shown)", "robocoder audit --task arm_reach --task so101_reach --task cartpole_balance", out, code, 9)
+    assert all(f.shape == (H, W, 3) and f.std() > 5 for f in frames[:: FPS // 2]), "blank frame"
+    assert 10 <= len(frames) / FPS <= 40, len(frames) / FPS
+    print(f"duration {len(frames) / FPS:.1f}s")
+    return frames
+
+
 FEATURES = {
     "feedback_loop": feedback_loop,
     "task_suite": task_suite,
@@ -1382,6 +1414,7 @@ FEATURES = {
     "errored-attempts": errored_attempts,
     "suite-resume": suite_resume,
     "heldout-rotation": heldout_rotation,
+    "grader-audit": grader_audit,
 }
 
 

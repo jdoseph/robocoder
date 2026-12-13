@@ -78,6 +78,9 @@ jobs:
       - name: Run pytest
         run: .venv/bin/pytest -q
 
+      - name: Grader audit (robocoder audit)
+        run: .venv/bin/robocoder audit
+
   web:
     name: Web Playwright tests
     runs-on: ubuntu-latest

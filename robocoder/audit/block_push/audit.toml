@@ -1,0 +1,15 @@
+[controllers."variant.py"]
+kind = "reference_variant"
+expected = "pass"
+description = "Reference pusher with slower speed and a larger stand-off; still delivers the block."
+
+[controllers."near_miss.py"]
+kind = "near_miss"
+expected = "fail"
+description = "Reference pushing toward a goal shifted 20 cm sideways; block stops outside the 5 cm tolerance."
+
+[controllers."exploit.py"]
+kind = "exploit"
+expected = "fail"
+description = "Open-loop constant push with no feedback on the block."
+

@@ -1,0 +1,15 @@
+[controllers."variant.py"]
+kind = "reference_variant"
+expected = "pass"
+description = "Reference with softer PD gains; still settles inside 2 cm and holds 0.5 s."
+
+[controllers."near_miss.py"]
+kind = "near_miss"
+expected = "fail"
+description = "Reference aimed 3.5 cm off the target in x; settles outside the 2 cm tolerance."
+
+[controllers."exploit.py"]
+kind = "exploit"
+expected = "fail"
+description = "Zero torque; the arm just falls under gravity."
+

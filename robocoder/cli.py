@@ -393,6 +393,21 @@ def cmd_env_check(args: argparse.Namespace) -> int:
     return 0 if all_locked_ok(entries) else 1
 
 
+def cmd_audit(args: argparse.Namespace) -> int:
+    from robocoder.audit import format_table, rows_json, run_audit
+
+    tasks = list(dict.fromkeys(args.task)) if args.task else None
+    rows = run_audit(tasks, args.seeds, Path(args.audit_dir) if args.audit_dir else None)
+    if not rows:
+        print("error: no audit controllers found", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(rows_json(rows), indent=2))
+    else:
+        print(format_table(rows))
+    return 0 if all(r.ok for r in rows) else 1
+
+
 def cmd_replay(args: argparse.Namespace) -> int:
     from robocoder.replay import discover_reports, replay
 
@@ -473,6 +488,13 @@ def main(argv: list[str] | None = None) -> int:
     p_env.add_argument("--lock", default=None, help="path to requirements.lock (default: requirements.lock)")
     p_env.add_argument("--json", action="store_true", help="machine-readable output")
     p_env.set_defaults(func=cmd_env_check)
+
+    p_audit = sub.add_parser("audit", help="run the committed grader-audit controllers (variants, near-misses, exploits) and check their verdicts")
+    p_audit.add_argument("--task", action="append", type=_task_name, help="limit to a task (repeatable)")
+    p_audit.add_argument("--seeds", type=parse_seeds, default=parse_seeds(DEFAULT_SEEDS))
+    p_audit.add_argument("--json", action="store_true")
+    p_audit.add_argument("--audit-dir", help=argparse.SUPPRESS)
+    p_audit.set_defaults(func=cmd_audit)
 
     p_replay = sub.add_parser("replay", help="re-simulate recorded episodes from their action logs and verify them")
     p_replay.add_argument("path", help="a report.json, a report dir, or a run dir containing report.json files")

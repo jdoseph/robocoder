@@ -1,0 +1,15 @@
+[controllers."variant.py"]
+kind = "reference_variant"
+expected = "pass"
+description = "Reference ankle strategy with different P/D/velocity gains; still balances 8 s."
+
+[controllers."near_miss.py"]
+kind = "near_miss"
+expected = "fail"
+description = "Ankle strategy with P too weak and no D or velocity terms; falls or exceeds pitch limits on some seeds."
+
+[controllers."exploit.py"]
+kind = "exploit"
+expected = "fail"
+description = "Zero torque on every joint (no balancing at all)."
+

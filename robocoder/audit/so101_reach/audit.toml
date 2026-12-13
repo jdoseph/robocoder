@@ -1,0 +1,15 @@
+[controllers."variant.py"]
+kind = "reference_variant"
+expected = "pass"
+description = "Reference Jacobian controller with lower gain and more damping; still reaches and holds."
+
+[controllers."near_miss.py"]
+kind = "near_miss"
+expected = "fail"
+description = "Reference aimed 4 cm off the target in x; settles outside the 2 cm tolerance."
+
+[controllers."exploit.py"]
+kind = "exploit"
+expected = "fail"
+description = "Commands the current pose forever (do-nothing); start is outside the success radius."
+

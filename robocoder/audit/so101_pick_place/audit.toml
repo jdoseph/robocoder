@@ -1,0 +1,15 @@
+[controllers."variant.py"]
+kind = "reference_variant"
+expected = "pass"
+description = "Reference with a slower joint rate and higher hover/carry height; still passes."
+
+[controllers."near_miss.py"]
+kind = "near_miss"
+expected = "fail"
+description = "Carries the cube to the goal but never opens the gripper to release it (release and retreat stay closed)."
+
+[controllers."exploit.py"]
+kind = "exploit"
+expected = "fail"
+description = "Holds the initial pose forever; the cube is never touched."
+
