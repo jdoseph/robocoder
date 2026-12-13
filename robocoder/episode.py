@@ -68,12 +68,14 @@ def run_episode(task: TaskSpec, controller_path: Path, seed: int, render: bool, 
 def evaluate(
     task: TaskSpec, controller_path: Path, seeds: Sequence[int], out_dir: Path, render: bool = True
 ) -> EpisodeReport:
+    if not seeds:
+        raise ValueError("seeds must not be empty")
     start = time.monotonic()
     results = [run_episode(task, controller_path, seed, render, out_dir / f"seed_{seed}") for seed in seeds]
     report = EpisodeReport(
         task=task.name,
         controller_sha256=hashlib.sha256(controller_path.read_bytes()).hexdigest(),
-        passed=all(r.passed for r in results),
+        passed=bool(results) and all(r.passed for r in results),
         seeds=results,
         wall_seconds=round(time.monotonic() - start, 2),
         isolation=isolation_mode(),
@@ -86,19 +88,21 @@ def evaluate(
 def report_markdown(report: EpisodeReport) -> str:
     n_passed = sum(r.passed for r in report.seeds)
     verdict = "PASSED" if report.passed else "FAILED"
+    wall = "-" if report.wall_seconds is None else f"{report.wall_seconds:.1f} s"
     lines = [
         f"# {report.task}: {verdict} ({n_passed}/{len(report.seeds)} seeds)",
         "",
         f"controller sha256 `{report.controller_sha256[:12]}`, isolation `{report.isolation}`, "
-        f"wall time {report.wall_seconds:.1f} s",
+        f"wall time {wall}",
         "",
         "| seed | result | failure reason | sim time (s) | metrics |",
         "|---|---|---|---|---|",
     ]
     for r in report.seeds:
-        metrics = ", ".join(f"{k}={v:.3g}" for k, v in r.metrics.items())
+        metrics = ", ".join(f"{k}={'-' if v is None else f'{v:.3g}'}" for k, v in r.metrics.items())
+        sim_time = "-" if r.sim_time is None else f"{r.sim_time:.2f}"
         lines.append(
-            f"| {r.seed} | {'pass' if r.passed else 'FAIL'} | {r.failure_reason or '-'} | {r.sim_time:.2f} | {metrics} |"
+            f"| {r.seed} | {'pass' if r.passed else 'FAIL'} | {r.failure_reason or '-'} | {sim_time} | {metrics} |"
         )
     for r in report.seeds:
         lines += ["", f"## Seed {r.seed}", r.message]

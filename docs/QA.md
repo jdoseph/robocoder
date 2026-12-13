@@ -4,12 +4,12 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 
 | check | how | result |
 |---|---|---|
-| Harness unit and integration tests | `.venv/bin/pytest -q` | 110 passed |
+| Harness unit and integration tests | `.venv/bin/pytest -q` | 116 passed |
 | Every task is solvable | `robocoder reference`: each reference controller on seeds 0-2 | 5/5 tasks pass |
 | Every task is non-trivial | tests run a do-nothing controller on each task | fails on every task |
 | Held-out seeds | `tests/test_heldout.py`: a controller that memorizes the visible targets passes seeds 0-2 but is not solved; held-out seed numbers appear in no workdir file | pass |
 | Sandbox | tests for infinite loops, memory blowup, `import mujoco`, sockets, name lookups, subprocesses, writes outside the work dir, a closed pipe, malformed replies, oversized replies, bad actions, print() inside control | pass |
-| Independent review | Antigravity reviewed sandbox, loop, agents, leaderboard and web app and reported 17 findings | #1-#9, #12, #15 fixed, each with a failing test first; web items #10, #11, #13 fixed in the viewer; #14, #16, #17 and the leaderboard.py half of #10 still open |
+| Independent review | Antigravity reviewed sandbox, loop, agents, leaderboard and web app and reported 17 findings | all 17 findings (#1-#17, including leaderboard/web parity in #10, process-group cleanup in #14, missing dirs in #16, and empty seeds + strict JSON in #17) fixed, each with a failing test first |
 | Web app, fixture data | `cd web && npx playwright test`: leaderboard, open a run, attempt 2, diff and failure reason shown | pass |
 | Web app, real data | same suite against `results/index.json`: the real clip loads (readyState >= 1); cross-origin `?data=` rejected; bad hash tolerated | pass |
 | Real agent rounds | `robocoder run --agent claude` and `--agent agy`, results in `results/` | see LEADERBOARD.md |

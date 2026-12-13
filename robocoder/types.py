@@ -1,11 +1,27 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Literal, Sequence
 
 import numpy as np
+
+
+def _sanitize_json(value: Any) -> Any:
+    if isinstance(value, (float, np.floating)):
+        v = float(value)
+        return v if math.isfinite(v) else None
+    if isinstance(value, dict):
+        return {k: _sanitize_json(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json(v) for v in value]
+    return value
+
+
+def to_strict_json(obj: Any) -> str:
+    return json.dumps(_sanitize_json(obj), indent=2, allow_nan=False)
 
 Observation = dict[str, float | list[float]]
 Status = Literal["running", "passed", "failed"]
@@ -71,7 +87,7 @@ class EpisodeReport:
     isolation: str
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self), indent=2)
+        return to_strict_json(asdict(self))
 
     @staticmethod
     def from_json(text: str) -> EpisodeReport:
@@ -114,7 +130,7 @@ class RunResult:
     heldout_pass_rate: float | None = None
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self), indent=2)
+        return to_strict_json(asdict(self))
 
     @staticmethod
     def from_json(text: str) -> RunResult:

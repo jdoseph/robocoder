@@ -111,6 +111,19 @@ results/
 
 Per-attempt evaluation output (`report.json`, per-seed frame directories) is written under the attempt directory during the run. Only the pieces above are copied into `results/`.
 
+## Leaderboard metrics
+
+Defined in `robocoder/leaderboard.py` and mirrored identically by `web/app.js`:
+
+- **Agent label**: `agent` when `model` is empty, `null`, or `"default"`, otherwise `"{agent} ({model})"`.
+- **Best run per `(agent, task)`**: solved beats unsolved; ties break by fewer `attempts_used`, shorter finite `total_wall_seconds`, then lexicographically smaller `run_id`.
+- **Tasks solved / attempted** and **pass rate**: count and ratio of solved best runs over attempted tasks (pass rate rounded half-up to whole percent).
+- **Mean attempts to solve**: mean `attempts_used` over solved best runs (1 decimal place, half-up), or `-` if none solved.
+- **Median wall time**: median finite `total_wall_seconds` over best runs, rounded half-up to whole seconds (`XmYYs` if >= 60 s, else `Xs`), or `-`.
+- **Tokens** and **cost**: summed across all attempts of all runs for the agent (including attempts with only `input_tokens` or only `output_tokens`; finite `cost_usd` formatted to 2 decimal places, half-up), or `-` when absent.
+- **Held-out pass rate**: mean finite `heldout_pass_rate` over best runs (whole percent, half-up), or `-`.
+- **Ordering**: overall table sorted by descending pass rate then ascending agent label; per-task matrix sorted by ascending agent label and ascending task name.
+
 ## Future: Rust sandbox runner
 
 **Decision: the core stays in Python.** MuJoCo's maintained bindings are Python. The robotics ecosystem the tasks borrow from (models, controllers, numpy-based reference code) is Python. The controllers agents write are Python, and that is what they write best. A rewrite would put a second language on the hot path with nothing to gain at current scale.

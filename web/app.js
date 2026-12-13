@@ -31,7 +31,7 @@ const median = (xs) => {
 };
 // Mirrors leaderboard.fmt_duration: round first, then split into minutes and seconds.
 const fmtDur = (x) => {
-  if (x == null || !Number.isFinite(x)) return "–";
+  if (x == null || !Number.isFinite(x)) return "-";
   const s = Math.round(x);
   return s >= 60 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s` : `${s}s`;
 };
@@ -54,9 +54,9 @@ function leaderboard(runs) {
     const best = tasks.map((t) => rs.filter((r) => r.task === t)).filter((x) => x.length).map(bestRun);
     const solved = best.filter((b) => b.solved);
     const atts = rs.flatMap((r) => r.attempts);
-    const tok = atts.filter((x) => x.input_tokens != null).map((x) => (x.input_tokens || 0) + (x.output_tokens || 0));
-    const cst = atts.filter((x) => x.cost_usd != null).map((x) => x.cost_usd);
-    const ho = best.map((b) => b.heldout_pass_rate).filter((x) => x != null);
+    const tok = atts.filter((x) => x.input_tokens != null || x.output_tokens != null).map((x) => (x.input_tokens || 0) + (x.output_tokens || 0));
+    const cst = atts.filter((x) => x.cost_usd != null && Number.isFinite(x.cost_usd)).map((x) => x.cost_usd);
+    const ho = best.map((b) => b.heldout_pass_rate).filter((x) => x != null && Number.isFinite(x));
     return {
       a,
       passRate: solved.length / best.length,

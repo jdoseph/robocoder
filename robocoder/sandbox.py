@@ -51,6 +51,7 @@ class ControllerProcess:
         self._buffer = b""
         self._tmp: Path | None = None
         self._proc: subprocess.Popen | None = None
+        self._pgid: int | None = None
         self._stderr: Any = None
 
     def __enter__(self) -> ControllerProcess:
@@ -70,8 +71,15 @@ class ControllerProcess:
         }
         try:
             self._proc = subprocess.Popen(
-                cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr, cwd=cwd, env=env
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=self._stderr,
+                cwd=cwd,
+                env=env,
+                start_new_session=True,
             )
+            self._pgid = self._proc.pid
             self._deadline = time.monotonic() + self.wall_limit
             self._raise_if_failed(self._receive(START_TIMEOUT))
         except BaseException:
@@ -79,11 +87,18 @@ class ControllerProcess:
             raise
         return self
 
+    def _kill_group(self) -> None:
+        if self._pgid is not None:
+            try:
+                os.killpg(self._pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            self._pgid = None
+
     def __exit__(self, *exc: object) -> None:
-        """Kill the child and clean up; __enter__ also calls this when startup fails."""
+        """Kill the child process group and clean up; __enter__ also calls this when startup fails."""
         if self._proc is not None:
-            if self._proc.poll() is None:
-                self._proc.kill()
+            self._kill_group()
             self._proc.wait()
             self._proc.stdin.close()
             self._proc.stdout.close()
@@ -159,9 +174,10 @@ class ControllerProcess:
         try:
             code = self._proc.wait(timeout=1.0)
         except subprocess.TimeoutExpired:
-            self._proc.kill()
+            self._kill_group()
             self._proc.wait()
             return ControllerFailure("controller_exception", "controller closed its output channel but kept running", self._stderr_tail())
+        self._kill_group()
         tail = self._stderr_tail()
         if code == -signal.SIGXCPU:
             return ControllerFailure("wall_timeout", "controller exceeded its CPU time limit", tail)
