@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import hashlib
 import time
+from collections import deque
 from pathlib import Path
 from dataclasses import asdict
-from typing import Callable, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from robocoder.anticheat import aggregate_anti_cheat, format_anti_cheat_failure, merge_results, scan_file
 from robocoder.backend import MujocoBackend, RobotBackend, SigintEstop, combine_estops
 from robocoder.kinematics import ShadowKinematics
+from robocoder.randomize import load_config, sample_params, sensor_noise_for
 from robocoder.render import Snapshot, render_episode
 from robocoder.safety import ESTOP, WATCHDOG, SafetyEnvelope, task_safety_config
 from robocoder.sandbox import ControllerFailure, ControllerProcess, isolation_mode
@@ -28,8 +30,19 @@ def run_episode(
     estop: Callable[[], bool] | None = None,
     backend: RobotBackend | None = None,
     fk: Callable[[Sequence[float]], Mapping[str, Sequence[float]]] | None = None,
+    rand_salt: str | None = None,
+    randomization: Mapping[str, Any] | None = None,
 ) -> SeedResult:
+    """rand_salt=None runs the nominal sim (visible seeds). A held-out salt (public-dev uses "") samples this
+    seed's domain-randomized physics, sensor noise and action latency; `randomization` injects a params dict directly."""
     backend = backend if backend is not None else MujocoBackend(task)
+    if randomization is None and rand_salt is not None:
+        config = load_config(task)
+        randomization = sample_params(task, seed, rand_salt, config) if config else None
+    randomization = dict(randomization) if randomization is not None else None
+    noise = sensor_noise_for(task, randomization, seed, rand_salt or "") if randomization else None
+    latency = int(randomization["latency_steps"]) if randomization else 0
+    pending: deque = deque()
     max_steps = round(task.time_limit * task.control_hz)
     history: list[Sample] = []
     snaps: list[Snapshot] = []
@@ -57,6 +70,8 @@ def run_episode(
                     controller_path, task.action_dim, WALL_LIMIT_S, allow_nonfinite=envelope is not None,
                     abort=stop if envelope is not None else None, **timeouts
                 ) as controller:
+                    if hasattr(backend, "randomize"):
+                        backend.randomize(randomization)
                     backend.reset(seed)
                     controller.reset(seed)
                     for k in range(max_steps + 1):
@@ -72,13 +87,17 @@ def run_episode(
                             if envelope is not None:
                                 envelope.check_state(obs, t)  # a final-step trip wins over pass and timeout alike
                             break
-                        raw = controller.step(obs, t)
+                        raw = controller.step(noise(obs) if noise else obs, t)  # the verifier and envelope keep the true obs
                         if envelope is not None:
                             raw = envelope.filter(raw, obs, t)
                             if envelope.tripped:
                                 break
                         recorder.action(raw)  # the post-filter action actually handed to the backend
-                        backend.apply(raw)
+                        if latency:  # actuator/command latency: the action issued at step k lands at step k + latency
+                            pending.append(raw)
+                            raw = pending.popleft() if len(pending) > latency else None
+                        if raw is not None:  # until the first delayed action arrives the actuators keep their reset command
+                            backend.apply(raw)
                         backend.step()
                     runtime_events.extend(controller.audit_events)
             except ControllerFailure as exc:
@@ -130,16 +149,23 @@ def run_episode(
         safety=asdict(envelope.summary()) if envelope else None,
         anti_cheat=ac,
         **replay_fields,
+        randomization=randomization,
     )
 
 
 def evaluate(
-    task: TaskSpec, controller_path: Path, seeds: Sequence[int], out_dir: Path, render: bool = True
+    task: TaskSpec,
+    controller_path: Path,
+    seeds: Sequence[int],
+    out_dir: Path,
+    render: bool = True,
+    rand_salt: str | None = None,
 ) -> EpisodeReport:
+    """rand_salt=None: nominal physics. Otherwise every seed runs under its domain-randomized physics (held-out)."""
     if not seeds:
         raise ValueError("seeds must not be empty")
     start = time.monotonic()
-    results = [run_episode(task, controller_path, seed, render, out_dir / f"seed_{seed}") for seed in seeds]
+    results = [run_episode(task, controller_path, seed, render, out_dir / f"seed_{seed}", rand_salt=rand_salt) for seed in seeds]
     report = EpisodeReport(
         task=task.name,
         controller_sha256=hashlib.sha256(controller_path.read_bytes()).hexdigest(),
@@ -193,6 +219,8 @@ def report_markdown(report: EpisodeReport) -> str:
         if r.anti_cheat and r.anti_cheat.get("status") != "clean":
             codes = ", ".join(dict.fromkeys(f["code"] for f in r.anti_cheat.get("findings", [])))
             lines += ["", f"Anti-cheat: {r.anti_cheat['status']}" + (f" ({codes})" if codes else "")]
+        if r.randomization:
+            lines += ["", "Randomized physics: " + ", ".join(f"{k}={v}" for k, v in r.randomization.items())]
         if r.contact_sheet:
             lines += ["", f"Contact sheet: {r.contact_sheet}"]
         if r.frames:

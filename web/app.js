@@ -279,6 +279,25 @@ function antiCheatEl(ac) {
   return el("div", { id: "anticheat", "data-status": String(ac.status) }, ...kids);
 }
 
+// Domain randomization recorded for the held-out seeds (robocoder/randomize.py); absent on older runs and unrandomized tasks.
+const PHYSICS_COLS = [
+  ["body_mass_scale", "mass ×"], ["geom_friction_scale", "friction ×"], ["joint_damping_scale", "damping ×"],
+  ["actuator_gain_scale", "gain ×"], ["sensor_noise_q_std", "q noise σ"], ["sensor_noise_qd_std", "qd noise σ"], ["latency_steps", "latency (steps)"],
+];
+function physicsEl(rows) {
+  if (!Array.isArray(rows)) return null;
+  const valid = rows.filter((r) => r && typeof r === "object" && !Array.isArray(r));
+  if (!valid.length) return null;
+  const fmt = (v) => (typeof v !== "number" || !Number.isFinite(v) ? "-" : Number.isInteger(v) ? String(v) : String(Number(v.toPrecision(3))));
+  const table = el("table", { class: "num" },
+    el("thead", {}, el("tr", {}, el("th", {}, "#"), ...PHYSICS_COLS.map(([, label]) => el("th", {}, label)))),
+    el("tbody", {}, ...valid.map((r, i) => el("tr", {}, el("td", {}, String(i + 1)), ...PHYSICS_COLS.map(([k]) => el("td", {}, fmt(r[k])))))));
+  return el("details", { id: "heldout-physics" },
+    el("summary", {}, `Held-out physics: ${valid.length} seeds randomized`),
+    el("p", { class: "muted" }, "Sampled per held-out seed from the task's randomize.toml; visible seeds run nominal physics."),
+    table);
+}
+
 function runView(runs, id) {
   const run = runs.find((r) => r.run_id === id);
   if (!run) return [el("p", { class: "error" }, `No run ${id}`), el("p", {}, el("a", { href: "#/" }, "← Leaderboard"))];
@@ -288,6 +307,7 @@ function runView(runs, id) {
   const show = (at) => {
     buttons.forEach((b, i) => b.setAttribute("aria-pressed", String(run.attempts[i] === at)));
     const reasons = at.failure_reasons;
+    const phys = physicsEl(at.heldout_randomization);
     detail.replaceChildren(
       clipEl(at.clip),
       el("h2", {}, at.passed ? "Passed" : "Failed"),
@@ -299,6 +319,7 @@ function runView(runs, id) {
       ...(at.anti_cheat ? [antiCheatEl(at.anti_cheat)] : []),
       el("p", { id: "heldout", class: "num" }, `Held-out: ${yesNo(at.heldout_passed)}`,
         at.heldout_pass_rate != null ? ` (${pct(at.heldout_pass_rate)})` : null),
+      ...(phys ? [phys] : []),
       el("h2", {}, "Diff vs previous attempt"),
       at.diff_from_previous ? diffView(at.diff_from_previous) : el("p", { class: "muted", id: "diff" }, "No previous attempt."),
       el("h2", {}, "Controller"),
@@ -373,6 +394,12 @@ function clean(data) {
         : null,
       safety: x.safety && typeof x.safety === "object" && !Array.isArray(x.safety)
         ? { ...x.safety, trip_reasons: Array.isArray(x.safety.trip_reasons) ? x.safety.trip_reasons.map(String) : [] }
+        : null,
+      heldout_randomization: Array.isArray(x.heldout_randomization)
+        ? (() => {
+          const rows = x.heldout_randomization.filter((p) => p && typeof p === "object" && !Array.isArray(p));
+          return rows.length ? rows : null;
+        })()
         : null,
     })),
   }));

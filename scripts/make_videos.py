@@ -557,6 +557,69 @@ def multi_trial(work: Path) -> Frames:
     return frames
 
 
+def _params_line(p: dict) -> str:
+    return (
+        f"mass x{p['body_mass_scale']:.2f}  friction x{p['geom_friction_scale']:.2f}  damping x{p['joint_damping_scale']:.2f}\n"
+        f"gain x{p['actuator_gain_scale']:.2f}  latency {p['latency_steps']} step  "
+        f"noise q {p['sensor_noise_q_std']:.4f} qd {p['sensor_noise_qd_std']:.3f}"
+    )
+
+
+def domain_randomization(work: Path) -> Frames:
+    from robocoder.heldout import derive_heldout_seeds
+
+    task = get_task("arm_reach")
+    ref_src = task.reference_path.read_text()
+    brittle_src = ref_src.replace("KP = (60.0, 20.0)", "KP = (10.0, 5.0)").replace("KD = (8.0, 1.0)", "KD = (3.0, 0.5)")
+    assert brittle_src != ref_src
+    brittle = write_controller(work, "tuned_to_nominal", brittle_src)
+    salt = "domain-randomization-demo"
+    seeds = derive_heldout_seeds(task.name, salt, count=14)
+    probe = evaluate(task, brittle, seeds, work / "probe", render=False, rand_salt=salt)
+    bad = [s.seed for s in probe.seeds if not s.passed][:2]
+    assert len(bad) == 2, "the demo controller should break on at least two randomized seeds"
+    nominal_all = evaluate(task, brittle, seeds, work / "probe_nominal", render=False)
+    ref_all = evaluate(task, task.reference_path, seeds, work / "probe_ref", render=False, rand_salt=salt)
+    n_nom, n_rand, n_ref = (sum(s.passed for s in r.seeds) for r in (nominal_all, probe, ref_all))
+
+    nominal = evaluate(task, brittle, bad[:1], work / "nom", render=True)
+    randomized = [evaluate(task, brittle, [sd], work / f"rand{i}", render=True, rand_salt=salt).seeds[0] for i, sd in enumerate(bad)]
+    ref_on_bad = evaluate(task, task.reference_path, bad[:1], work / "ref_bad", render=True, rand_salt=salt).seeds[0]
+
+    frames = card("Domain randomization on held-out seeds", [
+        "Visible seeds run the exact nominal MuJoCo model.",
+        "Held-out seeds perturb it, deterministically per seed:",
+        "  body mass, friction, joint damping, actuator gain,",
+        "  sensor noise on q/qd, and action latency (control steps).",
+        "",
+        "Why: a controller tuned to the exact simulator can pass",
+        "every visible seed and still be brittle. The agent never",
+        "sees the held-out physics, so it cannot memorize it.",
+    ], 7, ACCENT, size=17)
+    frames += clip(gif_frames(nominal.seeds[0].gif), "Nominal physics: tuned controller passes.", GOOD, dup=1)
+    for i, r in enumerate(randomized):
+        frames += clip(
+            gif_frames(r.gif),
+            f"Held-out seed {i + 1}, same controller: FAIL ({r.failure_reason})", BAD, dup=1,
+        )
+    lines: list[str] = []
+    for i, r in enumerate(randomized):
+        lines += [f"held-out seed {i + 1}:", *("  " + ln for ln in _params_line(r.randomization).splitlines()), ""]
+    lines += ["pure function of (task, seed, held-out salt):", "same seed -> same physics, every time."]
+    frames += card("Sampled parameters (recorded in report.json)", lines, 8, ACCENT, mono=True, size=14)
+    frames += clip(gif_frames(ref_on_bad.gif), "Reference controller, same randomized seed: passes.", GOOD, dup=1)
+    frames += card("Same 14 seeds, same controller", [
+        f"tuned-to-nominal controller, nominal physics:  {n_nom}/14 pass",
+        f"tuned-to-nominal controller, randomized:       {n_rand}/14 pass",
+        f"reference controller, randomized:              {n_ref}/14 pass",
+        "",
+        "Ranges are hand-chosen so each task's reference passes",
+        "all held-out seeds; they are not fitted to real hardware.",
+        "Enabled for all 7 tasks: robocoder/tasks/<task>/randomize.toml",
+    ], 8, GOOD, mono=True, size=14)
+    return frames
+
+
 SO101_JERKY = (
     "def control(obs, t):\n"
     "    s = 100.0 if int(t * 50) // 5 % 2 == 0 else -100.0\n"
@@ -987,11 +1050,9 @@ FEATURES = {
     "safety-envelope-2": safety_envelope_2,
     "adapters": adapters,
     "deterministic-replay": deterministic_replay,
-
     "cost-per-success": cost_per_success,
-
     "anti-cheat": anti_cheat,
-
+    "domain-randomization": domain_randomization,
 }
 
 

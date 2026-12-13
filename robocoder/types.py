@@ -86,6 +86,7 @@ class SeedResult:
     action_log_sha256: str | None = None  # sha256 of the post-safety-filter action log
     env: dict[str, str] | None = None  # mujoco/numpy/python versions + machine the episode ran on
     anti_cheat: dict[str, Any] | None = None  # AntiCheatResult as a dict; None for pre-anticheat reports
+    randomization: dict[str, Any] | None = None  # sampled domain-randomization params (held-out seeds only)
 
 
 @dataclass(frozen=True)
@@ -128,6 +129,7 @@ class AttemptRecord:
     safety: dict[str, Any] | None = None  # aggregate_safety() over the attempt's seeds
     replay: dict[str, Any] | None = None  # replay.summarize(): {status, mode, steps, ...}; None if not checked
     anti_cheat: dict[str, Any] | None = None  # AntiCheatResult as a dict; None for old runs
+    heldout_randomization: list[dict[str, Any]] | None = None  # sampled physics per held-out seed (no seed ids)
 
 
 @dataclass(frozen=True)

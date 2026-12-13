@@ -155,6 +155,6 @@ TASK = TaskSpec(
     observe=observe,
     apply=apply,
     check=check,
-    version=2,  # bump whenever check/reset/scene changes
+    version=3,  # bump whenever check/reset/scene changes; v3: held-out seeds are domain-randomized (randomize.toml)
     shared_dirs=(HERE.parent / "so101_reach",),
 )

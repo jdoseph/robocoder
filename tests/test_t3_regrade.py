@@ -93,13 +93,13 @@ def _cartpole_mid_violation_code() -> str:
 
 def test_task_versions_are_explicitly_set() -> None:
     expected = {
-        "cartpole_balance": 2,
-        "pick_place": 2,
-        "biped_balance": 2,
-        "arm_reach": 1,
-        "so101_reach": 2,
-        "so101_pick_place": 2,
-        "block_push": 1,
+        "cartpole_balance": 3,
+        "pick_place": 3,
+        "biped_balance": 3,
+        "arm_reach": 2,
+        "so101_reach": 3,
+        "so101_pick_place": 3,
+        "block_push": 2,
     }
     assert set(TASKS) == set(expected)
     for name, ver in expected.items():
@@ -164,7 +164,7 @@ def test_task_hash_is_deterministic_and_sensitive_only_to_grading_files(tmp_path
     import hashlib
 
     expected_digest = hashlib.sha256()
-    for fname in ("README.md", "scene.xml", "task.py"):
+    for fname in ("README.md", "randomize.toml", "scene.xml", "task.py"):
         data = (copy_dir / fname).read_bytes()
         expected_digest.update(fname.encode("utf-8"))
         expected_digest.update(b"\x00")
@@ -194,21 +194,21 @@ def test_solve_and_evaluate_store_task_version_and_hash(tmp_path: Path) -> None:
     expected_hash = task_hash(task)
 
     report = evaluate(task, task.reference_path, [0], tmp_path / "eval_out", render=False)
-    assert report.task_version == 2
+    assert report.task_version == 3
     assert report.task_hash == expected_hash
     loaded_report = EpisodeReport.from_json((tmp_path / "eval_out" / "report.json").read_text())
-    assert loaded_report.task_version == 2
+    assert loaded_report.task_version == 3
     assert loaded_report.task_hash == expected_hash
 
     results_dir = tmp_path / "results"
     run = solve(task, ScriptedAgent(), 1, tmp_path / "runs", results_dir, render=False)
-    assert run.task_version == 2
+    assert run.task_version == 3
     assert run.task_hash == expected_hash
     assert run.regrades == []
 
     [saved_json] = list(results_dir.glob("*.json"))
     reloaded = RunResult.from_json(saved_json.read_text())
-    assert reloaded.task_version == 2
+    assert reloaded.task_version == 3
     assert reloaded.task_hash == expected_hash
     assert reloaded.regrades == []
 
@@ -318,7 +318,7 @@ def test_regrade_flips_exploit_keeps_reference_and_records_audit_trail(
     assert exp_after.solved is False
     assert exp_after.heldout_passed is None
     assert exp_after.heldout_pass_rate is None
-    assert exp_after.task_version == 2
+    assert exp_after.task_version == 3
     assert exp_after.task_hash == current_hash
     assert exp_after.attempts_used == 2
     assert exp_after.attempts == exploit_run.attempts
@@ -337,7 +337,7 @@ def test_regrade_flips_exploit_keeps_reference_and_records_audit_trail(
     }
     assert entry["new"] == {
         "solved": False,
-        "task_version": 2,
+        "task_version": 3,
         "task_hash": current_hash,
         "heldout_passed": None,
         "heldout_pass_rate": None,
@@ -353,7 +353,7 @@ def test_regrade_flips_exploit_keeps_reference_and_records_audit_trail(
     assert ref_after.solved is True
     assert ref_after.heldout_passed is True
     assert ref_after.heldout_pass_rate == 1.0
-    assert ref_after.task_version == 2
+    assert ref_after.task_version == 3
     assert ref_after.task_hash == current_hash
     assert ref_after.attempts == ref_run.attempts
     assert len(ref_after.regrades) == 1
@@ -543,7 +543,7 @@ def test_leaderboard_stale_rules_note_appears_and_disappears(
     # index.json includes the new task_version/task_hash/regrades fields
     index = json.loads((results_dir / "index.json").read_text())
     assert len(index) == 1
-    assert index[0]["task_version"] == 2
+    assert index[0]["task_version"] == 3
     assert index[0]["task_hash"] == task_hash(cp)
     assert len(index[0]["regrades"]) == 1
 

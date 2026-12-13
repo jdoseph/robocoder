@@ -18,7 +18,7 @@ from typing import Iterator, Literal
 import numpy as np
 
 from robocoder.episode import evaluate
-from robocoder.types import TaskSpec
+from robocoder.types import EpisodeReport, TaskSpec
 
 VISIBLE_SEEDS = [0, 1, 2]
 DEFAULT_HELDOUT = list(range(1000, 1010))
@@ -212,6 +212,33 @@ def hide_salt_env() -> Iterator[None]:
             os.environ[SALT_ENV_VAR] = saved
 
 
+def heldout_rand_salt(config: HeldoutConfig | None) -> str:
+    """Salt that keys the domain randomization: the held-out salt, or "" in public-dev mode."""
+    return config._salt if config is not None and config._salt is not None else ""
+
+
+def heldout_report(
+    task: TaskSpec,
+    controller: Path,
+    *,
+    config: HeldoutConfig | None = None,
+    salt: str | None = None,
+    round_id: str | None = None,
+    salt_path: Path | None = None,
+) -> EpisodeReport:
+    """Runs the held-out seeds under their domain-randomized physics. Renders nothing and keeps no output files."""
+    cfg = config if config is not None else resolve_heldout_config(salt=salt, round_id=round_id, salt_path=salt_path)
+    seeds = heldout_seeds(task.name, config=cfg)
+    with tempfile.TemporaryDirectory(prefix="robocoder_heldout_") as tmp:
+        return evaluate(task, controller, seeds, Path(tmp), render=False, rand_salt=heldout_rand_salt(cfg))
+
+
+def heldout_randomization(report: EpisodeReport) -> list[dict] | None:
+    """Per-seed sampled physics, without seed ids (held-out seeds stay secret); None if the task isn't randomized."""
+    params = [dict(s.randomization) for s in report.seeds if s.randomization]
+    return params or None
+
+
 def evaluate_heldout(
     task: TaskSpec,
     controller: Path,
@@ -222,10 +249,8 @@ def evaluate_heldout(
     salt_path: Path | None = None,
 ) -> tuple[int, int]:
     """Returns (failed, total) on the held-out seeds. Renders nothing and keeps no output."""
-    seeds = heldout_seeds(task.name, salt=salt, round_id=round_id, salt_path=salt_path, config=config)
-    with tempfile.TemporaryDirectory(prefix="robocoder_heldout_") as tmp:
-        report = evaluate(task, controller, seeds, Path(tmp), render=False)
-    return sum(not s.passed for s in report.seeds), len(seeds)
+    report = heldout_report(task, controller, config=config, salt=salt, round_id=round_id, salt_path=salt_path)
+    return sum(not s.passed for s in report.seeds), len(report.seeds)
 
 
 def feedback_note(failed: int, total: int) -> str:

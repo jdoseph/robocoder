@@ -64,11 +64,9 @@ Each feature has a short video in `docs/videos/`; [docs/FEATURES.md](docs/FEATUR
 - [Safety envelope, part 2: workspace + floor](docs/videos/safety-envelope-2.mp4)
 - [Adapters: any coding CLI on the leaderboard](docs/videos/adapters.mp4)
 - [Deterministic replay](docs/videos/deterministic-replay.mp4)
-
 - [Cost per success](docs/videos/cost-per-success.mp4)
-
 - [Anti-cheat detectors](docs/videos/anti-cheat.mp4)
-
+- [Domain randomization on held-out seeds](docs/videos/domain-randomization.mp4)
 
 Design docs: [architecture](docs/ARCHITECTURE.md), [frontend](docs/FRONTEND.md), [harness roadmap](docs/HARNESS_ROADMAP.md), [competitors](docs/COMPETITORS.md), [QA](docs/QA.md), [harness landscape](docs/HARNESS_LANDSCAPE.md).
 

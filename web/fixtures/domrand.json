@@ -1,0 +1,62 @@
+[
+  {
+    "fixture": true,
+    "run_id": "fixture-domrand",
+    "agent": "claude",
+    "model": "sonnet",
+    "task": "cartpole_balance",
+    "solved": true,
+    "attempts_used": 2,
+    "total_wall_seconds": 60.0,
+    "started_at": "2026-12-13T00:00:00Z",
+    "harness_version": "0.1.0",
+    "git_commit": null,
+    "heldout_passed": true,
+    "heldout_pass_rate": 1.0,
+    "attempts": [
+      {
+        "attempt": 1,
+        "passed": false,
+        "failure_reasons": [
+          "timeout"
+        ],
+        "agent_seconds": 20.0,
+        "eval_seconds": 3.0,
+        "message": "x",
+        "controller_code": "def control(obs, t):\n    return [0.0]\n",
+        "diff_from_previous": ""
+      },
+      {
+        "attempt": 2,
+        "passed": true,
+        "failure_reasons": [],
+        "agent_seconds": 20.0,
+        "eval_seconds": 3.0,
+        "controller_code": "def control(obs, t):\n    return [0.0]\n",
+        "diff_from_previous": "",
+        "heldout_passed": true,
+        "heldout_pass_rate": 1.0,
+        "heldout_randomization": [
+          {
+            "body_mass_scale": 1.0087,
+            "geom_friction_scale": 0.9616,
+            "joint_damping_scale": 1.0969,
+            "actuator_gain_scale": 1.0728,
+            "sensor_noise_q_std": 0.000934,
+            "sensor_noise_qd_std": 0.003809,
+            "latency_steps": 0
+          },
+          {
+            "body_mass_scale": 0.9321,
+            "geom_friction_scale": 1.1,
+            "joint_damping_scale": 0.85,
+            "actuator_gain_scale": 0.95,
+            "sensor_noise_q_std": 0.0005,
+            "sensor_noise_qd_std": 0.0071,
+            "latency_steps": 1
+          }
+        ]
+      }
+    ]
+  }
+]

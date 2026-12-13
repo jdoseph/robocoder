@@ -17,7 +17,7 @@ from robocoder import __version__
 from robocoder.agents.base import Agent
 from robocoder.agents.generic import regex_problem
 from robocoder.episode import evaluate, report_markdown
-from robocoder.heldout import MODE_PUBLIC_DEV, HeldoutConfig, evaluate_heldout, feedback_note, hide_salt_env, resolve_heldout_config
+from robocoder.heldout import MODE_PUBLIC_DEV, HeldoutConfig, feedback_note, heldout_randomization, heldout_report, hide_salt_env, resolve_heldout_config
 from robocoder.safety import aggregate_safety
 from robocoder.sandbox import isolation_mode, resolve_jail_mode
 from robocoder.taskversion import task_hash
@@ -254,10 +254,12 @@ def solve(
                 replay_info = _replay_summary(_replay(eval_dir))
             except Exception:
                 replay_info = None
-            heldout_passed = heldout_rate = None
+            heldout_passed = heldout_rate = heldout_rand = None
             eval_note = ""
             if report.passed:
-                failed, total = evaluate_heldout(task, controller, config=heldout_cfg)
+                ho_report = heldout_report(task, controller, config=heldout_cfg)
+                failed, total = sum(not s.passed for s in ho_report.seeds), len(ho_report.seeds)
+                heldout_rand = heldout_randomization(ho_report)
                 heldout_passed, heldout_rate = failed == 0, round((total - failed) / total, 4)
                 if failed:
                     reasons = ["heldout_failed"]
@@ -281,6 +283,7 @@ def solve(
                 clip=clip,
                 heldout_passed=heldout_passed,
                 heldout_pass_rate=heldout_rate,
+                heldout_randomization=heldout_rand,
                 safety=aggregate_safety([r.safety for r in report.seeds]),
                 replay=replay_info,
                 anti_cheat=report.anti_cheat,

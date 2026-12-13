@@ -12,6 +12,7 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 import mujoco
 import numpy as np
 
+from robocoder.randomize import ModelRandomizer
 from robocoder.render import Snapshot, snapshot
 from robocoder.types import Observation, TaskSpec
 
@@ -37,6 +38,11 @@ class MujocoBackend:
         self.data = mujoco.MjData(self.model)
         self.substeps = round(1 / (task.control_hz * self.model.opt.timestep))
         self.torque_is_off = False
+        self._randomizer = ModelRandomizer(self.model)
+
+    def randomize(self, params: Mapping[str, Any] | None) -> None:
+        """Apply (or, with None / the nominal dict, restore) domain-randomized physics. Call before reset()."""
+        self._randomizer.apply(self.model, params)
 
     def reset(self, seed: int) -> None:
         self.task.reset(self.model, self.data, np.random.default_rng(seed))

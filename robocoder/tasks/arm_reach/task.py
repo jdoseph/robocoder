@@ -91,5 +91,5 @@ TASK = TaskSpec(
     observe=observe,
     apply=apply,
     check=check,
-    version=1,  # bump whenever check/reset/scene changes
+    version=2,  # bump whenever check/reset/scene changes; v2: held-out seeds are domain-randomized (randomize.toml)
 )
