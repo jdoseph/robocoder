@@ -139,7 +139,7 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 - **U4** — Timeline event overlay on replay scrubber (contact, drop, fall, success window + plain reason) — `M` · [U4](BACKLOG_RESEARCH.md#L84)
 - **U6** — Plain-English labels for reason codes plus tooltip glossary (`seed`, `held-out`) — `S` · [U6](BACKLOG_RESEARCH.md#L86)
 - **U9** — Natural-language "make it ..." iterative edits fed into the next attempt's feedback — `M` · [U9](BACKLOG_RESEARCH.md#L89)
-- **D6** — Composable parameterized check terms (`reached`, `held_for`, `not_touched`, `within_limit`) for tasks and builder `D` — `M` · [D6](BACKLOG_RESEARCH.md#L129)
+- **D6** — Composable parameterized check terms (`reached`, `held_for`, `not_touched`, `within_limit`) for tasks and builder `D` — `M` · [D6](BACKLOG_RESEARCH.md#L129). *Started 2026-12-14:* `robocoder/spec.py` has the typed `CustomTaskSpec` (rig `arm_reach`, goal `reach` only), bounds validation (kinematic annulus plus `safety.toml` box), canonical hash, English renderer and a zero-action gate. Not yet: compile to a runnable `TaskSpec`, check terms beyond `reached`/hold, push goals, second rig. Not user-visible.
 - **U5** *(P2)* — Side-by-side attempt comparison view with code diff within the same run — `M` · [U5](BACKLOG_RESEARCH.md#L85)
 - **U7** *(P2)* — Accessibility (keyboard attempt/playback controls, clip captions, non-color-only pass/fail) — `S` · [U7](BACKLOG_RESEARCH.md#L87)
 - **U8** *(P2)* — Undo and restore any earlier attempt's controller in the playground — `S` · [U8](BACKLOG_RESEARCH.md#L88)

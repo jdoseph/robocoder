@@ -2,7 +2,7 @@
 
 Status: **design only, no code.** Required step before any user-facing build (see [HARNESS_ROADMAP.md](../HARNESS_ROADMAP.md) items D, E, H, I, U2, U3, D6).
 Inputs: two independent critiques (Claude and agy/Gemini) of [HARNESS_ROADMAP.md](../HARNESS_ROADMAP.md), [FRONTEND.md](../FRONTEND.md), [BACKLOG_RESEARCH.md](../BACKLOG_RESEARCH.md). Raw text lives in `/workspace/robocoder-lanes/pg-claude.out` and `pg-agy.out` on the box (not committed).
-Neither critic ran code; claims about the harness come from the docs and layout. Verify during slice 0.
+Neither critic ran code; claims about the harness came from the docs and layout. Slice 0 (2026-12-14) checked them against the code, see [Slice 0 findings](#slice-0-findings).
 
 ## Decision gist
 
@@ -60,14 +60,26 @@ Keys: browser memory (optional `sessionStorage`, never `localStorage`), sent per
 
 ## MVP slice plan
 
-0. **Verify (S):** check the claims neither critic verified (harness env scrubbing, `loop.solve` hooks, `make_clip` seed choice). Update this doc.
+0. **Verify (S), done 2026-12-14:** see [Slice 0 findings](#slice-0-findings).
 1. **E0 (S):** read-only playground shell: templates (I), replay of a saved run next to the code diff and F summaries on existing data. No execution.
-2. **D6 + compiler (M):** `CustomTaskSpec` schema, catalog, one rig (`arm_reach`), reach and push, template English renderer, validation gate, unit tests. Form-built, no LLM.
+2. **D6 + compiler (M), first cut landed 2026-12-14 (not user-visible):** `robocoder/spec.py` + `tests/test_spec.py` cover schema, bounds (annulus and `safety.toml` ee box), canonical hash (-0.0 normalized, duplicate keys rejected), English renderer and the zero-action gate for `arm_reach` reach. Still open in this slice: compile to a runnable `TaskSpec`, push goal, check-term AST, preview render.
+   Original scope: `CustomTaskSpec` schema, catalog, one rig (`arm_reach`), reach and push, template English renderer, validation gate, unit tests. Form-built, no LLM.
 3. **`HttpLlmAgent` + streaming `solve()` (M):** Anthropic/OpenAI adapter, O10 redaction and canary test, `on_event` and cancel in `solve`.
 4. **`robocoder serve` + `#/play` run flow (M):** SSE, BYO key, cost estimate, preview/confirm, Playwright e2e against a scripted backend (no secrets in CI).
 5. **NL translator (S):** structured output, repair loop, mocked round-trip tests; second rig (`so101`/`arm_2link`) and keyless demo mode.
 6. **Hosted hardening (M, launch gate):** container, cgroups v2, seccomp, T4 CPU-time timeouts, per-IP limits, queue, GC, kill switch; invite-only first.
 7. **Later:** J/G permalinks and remix, more goal families, photos (C8), WASM replay/execution (U10).
+
+## Slice 0 findings
+
+Checked against `robocoder/sandbox.py`, `agents/base.py`, `loop.py` at d9d2732.
+
+- **Controller env scrubbing: holds.** The controller process gets a fixed env (`PATH`, `PYTHONHASHSEED`, `OPENBLAS_NUM_THREADS`, `OMP_NUM_THREADS`; `sandbox.py` ~L256). The no-bwrap fallback passes only the host `PATH`. No API key reaches the controller.
+- **Agent env scrubbing: wrong for CLI agents.** `agents/base.py` (~L250) copies the whole `os.environ` and removes only `ROBOCODER_HELDOUT_SALT` and `ROBOCODER_HELDOUT_REPORTS_DIR`. Any provider key in the server's environment is inherited by a `claude`/`agy` subprocess. This supports `HttpLlmAgent` with per-request keys, and means exposing CLI agents in local mode (open question 3) needs an env allowlist first.
+- **Log redaction (O10): not present for keys.** The only redaction in the code is of held-out seeds in leak-audit findings (`leakaudit.py`, `loop.py`). Nothing scrubs API keys from logs or `RunResult`; the canary-key test is still to be written.
+- **`loop.solve` hooks: confirmed absent.** `solve()` has no `on_event`, cancel flag or callback; results are written at the end of each attempt. Slice 3 must add them.
+- **`make_clip` seed choice: always seed 0.** It encodes the seed 0 GIF only (returns False if none); `summarize()` may name a different failing seed. The replay panel must not assume the clip shows the failure.
+- **Task registry:** tasks are Python packages under `robocoder/tasks/` exposing a `TaskSpec` of callables (`reset/observe/apply/check`). Slice 2 therefore compiles a spec in-process (`robocoder/spec.py`) rather than generating a package.
 
 ## Risks
 
