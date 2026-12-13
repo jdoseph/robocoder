@@ -13,7 +13,7 @@ All scripts source `scripts/env.sh`. It sets `REPO=/workspace/robocoder`, `VENV=
 
 1. `scripts/setup.sh` is idempotent. It creates the venv, runs `pip install -e $REPO pytest`, and installs `playwright-core` in `$PWDIR`. The viewer's own `web/node_modules` is not needed because the drive script uses the system `/usr/bin/google-chrome`.
 2. CLI: `. scripts/env.sh` puts `robocoder` on PATH with `MUJOCO_GL=egl`. Run it from `$REPO`. `run`, `leaderboard` and the default `eval --out` write to cwd-relative `runs/`, `results/`, `LEADERBOARD.md` and `docs/`.
-3. Viewer: `scripts/start_viewer.sh` runs `node web/server.mjs` from the repo root, detached, and writes its pid to `$EVID_ROOT/viewer.pid`. It exits 0 once `http://localhost:4173/web/index.html` returns 200 and the log says `serving <repo> on 4173`. It refuses (exit 2) if something else already serves that port; pick another with `PORT=4180`. The server serves the whole repo root, so pages live under `/web/...`.
+3. Viewer: `scripts/start_viewer.sh` runs `node web/server.mjs` from the repo root, detached, and writes its pid to `$EVID_ROOT/viewer.pid`. It exits 0 once `http://localhost:4173/web/index.html` returns 200 and the log says `serving /web/, /results/, /docs/ from <repo> on 4173`. It refuses (exit 2) if something else already serves that port; pick another with `PORT=4180`. The server only serves `/web/`, `/results/`, and `/docs/` (everything else returns 404), so pages live under `/web/...`.
 
 ## Doctor
 

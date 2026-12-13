@@ -1,25 +1,46 @@
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
-import { extname, join, normalize, resolve } from "node:path";
+import { readFile, realpath, stat } from "node:fs/promises";
+import { extname, posix, resolve, sep } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
 const port = Number(process.env.PORT || 4173);
+const allowed = ["web", "results", "docs"];
 const types = {
   ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json",
   ".mp4": "video/mp4", ".gif": "image/gif", ".png": "image/png",
 };
 
-createServer(async (req, res) => {
-  const path = normalize(decodeURIComponent(new URL(req.url, "http://x").pathname));
-  const file = join(root, path.endsWith("/") ? path + "index.html" : path);
-  if (!file.startsWith(root)) {
-    res.writeHead(403).end();
-    return;
-  }
+async function resolveAllowed(rawUrl) {
+  const rawPath = (rawUrl || "").split(/[?#]/, 1)[0];
+  if (!rawPath || rawPath.includes("\\")) return null;
+  let pathname;
   try {
+    pathname = decodeURIComponent(new URL(rawUrl, "http://x").pathname);
+  } catch {
+    return null;
+  }
+  if (pathname.includes("\\") || pathname.includes("\0")) return null;
+  const normalized = posix.normalize(pathname);
+  const dir = allowed.find((d) => normalized.startsWith(`/${d}/`));
+  if (!dir) return null;
+  const rel = normalized.endsWith("/") ? `${normalized}index.html` : normalized;
+  const allowedRoot = await realpath(resolve(root, dir));
+  const realFile = await realpath(resolve(root, rel.slice(1)));
+  if (!realFile.startsWith(allowedRoot + sep)) return null;
+  if (!(await stat(realFile)).isFile()) return null;
+  return realFile;
+}
+
+createServer(async (req, res) => {
+  try {
+    const file = await resolveAllowed(req.url);
+    if (!file) {
+      res.writeHead(404).end("not found");
+      return;
+    }
     const body = await readFile(file);
     res.writeHead(200, { "content-type": types[extname(file)] || "application/octet-stream" }).end(body);
   } catch {
     res.writeHead(404).end("not found");
   }
-}).listen(port, () => console.log(`serving ${root} on ${port}`));
+}).listen(port, () => console.log(`serving /web/, /results/, /docs/ from ${root} on ${port}`));
