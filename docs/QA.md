@@ -69,3 +69,10 @@ Scope: what changed since the 10:03 pass: T1 errored vs failed attempts (7772371
 ## so101_reach review (gemini, commit 8c4cb92) — 2026-12-13
 - Fixed: `make_videos.multi_trial` lost `return frames` (test: `test_every_feature_generator_returns_frames`); flaky `test_failed_start_leaks_no_tempdir` scanned the shared system tempdir (now a private TMPDIR); safety filter applied `relative_target` after `bounds` and counted soft-limit overshoot as a clamp (bounds now last, overshoot under 1% of span not counted; `test_relative_target_never_leaves_bounds`, `test_holding_at_soft_limit_overshoot_is_not_a_sustained_clamp`); `reset()` now guarantees start-to-target >= 0.08 m and a contact-free goal pose (task version 2); `observe()` recomputes kinematics before reading `ee`/Jacobian (`test_observe_is_consistent_with_current_qpos`); false docs (kv damping, 15 units = 0.25-0.42 rad, 13 not 15 decimated meshes, per-joint action range note) and the float32 degenerate triangle in `decimate_meshes.py` (meshes not regenerated).
 - Open: reference controller still fails ~0.5% of seeds (pan pinned at a limit; two attempts at azimuth/active-set fixes were not better, xfail test `test_reference_passes_known_bad_seeds`). `qd_max` is still checked at 50 Hz, not every 5 ms substep. `ee_jac` decision: deferred (see so101_reach README).
+
+## so101_pick_place review fixes (gemini review; task version 2)
+- observe() now runs mj_kinematics/mj_comPos/mj_collision (no stale ee/contacts).
+- Grader: a lift counts only if grasped (both jaws) and outside the goal zone, so drag-then-pop fails (test_drag_then_pop_fails).
+- not_lifted only fires after a full HOLD_TIME rest in the zone (synthetic-history test replaces the push test's reliance).
+- taskversion: shared_dirs must exist and have unique basenames (ValueError); tested.
+- Reference controller: duplicate ik() removed, unused pan_for removed.

@@ -104,6 +104,46 @@ def test_pushing_without_lifting_fails(tmp_path: Path) -> None:
     assert not s.passed and s.metrics["lifted"] == 0.0
 
 
+def _sample(t, z, contacts, goal_d=0.0, vel=0.0):
+    from robocoder.types import Sample
+    obs = {"cube": [goal_d, 0.0, z], "goal": [0.0, 0.0, 0.0], "cube_vel": [vel, 0, 0], "cube_contacts": contacts}
+    return Sample(t=t, obs=obs)
+
+
+def test_not_lifted_needs_full_hold_in_zone() -> None:
+    rest = lambda t: _sample(t, pp.CUBE_HALF, [0.0, 0.0, 0.0])
+    far = _sample(0.0, pp.CUBE_HALF, [0.0, 0.0, 0.0], goal_d=0.2)
+    short = pp.check([far, rest(14.98), rest(15.0)])
+    assert short.reason == "timeout"
+    long_ = pp.check([far] + [rest(14.5 + 0.02 * i) for i in range(26)])
+    assert long_.reason == "not_lifted"
+
+
+def test_lift_without_grasp_does_not_count() -> None:
+    far = dict(goal_d=0.2)
+    hist = [_sample(1.0, 0.05, [0.0, 0.0, 0.0], **far), _sample(2.0, 0.05, [1.0, 0.0, 0.0], **far)]
+    assert pp.check(hist).metrics["lifted"] == 0.0
+    assert pp.check(hist + [_sample(3.0, 0.05, [1.0, 1.0, 0.0], **far)]).metrics["lifted"] == 1.0
+    assert pp.check([_sample(3.0, 0.05, [1.0, 1.0, 0.0])]).metrics["lifted"] == 0.0  # popped inside the zone
+
+
+def test_drag_then_pop_fails(tmp_path: Path) -> None:
+    # Slide the cube along the table into the goal, then only raise it once inside the zone (never lifted while carried).
+    src = ref_source("\nCARRY_Z = 0.012\n_orig = control\ndef control(obs, t):\n"
+                     "    global GRASP_Z\n    if _state.get('phase', 0) >= 5:\n        GRASP_Z = 0.041\n"
+                     "    return _orig(obs, t)\n")
+    s = run(tmp_path, src).seeds[0]
+    assert not s.passed and s.metrics["lifted"] == 0.0, (s.failure_reason, s.metrics)
+
+
+def test_shared_dirs_validated() -> None:
+    with pytest.raises(ValueError):
+        task_hash(replace(TASK, shared_dirs=(HERE / "nope",)))
+    reach = Path(TASK.shared_dirs[0])
+    with pytest.raises(ValueError):
+        task_hash(replace(TASK, shared_dirs=(reach, reach)))
+
+
 def test_carrying_without_release_fails(tmp_path: Path) -> None:
     src = ref_source("\nGRIPPER_OPEN_ORIG = GRIPPER_OPEN\n") + (
         "\n_orig = control\ndef control(obs, t):\n    a = _orig(obs, t)\n"

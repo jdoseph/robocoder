@@ -62,6 +62,9 @@ def _contacts(model: mujoco.MjModel, data: mujoco.MjData) -> list[float]:
 
 
 def observe(model: mujoco.MjModel, data: mujoco.MjData) -> Observation:
+    mujoco.mj_kinematics(model, data)  # mj_step leaves site poses / contacts one substep stale vs qpos
+    mujoco.mj_comPos(model, data)
+    mujoco.mj_collision(model, data)
     lo, hi = joint_ranges(model)
     q_rad = data.qpos[:6].copy()
     q_norm = to_normalized(q_rad, lo, hi)
@@ -106,7 +109,8 @@ def is_placed(sample: Sample) -> bool:
 
 def check(history: list[Sample]) -> Verdict:
     last = history[-1]
-    lifted = any(s.obs["cube"][2] > LIFT_Z for s in history)
+    # a lift only counts while grasped and while carried outside the goal zone (so drag-then-pop at the goal fails)
+    lifted = any(s.obs["cube"][2] > LIFT_Z and is_grasped(s) and goal_distance(s) >= GOAL_TOL for s in history)
     metrics = {
         "final_goal_distance": goal_distance(last),
         "min_goal_distance": min(goal_distance(s) for s in history),
@@ -124,7 +128,7 @@ def check(history: list[Sample]) -> Verdict:
         metrics["time_to_success"] = last.t
         return Verdict("passed", None, f"cube placed in the goal zone and released from t={streak_start:.2f} s", metrics)
     if last.t >= TIME_LIMIT - 1e-9:
-        if streak_start is not None and not lifted:
+        if streak_start is not None and not lifted and last.t - streak_start >= HOLD_TIME - 1e-9:
             reason, msg = "not_lifted", "cube ended in the goal zone but was never lifted (pushing does not count)"
         elif any(last.obs["cube_contacts"]):
             reason, msg = "not_released", "cube still in contact with the robot at the end (not released)"
@@ -151,6 +155,6 @@ TASK = TaskSpec(
     observe=observe,
     apply=apply,
     check=check,
-    version=1,  # bump whenever check/reset/scene changes
+    version=2,  # bump whenever check/reset/scene changes
     shared_dirs=(HERE.parent / "so101_reach",),
 )

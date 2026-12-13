@@ -85,9 +85,6 @@ def control(obs, t):
         d = d / np.linalg.norm(d)
         return np.array([xy[0] - d[0] * JAW_OFFSET, xy[1] - d[1] * JAW_OFFSET, z])
 
-    def pan_for(xy):
-        return np.arctan2(xy[1], xy[0] - 0.0388353)
-
     plan = [  # (tip target, gripper command, dwell steps after arrival)
         (lambda: tip_for(cube[:2], HOVER), GRIPPER_OPEN, 0),
         (lambda: tip_for(cube[:2], GRASP_Z), GRIPPER_OPEN, 5),
@@ -106,8 +103,8 @@ def control(obs, t):
     s["last"] = ph
     if key not in s:
         s[key] = target_fn()
-        s[key + "q"] = to_norm(ik(s[key], np.append(s["q_rad"], 0.0)))
         s["q_rad"] = ik(s[key], np.append(s["q_rad"], 0.0))
+        s[key + "q"] = to_norm(s["q_rad"])
     tgt = s[key]
     qn_goal = s[key + "q"]
     qn_now = q[:5]

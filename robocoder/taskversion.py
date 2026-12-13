@@ -24,8 +24,14 @@ def _grading_files(task: TaskSpec) -> list[tuple[str, Path]]:
         if resolved == ref_path or rel_path.as_posix() == "reference_controller.py":
             continue
         by_name[rel_path.as_posix()] = resolved
+    seen_shared: set[str] = set()
     for shared in task.shared_dirs:
         shared = Path(shared).resolve()
+        if not shared.is_dir():
+            raise ValueError(f"task {task.name}: shared_dirs entry {shared} is not a directory")
+        if shared.name in seen_shared:
+            raise ValueError(f"task {task.name}: duplicate shared_dirs basename {shared.name!r}")
+        seen_shared.add(shared.name)
         for path in shared.rglob("*"):
             rel_path = path.relative_to(shared)
             if not path.is_file() or "__pycache__" in rel_path.parts or path.suffix == ".pyc":
