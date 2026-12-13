@@ -96,6 +96,7 @@ def classify(exc: BaseException, generic: str = "controller_exception") -> dict:
 def load(path: str):
     spec = importlib.util.spec_from_file_location("controller", path)
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     if not callable(getattr(module, "control", None)):
         raise ImportError("controller.py must define control(obs, t)")

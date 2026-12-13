@@ -208,3 +208,11 @@ def test_oversized_reply_is_rejected_without_buffering_it_all(tmp_path: Path) ->
 )
 def test_import_time_failures_are_classified(tmp_path: Path, source: str, reason: str) -> None:
     assert failure_reason(tmp_path, source) == reason
+
+
+def test_dataclass_with_future_annotations_loads(tmp_path: Path) -> None:
+    source = (
+        "from __future__ import annotations\nfrom dataclasses import dataclass\n\n@dataclass\nclass Gains:\n    kp: float = 2.0\n\n"
+        "def control(obs, t):\n    return [Gains().kp]\n"
+    )
+    assert run_controller(tmp_path, source) == [2.0]
