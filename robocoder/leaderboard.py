@@ -51,6 +51,7 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
         solved = [b for b in best if b.solved]
         rate = len(solved) / len(best)
         tokens, cost = tokens_and_cost([r for rs in by_task.values() for r in rs])
+        rates = [b.heldout_pass_rate for b in best if b.heldout_pass_rate is not None]
         overall.append((rate, name, [
             name,
             f"{len(solved)} / {len(best)}",
@@ -59,6 +60,7 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
             fmt_duration(statistics.median(b.total_wall_seconds for b in best)),
             tokens,
             cost,
+            f"{statistics.mean(rates):.0%}" if rates else "-",
         ]))
     overall.sort(key=lambda x: (-x[0], x[1]))
 
@@ -75,7 +77,7 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
         matrix.append(row)
 
     overall_table = (
-        ["agent", "tasks solved / attempted", "pass rate", "mean attempts to solve", "median wall time", "tokens", "cost"],
+        ["agent", "tasks solved / attempted", "pass rate", "mean attempts to solve", "median wall time", "tokens", "cost", "held-out pass rate"],
         [row for _, _, row in overall],
     )
     return overall_table, (["agent", *task_names], matrix)

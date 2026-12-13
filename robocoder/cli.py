@@ -60,7 +60,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         task = get_task(name)
         out_dir = Path("runs") / f"{stamp}_{agent.name}_{task.name}"
         result = solve(task, agent, args.max_attempts, out_dir, Path("results"))
-        print(f"{task.name:<18} {'SOLVED' if result.solved else 'unsolved':<9} attempts={result.attempts_used} wall={result.total_wall_seconds:.0f}s")
+        print(f"{task.name:<18} {'SOLVED' if result.solved else 'unsolved':<9} attempts={result.attempts_used} heldout={result.heldout_pass_rate} wall={result.total_wall_seconds:.0f}s")
         all_solved &= result.solved
     return 0 if all_solved else 1
 

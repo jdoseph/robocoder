@@ -11,6 +11,7 @@ from pathlib import Path
 from robocoder import __version__
 from robocoder.agents.base import Agent
 from robocoder.episode import evaluate, report_markdown
+from robocoder.heldout import evaluate_heldout, feedback_note
 from robocoder.types import AttemptRecord, EpisodeReport, RunResult, TaskSpec
 
 SEEDS = [0, 1, 2]
@@ -47,7 +48,7 @@ def git_commit() -> str | None:
         return None
 
 
-def prepare_workdir(task: TaskSpec, workdir: Path, previous_code: str, previous: EpisodeReport | None, previous_eval: Path | None) -> None:
+def prepare_workdir(task: TaskSpec, workdir: Path, previous_code: str, previous: EpisodeReport | None, previous_eval: Path | None, note: str = "") -> None:
     workdir.mkdir(parents=True, exist_ok=True)
     low, high = task.action_range
     contract = CONTRACT.format(action_dim=task.action_dim, low=low, high=high)
@@ -59,7 +60,7 @@ def prepare_workdir(task: TaskSpec, workdir: Path, previous_code: str, previous:
     feedback = workdir / "feedback"
     shutil.copytree(previous_eval, feedback, ignore=shutil.ignore_patterns("*.gif", "report.json"))
     text = report_markdown(previous).replace(str(previous_eval), "feedback")
-    (workdir / "FEEDBACK.md").write_text(f"Result of your previous controller.\n\n{text}")
+    (workdir / "FEEDBACK.md").write_text(f"Result of your previous controller.\n\n{note}{text}")
 
 
 def make_clip(report: EpisodeReport, dest: Path) -> bool:
@@ -105,12 +106,12 @@ def solve(
     started = datetime.now(timezone.utc)
     start = time.monotonic()
     stub = STUB.format(action_dim=task.action_dim)
-    code, report, prev_eval = stub, None, None
+    code, report, prev_eval, note = stub, None, None, ""
     attempts: list[AttemptRecord] = []
 
     for n in range(1, max_attempts + 1):
         workdir = out_dir / f"attempt_{n}"
-        prepare_workdir(task, workdir, code, report, prev_eval)
+        prepare_workdir(task, workdir, code, report, prev_eval, note)
         call = agent.write_controller(workdir, PROMPT)
 
         controller = workdir / "controller.py"
@@ -126,12 +127,20 @@ def solve(
             clip = rel if make_clip(report, results_dir / rel) else None
 
         reasons, message = summarize(report)
+        heldout_passed = heldout_rate = None
+        note = ""
+        if report.passed:
+            failed, total = evaluate_heldout(task, controller)
+            heldout_passed, heldout_rate = failed == 0, round((total - failed) / total, 4)
+            if failed:
+                message = feedback_note(failed, total)
+                note = message + "\n\n"
         diff = "".join(difflib.unified_diff(
             code.splitlines(keepends=True), new_code.splitlines(keepends=True), "previous/controller.py", "controller.py"
         ))
         attempts.append(AttemptRecord(
             attempt=n,
-            passed=report.passed,
+            passed=report.passed and heldout_passed is True,
             failure_reasons=reasons,
             agent_seconds=round(call.seconds, 2),
             eval_seconds=round(eval_seconds, 2),
@@ -142,9 +151,11 @@ def solve(
             output_tokens=call.output_tokens,
             cost_usd=call.cost_usd,
             clip=clip,
+            heldout_passed=heldout_passed,
+            heldout_pass_rate=heldout_rate,
         ))
         code, prev_eval = new_code, eval_dir
-        if report.passed:
+        if attempts[-1].passed:
             break
 
     result = RunResult(
@@ -159,6 +170,8 @@ def solve(
         harness_version=__version__,
         git_commit=git_commit(),
         run_id=run_id,
+        heldout_passed=attempts[-1].heldout_passed if attempts else None,
+        heldout_pass_rate=attempts[-1].heldout_pass_rate if attempts else None,
     )
     if results_dir is not None:
         save_result(result, code, results_dir)

@@ -93,6 +93,8 @@ class AttemptRecord:
     output_tokens: int | None = None
     cost_usd: float | None = None
     clip: str | None = None
+    heldout_passed: bool | None = None
+    heldout_pass_rate: float | None = None
 
 
 @dataclass(frozen=True)
@@ -108,6 +110,8 @@ class RunResult:
     harness_version: str
     git_commit: str | None
     run_id: str = ""
+    heldout_passed: bool | None = None
+    heldout_pass_rate: float | None = None
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2)

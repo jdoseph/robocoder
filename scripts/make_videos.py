@@ -15,6 +15,7 @@ import imageio.v3 as iio
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from robocoder.heldout import heldout_seeds, overfit_arm_reach_source
 from robocoder.episode import evaluate, report_markdown
 from robocoder.tasks import TASKS, get_task
 from robocoder.types import EpisodeReport
@@ -207,12 +208,41 @@ def leaderboard(work: Path) -> Frames:
     return frames
 
 
+def heldout_seeds_video(work: Path) -> Frames:
+    task = get_task("arm_reach")
+    cheat = write_controller(work, "overfit", overfit_arm_reach_source(task))
+    hidden = heldout_seeds(task.name)[0]
+    vis = run(task.name, cheat, work, "ho_vis", seeds=(0,)).seeds[0]
+    hid = run(task.name, cheat, work, "ho_hid", seeds=(hidden,)).seeds[0]
+    frames = card("Held-out seeds", [
+        "The agent sees seeds 0, 1, 2 in its feedback.",
+        "The verifier also runs seeds the agent never sees.",
+        "",
+        "Here: a controller that memorized the visible",
+        "targets instead of solving the task.",
+    ], 4)
+    frames += clip(gif_frames(vis.gif), "Visible seed 0: the memorized controller passes.", GOOD, dup=2)
+    frames += clip(gif_frames(hid.gif), "Held-out seed (hidden from the agent): the arm hangs.", BAD, dup=2)
+    frames += card("What the agent is told", [
+        "passed the visible seeds but failed",
+        "N of M held-out seeds",
+        "",
+        "No seed numbers, metrics, frames or messages.",
+    ], 5, BAD)
+    return frames + card("Why", [
+        "A run counts as solved only if it passes the",
+        "visible AND the held-out seeds.",
+        "Overfitting to the feedback does not pay.",
+    ], 4, GOOD)
+
+
 FEATURES = {
     "feedback_loop": feedback_loop,
     "task_suite": task_suite,
     "sandbox": sandbox,
     "episode_report": episode_report,
     "leaderboard": leaderboard,
+    "heldout_seeds": heldout_seeds_video,
 }
 
 
