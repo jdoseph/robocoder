@@ -34,6 +34,7 @@ pre { background:var(--panel); border:1px solid var(--line); padding:10px; overf
 .ac-clean { color:#2e9e5b }
 .ac-suspicious { color:#d99b26 }
 .ac-cheat { color:#d64545 }
+.ac-unknown { color:#8a8f98 }
 .ac-findings { margin:4px 0 8px 18px; padding:0; font-size:12.5px; color:var(--text) }
 .ac-findings li { margin:2px 0 }
 /* #13: never scroll the whole page sideways; wide tables, code and diffs scroll inside their own box. */

@@ -273,9 +273,10 @@ function antiCheatEl(ac) {
     suspicious: ["anti-cheat: suspicious", "ac-suspicious"],
     cheat: ["anti-cheat: cheat", "ac-cheat"],
   };
-  const [label, cls] = map[ac.status] || ["anti-cheat: clean", "ac-clean"];
+  const known = typeof ac.status === "string" && Object.prototype.hasOwnProperty.call(map, ac.status);
+  const [label, cls] = known ? map[ac.status] : ["anti-cheat: unknown", "ac-unknown"];
   const kids = [el("p", { id: "anticheat-badge", class: `num ac-badge ${cls}`, "data-status": String(ac.status) }, label)];
-  if (ac.status !== "clean" && ac.findings.length) {
+  if (ac.status !== "clean" && Array.isArray(ac.findings) && ac.findings.length) {
     kids.push(el("ul", { id: "anticheat-findings", class: "ac-findings num" }, ...ac.findings.map((f) => {
       const loc = f.line != null ? `line ${f.line} · ` : "";
       const src = f.source ? ` [${f.source}]` : "";
@@ -358,10 +359,10 @@ function runView(runs, id) {
     const newStatus = (rg.new.solved ?? run.solved) ? "solved" : "not solved";
     const reasons = rg.failure_reasons.length ? ` (${rg.failure_reasons.join(", ")})` : "";
     const prevStatus = rg.previous.solved ? "solved" : "not solved";
-    const prevVer = rg.previous.task_version != null ? `v${rg.previous.task_version}` : "v?";
+    const prevVer = rg.previous.task_version != null ? `v${rg.previous.task_version}` : "";
     regradeNodes.push(
       el("p", { class: "muted regrade" },
-        `regraded ${date} under task ${newVer}: ${newStatus}${reasons} · was ${prevStatus} under ${prevVer}`),
+        `regraded ${date} under task ${newVer}: ${newStatus}${reasons} · was ${prevStatus}${prevVer ? ` under ${prevVer}` : ""}`),
     );
   }
   const scoreSuffix = typeof run.score === "number" && Number.isFinite(run.score) ? ` · partial credit ${pct(run.score)}` : "";
