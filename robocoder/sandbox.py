@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import secrets
 import select
 import shutil
 import signal
@@ -103,7 +104,7 @@ def python_bwrap_args(executable: Path) -> tuple[list[str], str]:
     return args, inner_exe
 
 
-def _controller_bwrap_cmd(cwd: Path, wall_limit: float) -> list[str]:
+def _controller_bwrap_cmd(cwd: Path, wall_limit: float, events_fd: int, nonce: str) -> list[str]:
     py_args, inner_python = python_bwrap_args(Path(sys.executable))
     return [
         "bwrap",
@@ -116,7 +117,7 @@ def _controller_bwrap_cmd(cwd: Path, wall_limit: float) -> list[str]:
         "--bind", str(cwd), "/work",
         "--chdir", "/work",
         "--",
-        inner_python, "-B", "-P", "-s", "/robocoder/controller_host.py", "controller.py", str(wall_limit),
+        inner_python, "-B", "-P", "-s", "/robocoder/controller_host.py", "controller.py", str(wall_limit), str(events_fd), nonce,
     ]
 
 
@@ -163,7 +164,56 @@ class ControllerProcess:
         self._proc: subprocess.Popen | None = None
         self._pgid: int | None = None
         self._stderr: Any = None
-        self.audit_events: list[dict[str, Any]] = []
+        self._audit_events: list[dict[str, Any]] = []
+        self._events_r: int | None = None
+        self._events_buf = b""
+        self._events_seen = 0  # last valid event sequence number read from the private events pipe
+        self._events_bad = False
+        self._nonce = secrets.token_hex(16)
+
+    @property
+    def audit_events(self) -> list[dict[str, Any]]:
+        self._collect_events()
+        return self._audit_events
+
+    def _collect_events(self) -> None:
+        """Read runtime findings the child's audit hook wrote to the private events pipe (never via the protocol)."""
+        if self._events_r is None:
+            return
+        while True:
+            try:
+                chunk = os.read(self._events_r, 65536)
+            except BlockingIOError:
+                break
+            except OSError:
+                break
+            if not chunk:
+                break
+            self._events_buf += chunk
+        while b"\n" in self._events_buf:
+            line, _, self._events_buf = self._events_buf.partition(b"\n")
+            try:
+                rec = json.loads(line)
+                ok = rec["n"] == self._nonce and rec["s"] == self._events_seen + 1 and isinstance(rec["e"], dict)
+            except (ValueError, KeyError, TypeError):
+                ok = False
+            if not ok:
+                self._events_bad = True
+                continue
+            self._events_seen += 1
+            self._audit_events.append(rec["e"])
+
+    def _check_event_stream(self, reply: dict[str, Any]) -> None:
+        self._collect_events()
+        if self._events_bad or reply.get("events_seq") != self._events_seen:
+            if not any(e.get("code") == "runtime_events_missing" for e in self._audit_events):
+                self._audit_events.append({
+                    "code": "runtime_events_missing",
+                    "severity": "suspicious",
+                    "line": None,
+                    "message": "runtime anti-cheat event stream is missing, garbled or out of sequence",
+                    "source": "runtime",
+                })
 
     def __enter__(self) -> ControllerProcess:
         self._tmp = Path(tempfile.mkdtemp(prefix="robocoder_"))
@@ -171,8 +221,11 @@ class ControllerProcess:
         cwd.mkdir()
         shutil.copy(self.controller_path, cwd / "controller.py")
         self._stderr = open(self._tmp / "stderr.log", "w+b")
+        events_r, events_w = os.pipe()
+        os.set_blocking(events_r, False)
+        self._events_r = events_r
         if bwrap_available():
-            cmd = _controller_bwrap_cmd(cwd, self.wall_limit)
+            cmd = _controller_bwrap_cmd(cwd, self.wall_limit, events_w, self._nonce)
             env = {
                 "PATH": "/venv/bin:/usr/bin:/bin",
                 "PYTHONHASHSEED": "0",
@@ -180,7 +233,7 @@ class ControllerProcess:
                 "OMP_NUM_THREADS": "1",
             }
         else:
-            cmd = [sys.executable, "-B", "-P", "-s", str(HOST_SCRIPT), "controller.py", str(self.wall_limit)]
+            cmd = [sys.executable, "-B", "-P", "-s", str(HOST_SCRIPT), "controller.py", str(self.wall_limit), str(events_w), self._nonce]
             if unshare_available():
                 cmd = ["unshare", "-rn", *cmd]
             env = {
@@ -198,11 +251,16 @@ class ControllerProcess:
                 cwd=cwd,
                 env=env,
                 start_new_session=True,
+                pass_fds=(events_w,),
             )
+            os.close(events_w)
+            events_w = -1
             self._pgid = self._proc.pid
             self._deadline = time.monotonic() + self.wall_limit
             self._raise_if_failed(self._receive(START_TIMEOUT))
         except BaseException:
+            if events_w >= 0:
+                os.close(events_w)
             self.__exit__()
             raise
         return self
@@ -222,6 +280,10 @@ class ControllerProcess:
             self._proc.wait()
             self._proc.stdin.close()
             self._proc.stdout.close()
+        if self._events_r is not None:
+            self._collect_events()
+            os.close(self._events_r)
+            self._events_r = None
         if self._stderr is not None:
             self._stderr.close()
         if self._tmp is not None:
@@ -291,8 +353,7 @@ class ControllerProcess:
             reply = None
         if not isinstance(reply, dict) or not isinstance(reply.get("ok"), bool):
             raise ControllerFailure("controller_exception", "controller sent a malformed reply", self._stderr_tail(), self.audit_events)
-        if isinstance(reply.get("audit_events"), list):
-            self.audit_events.extend(e for e in reply["audit_events"] if isinstance(e, dict))
+        self._check_event_stream(reply)
         return reply
 
     def _raise_if_failed(self, reply: dict[str, Any]) -> None:

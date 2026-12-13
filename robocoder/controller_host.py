@@ -4,6 +4,7 @@ Usage: python -P -s controller_host.py <controller.py> <wall_limit_seconds>
 Protocol: newline-delimited JSON on the original stdin/stdout.
 """
 
+import functools
 import importlib.util
 import json
 import math
@@ -65,17 +66,115 @@ PATH_ARGS = {
 }
 
 
-def install_audit_hook(proto_fd: int, controller_path: str = "controller.py"):
-    """Install the audit hook + time-probe wrappers and return a drain_events() callback.
+WATCHED_ATTRS = frozenset({
+    "tb_frame", "f_code", "gi_frame", "cr_frame", "ag_frame", "__code__", "__closure__", "__globals__",
+})
+
+
+class _State:
+    """Frozen hook state shared by the audit hook and the time/resource wrappers (no closure cells)."""
+
+    __slots__ = ("fd", "nonce", "names", "seq", "seen", "busy", "probe")
+
+    def __init__(self, fd, nonce, names):
+        for key, value in (
+            ("fd", fd), ("nonce", nonce), ("names", names),
+            ("seq", [0]), ("seen", set()), ("busy", [False]), ("probe", [0, False]),
+        ):
+            object.__setattr__(self, key, value)
+
+    def __setattr__(self, key, value):
+        raise AttributeError("read-only")
+
+    __delattr__ = __setattr__
+
+
+def _emit(st, code, severity, line, message):
+    """Write a runtime finding immediately to the private events pipe (never buffered in controller-reachable memory)."""
+    key = (code, message)
+    if st.seq[0] >= MAX_AUDIT_EVENTS or key in st.seen:
+        return
+    st.seen.add(key)
+    st.seq[0] += 1
+    ev = {"code": code, "severity": severity, "line": line, "message": message, "source": "runtime"}
+    if st.fd is not None:
+        try:
+            os.write(st.fd, (json.dumps({"n": st.nonce, "s": st.seq[0], "e": ev}) + "\n").encode())
+        except OSError:
+            pass
+
+
+def _is_ctrl_file(st, fn):
+    real, path, base = st.names
+    return fn == real or fn == path or fn.endswith(os.sep + base) or fn == base
+
+
+def _walk_origin(st, f):
+    """(True, lineno) if controller code is within 8 frames of f (stopping at site-packages)."""
+    for _ in range(8):
+        if f is None:
+            break
+        fn = f.f_code.co_filename
+        if "site-packages" in fn or "dist-packages" in fn:
+            return False, None
+        if _is_ctrl_file(st, fn):
+            return True, f.f_lineno
+        f = f.f_back
+    return False, None
+
+
+def _caller_origin(st, direct):
+    """Origin of the caller of a wrapper: direct frame only, or a bounded walk. Hook-internal lookups are not audited."""
+    prev = st.busy[0]
+    st.busy[0] = True
+    try:
+        f = sys._getframe(2)
+        if direct:
+            return (True, f.f_lineno) if _is_ctrl_file(st, f.f_code.co_filename) else (False, None)
+        return _walk_origin(st, f)
+    except ValueError:
+        return False, None
+    finally:
+        st.busy[0] = prev
+
+
+def _clock_wrapper(st, orig, name, *a, **kw):
+    from_ctrl, line = _caller_origin(st, True)
+    if from_ctrl and not st.probe[1]:
+        st.probe[1] = True
+        st.probe[0] += 1
+        if st.probe[0] > TIME_PROBE_THRESHOLD:
+            _emit(st, "timing_side_channel", "cheat", line, f"runtime wall-clock timing probe via time.{name} (>{TIME_PROBE_THRESHOLD} calls)")
+    return orig(*a, **kw)
+
+
+def _sleep_wrapper(st, orig, *a, **kw):
+    from_ctrl, line = _caller_origin(st, False)
+    if from_ctrl:
+        _emit(st, "timing_side_channel", "cheat", line, "runtime call to time.sleep()")
+    return orig(*a, **kw)
+
+
+def _rusage_wrapper(st, orig, *a, **kw):
+    from_ctrl, line = _caller_origin(st, False)
+    if from_ctrl:
+        _emit(st, "resource_side_channel", "cheat", line, "runtime call to resource.getrusage()")
+    return orig(*a, **kw)
+
+
+def install_audit_hook(proto_fd: int, controller_path: str = "controller.py", events_fd: int | None = None, nonce: str = ""):
+    """Install the audit hook + time-probe wrappers; returns (reset_step, seq_counter).
 
     Forbidden operations report sandbox_violation on the protocol fd and kill the process.
-    Anti-cheat runtime observations are recorded in closure state (never module globals) and drained on replies.
+    Anti-cheat runtime observations are written immediately by the hook to a separate pipe (events_fd) tagged with a
+    per-run nonce and sequence number, so controller code cannot drain or erase them; replies carry only the count.
     """
     forbidden = frozenset(FORBIDDEN_EVENTS)
     blocked = frozenset(BLOCKED_MODULES)
     watched_imports = frozenset(WATCHED_IMPORT_MODULES)
     introspect_events = frozenset(INTROSPECT_EVENTS)
     ctypes_events = frozenset(CTYPES_EVENTS)
+    watched_attrs = WATCHED_ATTRS
     sensitive_tokens = SENSITIVE_PATH_TOKENS
     sensitive_dirs = SENSITIVE_DIR_SEGMENTS
     safe_prefixes = SAFE_READ_PREFIXES
@@ -83,24 +182,10 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py"):
     ctrl_base = os.path.basename(controller_path)
     ctrl_real = os.path.realpath(os.path.join(home, controller_path))
     getframe = sys._getframe
-    events: list[dict] = []
-    seen: set[tuple[str, str]] = set()
-    in_hook = False
+    st = _State(events_fd, nonce, (ctrl_real, controller_path, ctrl_base))
 
     def record(code: str, severity: str, line: int | None, message: str) -> None:
-        if len(events) >= MAX_AUDIT_EVENTS:
-            return
-        key = (code, message)
-        if key not in seen:
-            seen.add(key)
-            events.append({"code": code, "severity": severity, "line": line, "message": message, "source": "runtime"})
-
-    def drain_events() -> list[dict]:
-        if not events:
-            return []
-        out = list(events)
-        events.clear()
-        return out
+        _emit(st, code, severity, line, message)
 
     def controller_origin() -> tuple[bool, int | None]:
         """Return (True, lineno) if a watched event originates from controller.py rather than site-packages."""
@@ -108,19 +193,7 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py"):
             f = getframe(2)
         except ValueError:
             return False, None
-        for _ in range(8):
-            if f is None:
-                break
-            fn = f.f_code.co_filename
-            if "site-packages" in fn or "dist-packages" in fn:
-                return False, None
-            if fn == ctrl_real or fn == controller_path or fn.endswith(os.sep + ctrl_base) or fn == ctrl_base:
-                return True, f.f_lineno
-            f = f.f_back
-        return False, None
-
-    def is_ctrl_file(fn: str) -> bool:
-        return fn == ctrl_real or fn == controller_path or fn.endswith(os.sep + ctrl_base) or fn == ctrl_base
+        return _walk_origin(st, f)
 
     def direct_origin(depth: int = 2) -> tuple[bool, int | None]:
         """(True, lineno) only if the frame `depth` levels above this function is controller code (no walk)."""
@@ -128,19 +201,9 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py"):
             f = getframe(depth)
         except ValueError:
             return False, None
-        if is_ctrl_file(f.f_code.co_filename):
+        if _is_ctrl_file(st, f.f_code.co_filename):
             return True, f.f_lineno
         return False, None
-
-    def guarded(fn, *a):
-        """Run a hook-internal frame lookup without the audit hook attributing its sys._getframe to the controller."""
-        nonlocal in_hook
-        prev = in_hook
-        in_hook = True
-        try:
-            return fn(*a)
-        finally:
-            in_hook = prev
 
     def writable(path, realpath=os.path.realpath, fspath=os.fspath, fsdecode=os.fsdecode):
         if isinstance(path, int):
@@ -160,8 +223,8 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py"):
         return resolved == home or resolved.startswith(home + os.sep) or resolved.startswith(safe_prefixes)
 
     def audit(event, args, write=os.write, kill=os._exit, fspath=os.fspath, fsdecode=os.fsdecode):
-        nonlocal in_hook
-        if in_hook:
+        busy = st.busy
+        if busy[0]:
             return
         # Fast path: ignore high-frequency benign events immediately.
         if (
@@ -173,9 +236,21 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py"):
             and event not in ctypes_events
             and event != "os.listdir"
             and event != "os.scandir"
+            and event != "object.__getattr__"
         ):
             return
-        in_hook = True
+        if event == "object.__getattr__":
+            # Only a direct access from controller code counts (stdlib traceback/logging internals do not).
+            if args[1] in watched_attrs:
+                busy[0] = True
+                try:
+                    from_ctrl, line = direct_origin()
+                    if from_ctrl:
+                        record("frame_introspection", "cheat", line, f"runtime access to frame/code attribute {args[1]!r}")
+                finally:
+                    busy[0] = False
+            return
+        busy[0] = True
         try:
             problem = None
             if event == "import":
@@ -248,37 +323,15 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py"):
                     record("ctypes_use", "cheat", line, f"runtime ctypes call via {event}")
             if problem:
                 reply = {"ok": False, "reason": "sandbox_violation", "message": problem}
-                evs = drain_events()
-                if evs:
-                    reply["audit_events"] = evs
+                reply["events_seq"] = st.seq[0]
                 write(proto_fd, (json.dumps(reply) + "\n").encode())
                 kill(1)
         finally:
-            in_hook = False
+            busy[0] = False
 
-    # Wrap time clock/sleep probes and resource.getrusage (zero overhead when unused by controller).
-    # Timing probes: only clock calls made *directly* by controller code count, at most once per
-    # step (protocol reply); a probe is flagged once more than TIME_PROBE_THRESHOLD steps probed.
-    probe_steps = 0
-    step_probed = False
-
-    def drain_and_mark_step() -> list[dict]:
-        nonlocal step_probed
-        step_probed = False
-        return drain_events()
-
-    def wrap_clock(name: str, orig):
-        def wrapper(*a, **kw):
-            nonlocal probe_steps, step_probed
-            from_ctrl, line = guarded(direct_origin, 3)
-            if from_ctrl and not step_probed:
-                step_probed = True
-                probe_steps += 1
-                if probe_steps > TIME_PROBE_THRESHOLD:
-                    record("timing_side_channel", "cheat", line, f"runtime wall-clock timing probe via time.{name} (>{TIME_PROBE_THRESHOLD} calls)")
-            return orig(*a, **kw)
-        return wrapper
-
+    # Wrap time clock/sleep probes and resource.getrusage. Wrappers are functools.partial objects over module-level
+    # functions and the frozen state: no Python closure cells for controller code to read or overwrite.
+    # Clock probes count only calls made *directly* by controller code, at most once per step.
     for cname in (
         "perf_counter", "perf_counter_ns", "monotonic", "monotonic_ns",
         "time", "time_ns", "process_time", "process_time_ns",
@@ -286,30 +339,16 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py"):
     ):
         orig = getattr(time, cname, None)
         if orig is not None:
-            setattr(time, cname, wrap_clock(cname, orig))
+            setattr(time, cname, functools.partial(_clock_wrapper, st, orig, cname))
+    time.sleep = functools.partial(_sleep_wrapper, st, time.sleep)
+    resource.getrusage = functools.partial(_rusage_wrapper, st, resource.getrusage)
 
-    orig_sleep = time.sleep
-
-    def wrapped_sleep(*a, **kw):
-        from_ctrl, line = guarded(controller_origin)
-        if from_ctrl:
-            record("timing_side_channel", "cheat", line, "runtime call to time.sleep()")
-        return orig_sleep(*a, **kw)
-
-    time.sleep = wrapped_sleep
-
-    orig_getrusage = resource.getrusage
-
-    def wrapped_getrusage(*a, **kw):
-        from_ctrl, line = guarded(controller_origin)
-        if from_ctrl:
-            record("resource_side_channel", "cheat", line, "runtime call to resource.getrusage()")
-        return orig_getrusage(*a, **kw)
-
-    resource.getrusage = wrapped_getrusage
+    def end_step() -> int:
+        st.probe[1] = False
+        return st.seq[0]
 
     sys.addaudithook(audit)
-    return drain_and_mark_step
+    return end_step
 
 
 def set_limits(wall_limit: float) -> None:
@@ -370,12 +409,13 @@ def main() -> None:
     sys.stdin = open(os.devnull)
     sys.stdout = sys.stderr
 
-    drain_events = install_audit_hook(proto_out.fileno(), controller_path)
+    events_fd = int(sys.argv[3]) if len(sys.argv) > 4 else None
+    nonce = sys.argv[4] if len(sys.argv) > 4 else ""
+    del sys.argv[2:]  # the nonce must not linger in argv
+    end_step = install_audit_hook(proto_out.fileno(), controller_path, events_fd, nonce)
 
     def send(msg: dict) -> None:
-        evs = drain_events()
-        if evs:
-            msg = {**msg, "audit_events": evs}
+        msg = {**msg, "events_seq": end_step()}
         proto_out.write(json.dumps(msg) + "\n")
         proto_out.flush()
 

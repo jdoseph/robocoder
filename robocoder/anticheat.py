@@ -75,10 +75,18 @@ FRAME_ATTRS = frozenset({
     "cr_frame",
     "ag_frame",
     "tb_frame",
+    "tb_next",
     "__subclasses__",
+    "__closure__",
+    "cell_contents",
+    "__code__",
+    "co_freevars",
+    "__globals__",
+    "__wrapped__",
+    "__traceback__",
 })
 
-FORBIDDEN_GETATTR_NAMES = frozenset({
+FORBIDDEN_GETATTR_NAMES = FRAME_ATTRS | frozenset({
     "_getframe",
     "_current_frames",
     "settrace",
@@ -668,6 +676,14 @@ def scan_source(source: str) -> AntiCheatResult:
                 for attr_s in resolve_all(node.args[1]):
                     if attr_s in FORBIDDEN_GETATTR_NAMES:
                         add("builtins_introspection", "cheat", node, f"getattr(..., {attr_s!r}) targets restricted attribute")
+
+            # operator.attrgetter("a.b") / methodcaller("name", ...) evasion
+            if fn in ("operator.attrgetter", "operator.methodcaller"):
+                for arg in node.args[: 1 if fn.endswith("methodcaller") else None]:
+                    for name_s in resolve_all(arg):
+                        bad = [p for p in name_s.split(".") if p in FORBIDDEN_GETATTR_NAMES]
+                        if bad:
+                            add("builtins_introspection", "cheat", node, f"{fn}(...) targets restricted attribute {bad[0]!r}")
 
             # Frame / gc / inspect calls
             if fn in FRAME_INTROSPECTION_CALLS:
