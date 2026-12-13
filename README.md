@@ -12,7 +12,8 @@ In plain words: AI teaches itself to make robots do things inside a video game.
 2. A coding agent (Claude Code, Antigravity, or anything with a CLI) gets the task brief and writes `controller.py`.
 3. robocoder runs the controller in MuJoCo across several random seeds. The controller runs in its own sandboxed process and only sees observations, so it can't read or edit the simulator state.
 4. The agent gets a report back: pass or fail per seed, a one-line failure reason ("pole angle reached 0.41 rad at t=1.84 s"), metrics, the traceback if it crashed, and rendered frames it can open.
-5. Repeat until it passes or runs out of attempts. Each run is saved as JSON, and the leaderboard ranks agents as robot programmers.
+5. Repeat until it passes or runs out of attempts. A pass on the visible seeds is then checked on held-out seeds the agent never sees, so a controller that memorizes the visible cases doesn't count as solved.
+6. Each run is saved as JSON, and the leaderboard ranks agents as robot programmers.
 
 The controller contract:
 
@@ -51,8 +52,13 @@ Each feature has a short video in `docs/videos/`; [docs/FEATURES.md](docs/FEATUR
 - [Sandbox](docs/videos/sandbox.mp4)
 - [Episode report](docs/videos/episode_report.mp4)
 - [Leaderboard](docs/videos/leaderboard.mp4)
+- [Held-out seeds](docs/videos/heldout_seeds.mp4)
 
-Design docs: [architecture](docs/ARCHITECTURE.md), [frontend](docs/FRONTEND.md), [harness roadmap](docs/HARNESS_ROADMAP.md), [competitors](docs/COMPETITORS.md), [QA](docs/QA.md).
+Design docs: [architecture](docs/ARCHITECTURE.md), [frontend](docs/FRONTEND.md), [harness roadmap](docs/HARNESS_ROADMAP.md), [competitors](docs/COMPETITORS.md), [QA](docs/QA.md), [harness landscape](docs/HARNESS_LANDSCAPE.md).
+
+Agents working on this repo can verify it with the project skill in `.cursor/skills/verify-robocoder/`.
+
+The core stays in Python because MuJoCo, the robotics tooling, and the controllers agents write are all Python. A Rust runner for untrusted controllers is an option for later, once the leaderboard takes public submissions; [ARCHITECTURE.md](docs/ARCHITECTURE.md) has the trigger and the interface.
 
 ## Quickstart
 
