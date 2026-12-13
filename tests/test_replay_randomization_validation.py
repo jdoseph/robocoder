@@ -118,3 +118,18 @@ def test_tampered_trajectory_hash_with_bad_params_keeps_flag(tmp_path):
     assert r.status == "diverged" and r.tampered
     assert any("trajectory_sha256" in d for d in r.differences)
     assert any("joint_damping_scale" in d for d in r.differences)
+
+
+def test_huge_int_param_keeps_tampered_flag(tmp_path):
+    # JSON allows integers like 10**400; math.isfinite() on them raises OverflowError,
+    # which must not escape into the generic except and clear the tampered flag.
+    out = _record(tmp_path)
+    _edit(out, lambda p: {**p, "joint_damping_scale": 10**400})
+    report = EpisodeReport.from_json((out / "report.json").read_text())
+    assert report.seeds[0].randomization["joint_damping_scale"] == 10**400
+    report.seeds[0] = dataclasses.replace(report.seeds[0], trajectory_sha256="0" * 64)
+    (out / "report.json").write_text(report.to_json())
+    r = _replay1(out)
+    assert r.status == "diverged" and r.tampered
+    assert any("trajectory_sha256" in d for d in r.differences)
+    assert any("joint_damping_scale" in d for d in r.differences)
