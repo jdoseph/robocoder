@@ -1,6 +1,15 @@
 # Frontend
 
-Status: not built. This is the plan for `web/`.
+Status: built (`web/index.html`, `web/app.js`). The rest of this file is the original plan; where they differ, `app.js` wins.
+
+![leaderboard](screenshots/leaderboard.png)
+![viewer](screenshots/viewer.png)
+
+Implemented notes:
+- Leaderboard metrics mirror `robocoder/leaderboard.py`: best run per agent and task, pass rate over tasks, mean attempts over solved, median wall time of best runs, tokens and cost summed over all runs, held-out column is the mean `heldout_pass_rate` of best runs. Durations are rounded to whole seconds first (`1m00s`, never `1m60s`).
+- The viewer shows `heldout_passed` / `heldout_pass_rate` per attempt and per run.
+- Safety: `?data=` and clip paths must be same-origin relative URLs (no scheme, `//`, or backslashes); all text goes in via text nodes; malformed JSON, shapes, or hashes degrade to an error message.
+- Tests: `cd web && npm ci && npx playwright test` (uses system Chrome for H.264 clips; set `PW_PORT` to change the port). `tests/real-data.spec.mjs` runs against the real `results/index.json`.
 
 ## What it is
 

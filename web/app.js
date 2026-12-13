@@ -1,12 +1,23 @@
 const app = document.getElementById("app");
 const params = new URLSearchParams(location.search);
-const dataUrl = new URL(params.get("data") || "../results/index.json", location.href);
-const baseUrl = new URL(".", dataUrl);
+
+// Only same-origin relative URLs are ever fetched or embedded.
+function sameOriginUrl(raw, base) {
+  try {
+    if (typeof raw !== "string" || !raw || raw.includes("\\") || raw.startsWith("//") || /^[a-z][a-z0-9+.-]*:/i.test(raw)) return null;
+    const u = new URL(raw, base);
+    return u.origin === location.origin ? u : null;
+  } catch {
+    return null;
+  }
+}
+const dataUrl = sameOriginUrl(params.get("data") || "../results/index.json", location.href);
+const baseUrl = dataUrl ? new URL(".", dataUrl) : null;
 
 const el = (tag, attrs = {}, ...kids) => {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
-  n.append(...kids.filter((k) => k != null));
+  n.append(...kids.filter((k) => k != null)); // strings become text nodes: never parsed as HTML
   return n;
 };
 
@@ -18,63 +29,67 @@ const median = (xs) => {
   const m = s.length >> 1;
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
-const fmtDur = (s) => {
-  if (s == null) return "–";
-  return s >= 60 ? `${Math.floor(s / 60)}m${String(Math.round(s % 60)).padStart(2, "0")}s` : `${s.toFixed(1)}s`;
+// Mirrors leaderboard.fmt_duration: round first, then split into minutes and seconds.
+const fmtDur = (x) => {
+  if (x == null || !Number.isFinite(x)) return "–";
+  const s = Math.round(x);
+  return s >= 60 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s` : `${s}s`;
 };
-const fmtNum = (x, d = 1) => (x == null ? "–" : x.toFixed(d));
+const fmtNum = (x, d = 1) => (x == null ? "-" : x.toFixed(d));
+const pct = (x) => `${(x * 100).toFixed(0)}%`;
 const agentKey = (r) => (r.model && r.model !== "default" ? `${r.agent} (${r.model})` : r.agent);
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+// Mirrors leaderboard.best_run: solved first, then fewer attempts, less time, run_id.
+const bestRun = (rs) => [...rs].sort((a, b) =>
+  (!a.solved - !b.solved) || (a.attempts_used - b.attempts_used) ||
+  (a.total_wall_seconds - b.total_wall_seconds) || cmp(a.run_id, b.run_id))[0];
+const yesNo = (v) => (v == null ? "–" : v ? "✓ pass" : "✗ fail");
 
-function tokens(run) {
-  const a = run.attempts.filter((x) => x.input_tokens != null || x.output_tokens != null);
-  return a.length ? sum(a.map((x) => (x.input_tokens || 0) + (x.output_tokens || 0))) : null;
-}
-function cost(run) {
-  const a = run.attempts.filter((x) => x.cost_usd != null);
-  return a.length ? sum(a.map((x) => x.cost_usd)) : null;
-}
-
+// Mirrors leaderboard.tables: per agent, best run per task; tokens/cost over all runs.
 function leaderboard(runs) {
   const agents = [...new Set(runs.map(agentKey))].sort();
   const tasks = [...new Set(runs.map((r) => r.task))].sort();
   const rows = agents.map((a) => {
     const rs = runs.filter((r) => agentKey(r) === a);
-    const solvedRuns = rs.filter((r) => r.solved);
-    const tok = rs.map(tokens).filter((x) => x != null);
-    const cst = rs.map(cost).filter((x) => x != null);
+    const best = tasks.map((t) => rs.filter((r) => r.task === t)).filter((x) => x.length).map(bestRun);
+    const solved = best.filter((b) => b.solved);
+    const atts = rs.flatMap((r) => r.attempts);
+    const tok = atts.filter((x) => x.input_tokens != null).map((x) => (x.input_tokens || 0) + (x.output_tokens || 0));
+    const cst = atts.filter((x) => x.cost_usd != null).map((x) => x.cost_usd);
+    const ho = best.map((b) => b.heldout_pass_rate).filter((x) => x != null);
     return {
       a,
-      passRate: solvedRuns.length / rs.length,
-      solvedTasks: new Set(solvedRuns.map((r) => r.task)).size,
-      attemptedTasks: new Set(rs.map((r) => r.task)).size,
-      meanAtt: mean(solvedRuns.map((r) => r.attempts_used)),
-      medWall: median(rs.map((r) => r.total_wall_seconds)),
+      passRate: solved.length / best.length,
+      solved: solved.length,
+      attempted: best.length,
+      meanAtt: mean(solved.map((r) => r.attempts_used)),
+      medWall: median(best.map((r) => r.total_wall_seconds)),
       tok: tok.length ? sum(tok) : null,
       cst: cst.length ? sum(cst) : null,
+      ho: ho.length ? mean(ho) : null,
     };
-  });
-  const hasTok = rows.some((r) => r.tok != null);
-  const hasCost = rows.some((r) => r.cst != null);
-  const head = ["Agent", "Pass rate", "Tasks solved", "Mean attempts", "Median wall", ...(hasTok ? ["Tokens"] : []), ...(hasCost ? ["Cost"] : [])];
+  }).sort((x, y) => (y.passRate - x.passRate) || cmp(x.a, y.a));
+  const head = ["Agent", "Tasks solved", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost", "Held-out"];
   const t1 = el("table", { id: "leaderboard" },
     el("thead", {}, el("tr", {}, ...head.map((h, i) => el("th", i ? { class: "num" } : {}, h)))),
     el("tbody", {}, ...rows.map((r) => el("tr", {},
       el("td", {}, r.a),
-      el("td", { class: "num" }, `${(r.passRate * 100).toFixed(0)}%`),
-      el("td", { class: "num" }, `${r.solvedTasks}/${r.attemptedTasks}`),
+      el("td", { class: "num" }, `${r.solved} / ${r.attempted}`),
+      el("td", { class: "num" }, pct(r.passRate)),
       el("td", { class: "num" }, fmtNum(r.meanAtt)),
       el("td", { class: "num" }, fmtDur(r.medWall)),
-      hasTok ? el("td", { class: "num" }, r.tok == null ? "–" : r.tok.toLocaleString("en-US")) : null,
-      hasCost ? el("td", { class: "num" }, r.cst == null ? "–" : `$${r.cst.toFixed(2)}`) : null,
+      el("td", { class: "num" }, r.tok == null ? "-" : r.tok.toLocaleString("en-US")),
+      el("td", { class: "num" }, r.cst == null ? "-" : `$${r.cst.toFixed(2)}`),
+      el("td", { class: "num heldout" }, r.ho == null ? "-" : pct(r.ho)),
     ))));
   const t2 = el("table", { id: "matrix" },
     el("thead", {}, el("tr", {}, el("th", {}, "Agent"), ...tasks.map((t) => el("th", {}, t)))),
     el("tbody", {}, ...agents.map((a) => el("tr", {}, el("td", {}, a), ...tasks.map((t) => {
       const rs = runs.filter((r) => agentKey(r) === a && r.task === t);
-      if (!rs.length) return el("td", { class: "muted" }, "–");
-      return el("td", {}, ...rs.map((r) => el("div", {},
-        el("a", { href: `#/run/${encodeURIComponent(r.run_id)}`, class: `num ${r.solved ? "ok" : "fail"}` },
-          `${r.solved ? "✓" : "✗"} ${r.attempts_used} att, ${fmtDur(r.total_wall_seconds)}`))));
+      if (!rs.length) return el("td", { class: "muted" }, "-");
+      const r = bestRun(rs);
+      return el("td", {}, el("a", { href: `#/run/${encodeURIComponent(r.run_id)}`, class: `num ${r.solved ? "ok" : "fail"}` },
+        r.solved ? `✓ ${r.attempts_used} att, ${fmtDur(r.total_wall_seconds)}` : `✗ ${r.attempts_used} att`));
     })))));
   return [el("h2", {}, "Leaderboard"), t1, el("h2", {}, "Per task"), t2];
 }
@@ -91,30 +106,38 @@ function diffView(text) {
   return pre;
 }
 
+function clipEl(clip) {
+  const u = baseUrl && sameOriginUrl(clip, baseUrl);
+  return u ? el("video", { controls: "", preload: "metadata", src: u.href }) : el("p", { class: "muted" }, "No clip");
+}
+
 function runView(runs, id) {
   const run = runs.find((r) => r.run_id === id);
-  if (!run) return [el("p", { class: "error" }, `No run ${id}`)];
+  if (!run) return [el("p", { class: "error" }, `No run ${id}`), el("p", {}, el("a", { href: "#/" }, "← Leaderboard"))];
   const detail = el("div", { id: "detail" });
   const list = el("ul", { class: "attempts" });
   const buttons = [];
   const show = (at) => {
     buttons.forEach((b, i) => b.setAttribute("aria-pressed", String(run.attempts[i] === at)));
-    const reasons = at.failure_reasons || [];
+    const reasons = at.failure_reasons;
     detail.replaceChildren(
-      at.clip ? el("video", { controls: "", src: new URL(at.clip, baseUrl).href }) : el("p", { class: "muted" }, "No clip"),
+      clipEl(at.clip),
       el("h2", {}, at.passed ? "Passed" : "Failed"),
       el("p", { id: "failure" },
         el("span", { class: "num" }, reasons.join(", ") || (at.passed ? "" : "unknown")),
         at.message ? el("span", {}, ` ${at.message}`) : null),
+      el("p", { id: "heldout", class: "num" }, `Held-out: ${yesNo(at.heldout_passed)}`,
+        at.heldout_pass_rate != null ? ` (${pct(at.heldout_pass_rate)})` : null),
       el("h2", {}, "Diff vs previous attempt"),
       at.diff_from_previous ? diffView(at.diff_from_previous) : el("p", { class: "muted", id: "diff" }, "No previous attempt."),
       el("h2", {}, "Controller"),
-      el("pre", { id: "code" }, at.controller_code || ""),
+      el("pre", { id: "code" }, at.controller_code),
     );
   };
-  run.attempts.forEach((at) => {
-    const b = el("button", { "data-attempt": at.attempt, "aria-pressed": "false" },
-      el("span", { class: `num ${at.passed ? "ok" : "fail"}` }, `${at.passed ? "✓" : "✗"} Attempt ${at.attempt}`),
+  run.attempts.forEach((at, i) => {
+    const n = at.attempt ?? i + 1;
+    const b = el("button", { "data-attempt": String(n), "aria-pressed": "false" },
+      el("span", { class: `num ${at.passed ? "ok" : "fail"}` }, `${at.passed ? "✓" : "✗"} Attempt ${n}`),
       el("br"),
       el("span", { class: "muted num" }, `${fmtDur(at.agent_seconds)} agent · ${fmtDur(at.eval_seconds)} eval`));
     b.addEventListener("click", () => show(at));
@@ -125,17 +148,38 @@ function runView(runs, id) {
   return [
     el("p", {}, el("a", { href: "#/" }, "← Leaderboard")),
     el("h2", {}, `${agentKey(run)} on ${run.task}`),
-    el("p", { class: "muted num" }, `${run.solved ? "solved" : "not solved"} · ${run.attempts_used} attempts · ${fmtDur(run.total_wall_seconds)}`),
+    el("p", { class: "muted num" },
+      `${run.solved ? "solved" : "not solved"} · ${run.attempts_used} attempts · ${fmtDur(run.total_wall_seconds)} · held-out ${yesNo(run.heldout_passed)}`),
     el("div", { class: "viewer" }, list, detail),
   ];
+}
+
+// Tolerate malformed JSON shapes: drop non-objects, default missing fields.
+function clean(data) {
+  if (!Array.isArray(data)) throw new Error("index is not a list");
+  return data.filter((r) => r && typeof r === "object").map((r) => ({
+    ...r,
+    run_id: String(r.run_id ?? ""),
+    agent: String(r.agent ?? "?"),
+    task: String(r.task ?? "?"),
+    attempts_used: Number(r.attempts_used) || 0,
+    total_wall_seconds: Number(r.total_wall_seconds) || 0,
+    attempts: (Array.isArray(r.attempts) ? r.attempts : []).filter((x) => x && typeof x === "object").map((x) => ({
+      ...x,
+      failure_reasons: Array.isArray(x.failure_reasons) ? x.failure_reasons.map(String) : [],
+      controller_code: String(x.controller_code ?? ""),
+      diff_from_previous: String(x.diff_from_previous ?? ""),
+    })),
+  }));
 }
 
 async function main() {
   let runs;
   try {
+    if (!dataUrl) throw new Error("data must be a same-origin relative path");
     const res = await fetch(dataUrl);
     if (!res.ok) throw new Error(`${res.status} ${dataUrl.pathname}`);
-    runs = await res.json();
+    runs = clean(await res.json());
   } catch (e) {
     app.replaceChildren(el("p", { class: "error" }, `Could not load results: ${e.message}`));
     return;
@@ -145,7 +189,11 @@ async function main() {
   }
   const render = () => {
     const m = location.hash.match(/^#\/run\/(.+)$/);
-    app.replaceChildren(...(m ? runView(runs, decodeURIComponent(m[1])) : leaderboard(runs)));
+    let id = null;
+    if (m) {
+      try { id = decodeURIComponent(m[1]); } catch { id = m[1]; }
+    }
+    app.replaceChildren(...(id != null ? runView(runs, id) : leaderboard(runs)));
   };
   addEventListener("hashchange", render);
   render();

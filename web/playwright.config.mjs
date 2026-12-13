@@ -1,6 +1,6 @@
 import { defineConfig } from "@playwright/test";
 
-const port = 4173;
+const port = Number(process.env.PW_PORT || 4173);
 export default defineConfig({
   testDir: "tests",
   webServer: {
@@ -9,5 +9,5 @@ export default defineConfig({
     env: { PORT: String(port) },
     reuseExistingServer: false,
   },
-  use: { baseURL: `http://localhost:${port}` },
+  use: { baseURL: `http://localhost:${port}`, channel: "chrome", viewport: { width: 1280, height: 800 } },
 });
