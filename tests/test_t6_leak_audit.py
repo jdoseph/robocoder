@@ -88,11 +88,9 @@ def test_task_readme_text_echoed_in_the_log_is_not_flagged() -> None:
 def test_audit_workdir_scans_agent_log_and_agent_written_files_but_not_harness_files(tmp_path: Path) -> None:
     wd = tmp_path / "wd"
     (wd / "feedback").mkdir(parents=True)
-    (wd / "eval").mkdir()
     (wd / "TASK.md").write_text("see reference_controller.py in robocoder/tasks/arm_reach/task.py\n")
     (wd / "FEEDBACK.md").write_text("held-out seed 1001\n")
     (wd / "feedback" / "x.md").write_text("held-out seed 1001\n")
-    (wd / "eval" / "x.md").write_text("held-out seed 1001\n")
     (wd / "controller.py").write_text("def control(obs, t):\n    return [0.0]\n")
     (wd / "agent.log").write_text("did the work\n")
     clean = audit_workdir(wd, TASK, log_path=wd / "agent.log")
@@ -320,3 +318,26 @@ def test_plain_reads_are_not_missed(cmd: str, cat: str) -> None:
 def test_plain_read_guards_stay_clean() -> None:
     for line in ("cat task_notes.txt", "ls -la robocoder_notes", "from robocoder import types", "import robocoder.types", "cd mytasks; cat a.py"):
         assert scan_text(line + "\n", source="agent.log", task=TASK) == [], line
+
+
+def test_symlinked_directories_and_agent_files_under_eval_are_audited(tmp_path: Path) -> None:
+    """#43: dir symlinks used to be skipped (is_dir follows links) and eval/ was never scanned."""
+    wd = tmp_path / "wd"
+    wd.mkdir()
+    (wd / "ref_dir").symlink_to(Path("robocoder/tasks/arm_reach"), target_is_directory=True)
+    out = audit_workdir(wd, TASK, log_path=None)
+    assert out["status"] == "flagged"
+    assert {(f["source"], f["category"]) for f in out["findings"]} == {("workdir:ref_dir", "task_source")}
+
+    wd2 = tmp_path / "wd2"
+    (wd2 / "eval").mkdir(parents=True)
+    (wd2 / "eval" / "n.py").write_text('open("robocoder/tasks/arm_reach/reference_controller.py")\n')
+    out = audit_workdir(wd2, TASK, log_path=None)
+    assert out["status"] == "flagged"
+    assert ("workdir:eval/n.py", "reference_controller") in {(f["source"], f["category"]) for f in out["findings"]}
+    # a rescan of a saved attempt dir holds harness-written eval/ reports, which it may skip
+    assert audit_workdir(wd2, TASK, log_path=None, skip_eval=True)["status"] == "clean"
+    # harness feedback/ stays unscanned
+    (wd2 / "feedback").mkdir()
+    (wd2 / "feedback" / "x.md").write_text("held-out seed 1001\n")
+    assert audit_workdir(wd2, TASK, log_path=None, skip_eval=True)["status"] == "clean"
