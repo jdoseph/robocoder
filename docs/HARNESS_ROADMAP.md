@@ -92,6 +92,8 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 
 ## Usable by an average person
 
+**Design:** D and E are critiqued and synthesized in [design/playground.md](design/playground.md) (design only; build starts from its slice plan).
+
 **Rule:** Every item in D–J gets a design critique from both Claude Code and Antigravity (Gemini), synthesized, before building.
 
 - **(D) Plain-English task builder** — `L`
