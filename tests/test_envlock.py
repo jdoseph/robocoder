@@ -228,3 +228,39 @@ def test_ci_workflow_installs_from_requirements_lock():
     assert "requirements.lock" in ci_text
     assert "pip install -r requirements.lock" in ci_text
     assert "pip install -e . --no-deps" in ci_text
+
+
+def test_pyproject_requires_python_agrees_with_lock_and_ci():
+    import importlib.metadata
+    import re
+    import tomllib
+    from packaging.specifiers import SpecifierSet
+    from packaging.version import Version
+    from robocoder.envlock import normalize_name, parse_lock
+
+    repo_root = Path(__file__).resolve().parent.parent
+    pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+    req_py = pyproject["project"]["requires-python"]
+    m = re.match(r"^>=\s*([0-9]+(?:\.[0-9]+)*)$", req_py.strip())
+    assert m, f"expected >=X.Y requires-python in pyproject.toml, got {req_py!r}"
+    min_py = Version(m.group(1))
+    proj_spec = SpecifierSet(req_py)
+
+    for pkg, _ver in parse_lock(repo_root / "requirements.lock"):
+        dist = importlib.metadata.distribution(normalize_name(pkg))
+        pkg_req = dist.metadata.get("Requires-Python")
+        if pkg_req:
+            assert min_py in SpecifierSet(pkg_req), (
+                f"locked {pkg} requires Python {pkg_req!r}, incompatible with pyproject.toml "
+                f"requires-python={req_py!r} (fails on Python {min_py})"
+            )
+
+    for clf in pyproject["project"].get("classifiers", []):
+        cm = re.match(r"^Programming Language :: Python :: ([0-9]+\.[0-9]+)$", clf)
+        if cm:
+            assert Version(cm.group(1)) in proj_spec, f"classifier {clf!r} conflicts with {req_py!r}"
+
+    ci_text = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    ci_py = re.search(r'python-version:\s*["\']?([0-9]+\.[0-9]+)["\']?', ci_text)
+    assert ci_py, "python-version not found in .github/workflows/ci.yml"
+    assert Version(ci_py.group(1)) in proj_spec
