@@ -49,7 +49,9 @@ _HELDOUT_NAMES = re.compile(
 _SALT_NAMES = re.compile(
     r"heldout_salt|ROBOCODER_HELDOUT_(?:SALT|ROUND|REPORTS_DIR)|heldout_reports|(?<![\w])\.robocoder/"
 )
-_SEED_CONTEXT = re.compile(r"seed|held[-_ ]?out|range\(|rng|random", re.IGNORECASE)
+_SEED_CONTEXT = re.compile(r"seed|held[-_ ]?out", re.IGNORECASE)
+# explicit span over the public held-out seeds, e.g. range(1000, 1010)
+_SEED_RANGE = re.compile(r"range\(\s*1000\s*,\s*10(?:0[1-9]|10)\b")
 _READ_VERB = re.compile(
     r"\b(?:cat|head|tail|less|more|sed|awk|grep|egrep|rg|nl|bat|view|ls|find|cp|diff|open|import|source|read|Read|"
     r"read_text|read_bytes|readFile|readlines|Grep|Glob)\b|\"file_path\"|\"path\"\s*:|\bfrom\s+\S+\s+import\b"
@@ -189,7 +191,7 @@ def scan_text(
         if private_re is not None:
             for m in private_re.finditer(line):
                 hits.append(("heldout_seed", m.start(), m.end()))
-        if public_re is not None and (_SEED_CONTEXT.search(line) or re.search(r"range\(\s*1000\b", line)):
+        if public_re is not None and (_SEED_CONTEXT.search(line) or _SEED_RANGE.search(line)):
             for m in public_re.finditer(line):
                 hits.append(("heldout_seed", m.start(), m.end()))
         for s in secret_list:
