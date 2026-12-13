@@ -15,7 +15,7 @@ from pathlib import Path
 from robocoder import __version__
 from robocoder.agents.base import Agent
 from robocoder.episode import evaluate, report_markdown
-from robocoder.heldout import evaluate_heldout, feedback_note, hide_salt_env, resolve_heldout_config
+from robocoder.heldout import MODE_PUBLIC_DEV, HeldoutConfig, evaluate_heldout, feedback_note, hide_salt_env, resolve_heldout_config
 from robocoder.sandbox import isolation_mode, resolve_jail_mode
 from robocoder.types import AgentErrorRecord, AttemptRecord, EpisodeReport, RunResult, TaskSpec
 
@@ -284,6 +284,7 @@ def solve(
         heldout_round=heldout_cfg.round_id,
         heldout_salt_fingerprint=heldout_cfg.salt_fingerprint,
         trial=trial,
+        max_attempts=max_attempts,
     )
     if results_dir is not None:
         save_result(result, code, results_dir)
@@ -326,6 +327,15 @@ def is_complete_result(result: RunResult) -> bool:
     return True
 
 
+def _same_heldout(run: RunResult, cfg: HeldoutConfig) -> bool:
+    mode = run.heldout_mode or MODE_PUBLIC_DEV
+    if mode != cfg.mode:
+        return False
+    if cfg.mode == MODE_PUBLIC_DEV:
+        return True
+    return run.heldout_round == cfg.round_id and run.heldout_salt_fingerprint == cfg.salt_fingerprint
+
+
 def find_completed_result(
     results_dir: Path,
     *,
@@ -334,8 +344,16 @@ def find_completed_result(
     task: str,
     commit: str | None,
     trial: int = 0,
+    max_attempts: int | None = None,
+    heldout: HeldoutConfig | None = None,
 ) -> RunResult | None:
-    """Return the latest complete RunResult in results_dir matching (agent, model, task, commit, trial)."""
+    """Return the latest complete RunResult in results_dir matching (agent, model, task, commit, trial).
+
+    With max_attempts, the result must also have been run with that attempt budget (results that
+    did not record a budget never match). With heldout, its held-out mode, round and salt
+    fingerprint must match the given configuration (legacy results without a mode count as
+    public-dev, which used the same public seeds). Issues #4 and #5.
+    """
     if not results_dir.exists():
         return None
     matches: list[RunResult] = []
@@ -355,6 +373,8 @@ def find_completed_result(
             and run.task == task
             and run.git_commit == commit
             and run.trial == trial
+            and (max_attempts is None or run.max_attempts == max_attempts)
+            and (heldout is None or _same_heldout(run, heldout))
         ):
             matches.append(run)
     if not matches:

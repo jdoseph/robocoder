@@ -82,6 +82,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     resume = getattr(args, "resume", False)
     results_dir = Path("results")
     commit = git_commit() if resume else None
+    heldout_cfg = None
+    if resume:
+        from robocoder.heldout import resolve_heldout_config
+
+        heldout_cfg = resolve_heldout_config(round_id=args.heldout_round)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     all_solved = True
     for agent_name in agent_names:
@@ -97,6 +102,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                         task=task.name,
                         commit=commit,
                         trial=trial,
+                        max_attempts=args.max_attempts,
+                        heldout=heldout_cfg,
                     )
                     if existing is not None:
                         print(
@@ -179,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--jail", default="auto", choices=["auto", "bwrap", "none"])
     p_run.add_argument("--heldout-round", default=None, help="held-out seed round identifier (overrides ROBOCODER_HELDOUT_ROUND)")
     p_run.add_argument("--trials", type=_positive_int, default=1, help="number of trials per (agent, task)")
-    p_run.add_argument("--resume", action="store_true", help="skip (agent, model, task, commit, trial) jobs that already have a complete result in results/")
+    p_run.add_argument("--resume", action="store_true", help="skip (agent, model, task, commit, trial) jobs that already have a complete result in results/ with the same --max-attempts and held-out mode/round/salt")
     p_run.set_defaults(func=cmd_run)
 
     p_salt = sub.add_parser("heldout-salt", help="create or inspect the gitignored held-out seed salt")

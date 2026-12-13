@@ -4,14 +4,14 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 
 | check | how | result |
 |---|---|---|
-| Harness unit and integration tests | `.venv/bin/pytest -q` | 129 passed |
+| Harness unit and integration tests | `.venv/bin/pytest -q` | 214 passed (2026-12-13 12:15 JST) |
 | Every task is solvable | `robocoder reference`: each reference controller on seeds 0-2 | 5/5 tasks pass |
 | Every task is non-trivial | tests run a do-nothing controller on each task | fails on every task |
 | Held-out seeds | `tests/test_heldout.py`: a controller that memorizes the visible targets passes seeds 0-2 but is not solved; held-out seed numbers appear in no workdir file | pass |
 | Sandbox | tests for infinite loops, memory blowup, `import mujoco`, sockets, name lookups, subprocesses, writes outside the work dir, a closed pipe, malformed replies, oversized replies, bad actions, print() inside control | pass |
 | Per-trial jail | `tests/test_jail.py`: `test_controller_cannot_read_reference_controller`, `test_controller_cannot_list_workspace`, `test_controller_cannot_read_home`, `test_controller_cannot_open_tcp_or_udp_socket`, `test_controller_raw_ctypes_socket_connect_fails_in_netns`, `test_agent_cannot_read_outside_workdir_or_sibling_dir`, `test_scripted_agent_end_to_end_under_jail`, `test_jail_mode_configuration_and_fallback`, `test_claude_version_starts_inside_agent_jail`, `test_agy_help_starts_inside_agent_jail` | pass |
 | Independent review | Antigravity reviewed sandbox, loop, agents, leaderboard and web app and reported 17 findings | all 17 findings (#1-#17, including leaderboard/web parity in #10, process-group cleanup in #14, missing dirs in #16, and empty seeds + strict JSON in #17) fixed, each with a failing test first |
-| Web app, fixture data | `cd web && npx playwright test`: leaderboard, open a run, attempt 2, diff and failure reason shown | pass |
+| Web app, fixture data | `cd web && npx playwright test`: leaderboard, open a run, attempt 2, diff and failure reason shown | 6 passed (2026-12-13 12:15 JST) |
 | Web app, real data | same suite against `results/index.json`: the real clip loads (readyState >= 1); cross-origin `?data=` rejected; bad hash tolerated | pass |
 | Real agent rounds | `robocoder run --agent claude` and `--agent agy`, results in `results/` | see LEADERBOARD.md |
 | Verification skill | `.cursor/skills/verify-robocoder/scripts/doctor.sh` | mujoco, 5 tasks, EGL render, Playwright and Chrome all OK |
@@ -25,6 +25,24 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
   2. `fixture-clips-404` ([#2](https://github.com/jdoseph/robocoder/issues/2)): `web/fixtures/index.json` referenced missing `fixtures/clips/*.mp4` paths that doubled `fixtures/` and returned 404 on every fixture video. Generated 5 H.264 MuJoCo clips under `web/fixtures/clips/` (76 KB total) and fixed the relative paths to `clips/*.mp4`. Covered by `web/tests/viewer.spec.mjs`: `fixture run pages make no failed requests`.
   3. `corrupt-result-json-crashes-leaderboard` ([#3](https://github.com/jdoseph/robocoder/issues/3)): a single unreadable, corrupt, or foreign JSON file in `results/` crashed `robocoder.leaderboard.load_results`. Validated `RunResult.from_json` shapes and updated `load_results` to skip unreadable or invalid files with a `UserWarning` naming each skipped file while rendering the rest. Covered by `tests/test_leaderboard.py`: `test_load_results_skips_corrupt_and_foreign_json_with_warning`.
 - **Final suites:** `.venv/bin/pytest -q` (`129 passed`) and `cd web && npx playwright test` (`5 passed`).
+
+## QA pass 2026-12-13 12:15 JST
+
+Scope: what changed since the 10:03 pass: T1 errored vs failed attempts (7772371), T2 grader audit (1213015), T7 mean-solve ranking (5c0cc03), T5 held-out salt (f716f4b), O1 `run --resume` (106a966).
+
+- **Checked:**
+  - Skill scripts: `setup.sh` OK, `doctor.sh` OK (mujoco 4.1.0, 5 tasks, EGL render, playwright-core, chrome), `drive_eval.sh` on `cartpole_balance` (PASSED 2/2, exit 0), and `drive_viewer.mjs` on fixture and real `/results/index.json` data (no page errors, no failed requests, the real clip loads).
+  - Baseline suites before any change: `pytest` 208 passed and Playwright 6 passed.
+  - `robocoder run --resume` as a user would run it, in a scratch dir with the scripted agent. `--trials 2` followed by `--resume --trials 3` skips trials 0 and 1 and runs only trial 2.
+  - Held-out salt: `heldout-salt` reports `public-dev` with no salt. `heldout-salt --new` creates a 0600 file and switches to `salted source=file round=default`. Runs label `mode=public-dev` or `salted`.
+  - Errored vs failed: a fake `claude` on PATH covered three cases. A usage-limit message stops the run as `agent_limit` with 0 attempts. Three crashes stop it as `agent_error` (3 `agent_failed` errors, 0 attempts). A bad controller followed by a limit records 1 real failed attempt plus `agent_limit`. `robocoder leaderboard` shows `0 / 0`, `-` and `incomplete (agent_limit)`, so no error is counted as a failed attempt.
+  - LEADERBOARD.md vs viewer mean-solve parity: a brute-force check of 8,567 task-rate mixes (up to 5 tasks, up to 6 trials) found 19 mismatches before the fix and 0 after it.
+- **Found and fixed (3 bugs, each with a failing test first, in `tests/test_qa_20261213.py`):**
+  1. [#4](https://github.com/jdoseph/robocoder/issues/4): `run --resume` reused results graded under a different held-out mode, round or salt (for example a `public-dev` result after `heldout-salt --new`, or after `--heldout-round r2`). Resume now matches held-out mode, round and salt fingerprint. Legacy results with no mode count as `public-dev`, which used the same public seeds. Test: `test_resume_reruns_when_heldout_config_changed`.
+  2. [#5](https://github.com/jdoseph/robocoder/issues/5): `run --resume` ignored `--max-attempts`, so a 1-attempt unsolved run was skipped for a 4-attempt request. `RunResult.max_attempts` is now recorded, and resume matches it. Results with no recorded budget, including every result in `results/` from before this fix, are rerun. Tests: `test_resume_reruns_when_max_attempts_changed` and `test_resume_reruns_legacy_result_without_recorded_budget`.
+  3. [#6](https://github.com/jdoseph/robocoder/issues/6): mean pass rate and held-out percentages rounded differently in LEADERBOARD.md (27%) and the viewer (28%) at exact .5 ties because of float summation order. Both now snap to 6 decimals and then round half up. Test: `test_pass_rate_and_heldout_round_half_up_identically_in_markdown_and_web` (3 tie cases).
+- **Not bugs, noted:** an incomplete run (`agent_limit` or `agent_error`) also drops any real failed attempts it made before the stop. That follows T1's design: the whole trial is retried by `--resume`. Results in `results/` were graded before T2 changed the cartpole, pick_place and biped_balance checks, which is T3's job.
+- **Final suites:** `.venv/bin/pytest -q` (`214 passed`) and `cd web && npx playwright test` (`6 passed`).
 
 ## Known gaps
 

@@ -147,6 +147,7 @@ class RunResult:
     heldout_round: str | None = None
     heldout_salt_fingerprint: str | None = None
     trial: int = 0
+    max_attempts: int | None = None
 
     def to_json(self) -> str:
         return to_strict_json(asdict(self))
@@ -180,4 +181,6 @@ class RunResult:
             raise ValueError("RunResult heldout metadata fields must be strings or None")
         if not isinstance(run.trial, int) or isinstance(run.trial, bool) or run.trial < 0:
             raise ValueError("RunResult trial must be a non-negative integer")
+        if run.max_attempts is not None and (not isinstance(run.max_attempts, int) or isinstance(run.max_attempts, bool) or run.max_attempts < 1):
+            raise ValueError("RunResult max_attempts must be a positive integer or None")
         return run

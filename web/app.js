@@ -36,7 +36,8 @@ const fmtDur = (x) => {
   return s >= 60 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s` : `${s}s`;
 };
 const fmtNum = (x, d = 1) => (x == null ? "-" : x.toFixed(d));
-const pct = (x) => `${(x * 100).toFixed(0)}%`;
+// Mirrors leaderboard.fmt_pct: snap float noise to 6 decimals, then round half up (issue #6).
+const pct = (x) => `${Number((x * 100).toFixed(6)).toFixed(0)}%`;
 const agentKey = (r) => (r.model && r.model !== "default" ? `${r.agent} (${r.model})` : r.agent);
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const isIncomplete = (r) => Boolean(r.stopped_reason) && !r.solved;

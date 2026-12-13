@@ -68,7 +68,9 @@ def fmt_fixed(value: float, places: int) -> str:
 
 
 def fmt_pct(ratio: float) -> str:
-    return f"{int(_round_half_up(ratio * 100, 0))}%"
+    # Snap to 6 decimals first so float noise from different summation orders (Python vs
+    # web/app.js) cannot push an exact .5 tie to different sides (issue #6).
+    return f"{int(_round_half_up(round(ratio * 100, 6), 0))}%"
 
 
 def load_results(results_dir: Path) -> list[RunResult]:

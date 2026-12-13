@@ -24,6 +24,7 @@ def _make_result(
     run_id: str = "r0000001",
     stopped_reason: str | None = None,
     trial: int = 0,
+    max_attempts: int | None = 1,
 ) -> RunResult:
     attempts = [
         AttemptRecord(
@@ -50,6 +51,7 @@ def _make_result(
         run_id=run_id,
         stopped_reason=stopped_reason,
         trial=trial,
+        max_attempts=max_attempts,
     )
 
 
