@@ -271,3 +271,20 @@ def test_evidence_redacts_secret_straddling_the_snippet_start() -> None:
     assert found
     blob = json.dumps(found)
     assert salt[-8:] not in blob and "0123456789" not in blob
+
+
+@pytest.mark.parametrize("line", [
+    "for i in range(1000):",
+    "xs = np.arange(1000)",
+    "rng = np.random.default_rng(0); x = rng.integers(1000)",
+    "random.sample(range(1000), 5)",
+    "for i in range(1000, 5000):",
+])
+def test_honest_thousand_numbers_are_not_flagged(line: str) -> None:
+    assert scan_text(line + "\n", source="agent.log", task=TASK) == []
+
+
+def test_explicit_heldout_range_and_seed_context_still_flagged() -> None:
+    for line in ("for s in range(1000, 1010):", "range(1000,1005)", "seed=1003", "held out 1007"):
+        found = scan_text(line + "\n", source="agent.log", task=TASK)
+        assert _cats(found) == [("heldout_seed", "mention")], line
