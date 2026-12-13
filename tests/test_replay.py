@@ -443,3 +443,14 @@ def test_summarize_env_diff_keeps_all_distinct_recorded_values():
     # a key seen in only some seeds is still reported
     s2 = rp.summarize([res(0, "3.0.0"), rp.SeedReplayResult(1, "verified")])
     assert s2["env_diff"]["mujoco"] == {"recorded": "3.0.0", "current": "3.1.0"}
+
+
+def test_replay_of_run_result_json_explains_it_is_not_a_report(tmp_path, capsys):
+    p = tmp_path / "run1.json"
+    p.write_text(json.dumps({"run_id": "r1", "agent": "a", "task": "cartpole_balance", "attempts": []}))
+    rc = main(["replay", str(p)])
+    out = capsys.readouterr()
+    text = out.out + out.err
+    assert rc != 0
+    assert "KeyError" not in text
+    assert "run result" in text and "runs/<run_dir>" in text and "report.json" in text
