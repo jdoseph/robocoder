@@ -553,6 +553,9 @@ def multi_trial(work: Path) -> Frames:
         "",
         "robocoder run --trials 5 --workers 4",
     ], 6, GOOD)
+    return frames
+
+
 SO101_JERKY = (
     "def control(obs, t):\n"
     "    s = 100.0 if int(t * 50) // 5 % 2 == 0 else -100.0\n"
@@ -641,6 +644,101 @@ def so101_pick_place(work: Path) -> Frames:
     return frames
 
 
+def _fake_cli(work: Path, name: str, body: str) -> Path:
+    path = work / name
+    path.write_text("#!/bin/bash\n" + body)
+    path.chmod(0o755)
+    return path
+
+
+def _fake_agent(work: Path, name: str, cli: Path):
+    from robocoder.agents.generic import GenericAgent, load_config_file
+
+    toml = work / f"{name}.toml"
+    toml.write_text(
+        f'name = "{name}"\ndescription = "scripted stand-in CLI"\ndocs_url = "https://example.com/{name}"\n'
+        f'command = ["{cli}", "{{prompt}}"]\nprompt_via = "arg"\ntimeout = 60\n'
+    )
+    return GenericAgent(load_config_file(toml), jail="none")
+
+
+def adapters(work: Path) -> Frames:
+    import contextlib
+    import io
+
+    from robocoder import cli as rcli
+    from robocoder.loop import solve
+
+    task = get_task("arm_reach")
+    frames = card("Any coding CLI, one leaderboard", [
+        "Codex, Gemini, Aider, Cursor... or your own.",
+        "",
+        "Same harness, same held-out seeds, same grader",
+        "for every agent, so the scores compare.",
+        "",
+        "Adapters are plain TOML files in agents/.",
+    ], 4)
+
+    wanted = ("command", "prompt_via", "patterns", "exit_codes", "[rate_limit]")
+    src = (ROOT / "agents" / "codex.toml").read_text().splitlines()
+    excerpt = [ln for ln in src if ln.startswith(wanted)]
+    assert any(ln.startswith("command") for ln in excerpt) and any(ln.startswith("patterns") for ln in excerpt)
+    lines = ["# agents/codex.toml (excerpt)"]
+    for ln in excerpt:
+        lines += wrap(ln, 70) if len(ln) > 70 else [ln]
+    frames += card("5 lines to add an agent", lines, 5, mono=True, size=14)
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rcli.main(["agents"])
+    listing = buf.getvalue().splitlines()
+    assert len(listing) >= 4, listing
+    frames += card("$ robocoder agents", [ln[:92] for ln in listing[:16]], 5, mono=True, size=11)
+
+    # 4. a stand-in CLI that writes the reference controller, like a real agent would
+    ref = task.reference_path.resolve()
+    ok_cli = _fake_cli(work, "fake-solver", f'cp "{ref}" controller.py\necho "wrote controller.py"\n')
+    agent = _fake_agent(work, "standin", ok_cli)
+    res = solve(task, agent, 3, work / "runs_ok", None, render=False, jail="none")
+    assert res.solved, res
+    controller = work / "runs_ok" / "winning_controller.py"
+    controller.write_text(ref.read_text())
+    rep = run("arm_reach", controller, work, "adapters_win")
+    assert rep.seeds[0].passed
+    gif = gif_frames(rep.seeds[0].gif)
+    assert len(gif) >= 5
+    n = res.attempts_used
+    frames += clip(gif, f"{agent.name}: solved in {n} attempt{'s' if n != 1 else ''}", GOOD, dup=2)
+
+    # 5. rate limit
+    rl_cli = _fake_cli(work, "fake-limited", "echo 'Error: rate limit exceeded' >&2\nexit 1\n")
+    rl_agent = _fake_agent(work, "limited", rl_cli)
+    rl = solve(task, rl_agent, 3, work / "runs_rl", None, render=False, jail="none")
+    assert rl.stopped_reason == "agent_limit" and rl.attempts_used == 0
+    frames += card("rate limits are not failures", [
+        "fake CLI prints 'rate limit exceeded', exits 1",
+        "",
+        f"agent:          {rl.agent}",
+        f"stopped_reason: {rl.stopped_reason}",
+        f"attempts_used:  {rl.attempts_used}",
+        f"solved:         {rl.solved}",
+        f"agent_errors:   {[e.reason for e in rl.agent_errors]}",
+        "",
+        "No attempt is charged and the run is not scored",
+        "as a failure; it can be resumed later.",
+    ], 7, BAD, mono=True, size=15)
+
+    frames += card("robocoder agents", [
+        "robocoder agents          list adapters + binary check",
+        "agents/*.toml             one file per CLI",
+        "",
+        "README: add your agent in 5 lines.",
+    ], 4, GOOD, mono=True, size=15)
+    assert all(f.shape == (H, W, 3) and f.std() > 5 for f in frames[:: FPS // 2]), "blank frame"
+    assert 25 <= len(frames) / FPS <= 35, len(frames) / FPS
+    return frames
+
+
 FEATURES = {
     "feedback_loop": feedback_loop,
     "task_suite": task_suite,
@@ -655,6 +753,7 @@ FEATURES = {
     "so101": so101_reach,
     "so101_pick_place": so101_pick_place,
     "safety-envelope-2": safety_envelope_2,
+    "adapters": adapters,
 }
 
 

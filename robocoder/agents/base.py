@@ -4,6 +4,7 @@ import os
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +31,18 @@ _AGENT_ETC = (
 _SYSTEM_TOP_DIRS = ("/usr", "/bin", "/lib", "/lib64", "/lib32", "/sbin")
 
 
+STDERR_MARK = "\n--- stderr ---"
+BUILTIN_AGENT_NAMES = ("claude", "agy", "scripted")
+
+
+@dataclass(frozen=True)
+class CliRun:
+    ok: bool
+    seconds: float
+    output: str
+    returncode: int | None = None  # None: not started, timed out or killed
+
+
 @dataclass(frozen=True)
 class AgentCallResult:
     ok: bool
@@ -38,6 +51,7 @@ class AgentCallResult:
     input_tokens: int | None = None
     output_tokens: int | None = None
     cost_usd: float | None = None
+    reported_model: str | None = None  # model name the CLI itself reported, if any
 
 
 class Agent(Protocol):
@@ -78,6 +92,67 @@ def _resolve_command(cmd0: str, workdir: Path) -> Path:
     return Path(found)
 
 
+def _shebang_interpreter(path: Path) -> Path | None:
+    """The interpreter named by a script's `#!` line (resolved via PATH for `/usr/bin/env x`), or None."""
+    try:
+        with open(path, "rb") as f:
+            first = f.readline(512)
+    except OSError:
+        return None
+    if not first.startswith(b"#!"):
+        return None
+    parts = first[2:].decode(errors="replace").split()
+    if not parts:
+        return None
+    interp = parts[0]
+    if Path(interp).name == "env":
+        rest = [a for a in parts[1:] if not a.startswith("-") and "=" not in a]
+        found = shutil.which(rest[0]) if rest else None
+        return Path(found) if found else None
+    return Path(interp)
+
+
+def _install_root(path: Path, home: Path) -> Path | None:
+    """The directory holding a binary's whole install (package, venv, bundled runtime), or None.
+
+    Never returns $HOME itself. Known layouts under $HOME: ~/.local/share/<tool>, ~/.nvm/versions/node/<v>,
+    a venv (pyvenv.cfg next to bin/), else the top-level ~/.<dir> (e.g. ~/.npm-global, ~/.cargo) or the
+    binary's own directory."""
+    for ancestor in (path.parent, *path.parent.parents):
+        if ancestor == home or ancestor == Path("/") or not _is_within(ancestor, home):
+            break
+        if (ancestor / "pyvenv.cfg").is_file():
+            return ancestor
+    if not _is_within(path, home):
+        parts = path.parts
+        if len(parts) >= 3 and parts[1] in ("opt", "usr") and not _under_system_dir(path):
+            return Path(*parts[:3]) if parts[1] == "opt" else Path(*parts[:4]) if len(parts) > 4 else path.parent
+        return None
+    rel = path.relative_to(home).parts
+    if len(rel) >= 4 and rel[0] == ".local" and rel[1] == "share":
+        return home / ".local" / "share" / rel[2]
+    if len(rel) >= 5 and rel[0] == ".nvm" and rel[1] == "versions":
+        return home.joinpath(*rel[:4])
+    if len(rel) >= 3 and rel[0].startswith("."):
+        return home / rel[0]
+    return path.parent if path.parent != home else None
+
+
+def _roots_for(exe_path: Path, real_exe: Path, home: Path) -> list[Path]:
+    roots: list[Path] = []
+    candidates = [real_exe]
+    interp = _shebang_interpreter(real_exe)
+    if interp is not None and interp.exists():
+        candidates += [interp, interp.resolve()]
+    for c in candidates:
+        if _under_system_dir(c):
+            continue
+        root = _install_root(c, home)
+        if root is not None and root not in roots:
+            roots.append(root)
+    return roots
+
+
 def _agent_bwrap_cmd(
     cmd: list[str],
     workdir: Path,
@@ -91,6 +166,7 @@ def _agent_bwrap_cmd(
     inner_cmd = list(cmd)
 
     extra_ro: list[tuple[Path, str]] = []
+    exe_symlink: tuple[Path, str] | None = None
     py_args: list[str] = []
 
     if exe_path.parent.name == "bin" and (exe_path.parent.parent / "pyvenv.cfg").is_file():
@@ -100,9 +176,17 @@ def _agent_bwrap_cmd(
     elif _under_system_dir(exe_path) and _under_system_dir(real_exe):
         pass
     elif _is_within(exe_path, home) or _is_within(exe_path, Path("/opt")) or _is_within(exe_path, Path("/usr/local")):
-        extra_ro.append((exe_path, str(exe_path)))
-        if real_exe != exe_path and not _under_system_dir(real_exe):
-            extra_ro.append((real_exe, str(real_exe)))
+        roots = _roots_for(exe_path, real_exe, home)
+        for root in roots:
+            extra_ro.append((root, str(root)))
+        if exe_path != real_exe and exe_path.is_symlink() and any(_is_within(real_exe, r) for r in roots):
+            # keep the launcher a symlink so `readlink -f $0` finds its install dir
+            if not any(_is_within(exe_path, r) for r in roots):
+                exe_symlink = (real_exe, str(exe_path))
+        else:
+            extra_ro.append((exe_path, str(exe_path)))
+            if real_exe != exe_path and not _under_system_dir(real_exe):
+                extra_ro.append((real_exe, str(real_exe)))
     else:
         dest = f"/run/robocoder-agent/{exe_path.name}"
         extra_ro.append((exe_path, dest))
@@ -132,6 +216,8 @@ def _agent_bwrap_cmd(
         if src.exists() and dest not in seen_dests and not any(_is_within(Path(dest), Path(d)) for d in seen_dests):
             seen_dests.add(dest)
             args += ["--ro-bind", str(src), dest]
+    if exe_symlink is not None:
+        args += ["--symlink", str(exe_symlink[0]), exe_symlink[1]]
     for p in rw_binds:
         if p.exists():
             dest = str(p)
@@ -143,6 +229,79 @@ def _agent_bwrap_cmd(
     return args
 
 
+def run_cli_ex(
+    cmd: list[str],
+    workdir: Path,
+    timeout: float,
+    *,
+    jail: str = "auto",
+    ro_binds: Sequence[Path] = (),
+    rw_binds: Sequence[Path] = (),
+    stdin_text: str | None = None,
+) -> CliRun:
+    """Like run_cli, but also returns the exit code. stdin_text, if given, is written to the agent's stdin."""
+    start = time.monotonic()
+    workdir = Path(workdir).resolve()
+    effective_jail = resolve_jail_mode(jail)
+    env = os.environ.copy()
+    env["PWD"] = str(workdir)
+    env.pop("OLDPWD", None)
+
+    out_f = tempfile.TemporaryFile()
+    err_f = tempfile.TemporaryFile()
+    in_f = None
+    try:
+        if stdin_text is not None:
+            in_f = tempfile.TemporaryFile()
+            in_f.write(stdin_text.encode())
+            in_f.flush()
+            in_f.seek(0)
+        spawn_cmd = _agent_bwrap_cmd(cmd, workdir, ro_binds=ro_binds, rw_binds=rw_binds) if effective_jail == "bwrap" else cmd
+        try:
+            proc = subprocess.Popen(
+                spawn_cmd,
+                cwd=workdir,
+                env=env,
+                stdin=subprocess.DEVNULL if in_f is None else in_f,
+                stdout=out_f,
+                stderr=err_f,
+                start_new_session=True,
+            )
+        except FileNotFoundError as exc:
+            return CliRun(False, time.monotonic() - start, f"agent command not found: {exc}")
+
+        def collect() -> tuple[str, str]:
+            out_f.seek(0)
+            err_f.seek(0)
+            return out_f.read().decode(errors="replace"), err_f.read().decode(errors="replace")
+
+        timed_out = False
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        except BaseException:
+            _kill_group(proc.pid)
+            proc.wait()
+            raise
+        _kill_group(proc.pid)  # background children must not outlive the call
+        if timed_out:
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        stdout, stderr = collect()
+        out = stdout + (STDERR_MARK + "\n" + stderr if stderr else "")
+        if timed_out:
+            return CliRun(False, time.monotonic() - start, f"{out}\n--- timed out after {timeout:.0f} s ---", None)
+        return CliRun(proc.returncode == 0, time.monotonic() - start, out, proc.returncode)
+    finally:
+        out_f.close()
+        err_f.close()
+        if in_f is not None:
+            in_f.close()
+
+
 def run_cli(
     cmd: list[str],
     workdir: Path,
@@ -151,44 +310,8 @@ def run_cli(
     jail: str = "auto",
     ro_binds: Sequence[Path] = (),
     rw_binds: Sequence[Path] = (),
+    stdin_text: str | None = None,
 ) -> tuple[bool, float, str]:
     """Runs a CLI agent in workdir. Returns (ok, seconds, stdout plus stderr text)."""
-    start = time.monotonic()
-    workdir = Path(workdir).resolve()
-    effective_jail = resolve_jail_mode(jail)
-    env = os.environ.copy()
-    env["PWD"] = str(workdir)
-    env.pop("OLDPWD", None)
-
-    try:
-        spawn_cmd = _agent_bwrap_cmd(cmd, workdir, ro_binds=ro_binds, rw_binds=rw_binds) if effective_jail == "bwrap" else cmd
-        proc = subprocess.Popen(
-            spawn_cmd,
-            cwd=workdir,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
-    except FileNotFoundError as exc:
-        return False, time.monotonic() - start, f"agent command not found: {exc}"
-
-    try:
-        stdout, stderr = proc.communicate(timeout=timeout)
-        _kill_group(proc.pid)
-        ok = proc.returncode == 0
-        out = stdout + ("\n--- stderr ---\n" + stderr if stderr else "")
-    except subprocess.TimeoutExpired:
-        _kill_group(proc.pid)
-        try:
-            stdout, _ = proc.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            stdout = ""
-        text = stdout.decode(errors="replace") if isinstance(stdout, bytes) else (stdout or "")
-        ok, out = False, f"{text}\n--- timed out after {timeout:.0f} s ---"
-    except BaseException:
-        _kill_group(proc.pid)
-        proc.wait()
-        raise
-    return ok, time.monotonic() - start, out
+    run = run_cli_ex(cmd, workdir, timeout, jail=jail, ro_binds=ro_binds, rw_binds=rw_binds, stdin_text=stdin_text)
+    return run.ok, run.seconds, run.output

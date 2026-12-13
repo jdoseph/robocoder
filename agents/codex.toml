@@ -1,0 +1,36 @@
+# OpenAI Codex CLI, headless via `codex exec`.
+# Docs: https://developers.openai.com/codex/noninteractive
+#
+# Invocation (prompt on stdin, "-" means "read the prompt from stdin"):
+#   codex exec --sandbox workspace-write --skip-git-repo-check --json [-m MODEL] -
+# --skip-git-repo-check: the attempt workdir is not a git repository.
+# --sandbox workspace-write: Codex may edit files in the workdir.
+# --json: JSONL events on stdout; `turn.completed` events carry token usage.
+# `--full-auto` is no longer supported, so it is not used.
+# To pass the prompt as an argument instead, set prompt_via = "arg" and replace the
+# trailing "-" with "{prompt}".
+# Verify the flags and event names against your installed version (`codex exec --help`).
+name = "codex"
+description = "OpenAI Codex CLI (codex exec)"
+docs_url = "https://developers.openai.com/codex/noninteractive"
+binary = "codex"
+command = ["codex", "exec", "--sandbox", "workspace-write", "--skip-git-repo-check", "--json", "{model_args}", "-"]
+prompt_via = "stdin"
+model_args = ["-m", "{model}"]
+timeout = 900
+# Variable NAMES the CLI may read; the agent inherits the harness environment. Never put values here.
+env = ["OPENAI_API_KEY", "CODEX_HOME"]
+
+[jail]
+# Read-only install dirs for npm/nvm/pnpm installs; only bound if they exist in $HOME.
+ro_binds = [".nvm", ".npm-global", ".local/share/pnpm"]
+# Home-relative auth/config state; Codex writes sessions and refreshes tokens there. Verify for your install.
+rw_binds = [".codex"]
+
+[rate_limit]
+# Added to the harness-wide patterns (rate limit, usage limit, quota, too many requests, 429, ...).
+patterns = ["usage limit", "insufficient_quota"]
+exit_codes = []
+
+[output]
+usage_format = "codex-jsonl"

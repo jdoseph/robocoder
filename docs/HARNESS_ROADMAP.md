@@ -32,8 +32,8 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 - **Sandboxed controller & agent jail:** controller child (`controller_host.py`, `sandbox.py`) runs in a bubblewrap mount/PID/network/IPC/UTS/user jail (`bwrap+audit_hook`, falling back to `unshare+audit_hook`/`audit_hook`) with rlimits, audit hook, and scrubbed env; agent CLIs (`robocoder/agents/base.py`) run under bubblewrap (`--jail auto|bwrap|none`) hiding `/workspace`, `$HOME`, and sibling attempts while keeping network and CLI auth/config binds ([ARCHITECTURE.md](ARCHITECTURE.md#sandbox-model)).
 - **Episodes and reports:** `episode.py` runs seeds and writes per-seed verdicts, metrics, traceback tails, frames, contact sheets, GIFs, and controller SHA-256 (`render.py` uses CPU EGL; render errors do not fail episodes).
 - **Attempt loop:** `loop.py` gives each attempt a fresh workdir with `TASK.md`, prior `controller.py`, and `FEEDBACK.md`, keeping code, diffs, failure reasons, timings, and clips.
-- **Agent adapters:** `claude`, `agy`, and `scripted` (`claude` reports tokens and cost; `agy` token accounting is incomplete).
-- **Leaderboard, viewer, CLI:** `leaderboard.py` writes `LEADERBOARD.md` and `results/index.json`; `web/` serves the viewer with a static allowlist (`O5`, `bbd516c`, Playwright-tested); CLI has `list`, `eval`, `reference`, `run` (`--trials`, `--resume`), `heldout-salt`, `leaderboard`, `regrade`.
+- **Agent adapters:** `claude`, `agy`, and `scripted` (`claude` reports tokens and cost; `agy` token accounting is incomplete), plus config-driven TOML adapters in `agents/` (`codex`, `gemini`, `aider`, `cursor`; `robocoder agents` lists them).
+- **Leaderboard, viewer, CLI:** `leaderboard.py` writes `LEADERBOARD.md` and `results/index.json`; `web/` serves the viewer with a static allowlist (`O5`, `bbd516c`, Playwright-tested); CLI has `list`, `eval`, `reference`, `run` (`--trials`, `--resume`), `heldout-salt`, `leaderboard`, `regrade`, `agents`.
 - **Held-out hidden seeds:** landed ([Landscape #1](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder)).
 
 **Known gaps:** task-level failure reasons are free-form strings; MuJoCo and numpy versions are not recorded in results; wall-clock timeouts depend on host load; the bwrap jail does not yet enforce `seccomp`, `cgroups`, or domain-restricted agent egress.
@@ -145,7 +145,7 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 
 Interleaved with D–J per the build order (`D+E -> A, F, G, B, H, I, J, C`).
 
-- **(A) Multi-agent and open-weight adapters** — `M`
+- **(A) Multi-agent and open-weight adapters** — `M` — *PARTIALLY DONE (2026-12-13): config-driven `agents/*.toml` adapter + `robocoder agents`, with configs for Codex CLI, Gemini CLI, Aider and Cursor agent CLI, tested with fake CLIs only (none of those CLIs were run for real). Not done: OpenHands, open-weight/OpenAI-compatible endpoint adapter, `C5` plugin rows.*
   - **What:** Add adapters for Codex CLI, Cursor CLI, Aider, OpenHands, and open-weight models (Qwen, DeepSeek) via an OpenAI-compatible endpoint—building only those whose CLI/API exists on this box and documenting the rest as bring-your-own-key adapters—plus declared `"agent + robotics plugin"` rows (`C5`).
   - **Why:** Comparing only `claude` and `agy` is too narrow for a reference benchmark; broad agent, open-weight, and plugin coverage makes the leaderboard authoritative.
   - **Done when:** Every adapter available on the box passes a `robocoder run` smoke test emitting standard result/telemetry fields, and unavailable targets are documented as bring-your-own-key adapters against the adapter contract.

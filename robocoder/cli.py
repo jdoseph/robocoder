@@ -21,15 +21,16 @@ def parse_seeds(text: str) -> list[int]:
 
 
 def _parse_agents(text: str) -> str:
-    from robocoder.agents import AGENT_NAMES
+    from robocoder.agents import available_agent_names
 
+    available = available_agent_names()
     names = [a.strip() for a in text.split(",") if a.strip()]
     if not names:
         raise argparse.ArgumentTypeError("at least one agent is required")
-    invalid = [a for a in names if a not in AGENT_NAMES]
+    invalid = [a for a in names if a not in available]
     if invalid:
         raise argparse.ArgumentTypeError(
-            f"invalid agent(s): {', '.join(invalid)} (choose from {', '.join(AGENT_NAMES)})"
+            f"invalid agent(s): {', '.join(invalid)} (choose from {', '.join(available)})"
         )
     return ",".join(names)
 
@@ -181,6 +182,51 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0 if all_solved else 1
 
 
+def agent_rows() -> list[dict]:
+    import shutil
+
+    from robocoder.agents.base import BUILTIN_AGENT_NAMES
+    from robocoder.agents.generic import load_all
+
+    builtin = {
+        "claude": ("Claude Code CLI (claude -p)", "claude"),
+        "agy": ("Google Antigravity CLI (agy -p)", "agy"),
+        "scripted": ("Floor baseline: keeps the zero-action stub", None),
+    }
+    rows: list[dict] = []
+    for name in BUILTIN_AGENT_NAMES:
+        desc, binary = builtin[name]
+        path = shutil.which(binary) if binary else None
+        rows.append({"name": name, "kind": "builtin", "description": desc, "binary": binary, "path": path,
+                     "available": True if binary is None else path is not None, "docs_url": None, "source": None, "error": None})
+    configs, problems = load_all()
+    for name, cfg in sorted(configs.items()):
+        path = shutil.which(cfg.binary)
+        rows.append({"name": name, "kind": "toml", "description": cfg.description, "binary": cfg.binary, "path": path,
+                     "available": path is not None, "docs_url": cfg.docs_url, "source": str(cfg.source), "error": None})
+    for path, error in problems:
+        rows.append({"name": path.name, "kind": "invalid", "description": "", "binary": None, "path": None,
+                     "available": False, "docs_url": None, "source": str(path), "error": error})
+    return rows
+
+
+def cmd_agents(args: argparse.Namespace) -> int:
+    import json
+
+    rows = agent_rows()
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    print(f"{'agent':<12} {'kind':<8} {'binary':<14} {'on PATH':<28} description")
+    for r in rows:
+        if r["kind"] == "invalid":
+            print(f"{r['name']:<12} {'INVALID':<8} {r['error']}")
+            continue
+        found = "n/a" if r["binary"] is None else (r["path"] or "MISSING")
+        print(f"{r['name']:<12} {r['kind']:<8} {r['binary'] or '-':<14} {found:<28} {r['description']}")
+    return 0
+
+
 def cmd_heldout_salt(args: argparse.Namespace) -> int:
     from robocoder.heldout import create_salt_file, resolve_heldout_config
 
@@ -257,17 +303,21 @@ def main(argv: list[str] | None = None) -> int:
     p_ref.set_defaults(func=cmd_reference)
 
     p_run = sub.add_parser("run", help="let a coding agent solve tasks")
-    p_run.add_argument("--agent", required=True, type=_parse_agents, help="agent name or comma-separated list (claude, agy, scripted)")
+    p_run.add_argument("--agent", required=True, type=_parse_agents, help="agent name or comma-separated list: claude, agy, scripted or any agents/*.toml (see `robocoder agents`)")
     p_run.add_argument("--task", required=True)
     p_run.add_argument("--max-attempts", type=int, default=4)
     p_run.add_argument("--model", default="default")
-    p_run.add_argument("--timeout", type=float, default=600.0)
+    p_run.add_argument("--timeout", type=float, default=None, help="seconds per agent call (default: 600, or the agent TOML timeout)")
     p_run.add_argument("--jail", default="auto", choices=["auto", "bwrap", "none"])
     p_run.add_argument("--heldout-round", default=None, help="held-out seed round identifier (overrides ROBOCODER_HELDOUT_ROUND)")
     p_run.add_argument("--trials", type=_positive_int, default=1, help="number of trials per (agent, task)")
     p_run.add_argument("--workers", type=_positive_int, default=1, help="run up to N (agent, task, trial) jobs in parallel worker processes (default 1: serial)")
     p_run.add_argument("--resume", action="store_true", help="skip (agent, model, task, commit, trial) jobs that already have a complete result in results/ with the same --max-attempts and held-out mode/round/salt")
     p_run.set_defaults(func=cmd_run)
+
+    p_agents = sub.add_parser("agents", help="list built-in and agents/*.toml adapters and whether their binary is on PATH")
+    p_agents.add_argument("--json", action="store_true", help="machine-readable output")
+    p_agents.set_defaults(func=cmd_agents)
 
     p_salt = sub.add_parser("heldout-salt", help="create or inspect the gitignored held-out seed salt")
     p_salt.add_argument("--new", action="store_true", help="create the gitignored salt file (0600) if missing")

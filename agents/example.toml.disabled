@@ -1,0 +1,35 @@
+# Template for a new agent. Copy to agents/<name>.toml (drop ".disabled") and edit.
+# Check it with `robocoder agents`, then `robocoder run --agent <name> --task cartpole_balance`.
+#
+# The 5-line version (everything else has defaults):
+#   name = "myagent"
+#   description = "My coding CLI"
+#   docs_url = "https://example.com/docs/headless"
+#   command = ["myagent", "--prompt", "{prompt}", "--yes"]
+#   (prompt_via defaults to "arg"; the first command element is the binary)
+#
+# Everything below is optional.
+name = "myagent"
+description = "My coding CLI"
+docs_url = "https://example.com/docs/headless"
+command = ["myagent", "--prompt", "{prompt}", "--yes", "{model_args}"]
+# Placeholders: {prompt} {prompt_file} {workdir} {model}; "{model_args}" as its own element marks
+# where model_args go (default: appended at the end). The CLI always starts inside the attempt workdir.
+# prompt_via = "arg"        # "arg" | "stdin" | "file" (file: prompt written to the workdir, use {prompt_file})
+# model_args = ["--model", "{model}"]   # inserted only when --model is not "default"
+# default_model = ""        # documentation + value of {model} when --model is "default"; the leaderboard label stays "default"
+# timeout = 600
+# env = ["MYAGENT_API_KEY"] # variable NAMES only; never values
+#
+# [jail]                    # paths relative to $HOME for the CLI's auth/config state
+# ro_binds = []
+# rw_binds = [".myagent"]
+#
+# [rate_limit]              # added to the built-in patterns (rate limit, quota, 429, ...)
+# patterns = ["slow down"]
+# exit_codes = [75]
+#
+# [output]
+# usage_format = "none"     # "none" | "claude-json" | "codex-jsonl" | "gemini-json"
+# model_regex = 'model: (\S+)'
+# model_json_path = "model"

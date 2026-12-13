@@ -1,0 +1,35 @@
+# Google Gemini CLI, headless mode.
+# Docs: https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/cli-reference.md
+#       https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/headless.md
+#
+# Invocation:
+#   gemini -p PROMPT [-m MODEL] --approval-mode yolo --output-format json
+# --approval-mode yolo auto-approves tool calls (file edits); the bwrap jail is what contains it.
+# --output-format json prints one JSON object with `response`, `stats` and (on failure) `error`.
+# Documented exit codes: 0 success, 1 general/API error, 42 input error, 53 turn limit exceeded.
+# None of those means "rate limited", so detection relies on the log patterns (429, quota,
+# RESOURCE_EXHAUSTED, ...). Verify against your installed version (`gemini --help`).
+name = "gemini"
+description = "Google Gemini CLI (gemini -p)"
+docs_url = "https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/headless.md"
+binary = "gemini"
+command = ["gemini", "-p", "{prompt}", "{model_args}", "--approval-mode", "yolo", "--output-format", "json"]
+prompt_via = "arg"
+model_args = ["-m", "{model}"]
+timeout = 900
+env = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI"]
+
+[jail]
+# Only Gemini's own files under ~/.gemini (not the whole directory: it also holds other agents' data).
+# Files must already exist (log in outside the harness first). Verify for your install.
+ro_binds = [".nvm", ".npm-global"]
+rw_binds = [".gemini/settings.json", ".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".gemini/tmp"]
+
+[rate_limit]
+patterns = ["RESOURCE_EXHAUSTED", "exceeded your current quota"]
+exit_codes = []
+
+[output]
+usage_format = "gemini-json"
+# The first model key under stats.models.
+model_regex = '"models"\s*:\s*\{\s*"([^"]+)"'

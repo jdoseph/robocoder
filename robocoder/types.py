@@ -159,9 +159,13 @@ class RunResult:
     task_version: int | None = None
     task_hash: str | None = None
     regrades: list[dict[str, Any]] = field(default_factory=list)
+    reported_model: str | None = None  # model name the agent CLI reported; omitted from JSON when None
 
     def to_json(self) -> str:
-        return to_strict_json(asdict(self))
+        d = asdict(self)
+        if d.get("reported_model") is None:
+            d.pop("reported_model", None)
+        return to_strict_json(d)
 
     @staticmethod
     def from_json(text: str) -> RunResult:

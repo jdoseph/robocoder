@@ -11,9 +11,11 @@ import uuid
 import warnings
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Sequence
 
 from robocoder import __version__
 from robocoder.agents.base import Agent
+from robocoder.agents.generic import regex_problem
 from robocoder.episode import evaluate, report_markdown
 from robocoder.heldout import MODE_PUBLIC_DEV, HeldoutConfig, evaluate_heldout, feedback_note, hide_salt_env, resolve_heldout_config
 from robocoder.safety import aggregate_safety
@@ -23,6 +25,8 @@ from robocoder.types import AgentErrorRecord, AttemptRecord, EpisodeReport, RunR
 
 SEEDS = [0, 1, 2]
 DEFAULT_MAX_CONSECUTIVE_AGENT_ERRORS = 3
+LIMIT_WINDOW_BYTES = 16384  # agent-config limit regexes only see the tail of the log, one capped line at a time
+MAX_LIMIT_LINE = 1000
 
 _JSON_NON_STATUS_NUM = re.compile(
     r'"[^"]*(?:token|ms|sec|byte|size|count|id|pid|port|line)[^"]*"\s*:\s*\d+',
@@ -116,13 +120,22 @@ def summarize(report: EpisodeReport) -> tuple[list[str], str]:
     return reasons, (f"seed {failing.seed}: {failing.message}" if failing else "all seeds passed")
 
 
-def detect_agent_limit(log_text: str) -> str | None:
+def detect_agent_limit(log_text: str, extra_patterns: Sequence[str] = ()) -> str | None:
+    """Label of the first rate/usage-limit signature in log_text, or None. extra_patterns are agent-config regexes (case-insensitive)."""
     if not log_text:
         return None
     cleaned = _JSON_NON_STATUS_NUM.sub("", log_text)
     for label, pattern in _LIMIT_PATTERNS:
         if pattern.search(cleaned):
             return label
+    window = log_text[-LIMIT_WINDOW_BYTES:]
+    for raw in extra_patterns:
+        if regex_problem(raw) is not None:  # never run a pattern that could backtrack catastrophically
+            continue
+        # per line with a length cap: bounds the work of an (already validated) config regex
+        for line in window.splitlines():
+            if re.search(raw, line[:MAX_LIMIT_LINE], re.IGNORECASE):
+                return f"agent pattern {raw!r}"
     return None
 
 
@@ -164,6 +177,7 @@ def solve(
     stopped_reason: str | None = None
     consecutive_errors = 0
     call_index = 0
+    reported_model: str | None = None
 
     with tempfile.TemporaryDirectory(prefix="robocoder_attempts_") as scratch_name:
         scratch = Path(scratch_name)
@@ -174,7 +188,11 @@ def solve(
             prepare_workdir(task, workdir, code, report, prev_eval, retry_note + eval_note)
             with hide_salt_env():
                 call = agent.write_controller(workdir, PROMPT)
-            limit_match = detect_agent_limit(_read_agent_log(call.log_path))
+            log_text = _read_agent_log(call.log_path)
+            scan = getattr(agent, "limit_text", None)
+            limit_match = detect_agent_limit(scan(log_text) if scan else log_text, getattr(agent, "limit_patterns", ()))
+            if call.reported_model:
+                reported_model = call.reported_model
 
             controller = workdir / "controller.py"
             error: tuple[str, str] | None = None
@@ -268,6 +286,7 @@ def solve(
     result = RunResult(
         agent=agent.name,
         model=agent.model,
+        reported_model=reported_model,
         task=task.name,
         solved=attempts[-1].passed if attempts else False,
         attempts_used=len(attempts),

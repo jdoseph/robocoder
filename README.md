@@ -97,7 +97,25 @@ Register it in `robocoder/tasks/__init__.py` and add it to the task tests. When 
 
 ## Add an agent
 
-Implement the `Agent` protocol in `robocoder/agents/base.py`: given a work directory holding `TASK.md`, `controller.py`, and `FEEDBACK.md`, edit `controller.py` and return. See `agents/claude.py` for a short example. The agent can't run the simulator itself; the harness owns evaluation, so attempt counts are comparable across agents.
+Any headless coding CLI is a TOML file. Create `agents/myagent.toml`:
+
+```toml
+name = "myagent"
+description = "My coding CLI"
+docs_url = "https://example.com/docs/headless"
+command = ["myagent", "--prompt", "{prompt}", "--yes"]
+```
+
+Then check it and run it:
+
+```
+robocoder agents                                   # lists adapters; flags a missing binary or an invalid file
+robocoder run --agent myagent --task cartpole_balance
+```
+
+Optional keys cover stdin/file prompts, a `--model` flag, timeout, jail binds for the CLI's auth directory (its install dir is bound read-only automatically; binds stay inside `$HOME`), extra rate-limit patterns/exit codes (only stderr and known error fields are scanned; patterns with nested `(a+)*` repeats are rejected) and token-usage parsing; `agents/example.toml.disabled` documents all of them. Ready configs for Codex CLI, Gemini CLI, Aider and Cursor agent CLI are in `agents/`. They are written from those tools' public docs (linked in each file) and tested here only against fake CLIs, so verify the flags against your installed version. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#adapter-layer).
+
+To write a Python adapter instead, implement the `Agent` protocol in `robocoder/agents/base.py`: given a work directory holding `TASK.md`, `controller.py`, and `FEEDBACK.md`, edit `controller.py` and return. See `agents/claude.py` for a short example. The agent can't run the simulator itself; the harness owns evaluation, so attempt counts are comparable across agents.
 
 ## Prior art
 

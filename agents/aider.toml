@@ -1,0 +1,30 @@
+# Aider, scripted mode.
+# Docs: https://aider.chat/docs/scripting.html
+#
+# Invocation:
+#   aider --message PROMPT --yes-always --no-git --no-auto-commits [--model MODEL] controller.py
+# --message runs one instruction and exits; --yes-always auto-confirms; --no-git because the
+# attempt workdir is not a repository. controller.py is the file Aider is allowed to edit.
+# API keys come from the environment (e.g. OPENAI_API_KEY, ANTHROPIC_API_KEY). Aider prints
+# no machine-readable usage here, so usage_format is "none". Verify flags against
+# your installed version (`aider --help`).
+name = "aider"
+description = "Aider (aider --message)"
+docs_url = "https://aider.chat/docs/scripting.html"
+binary = "aider"
+command = ["aider", "--message", "{prompt}", "--yes-always", "--no-git", "--no-auto-commits", "{model_args}", "controller.py"]
+prompt_via = "arg"
+model_args = ["--model", "{model}"]
+timeout = 900
+env = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY"]
+
+[jail]
+# Optional user config and the usual Python tool install dirs (uv tool / pipx venvs); only bound if they exist in $HOME.
+ro_binds = [".aider.conf.yml", ".local/share/uv", ".local/share/pipx"]
+
+[rate_limit]
+patterns = ["RateLimitError"]
+exit_codes = []
+
+[output]
+usage_format = "none"

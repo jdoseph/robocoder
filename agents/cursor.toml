@@ -1,0 +1,30 @@
+# Cursor agent CLI, headless (print) mode.
+# Docs: https://cursor.com/docs/cli/headless
+#
+# Invocation:
+#   cursor-agent -p PROMPT --force --output-format text [--model MODEL]
+# -p runs non-interactively; --force allows file edits without confirmation (the bwrap jail
+# contains it). Text output carries no token usage, so usage_format is "none".
+# Authentication (`cursor-agent login` or CURSOR_API_KEY) is the user's responsibility.
+# Verify the flags and the config directories against your installed version.
+name = "cursor"
+description = "Cursor agent CLI (cursor-agent -p)"
+docs_url = "https://cursor.com/docs/cli/headless"
+binary = "cursor-agent"
+command = ["cursor-agent", "-p", "{prompt}", "--force", "--output-format", "text", "{model_args}"]
+prompt_via = "arg"
+model_args = ["--model", "{model}"]
+timeout = 900
+env = ["CURSOR_API_KEY"]
+
+[jail]
+# Install dir (bundled node, versions/) read-only; login state writable. Verify the paths for your install.
+ro_binds = [".local/share/cursor-agent"]
+rw_binds = [".cursor", ".config/cursor"]
+
+[rate_limit]
+patterns = ["usage limit"]
+exit_codes = []
+
+[output]
+usage_format = "none"
