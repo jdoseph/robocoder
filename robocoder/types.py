@@ -221,6 +221,14 @@ class RunResult:
                 isinstance(audit["findings"], list) or isinstance(audit["findings"], int)
             ):
                 raise ValueError(f"{label} leak_audit findings must be a list or a count")
+        if isinstance(run.leak_audit, dict):
+            for key in ("flagged_attempts", "flagged_agent_errors"):
+                v = run.leak_audit.get(key, [])
+                if not isinstance(v, list) or any(isinstance(i, bool) or not isinstance(i, int) for i in v):
+                    raise ValueError(f"RunResult leak_audit {key} must be a list of ints")
+            v = run.leak_audit.get("categories", [])
+            if not isinstance(v, list) or any(not isinstance(i, str) for i in v):
+                raise ValueError("RunResult leak_audit categories must be a list of strings")
         for a in run.attempts:
             h = a.heldout_report
             if h is not None and (

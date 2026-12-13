@@ -1,4 +1,5 @@
 const app = document.getElementById("app");
+const asArr = (v) => (Array.isArray(v) ? v : []);
 const params = new URLSearchParams(location.search);
 
 // Only same-origin relative URLs are ever fetched or embedded.
@@ -416,7 +417,7 @@ function runView(runs, id) {
       `${statusText} · ${run.attempts_used} attempts${errSuffix} · ${fmtDur(run.total_wall_seconds)} · held-out ${yesNo(run.heldout_passed)}${scoreSuffix}`),
     ...(run.leak_audit && run.leak_audit.status === "flagged"
       ? [el("p", { id: "leak-run-flag", class: "num leak-flagged" },
-        `leak flagged in attempt${(run.leak_audit.flagged_attempts || []).length === 1 ? "" : "s"} ${(run.leak_audit.flagged_attempts || []).join(", ") || "-"}: ${(run.leak_audit.categories || []).join(", ")}${(run.leak_audit.flagged_agent_errors || []).length ? ` (also agent error call${run.leak_audit.flagged_agent_errors.length === 1 ? "" : "s"} ${run.leak_audit.flagged_agent_errors.join(", ")})` : ""}`)]
+        `leak flagged in attempt${asArr(run.leak_audit.flagged_attempts).length === 1 ? "" : "s"} ${asArr(run.leak_audit.flagged_attempts).join(", ") || "-"}: ${asArr(run.leak_audit.categories).join(", ")}${asArr(run.leak_audit.flagged_agent_errors).length ? ` (also agent error call${asArr(run.leak_audit.flagged_agent_errors).length === 1 ? "" : "s"} ${asArr(run.leak_audit.flagged_agent_errors).join(", ")})` : ""}`)]
       : []),
     banner,
     ...regradeNodes,
