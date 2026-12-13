@@ -20,8 +20,22 @@ def job_key(agent: str, model: str, task: str, trial: int, max_attempts: int = D
     return f"{agent}/{model}/{task}/{trial}/a{max_attempts}/{heldout_round or 'public'}"
 
 
-def _jk(job: dict) -> str:
-    return job_key(job["agent"], job["model"], job["task"], job["trial"], job["max_attempts"], job["heldout_round"])
+def _jk(job: dict, heldout_cfg) -> str:
+    """Key from the *resolved* held-out round (CLI/suite value, else ROBOCODER_HELDOUT_ROUND, else the
+    default round when a salt is configured; None -> "public" without a salt)."""
+    return job_key(job["agent"], job["model"], job["task"], job["trial"], job["max_attempts"], heldout_cfg.round_id)
+
+
+def _legacy_key(key: str, job: dict) -> str | None:
+    """Key older state files used for a job with an explicit round (raw value, even without a salt)."""
+    raw = job["heldout_round"]
+    legacy = key.rsplit("/", 1)[0] + "/" + raw if raw else None
+    return legacy if legacy and legacy != key else None
+
+
+def _rec_of(jobs: dict, key: str, job: dict) -> dict:
+    legacy = _legacy_key(key, job)
+    return jobs.get(key) or (jobs.get(legacy) if legacy else None) or {}
 
 
 def _int(path, name, v):
@@ -137,13 +151,16 @@ def _flock(path: Path):
         os.close(fd)  # closing releases the lock
 
 
-def _commit_rec(sp: Path, key: str, rec: dict) -> None:
-    """Merge one job record into the on-disk state under a state lock, so concurrent suite runs
-    do not clobber each other's records."""
+def _update_rec(sp: Path, key: str, job: dict, fallback: dict, mutate) -> dict:
+    """Read-modify-write one job record entirely under the state lock, so concurrent suite runs
+    neither clobber each other's records nor update from a stale read."""
     with _flock(sp.with_suffix(".lock")):
         disk = load_state(sp)
+        rec = dict(_rec_of(disk["jobs"], key, job) or fallback)
+        mutate(rec)
         disk["jobs"][key] = rec
         save_state(sp, disk)
+    return rec
 
 
 def _now() -> str:
@@ -155,7 +172,7 @@ def _find(job: dict, results_dir: Path, commit, heldout_cfg):
     from robocoder.loop import find_completed_result
 
     agent = make_agent(job["agent"], job["model"], job["timeout"], jail=job["jail"])
-    key = job_key(agent.name, agent.model, job["task"], job["trial"], job["max_attempts"], job["heldout_round"])
+    key = job_key(agent.name, agent.model, job["task"], job["trial"], job["max_attempts"], heldout_cfg.round_id)
     existing = find_completed_result(
         results_dir, agent=agent.name, model=agent.model, task=job["task"], commit=commit,
         trial=job["trial"], max_attempts=job["max_attempts"], heldout=heldout_cfg,
@@ -188,14 +205,14 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
     rows: list[tuple[dict, str, str, object]] = []  # job, key, plan, existing
     seen: set[str] = set()
     for job in jobs:
-        dup_key = _jk(job)
+        dup_key = _jk(job, heldout_for(job["heldout_round"]))
         if dup_key in seen:
             continue
         try:
             key, existing = _find(job, results_dir, commit, heldout_for(job["heldout_round"]))
         except Exception as exc:  # unknown agent etc.: the job fails, the suite carries on
             key, existing = dup_key, None
-            state["jobs"].setdefault(key, {}).update(status="error", error=f"{type(exc).__name__}: {exc}")
+            state["jobs"][key] = {**_rec_of(state["jobs"], key, job), "status": "error", "error": f"{type(exc).__name__}: {exc}"}
         if key in seen:
             continue
         seen.add(key)
@@ -204,7 +221,7 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
 
     if status or dry_run:
         for job, key, plan, existing in rows:
-            rec = state["jobs"].get(key, {})
+            rec = _rec_of(state["jobs"], key, job)
             if existing is not None:
                 shown, run_id = "complete", existing.run_id
             else:
@@ -233,26 +250,30 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
                 try:
                     _, existing = _find(job, results_dir, commit, heldout_for(job["heldout_round"]))
                 except Exception as exc:  # unknown agent etc.: the job fails, the suite carries on
-                    rec = load_state(sp)["jobs"].get(key) or state["jobs"].get(key, {})
-                    rec.update(status="error", error=f"{type(exc).__name__}: {exc}", updated_at=_now())
-                    print(f"{job['task']:<18} ERROR      {type(exc).__name__}: {exc}", flush=True)
+                    msg = f"{type(exc).__name__}: {exc}"
+                    print(f"{job['task']:<18} ERROR      {msg}", flush=True)
                     incomplete = True
-                    _commit_rec(sp, key, rec)
+                    _update_rec(sp, key, job, state["jobs"].get(key, {}), lambda r: (r.update(status="error", error=msg, updated_at=_now())))
                     continue
-            rec = load_state(sp)["jobs"].get(key) or state["jobs"].get(key, {})
             if existing is not None:
                 print(f"{job['task']:<18} {'SOLVED' if existing.solved else 'unsolved':<9} SKIPPED (complete run_id={existing.run_id} trial={job['trial']})")
-                rec.update(status="complete", run_id=existing.run_id)
-                rec.pop("error", None)
-                rec.setdefault("attempts", 0)
-                _commit_rec(sp, key, rec)
+
+                def _skip(r, run_id=existing.run_id):
+                    r.update(status="complete", run_id=run_id)
+                    r.pop("error", None)
+                    r.setdefault("attempts", 0)
+
+                _update_rec(sp, key, job, state["jobs"].get(key, {}), _skip)
                 f, i = cli._classify(existing)
                 failed |= f
                 incomplete |= i
                 continue
-            rec.pop("error", None)
-            rec.update(status="running", run_id=None, attempts=int(rec.get("attempts", 0)) + 1, updated_at=_now())
-            _commit_rec(sp, key, rec)
+
+            def _start(r):
+                r.pop("error", None)
+                r.update(status="running", run_id=None, attempts=int(r.get("attempts", 0)) + 1, updated_at=_now())
+
+            rec = _update_rec(sp, key, job, state["jobs"].get(key, {}), _start)
             try:
                 run_job = {
                     **job, "results_dir": str(results_dir),
@@ -271,7 +292,7 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
                 f, i = cli._classify(result)
                 failed |= f
                 incomplete |= i
-            _commit_rec(sp, key, rec)
+            _update_rec(sp, key, job, rec, lambda r: (r.clear(), r.update(rec)))
     if results:
         print(cli._summary_line(results))
     return cli.outcome_exit_code(failed, incomplete)
