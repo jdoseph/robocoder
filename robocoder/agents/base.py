@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -32,6 +34,8 @@ _SYSTEM_TOP_DIRS = ("/usr", "/bin", "/lib", "/lib64", "/lib32", "/sbin")
 
 
 STDERR_MARK = "\n--- stderr ---"
+ROBOCODER_MARK = "--- robocoder:"
+TIMEOUT_MARK = "\n--- timed out"
 BUILTIN_AGENT_NAMES = ("claude", "agy", "scripted")
 
 
@@ -315,3 +319,53 @@ def run_cli(
     """Runs a CLI agent in workdir. Returns (ok, seconds, stdout plus stderr text)."""
     run = run_cli_ex(cmd, workdir, timeout, jail=jail, ro_binds=ro_binds, rw_binds=rw_binds, stdin_text=stdin_text)
     return run.ok, run.seconds, run.output
+
+
+_TAIL_MARKERS_RE = re.compile(r"(?:\n|\A)" + re.escape(ROBOCODER_MARK) + r"[^\n]*(?:\n[ \t]*)*\Z")
+_TIMEOUT_SUFFIX_RE = re.compile(r"\n--- timed out after [\d.]+ ?s ---\s*\Z")
+
+
+def split_agent_log(log: str) -> tuple[str, str, list[str], bool]:
+    """Splits an agent.log into (stdout, stderr, robocoder marker lines, timed_out).
+
+    Log layout: stdout [+ STDERR_MARK + "\\n" + stderr] [+ timeout suffix from run_cli_ex] [+ robocoder marker
+    lines appended by an adapter]. Only that trailing structure is stripped, so text inside stderr that merely
+    looks like a marker is kept. stderr is "" when absent."""
+    markers = [line for line in log.splitlines() if line.startswith(ROBOCODER_MARK)]
+    body, timed_out = log, False
+    while True:
+        m = _TAIL_MARKERS_RE.search(body)
+        if m:
+            body = body[:m.start()]
+            continue
+        m = _TIMEOUT_SUFFIX_RE.search(body)
+        if m and not timed_out:
+            body, timed_out = body[:m.start()], True
+            continue
+        break
+    stdout, sep, stderr = body.partition(STDERR_MARK)
+    if sep and stderr.startswith("\n"):
+        stderr = stderr[1:]
+    return stdout, stderr, markers, timed_out
+
+
+NON_JSON_SCAN_CHARS = 4096
+LIMIT_WINDOW_CHARS = 16384
+
+
+def result_documents(stdout: str) -> list[dict] | None:
+    """JSON object(s) in stdout (one document, or concatenated/line-delimited ones); None when stdout is not JSON."""
+    decoder = json.JSONDecoder()
+    text, pos, docs = stdout.strip(), 0, []
+    while pos < len(text):
+        try:
+            doc, pos = decoder.raw_decode(text, pos)
+        except ValueError:
+            return None
+        docs.append(doc)
+        while pos < len(text) and text[pos].isspace():
+            pos += 1
+    flat: list[dict] = []
+    for d in docs:
+        flat += [i for i in d if isinstance(i, dict)] if isinstance(d, list) else [d] if isinstance(d, dict) else []
+    return flat or None

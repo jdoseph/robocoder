@@ -1,9 +1,37 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from robocoder.agents.base import AgentCallResult, run_cli
+from robocoder.agents.base import (
+    LIMIT_WINDOW_CHARS, NON_JSON_SCAN_CHARS, AgentCallResult, result_documents, run_cli, split_agent_log,
+)
+
+
+def agy_limit_text(log: str) -> str:
+    """The part of an agy log that may be scanned for limit signatures.
+
+    agy runs with --output-format json. A SUCCESS document's response is the model's own prose and is never
+    scanned; any other status scans its response/error/message. Non-JSON stdout means the CLI died before its
+    final document, so its tail is an error message and is scanned, except after a timeout, where partial
+    stdout is ambiguous prose (only stderr and robocoder markers count). stderr and markers are always scanned."""
+    stdout, stderr, markers, timed_out = split_agent_log(log)
+    docs = result_documents(stdout)
+    parts: list[str] = []
+    if docs is None:
+        if not timed_out:
+            parts.append(stdout[-NON_JSON_SCAN_CHARS:])
+    else:
+        for doc in docs:
+            if str(doc.get("status", "")).upper() == "SUCCESS":
+                continue
+            parts += [str(doc[k]) for k in ("response", "error", "message") if isinstance(doc.get(k), str)]
+            for k in ("error", "message"):
+                if isinstance(doc.get(k), (dict, list)):
+                    parts.append(json.dumps(doc[k]))
+    parts += [stderr] + markers
+    return "\n".join(parts)[-LIMIT_WINDOW_CHARS:]
 
 
 def agy_binds() -> tuple[tuple[Path, ...], tuple[Path, ...]]:
@@ -20,10 +48,14 @@ class AgyAgent:
     name: str = "agy"
     jail: str = "auto"
 
+    def limit_text(self, log: str) -> str:
+        return agy_limit_text(log)
+
     # Headless agy auto-denies every unapproved tool call and ends the turn unedited;
     # --sandbox restricts its terminal so auto-approval stays inside the attempt workdir.
     def write_controller(self, workdir: Path, prompt: str) -> AgentCallResult:
-        cmd = ["agy", "-p", prompt, "--mode", "accept-edits", "--add-dir", str(workdir), "--sandbox", "--dangerously-skip-permissions"]
+        cmd = ["agy", "-p", prompt, "--mode", "accept-edits", "--add-dir", str(workdir), "--sandbox", "--dangerously-skip-permissions",
+               "--output-format", "json"]
         if self.model != "default":
             cmd += ["--model", self.model]
         ro_binds, rw_binds = agy_binds()

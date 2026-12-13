@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from robocoder.agents.base import AgentCallResult, run_cli
+from robocoder.agents.base import LIMIT_WINDOW_CHARS, NON_JSON_SCAN_CHARS, AgentCallResult, result_documents, run_cli, split_agent_log
 
 USAGE_INPUT_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 
@@ -21,6 +21,26 @@ def parse_result(stdout: str) -> tuple[int | None, int | None, float | None]:
         return None, None, None
 
 
+def claude_limit_text(log: str) -> str:
+    """The part of a claude log that may be scanned for limit signatures: error results, stderr, robocoder markers.
+
+    The result text of a non-error result is the model's own prose and is never scanned. Non-JSON stdout means
+    the CLI died before emitting a result, so its tail is an error message and is scanned."""
+    stdout, stderr, markers, _ = split_agent_log(log)
+    docs = result_documents(stdout)
+    parts: list[str] = []
+    if docs is None:
+        parts.append(stdout[-NON_JSON_SCAN_CHARS:])
+    else:
+        for doc in docs:
+            if doc.get("is_error"):
+                parts.append(str(doc.get("result", "")))
+            if doc.get("error"):
+                parts.append(json.dumps(doc["error"]) if isinstance(doc["error"], (dict, list)) else str(doc["error"]))
+    parts += [stderr] + markers
+    return "\n".join(parts)[-LIMIT_WINDOW_CHARS:]
+
+
 def claude_binds() -> tuple[tuple[Path, ...], tuple[Path, ...]]:
     home = Path.home()
     ro = (home / ".local" / "share" / "claude",)
@@ -34,6 +54,9 @@ class ClaudeAgent:
     timeout: float = 600.0
     name: str = "claude"
     jail: str = "auto"
+
+    def limit_text(self, log: str) -> str:
+        return claude_limit_text(log)
 
     def write_controller(self, workdir: Path, prompt: str) -> AgentCallResult:
         cmd = [
