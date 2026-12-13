@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import copy
 import math
-import re
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -26,6 +24,18 @@ EXPECTED_VERSIONS: dict[str, int] = {
     "pick_place": 4,
     "so101_pick_place": 4,
     "so101_reach": 4,
+}
+
+# TaskSpec.version at the domain-randomization commit 28b8152, pinned here because
+# CI's actions/checkout is a shallow clone without that history (#28).
+BASE_VERSIONS_28B8152: dict[str, int] = {
+    "arm_reach": 2,
+    "biped_balance": 3,
+    "block_push": 2,
+    "cartpole_balance": 3,
+    "pick_place": 3,
+    "so101_pick_place": 3,
+    "so101_reach": 3,
 }
 
 ALL_TASK_NAMES = sorted(TASKS.keys())
@@ -62,15 +72,7 @@ def test_task_defines_progress_and_bumps_version(task_name: str) -> None:
     assert task.version == EXPECTED_VERSIONS[task_name]
 
     # Confirm the bumped version is strictly +1 over the domain-randomization base commit.
-    head_src = subprocess.check_output(
-        ["git", "show", f"28b8152:robocoder/tasks/{task_name}/task.py"],
-        cwd=REPO_ROOT,
-        text=True,
-    )
-    match = re.search(r"\bversion\s*=\s*(\d+)", head_src)
-    assert match is not None, f"could not parse HEAD version for {task_name}"
-    head_version = int(match.group(1))
-    assert task.version == head_version + 1
+    assert task.version == BASE_VERSIONS_28B8152[task_name] + 1
 
 
 @pytest.mark.parametrize("task_name", ALL_TASK_NAMES)
