@@ -4,7 +4,6 @@ Usage: python -P -s controller_host.py <controller.py> <wall_limit_seconds>
 Protocol: newline-delimited JSON on the original stdin/stdout.
 """
 
-import importlib.abc
 import importlib.util
 import json
 import math
@@ -25,24 +24,25 @@ FORBIDDEN_EVENTS = {
     "os.forkpty",
     "os.posix_spawn",
 }
-violations: list[str] = []
 
 
-class SandboxViolation(BaseException):
-    pass
+def install_audit_hook(proto_fd: int) -> None:
+    """A forbidden event reports the violation on the protocol fd and kills the process, so it cannot be swallowed.
 
+    State lives in the closure, not in module globals the controller could reach through __main__.
+    """
+    forbidden = frozenset(FORBIDDEN_EVENTS)
+    blocked = frozenset(BLOCKED_MODULES)
 
-class ModuleBlocker(importlib.abc.MetaPathFinder):
-    def find_spec(self, name, path, target=None):
-        if name.split(".")[0] in BLOCKED_MODULES:
-            raise ImportError(f"importing {name!r} is not allowed in a controller")
-        return None
+    def audit(event, args, write=os.write, kill=os._exit):
+        if event == "import" and args[0].split(".")[0] in blocked:
+            raise ImportError(f"importing {args[0]!r} is not allowed in a controller")
+        if event in forbidden:
+            reply = {"ok": False, "reason": "sandbox_violation", "message": f"forbidden operation: {event}"}
+            write(proto_fd, (json.dumps(reply) + "\n").encode())
+            kill(1)
 
-
-def audit(event: str, args: tuple) -> None:
-    if event in FORBIDDEN_EVENTS:
-        violations.append(event)
-        raise SandboxViolation(f"forbidden operation: {event}")
+    sys.addaudithook(audit)
 
 
 def set_limits(wall_limit: float) -> None:
@@ -63,8 +63,6 @@ def failure(reason: str, message: str) -> dict:
 
 def classify(exc: BaseException) -> dict:
     traceback.print_exc()
-    if isinstance(exc, SandboxViolation):
-        return failure("sandbox_violation", str(exc))
     if isinstance(exc, MemoryError):
         return failure("memory_limit", "controller exceeded the 1 GiB memory limit")
     return failure("controller_exception", f"{type(exc).__name__}: {exc}")
@@ -108,8 +106,7 @@ def main() -> None:
         proto_out.write(json.dumps(msg) + "\n")
         proto_out.flush()
 
-    sys.meta_path.insert(0, ModuleBlocker())
-    sys.addaudithook(audit)
+    install_audit_hook(proto_out.fileno())
     try:
         module = load(controller_path)
     except BaseException as exc:
@@ -126,8 +123,6 @@ def main() -> None:
             reply = handle(module, msg)
         except BaseException as exc:
             reply = classify(exc)
-        if reply["ok"] and violations:
-            reply = failure("sandbox_violation", f"forbidden operation: {violations[0]}")
         send(reply)
         if not reply["ok"]:
             return
