@@ -116,11 +116,40 @@ def _echoed(line: str, start: int, end: int, allowed: str) -> bool:
 
 
 def _evidence(line: str, start: int, end: int, redactions: Sequence[tuple[re.Pattern[str], str]]) -> str:
-    lo = max(0, start - (EVIDENCE_CHARS // 2))
-    snippet = line[lo : end + EVIDENCE_CHARS // 2]
+    """Redact the whole line first, then slice a window around the (mapped) match, so no secret is ever cut."""
+    spans: list[tuple[int, int, str]] = []
     for pattern, repl in redactions:
-        snippet = pattern.sub(repl, snippet)
-    return snippet.strip()[:EVIDENCE_CHARS + 20]
+        spans.extend((m.start(), m.end(), repl) for m in pattern.finditer(line))
+    spans.sort(key=lambda t: (t[0], -t[1]))
+    out: list[str] = []
+    pos = 0
+    new_start = new_end = None
+    outlen = 0
+    for s, e, repl in spans:
+        if s < pos:  # overlaps an earlier redaction
+            continue
+        chunk = line[pos:s]
+        if new_start is None and start < s:
+            new_start = outlen + max(0, start - pos)
+        if new_end is None and end <= s:
+            new_end = outlen + max(0, end - pos)
+        out.append(chunk)
+        outlen += len(chunk)
+        if new_start is None and start < e:
+            new_start = outlen
+        if new_end is None and end <= e:
+            new_end = outlen + len(repl)
+        out.append(repl)
+        outlen += len(repl)
+        pos = e
+    out.append(line[pos:])
+    if new_start is None:
+        new_start = outlen + max(0, start - pos)
+    if new_end is None:
+        new_end = outlen + max(0, end - pos)
+    redacted = "".join(out)
+    lo = max(0, new_start - EVIDENCE_CHARS // 2)
+    return redacted[lo : new_end + EVIDENCE_CHARS // 2].strip()[: EVIDENCE_CHARS + 20]
 
 
 def scan_text(
