@@ -66,3 +66,26 @@ def test_controller_can_write_inside_its_cwd(tmp_path: Path) -> None:
 def test_stderr_log_cannot_be_spoofed_from_cwd(tmp_path: Path) -> None:
     source = "import os\ndef control(obs, t):\n    open('stderr.log', 'w').write('MemoryError')\n    os._exit(1)\n"
     assert failure_reason(tmp_path, source) == "controller_exception"
+
+
+CLOSE_PIPES = "import os, time\ndef control(obs, t):\n    for fd in range(3, 10):\n        try:\n            os.close(fd)\n        except OSError:\n            pass\n    time.sleep(1000)\n"
+
+
+def test_closed_ipc_pipe_without_exit_does_not_hang(tmp_path: Path) -> None:
+    import signal
+
+    def on_alarm(*_):
+        raise TimeoutError("parent hung")
+
+    signal.signal(signal.SIGALRM, on_alarm)
+    signal.alarm(20)
+    try:
+        path = tmp_path / "controller.py"
+        path.write_text(CLOSE_PIPES)
+        start = time.monotonic()
+        with pytest.raises(ControllerFailure), ControllerProcess(path, 1, wall_limit=3.0) as proc:
+            proc.reset(0)
+            proc.step({}, 0.0)
+        assert time.monotonic() - start < 10
+    finally:
+        signal.alarm(0)
