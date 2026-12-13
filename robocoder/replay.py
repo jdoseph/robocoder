@@ -338,10 +338,22 @@ def summarize(results: list[SeedReplayResult]) -> dict | None:
     if not results:
         return None
     worst = next((s for s in ("diverged", "task_changed", "no_replay_data") if any(r.status == s for r in results)), "verified")
-    merged_env_diff: dict[str, dict[str, str]] = {}
+    # Per key: "recorded"/"current" keep the first value seen (legacy shape); when seeds recorded different values,
+    # "recorded_values"/"current_values" additionally list every distinct value in first-seen order.
+    seen: dict[str, dict[str, list[str]]] = {}
     for r in results:
         for k, v in r.env_diff.items():
-            merged_env_diff.setdefault(k, v)
+            slot = seen.setdefault(k, {"recorded": [], "current": []})
+            for side in ("recorded", "current"):
+                if v[side] not in slot[side]:
+                    slot[side].append(v[side])
+    merged_env_diff: dict[str, dict] = {}
+    for k, slot in seen.items():
+        entry: dict = {"recorded": slot["recorded"][0], "current": slot["current"][0]}
+        for side in ("recorded", "current"):
+            if len(slot[side]) > 1:
+                entry[f"{side}_values"] = slot[side]
+        merged_env_diff[k] = entry
     return {
         "status": worst,
         "mode": next((r.mode for r in results if r.mode), None),
