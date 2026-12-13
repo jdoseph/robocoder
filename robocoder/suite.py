@@ -229,7 +229,15 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
             if existing is None:
                 # One live runner per job: wait for another process running it, then reuse its result.
                 stack.enter_context(_flock(job_lock_path(results_dir, key)))
-                _, existing = _find(job, results_dir, commit, heldout_for(job["heldout_round"]))
+                try:
+                    _, existing = _find(job, results_dir, commit, heldout_for(job["heldout_round"]))
+                except Exception as exc:  # unknown agent etc.: the job fails, the suite carries on
+                    rec = load_state(sp)["jobs"].get(key) or state["jobs"].get(key, {})
+                    rec.update(status="error", error=f"{type(exc).__name__}: {exc}", updated_at=_now())
+                    print(f"{job['task']:<18} ERROR      {type(exc).__name__}: {exc}", flush=True)
+                    incomplete = True
+                    _commit_rec(sp, key, rec)
+                    continue
             rec = load_state(sp)["jobs"].get(key) or state["jobs"].get(key, {})
             if existing is not None:
                 print(f"{job['task']:<18} {'SOLVED' if existing.solved else 'unsolved':<9} SKIPPED (complete run_id={existing.run_id} trial={job['trial']})")
