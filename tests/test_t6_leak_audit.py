@@ -341,3 +341,14 @@ def test_symlinked_directories_and_agent_files_under_eval_are_audited(tmp_path: 
     (wd2 / "feedback").mkdir()
     (wd2 / "feedback" / "x.md").write_text("held-out seed 1001\n")
     assert audit_workdir(wd2, TASK, log_path=None, skip_eval=True)["status"] == "clean"
+
+
+def test_json_log_seed_word_next_to_unrelated_numbers_is_clean() -> None:
+    """#44: 'seed' in prose plus duration/token counts in 1000-1009 is not a held-out seed read."""
+    line = '{"type":"result","result":"... Fixed tracking on seed 0.","duration_ms":1004,"usage":{"output_tokens":1002}}'
+    assert scan_text(line + "\n", source="agent.log", task=TASK) == []
+
+
+def test_seed_context_still_flags_adjacent_and_assigned_numbers_in_json() -> None:
+    for line in ('{"text":"held-out seed 1004 fails"}', '{"cmd":"seeds = [1000, 1001, 1002]"}', '{"seed":1003}'):
+        assert ("heldout_seed", "mention") in _cats(scan_text(line + "\n", source="agent.log", task=TASK)), line
