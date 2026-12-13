@@ -51,6 +51,10 @@ Metric definitions (shared with web/app.js):
   ``score`` over those scored complete trials; averaged equally across those
   tasks, formatted as a whole percentage half-up (via ``fmt_pct``, same
   6-decimal snap as pass rate), or ``"-"`` when no complete trial is scored.
+- Leak flags (last column): ``flagged / audited`` over every run of the agent whose ``leak_audit`` is
+  present (runs predating T6 are not audited; ``-`` when none are). A flagged run means the agent
+  log or workdir read or mentioned a reference controller, task source, held-out seed or salt file.
+  It is evidence, not a verdict, and never changes pass rate or ranking.
 - Per-task matrix cell: ``"-"`` if no runs; ``"⚠ incomplete: usage limit"`` (agent_limit) or ``"⚠ incomplete: agent crash"`` (agent_error)
   if only incomplete runs; for 1 complete trial, ``"✓ <att> att, <dur>"`` or
   ``"✗ <att> att"``; for ``n >= 2`` complete trials with ``k`` solved,
@@ -216,6 +220,14 @@ def per_solve(runs: list[RunResult], successes: int) -> tuple[str, str]:
     return cost, tokens
 
 
+def leak_cell(runs: list[RunResult]) -> str:
+    """``flagged / audited`` runs (every run of the agent, complete or not); ``-`` when no run was leak-audited."""
+    audited = [r for r in runs if r.leak_audit is not None]
+    if not audited:
+        return "-"
+    return f"{sum(1 for r in audited if r.leak_audit.get('status') == 'flagged')} / {len(audited)}"
+
+
 INCOMPLETE_NOTE = (
     "Incomplete runs (agent crash or usage limit) are excluded from pass rate; "
     "they are not controller failures. Tokens and cost include them."
@@ -291,6 +303,7 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
             tokens_per,
             fmt_pct(statistics.mean(task_heldouts)) if task_heldouts else "-",
             fmt_pct(statistics.mean(task_scores)) if task_scores else "-",
+            leak_cell(agent_runs),
         ]))
     overall.sort(key=lambda x: (-x[0], x[1]))
 
@@ -306,7 +319,7 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
         matrix.append(row)
 
     overall_table = (
-        ["agent", "trials solved / complete", "incomplete", "agent errors", "pass rate", "mean attempts to solve", "median wall time", "tokens", "cost", "cost / solve", "tokens / solve", "held-out pass rate", "partial credit"],
+        ["agent", "trials solved / complete", "incomplete", "agent errors", "pass rate", "mean attempts to solve", "median wall time", "tokens", "cost", "cost / solve", "tokens / solve", "held-out pass rate", "partial credit", "leak flags"],
         [row for _, _, row in overall],
     )
     return overall_table, (["agent", *task_names], matrix)

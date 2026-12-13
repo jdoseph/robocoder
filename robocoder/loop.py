@@ -26,10 +26,12 @@ from robocoder.heldout import (
     feedback_note,
     heldout_randomization,
     heldout_report_relpath,
+    heldout_seeds,
     heldout_reports_dir,
     hide_salt_env,
     resolve_heldout_config,
 )
+from robocoder.leakaudit import audit_workdir, summarize_attempts
 from robocoder.safety import aggregate_safety
 from robocoder.sandbox import isolation_mode, resolve_jail_mode
 from robocoder.taskversion import task_hash
@@ -171,6 +173,14 @@ def detect_agent_limit(log_text: str, extra_patterns: Sequence[str] = ()) -> str
     return None
 
 
+def _leak_seeds(task: TaskSpec, cfg: HeldoutConfig) -> list[int]:
+    """The run's real held-out seeds for this task (salted ones are private; findings redact them)."""
+    try:
+        return list(heldout_seeds(task.name, config=cfg))
+    except Exception:
+        return []
+
+
 def _read_agent_log(log_path: Path | None) -> str:
     if log_path is None:
         return ""
@@ -210,6 +220,9 @@ def solve(
     consecutive_errors = 0
     call_index = 0
     reported_model: str | None = None
+    leak_seeds = _leak_seeds(task, heldout_cfg)
+    leak_secrets = [heldout_cfg._salt] if heldout_cfg._salt else []
+    error_audits: list[dict] = []
 
     with tempfile.TemporaryDirectory(prefix="robocoder_attempts_") as scratch_name:
         scratch = Path(scratch_name)
@@ -221,6 +234,7 @@ def solve(
             with hide_salt_env():
                 call = agent.write_controller(workdir, PROMPT)
             log_text = _read_agent_log(call.log_path)
+            leak = audit_workdir(workdir, task, log_path=call.log_path, heldout_seeds=leak_seeds, secrets=leak_secrets)
             scan = getattr(agent, "limit_text", None)
             limit_match = detect_agent_limit(scan(log_text) if scan else log_text, getattr(agent, "limit_patterns", ()))
             if call.reported_model:
@@ -256,7 +270,9 @@ def solve(
                     input_tokens=call.input_tokens,
                     output_tokens=call.output_tokens,
                     cost_usd=call.cost_usd,
+                    leak_audit=leak,
                 ))
+                error_audits.append(leak)
                 shutil.copytree(workdir, out_dir / f"agent_error_{len(agent_errors)}", dirs_exist_ok=True)
                 if reason == "agent_limit":
                     stopped_reason = "agent_limit"
@@ -328,6 +344,7 @@ def solve(
                 replay=replay_info,
                 anti_cheat=report.anti_cheat,
                 score=attempt_score(report, heldout_eval, attempt_passed),
+                leak_audit=leak,
             ))
             shutil.copytree(workdir, out_dir / f"attempt_{n}", dirs_exist_ok=True)
             code, prev_eval = new_code, eval_dir
@@ -361,6 +378,10 @@ def solve(
         task_version=task.version,
         task_hash=task_hash(task),
         score=attempts[-1].score if attempts else None,
+        leak_audit=summarize_attempts(
+            [a.leak_audit for a in attempts if a.leak_audit], [a.attempt for a in attempts if a.leak_audit],
+            error_audits, [e.attempt for e in agent_errors],
+        ) if attempts or error_audits else None,
     )
     if results_dir is not None:
         save_result(result, code, results_dir)

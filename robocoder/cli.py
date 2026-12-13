@@ -147,6 +147,9 @@ def _print_result(job: dict, result: "RunResult", trials: int) -> None:
         extra += f" stopped={result.stopped_reason}"
     if result.agent_errors:
         extra += f" agent_errors={len(result.agent_errors)}"
+    leak = result.leak_audit or {}
+    if leak.get("status") == "flagged":
+        extra += f" LEAK-FLAGGED({','.join(leak.get('categories', []))})"
     print(
         f"{job['task']:<18} {status:<10} attempts={result.attempts_used} "
         f"heldout={result.heldout_pass_rate} mode={result.heldout_mode} wall={result.total_wall_seconds:.0f}s{extra}{where}",
@@ -158,7 +161,9 @@ def _summary_line(results: list) -> str:
     solved = sum(1 for r in results if r.solved)
     incomplete = sum(1 for r in results if r.stopped_reason and not r.solved)
     errors = sum(len(r.agent_errors) for r in results)
-    return f"Summary: {solved} solved, {len(results) - solved - incomplete} unsolved, {incomplete} incomplete ({errors} agent errors)"
+    leaks = sum(1 for r in results if (r.leak_audit or {}).get("status") == "flagged")
+    leak_part = f", {leaks} leak-flagged" if leaks else ""
+    return f"Summary: {solved} solved, {len(results) - solved - incomplete} unsolved, {incomplete} incomplete ({errors} agent errors){leak_part}"
 
 
 def outcome_exit_code(failed: bool, incomplete: bool) -> int:
@@ -408,6 +413,89 @@ def cmd_audit(args: argparse.Namespace) -> int:
     return 0 if all(r.ok for r in rows) else 1
 
 
+def _print_leak_audit(label: str, audit: dict | None) -> bool:
+    """Print one call's audit; True when flagged."""
+    if not audit:
+        print(f"{label}: no leak audit recorded")
+        return False
+    findings = audit.get("findings") or []
+    flagged = audit.get("status") == "flagged"
+    print(f"{label}: {'FLAGGED' if flagged else 'clean'} ({len(findings)} finding(s))")
+    for f in findings if isinstance(findings, list) else []:
+        print(f"  [{f.get('category')}/{f.get('access')}] {f.get('source')}:{f.get('line')}  {f.get('evidence')}")
+    return flagged
+
+
+def _infer_task(dir_name: str) -> str | None:
+    """Task whose name ends a run dir name like 20261214_000000_claude_arm_reach[_t0]; longest match wins."""
+    import re
+
+    base = re.sub(r"_t\d+$", "", dir_name)
+    matches = [t for t in TASKS if base.endswith(f"_{t}") or base == t]
+    return max(matches, key=len) if matches else None
+
+
+def cmd_leak_audit(args: argparse.Namespace) -> int:
+    from robocoder.heldout import heldout_seeds, resolve_heldout_config
+    from robocoder.leakaudit import audit_workdir, summarize_attempts
+    from robocoder.types import RunResult
+
+    path = Path(args.path)
+    if path.is_file():
+        try:
+            run = RunResult.from_json(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"error: not a result JSON: {path}: {exc}", file=sys.stderr)
+            return 2
+        flagged = False
+        if args.json:
+            print(json.dumps({"run_id": run.run_id, "leak_audit": run.leak_audit,
+                              "attempts": {a.attempt: a.leak_audit for a in run.attempts}}, indent=2))
+            return 1 if (run.leak_audit or {}).get("status") == "flagged" else 0
+        if run.leak_audit is None and not any(a.leak_audit for a in run.attempts):
+            print(f"{path.name}: no leak audit recorded (run predates T6)")
+            return 0
+        print(f"{path.name}: {run.agent} on {run.task} run_id={run.run_id}")
+        for a in run.attempts:
+            flagged |= _print_leak_audit(f"attempt {a.attempt}", a.leak_audit)
+        for e in run.agent_errors:
+            flagged |= _print_leak_audit(f"agent_error {e.attempt}", e.leak_audit)
+        return 1 if flagged else 0
+    if not path.is_dir():
+        print(f"error: not a run directory or result JSON: {path}", file=sys.stderr)
+        return 2
+    call_dirs = sorted(
+        (d for d in path.iterdir() if d.is_dir() and (d.name.startswith("attempt_") or d.name.startswith("agent_error_"))),
+        key=lambda d: (d.name.startswith("agent_error_"), int(d.name.rsplit("_", 1)[1]) if d.name.rsplit("_", 1)[1].isdigit() else 0),
+    )
+    if not call_dirs:
+        print(f"error: no attempt_*/agent_error_* directories under {path}", file=sys.stderr)
+        return 2
+    task_name = args.task or _infer_task(path.name)
+    if task_name is None:
+        print(f"error: cannot infer the task from {path.name!r}; pass --task", file=sys.stderr)
+        return 2
+    task = get_task(task_name)
+    cfg = resolve_heldout_config()
+    seeds = heldout_seeds(task.name, config=cfg)
+    secrets = [cfg._salt] if cfg._salt else []
+    audits = {d.name: audit_workdir(d, task, log_path=d / "agent.log" if (d / "agent.log").is_file() else None,
+                                    heldout_seeds=seeds, secrets=secrets) for d in call_dirs}
+    attempt_names = [n for n in audits if n.startswith("attempt_")]
+    summary = summarize_attempts(
+        [audits[n] for n in attempt_names], [int(n.split("_")[1]) for n in attempt_names],
+        [audits[n] for n in audits if n.startswith("agent_error_")],
+        [int(n.split("_")[2]) for n in audits if n.startswith("agent_error_")],
+    )
+    if args.json:
+        print(json.dumps({**summary, "task": task.name, "calls": audits}, indent=2))
+    else:
+        print(f"{path.name} ({task.name}): {'FLAGGED' if summary['status'] == 'flagged' else 'clean'}")
+        for name, audit in audits.items():
+            _print_leak_audit(name, audit)
+    return 1 if summary["status"] == "flagged" else 0
+
+
 def cmd_replay(args: argparse.Namespace) -> int:
     from robocoder.replay import discover_reports, replay
 
@@ -495,6 +583,12 @@ def main(argv: list[str] | None = None) -> int:
     p_audit.add_argument("--json", action="store_true")
     p_audit.add_argument("--audit-dir", help=argparse.SUPPRESS)
     p_audit.set_defaults(func=cmd_audit)
+
+    p_leak = sub.add_parser("leak-audit", help="scan agent logs and workdirs for reads of reference controllers, task sources, held-out seeds or salt files")
+    p_leak.add_argument("path", help="a run directory (runs/<stamp>_<agent>_<task>) to rescan, or a results/*.json to show its stored audit")
+    p_leak.add_argument("--task", default=None, help="task name (default: inferred from the run directory name)")
+    p_leak.add_argument("--json", action="store_true")
+    p_leak.set_defaults(func=cmd_leak_audit)
 
     p_replay = sub.add_parser("replay", help="re-simulate recorded episodes from their action logs and verify them")
     p_replay.add_argument("path", help="a report.json, a report dir, or a run dir containing report.json files")

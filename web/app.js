@@ -200,9 +200,13 @@ function leaderboard(runs) {
       tokPer: per.tokens,
       ho: taskHo.length ? mean(taskHo) : null,
       score: taskScores.length ? mean(taskScores) : null,
+      leak: (() => {
+        const audited = rs.filter((r) => r.leak_audit);
+        return audited.length ? `${audited.filter((r) => r.leak_audit.status === "flagged").length} / ${audited.length}` : "-";
+      })(),
     };
   }).sort((x, y) => ((y.passRate ?? -1) - (x.passRate ?? -1)) || cmp(x.a, y.a));
-  const head = ["Agent", "Trials solved", "Incomplete", "Agent errors", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost", "Cost / solve", "Tokens / solve", "Held-out", "Partial credit"];
+  const head = ["Agent", "Trials solved", "Incomplete", "Agent errors", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost", "Cost / solve", "Tokens / solve", "Held-out", "Partial credit", "Leak flags"];
   const t1 = el("table", { id: "leaderboard" },
     el("thead", {}, el("tr", {}, ...head.map((h, i) => el("th", i ? { class: "num" } : {}, h)))),
     el("tbody", {}, ...rows.map((r) => el("tr", {},
@@ -219,6 +223,7 @@ function leaderboard(runs) {
       el("td", { class: "num" }, r.tokPer),
       el("td", { class: "num heldout" }, r.ho == null ? "-" : pct(r.ho)),
       el("td", { class: "num partial-credit" }, r.score == null ? "-" : pct(r.score)),
+      el("td", { class: r.leak.startsWith("0 ") || r.leak === "-" ? "num leak-flags" : "num leak-flags leak-flagged" }, r.leak),
     ))));
   const note = el("p", { id: "incomplete-note", class: "muted" }, INCOMPLETE_NOTE);
   const t2 = el("table", { id: "matrix" },
@@ -293,6 +298,21 @@ function antiCheatEl(ac) {
   return el("div", { id: "anticheat", "data-status": String(ac.status) }, ...kids);
 }
 
+// Leak audit from AttemptRecord.leak_audit (robocoder/leakaudit.py); absent on runs that predate it.
+function leakAuditEl(la) {
+  if (!la || typeof la !== "object") return null;
+  const flagged = la.status === "flagged";
+  const known = flagged || la.status === "clean";
+  const label = flagged ? "leak audit: flagged" : known ? "leak audit: clean" : "leak audit: unknown";
+  const cls = flagged ? "leak-flagged" : known ? "leak-clean" : "leak-unknown";
+  const kids = [el("p", { id: "leak-badge", class: `num leak-badge ${cls}`, "data-status": String(la.status) }, label)];
+  if (flagged && Array.isArray(la.findings) && la.findings.length) {
+    kids.push(el("ul", { id: "leak-findings", class: "leak-findings num" }, ...la.findings.map((f) =>
+      el("li", {}, `${f.source || "?"}${f.line != null ? `:${f.line}` : ""} · ${f.category || "finding"} (${f.access || "mention"}): ${f.evidence || ""}`))));
+  }
+  return el("div", { id: "leak-audit", "data-status": String(la.status) }, ...kids);
+}
+
 // Domain randomization recorded for the held-out seeds (robocoder/randomize.py); absent on older runs and unrandomized tasks.
 const PHYSICS_COLS = [
   ["body_mass_scale", "mass ×"], ["geom_friction_scale", "friction ×"], ["joint_damping_scale", "damping ×"],
@@ -331,6 +351,7 @@ function runView(runs, id) {
       ...(at.safety ? [safetyEl(at.safety)] : []),
       ...(at.replay ? [replayEl(at.replay)] : []),
       ...(at.anti_cheat ? [antiCheatEl(at.anti_cheat)] : []),
+      ...(at.leak_audit ? [leakAuditEl(at.leak_audit)] : []),
       el("p", { id: "heldout", class: "num" }, `Held-out: ${yesNo(at.heldout_passed)}`,
         at.heldout_pass_rate != null ? ` (${pct(at.heldout_pass_rate)})` : null),
       ...(phys ? [phys] : []),
@@ -393,6 +414,10 @@ function runView(runs, id) {
     el("h2", {}, `${agentKey(run)} on ${run.task}`),
     el("p", { class: "muted num" },
       `${statusText} · ${run.attempts_used} attempts${errSuffix} · ${fmtDur(run.total_wall_seconds)} · held-out ${yesNo(run.heldout_passed)}${scoreSuffix}`),
+    ...(run.leak_audit && run.leak_audit.status === "flagged"
+      ? [el("p", { id: "leak-run-flag", class: "num leak-flagged" },
+        `leak flagged in attempt${(run.leak_audit.flagged_attempts || []).length === 1 ? "" : "s"} ${(run.leak_audit.flagged_attempts || []).join(", ") || "-"}: ${(run.leak_audit.categories || []).join(", ")}`)]
+      : []),
     banner,
     ...regradeNodes,
     errSection,
@@ -423,6 +448,7 @@ function clean(data) {
     total_wall_seconds: Number(r.total_wall_seconds) || 0,
     stopped_reason: r.stopped_reason ? String(r.stopped_reason) : null,
     score: unit(r.score),
+    leak_audit: r.leak_audit && typeof r.leak_audit === "object" && !Array.isArray(r.leak_audit) ? r.leak_audit : null,
     agent_errors: (Array.isArray(r.agent_errors) ? r.agent_errors : []).filter((x) => x && typeof x === "object" && !Array.isArray(x)).map((x) => ({
       ...x,
       attempt: Number.isFinite(Number(x.attempt)) && x.attempt != null ? Number(x.attempt) : 0,
@@ -447,6 +473,9 @@ function clean(data) {
       replay: x.replay && typeof x.replay === "object" && !Array.isArray(x.replay) ? x.replay : null,
       anti_cheat: x.anti_cheat && typeof x.anti_cheat === "object" && !Array.isArray(x.anti_cheat)
         ? { ...x.anti_cheat, findings: Array.isArray(x.anti_cheat.findings) ? x.anti_cheat.findings.filter((f) => f && typeof f === "object") : [] }
+        : null,
+      leak_audit: x.leak_audit && typeof x.leak_audit === "object" && !Array.isArray(x.leak_audit)
+        ? { ...x.leak_audit, findings: Array.isArray(x.leak_audit.findings) ? x.leak_audit.findings.filter((f) => f && typeof f === "object") : [] }
         : null,
       safety: x.safety && typeof x.safety === "object" && !Array.isArray(x.safety)
         ? { ...x.safety, trip_reasons: Array.isArray(x.safety.trip_reasons) ? x.safety.trip_reasons.map(String) : [] }

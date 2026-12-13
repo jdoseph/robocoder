@@ -49,3 +49,7 @@ img, video { max-width:100% }
 .warn { color:#e0a030 }
 .incomplete-banner { color:#e0a030; border:1px solid #e0a030; background:rgba(224,160,48,.1); padding:8px 12px; border-radius:4px }
 .agent-errors table { max-width:900px }
+.leak-flagged { color:#d64545; font-weight:600 }
+.leak-clean { color:#2e8b57 }
+.leak-unknown { color:#888 }
+.leak-findings { margin:.2em 0 1em 1.2em; padding:0; font-size:.9em }

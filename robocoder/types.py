@@ -137,6 +137,7 @@ class AttemptRecord:
     heldout_randomization: list[dict[str, Any]] | None = None  # sampled physics per held-out seed (no seed ids)
     heldout_report: str | None = None  # path relative to the private held-out reports dir; no seeds
     score: float | None = None  # mean partial credit over all seeds evaluated in the attempt; 1.0 iff passed; None when unscored
+    leak_audit: dict[str, Any] | None = None  # robocoder.leakaudit.audit_workdir(): {status, findings, scanned}; None for old runs
 
 
 @dataclass(frozen=True)
@@ -148,6 +149,7 @@ class AgentErrorRecord:
     input_tokens: int | None = None
     output_tokens: int | None = None
     cost_usd: float | None = None
+    leak_audit: dict[str, Any] | None = None  # same shape as AttemptRecord.leak_audit; None for old runs
 
 
 @dataclass(frozen=True)
@@ -179,11 +181,14 @@ class RunResult:
     score: float | None = None  # final attempt's partial credit (mean across seeds) in [0, 1]; 1.0 iff solved; None when unscored or no attempts
     regrades: list[dict[str, Any]] = field(default_factory=list)
     reported_model: str | None = None  # model name the agent CLI reported; omitted from JSON when None
+    leak_audit: dict[str, Any] | None = None  # leakaudit.summarize_attempts(); omitted from JSON when None (not audited)
 
     def to_json(self) -> str:
         d = asdict(self)
         if d.get("reported_model") is None:
             d.pop("reported_model", None)
+        if d.get("leak_audit") is None:
+            d.pop("leak_audit", None)
         return to_strict_json(d)
 
     @staticmethod
@@ -207,6 +212,15 @@ class RunResult:
                 "regrades": raw_regrades,
             }
         )
+        audits = [("RunResult", run.leak_audit), *[("AttemptRecord", a.leak_audit) for a in run.attempts],
+                  *[("AgentErrorRecord", e.leak_audit) for e in run.agent_errors]]
+        for label, audit in audits:
+            if audit is not None and not isinstance(audit, dict):
+                raise ValueError(f"{label} leak_audit must be a JSON object or None")
+            if isinstance(audit, dict) and "findings" in audit and not (
+                isinstance(audit["findings"], list) or isinstance(audit["findings"], int)
+            ):
+                raise ValueError(f"{label} leak_audit findings must be a list or a count")
         for a in run.attempts:
             h = a.heldout_report
             if h is not None and (
