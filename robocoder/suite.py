@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import tomllib
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -255,7 +256,7 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
             try:
                 run_job = {
                     **job, "results_dir": str(results_dir),
-                    "out_dir": str(Path("runs") / f"{stamp}_{job['agent']}_{job['model']}_{job['task']}_t{job['trial']}"),
+                    "out_dir": str(Path("runs") / f"{stamp}_{os.getpid()}_{uuid.uuid4().hex[:6]}_{job['agent']}_{job['model']}_{job['task']}_t{job['trial']}"),
                 }
                 _, result = cli._run_trial_job(run_job)
             except Exception as exc:
