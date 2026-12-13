@@ -5,3 +5,4 @@ runs/
 .pytest_cache
 .handoff-ready
 .robocoder/heldout_salt
+.robocoder/heldout_reports/

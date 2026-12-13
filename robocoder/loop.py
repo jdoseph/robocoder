@@ -25,6 +25,8 @@ from robocoder.heldout import (
     evaluate_heldout_scored,
     feedback_note,
     heldout_randomization,
+    heldout_report_relpath,
+    heldout_reports_dir,
     hide_salt_env,
     resolve_heldout_config,
 )
@@ -284,11 +286,16 @@ def solve(
                 replay_info = _replay_summary(_replay(eval_dir))
             except Exception:
                 replay_info = None
-            heldout_passed = heldout_rate = heldout_rand = None
+            heldout_passed = heldout_rate = heldout_rand = heldout_report_ptr = None
             heldout_eval: HeldoutEval | None = None
             eval_note = ""
             if report.passed:
-                heldout_eval = evaluate_heldout_scored(task, controller, config=heldout_cfg)
+                ho_rel = heldout_report_relpath(heldout_cfg, run_id, n) if results_dir is not None else None
+                heldout_eval = evaluate_heldout_scored(
+                    task, controller, config=heldout_cfg,
+                    out_dir=heldout_reports_dir() / ho_rel if ho_rel is not None else None,
+                )
+                heldout_report_ptr = (ho_rel / "report.json").as_posix() if ho_rel is not None else None
                 failed, total = heldout_eval.failed, heldout_eval.total
                 heldout_rand = heldout_randomization(heldout_eval.report) if heldout_eval.report else None
                 heldout_passed, heldout_rate = failed == 0, round((total - failed) / total, 4)
@@ -316,6 +323,7 @@ def solve(
                 heldout_passed=heldout_passed,
                 heldout_pass_rate=heldout_rate,
                 heldout_randomization=heldout_rand,
+                heldout_report=heldout_report_ptr,
                 safety=aggregate_safety([r.safety for r in report.seeds]),
                 replay=replay_info,
                 anti_cheat=report.anti_cheat,

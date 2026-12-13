@@ -30,6 +30,8 @@ SALT_ENV_VAR = "ROBOCODER_HELDOUT_SALT"
 ROUND_ENV_VAR = "ROBOCODER_HELDOUT_ROUND"
 DEFAULT_SALT_PATH = Path(".robocoder/heldout_salt")
 DEFAULT_ROUND_ID = "default"
+DEFAULT_HELDOUT_REPORTS_DIR = Path(".robocoder/heldout_reports")  # private + gitignored; never under results/
+REPORTS_ENV_VAR = "ROBOCODER_HELDOUT_REPORTS_DIR"
 
 SALTED_SEED_MIN = 10_000
 SALTED_SEED_MAX = 2**31 - 1
@@ -226,10 +228,14 @@ def heldout_report(
     salt: str | None = None,
     round_id: str | None = None,
     salt_path: Path | None = None,
+    out_dir: Path | None = None,
 ) -> EpisodeReport:
-    """Runs the held-out seeds under their domain-randomized physics. Renders nothing and keeps no output files."""
+    """Runs the held-out seeds under their domain-randomized physics. Renders nothing; keeps report.json + replay
+    files only when out_dir is given (must be outside any agent workdir)."""
     cfg = config if config is not None else resolve_heldout_config(salt=salt, round_id=round_id, salt_path=salt_path)
     seeds = heldout_seeds(task.name, config=cfg)
+    if out_dir is not None:
+        return evaluate(task, controller, seeds, Path(out_dir), render=False, rand_salt=heldout_rand_salt(cfg))
     with tempfile.TemporaryDirectory(prefix="robocoder_heldout_") as tmp:
         return evaluate(task, controller, seeds, Path(tmp), render=False, rand_salt=heldout_rand_salt(cfg))
 
@@ -256,9 +262,10 @@ def evaluate_heldout_scored(
     salt: str | None = None,
     round_id: str | None = None,
     salt_path: Path | None = None,
+    out_dir: Path | None = None,
 ) -> HeldoutEval:
     """Returns HeldoutEval(failed, total, mean_score, report) on the held-out seeds. Renders nothing and keeps no output."""
-    report = heldout_report(task, controller, config=config, salt=salt, round_id=round_id, salt_path=salt_path)
+    report = heldout_report(task, controller, config=config, salt=salt, round_id=round_id, salt_path=salt_path, out_dir=out_dir)
     failed = sum(not s.passed for s in report.seeds)
     scores = [float(s.score) for s in report.seeds if s.score is not None and math.isfinite(s.score)]
     mean_score = (sum(scores) / len(scores)) if scores else None
@@ -309,3 +316,15 @@ def overfit_arm_reach_source(task: TaskSpec) -> str:
         "        return _reference_control(obs, t)\n"
         "    return [0.0, 0.0]\n"
     )
+
+
+def heldout_reports_dir() -> Path:
+    env = os.environ.get(REPORTS_ENV_VAR, "").strip()
+    return Path(env) if env else DEFAULT_HELDOUT_REPORTS_DIR
+
+
+def heldout_report_relpath(config: HeldoutConfig, run_id: str, attempt: int) -> Path:
+    """<round_id or public-dev>/<run_id>_a<n>, relative to the private reports dir."""
+    import re
+    bucket = re.sub(r"[^A-Za-z0-9._-]", "_", config.round_id) if config.mode == MODE_SALTED and config.round_id else MODE_PUBLIC_DEV
+    return Path(bucket) / f"{run_id}_a{attempt}"

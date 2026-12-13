@@ -1254,6 +1254,51 @@ def errored_attempts(work: Path) -> Frames:
     print(f"duration {len(frames) / FPS:.1f}s")
     return frames
 
+def heldout_rotation(work: Path) -> Frames:
+    from robocoder.heldout import derive_heldout_seeds, salt_fingerprint
+    task = get_task("arm_reach")
+    salt = "example-salt-not-a-real-secret"  # example data, shown as such in the captions
+    r1 = derive_heldout_seeds(task.name, salt, "round-1", count=3)
+    r2 = derive_heldout_seeds(task.name, salt, "round-2", count=3)
+    a = run(task.name, task.reference_path, work, "rot_r1", seeds=(r1[0],)).seeds[0]
+    b = run(task.name, task.reference_path, work, "rot_r2", seeds=(r2[0],)).seeds[0]
+    frames = card("Held-out seed rotation", [
+        "Held-out seeds used to be a fixed public list",
+        "(1000-1009). Anyone reading the repo could compute them.",
+        "",
+        "Now: seed = HMAC(secret salt, task, round, i).",
+        "The salt lives in a gitignored file or env var.",
+    ], 5)
+    frames += card("Same salt, two rounds (EXAMPLE DATA)", [
+        f"example salt  {salt}",
+        f"fingerprint   {salt_fingerprint(salt)}",
+        "",
+        f"round-1  {r1}",
+        f"round-2  {r2}",
+        "",
+        "Visible seeds 0, 1, 2 are never drawn.",
+    ], 6, ACCENT, mono=True, size=15)
+    frames += clip(gif_frames(a.gif), f"Round 1 held-out seed {r1[0]} (example salt): reference arm.", GOOD, dup=2)
+    frames += clip(gif_frames(b.gif), f"Round 2 held-out seed {r2[0]} (example salt): new target.", GOOD, dup=2)
+    frames += card("What results record", [
+        "heldout_mode = salted",
+        "heldout_round = round-2",
+        "heldout_salt_fingerprint = 8 hex chars",
+        "",
+        "Never the salt. Replay re-runs the recorded seeds,",
+        "so old rounds still verify after rotation.",
+    ], 6, GOOD, mono=True, size=15)
+    frames += card("Rotate", [
+        "robocoder heldout-salt --new     (new secret)",
+        "ROBOCODER_HELDOUT_ROUND=round-3  (new round)",
+        "",
+        "Tests run without any secret (public-dev mode).",
+    ], 4.5, ACCENT, mono=True, size=15)
+    assert all(f.shape == (H, W, 3) and f.std() > 5 for f in frames[:: FPS // 2]), "blank frame"
+    assert 10 <= len(frames) / FPS <= 40, len(frames) / FPS
+    print(f"duration {len(frames) / FPS:.1f}s")
+    return frames
+
 
 def _suite_cli(work: Path, *args: str) -> tuple[str, int]:
     env = dict(os.environ, PYTHONPATH=str(ROOT))
@@ -1336,6 +1381,7 @@ FEATURES = {
     "pinned-env": pinned_env,
     "errored-attempts": errored_attempts,
     "suite-resume": suite_resume,
+    "heldout-rotation": heldout_rotation,
 }
 
 

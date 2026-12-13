@@ -135,6 +135,7 @@ class AttemptRecord:
     replay: dict[str, Any] | None = None  # replay.summarize(): {status, mode, steps, ...}; None if not checked
     anti_cheat: dict[str, Any] | None = None  # AntiCheatResult as a dict; None for old runs
     heldout_randomization: list[dict[str, Any]] | None = None  # sampled physics per held-out seed (no seed ids)
+    heldout_report: str | None = None  # path relative to the private held-out reports dir; no seeds
     score: float | None = None  # mean partial credit over all seeds evaluated in the attempt; 1.0 iff passed; None when unscored
 
 
