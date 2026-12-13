@@ -104,13 +104,20 @@ def load_results(results_dir: Path) -> list[RunResult]:
     if not results_dir.exists():
         return []
     runs: list[RunResult] = []
+    seen: set[str] = set()
     for p in sorted(results_dir.glob("*.json")):
         if p.name == INDEX_NAME:
             continue
         try:
-            runs.append(RunResult.from_json(p.read_text(encoding="utf-8")))
+            run = RunResult.from_json(p.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError) as exc:
             warnings.warn(f"skipping invalid result file {p}: {exc}", stacklevel=2)
+            continue
+        if run.run_id and run.run_id in seen:  # same run_id twice is one trial, not two (first file wins)
+            warnings.warn(f"ignoring duplicate run_id {run.run_id!r} in {p}", stacklevel=2)
+            continue
+        seen.add(run.run_id)
+        runs.append(run)
     return sorted(runs, key=lambda r: (r.started_at, r.run_id))
 
 

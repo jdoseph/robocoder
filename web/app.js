@@ -403,9 +403,18 @@ function runView(runs, id) {
 
 const unit = (v) => (typeof v === "number" && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : null);
 
+let dupes = 0;
+
 function clean(data) {
   if (!Array.isArray(data)) throw new Error("index is not a list");
-  return data.filter((r) => r && typeof r === "object").map((r) => ({
+  const seen = new Set();
+  return data.filter((r) => r && typeof r === "object").filter((r) => {
+    const id = String(r.run_id ?? "");
+    if (!id) return true;
+    if (seen.has(id)) { dupes++; return false; }  // first entry wins, as in robocoder/leaderboard.py
+    seen.add(id);
+    return true;
+  }).filter((r) => r && typeof r === "object").map((r) => ({
     ...r,
     run_id: String(r.run_id ?? ""),
     agent: String(r.agent ?? "?"),
@@ -465,6 +474,9 @@ async function main() {
   }
   if (runs.some((r) => r.fixture)) {
     document.getElementById("source").replaceChildren(el("span", { class: "fixture" }, "fixture data"));
+  }
+  if (dupes) {
+    document.getElementById("source").append(el("span", { id: "dup-note", class: "muted" }, `${dupes} duplicate run(s) ignored`));
   }
   const render = () => {
     const m = location.hash.match(/^#\/run\/(.+)$/);
