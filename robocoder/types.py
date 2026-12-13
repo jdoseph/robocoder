@@ -207,6 +207,12 @@ class RunResult:
                 "regrades": raw_regrades,
             }
         )
+        for a in run.attempts:
+            h = a.heldout_report
+            if h is not None and (
+                not isinstance(h, str) or not h or h.startswith("/") or "\\" in h or ".." in h.split("/")
+            ):
+                raise ValueError("AttemptRecord heldout_report must be None or a relative path without '..'")
         if not all(isinstance(v, str) for v in (run.agent, run.model, run.task, run.started_at, run.harness_version, run.run_id)):
             raise ValueError("RunResult string fields must be strings")
         if not isinstance(run.solved, bool) or not isinstance(run.attempts_used, int) or isinstance(run.attempts_used, bool):

@@ -250,6 +250,8 @@ def run_cli_ex(
     env = os.environ.copy()
     env["PWD"] = str(workdir)
     env.pop("OLDPWD", None)
+    env.pop("ROBOCODER_HELDOUT_SALT", None)
+    env.pop("ROBOCODER_HELDOUT_REPORTS_DIR", None)
 
     out_f = tempfile.TemporaryFile()
     err_f = tempfile.TemporaryFile()

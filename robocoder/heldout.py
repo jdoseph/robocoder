@@ -207,12 +207,11 @@ def create_salt_file(salt_path: Path = DEFAULT_SALT_PATH, *, force: bool = False
 @contextmanager
 def hide_salt_env() -> Iterator[None]:
     """Temporarily removes ROBOCODER_HELDOUT_SALT from os.environ while running untrusted agents."""
-    saved = os.environ.pop(SALT_ENV_VAR, None)
+    saved = {k: os.environ.pop(k) for k in (SALT_ENV_VAR, REPORTS_ENV_VAR) if k in os.environ}
     try:
         yield
     finally:
-        if saved is not None:
-            os.environ[SALT_ENV_VAR] = saved
+        os.environ.update(saved)
 
 
 def heldout_rand_salt(config: HeldoutConfig | None) -> str:
@@ -235,6 +234,10 @@ def heldout_report(
     cfg = config if config is not None else resolve_heldout_config(salt=salt, round_id=round_id, salt_path=salt_path)
     seeds = heldout_seeds(task.name, config=cfg)
     if out_dir is not None:
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        for d in (out_dir, out_dir.parent):
+            os.chmod(d, 0o700)
         return evaluate(task, controller, seeds, Path(out_dir), render=False, rand_salt=heldout_rand_salt(cfg))
     with tempfile.TemporaryDirectory(prefix="robocoder_heldout_") as tmp:
         return evaluate(task, controller, seeds, Path(tmp), render=False, rand_salt=heldout_rand_salt(cfg))
@@ -264,7 +267,7 @@ def evaluate_heldout_scored(
     salt_path: Path | None = None,
     out_dir: Path | None = None,
 ) -> HeldoutEval:
-    """Returns HeldoutEval(failed, total, mean_score, report) on the held-out seeds. Renders nothing and keeps no output."""
+    """Returns HeldoutEval(failed, total, mean_score, report) on the held-out seeds. Renders nothing; keeps output only in out_dir."""
     report = heldout_report(task, controller, config=config, salt=salt, round_id=round_id, salt_path=salt_path, out_dir=out_dir)
     failed = sum(not s.passed for s in report.seeds)
     scores = [float(s.score) for s in report.seeds if s.score is not None and math.isfinite(s.score)]
@@ -323,8 +326,17 @@ def heldout_reports_dir() -> Path:
     return Path(env) if env else DEFAULT_HELDOUT_REPORTS_DIR
 
 
-def heldout_report_relpath(config: HeldoutConfig, run_id: str, attempt: int) -> Path:
-    """<round_id or public-dev>/<run_id>_a<n>, relative to the private reports dir."""
+def _safe_component(name: str) -> str:
     import re
-    bucket = re.sub(r"[^A-Za-z0-9._-]", "_", config.round_id) if config.mode == MODE_SALTED and config.round_id else MODE_PUBLIC_DEV
-    return Path(bucket) / f"{run_id}_a{attempt}"
+    c = re.sub(r"[^A-Za-z0-9._-]", "_", name)
+    return "_" + c if not c or c.startswith(".") else c
+
+
+def heldout_report_relpath(config: HeldoutConfig, run_id: str, attempt: int) -> Path:
+    """<round_id or public-dev>/<run_id>_a<n>, relative to the private reports dir (always inside it)."""
+    bucket = _safe_component(config.round_id) if config.mode == MODE_SALTED and config.round_id else MODE_PUBLIC_DEV
+    rel = Path(bucket) / f"{_safe_component(str(run_id))}_a{attempt}"
+    base = heldout_reports_dir().resolve()
+    if not (base / rel).resolve().is_relative_to(base):
+        raise ValueError(f"held-out report path escapes reports dir: {rel}")
+    return rel

@@ -1289,8 +1289,8 @@ def heldout_rotation(work: Path) -> Frames:
         "so old rounds still verify after rotation.",
     ], 6, GOOD, mono=True, size=15)
     frames += card("Rotate", [
-        "robocoder heldout-salt --new     (new secret)",
-        "ROBOCODER_HELDOUT_ROUND=round-3  (new round)",
+        "robocoder heldout-salt --new --force  (new secret)",
+        "ROBOCODER_HELDOUT_ROUND=round-3      (new round)",
         "",
         "Tests run without any secret (public-dev mode).",
     ], 4.5, ACCENT, mono=True, size=15)
