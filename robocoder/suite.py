@@ -175,6 +175,8 @@ def prune_locks(results_dir: Path) -> int:
             continue
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if os.stat(path).st_ino != os.fstat(fd).st_ino:
+                continue  # path now names a newer live lock; ours was already unlinked
             path.unlink()
             removed += 1
         except OSError:
