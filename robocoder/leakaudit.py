@@ -110,10 +110,16 @@ def _echoed(line: str, start: int, end: int, allowed: str) -> bool:
         return False
     lo, hi = max(0, idx[0] - 2), min(len(tokens), idx[-1] + 3)
     window = [t[2] for t in tokens[lo:hi]]
-    while len(window) > 1 and any(c in window[0] for c in '"{}[]'):
+    first, last = idx[0] - lo, idx[-1] - lo  # window positions of the matched tokens: never trimmed away
+    while first > 0 and any(c in window[0] for c in '"{}[]'):
         window.pop(0)
-    while len(window) > 1 and any(c in window[-1] for c in '"{}[]'):
+        first -= 1
+        last -= 1
+    while len(window) - 1 > last and any(c in window[-1] for c in '"{}[]'):
         window.pop()
+    if len(window) == last - first + 1 and len(window) < len(tokens):
+        # only the matched token(s) survived trimming: no context left to call this an echo (grep "x" file.py)
+        return False
     return " ".join(window) in allowed
 
 
