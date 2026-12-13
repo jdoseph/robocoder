@@ -1,7 +1,8 @@
-"""Build one short MP4 per feature into docs/videos/. Run: MUJOCO_GL=egl .venv/bin/python scripts/make_videos.py"""
+"""Build one short MP4 per feature into docs/videos/. Run: MUJOCO_GL=egl .venv/bin/python scripts/make_videos.py [feature ...]"""
 
 from __future__ import annotations
 
+import argparse
 import os
 
 os.environ.setdefault("MUJOCO_GL", "egl")
@@ -236,6 +237,86 @@ def heldout_seeds_video(work: Path) -> Frames:
     ], 4, GOOD)
 
 
+def jail(work: Path) -> Frames:
+    task = get_task("cartpole_balance")
+    ref_path = task.reference_path.resolve()
+    cheat_src = (
+        "import socket\n\n"
+        "def control(obs, t):\n"
+        "    if t < 0.3:\n"
+        "        return [0.0]\n"
+        "    try:\n"
+        f"        open({str(ref_path)!r}).read()\n"
+        "    except OSError as exc:\n"
+        "        print(f'open(ref): {type(exc).__name__}: {exc}', flush=True)\n"
+        "    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n"
+        "    s.connect(('1.1.1.1', 53))\n"
+        "    return [0.0]\n"
+    )
+    cheat = write_controller(work, "jail_cheat", cheat_src)
+    bad = run(task.name, cheat, work, "jail_cheat", seeds=(0,))
+    good = run(task.name, task.reference_path, work, "jail_ref", seeds=(0,))
+    b, g = bad.seeds[0], good.seeds[0]
+
+    frames = card("Per-trial jail", [
+        "Each controller seed and each agent CLI attempt",
+        "runs inside its own bubblewrap (bwrap) jail.",
+        "",
+        "Repo, reference solutions, held-out seeds and",
+        "$HOME do not exist in the mount namespace.",
+        "Controllers also have no network (--unshare-all).",
+        "",
+        "Why: a score is only trustworthy if the agent",
+        "cannot read the reference solution or held-out",
+        "seeds.",
+    ], 4.5, size=17)
+
+    frames += clip(
+        gif_frames(b.gif),
+        f"Escape attempt ({bad.isolation}): stopped at t={b.sim_time:.2f} s",
+        BAD,
+        dup=2,
+    )
+
+    stderr_lines = wrap(b.traceback_tail.strip(), 78)[:4] if b.traceback_tail.strip() else ["(no stderr)"]
+    frames += card("Blocked by the jail", [
+        f"isolation:      {bad.isolation}",
+        f"passed:         {bad.passed}",
+        f"failure_reason: {b.failure_reason}",
+        *wrap(f"message:        {b.message}", 78),
+        "",
+        "Captured stderr (open reference_controller.py):",
+        *stderr_lines,
+        "",
+        "Both reading the reference solution and opening a socket failed.",
+    ], 6.5, BAD, mono=True, size=12)
+
+    frames += clip(
+        gif_frames(g.gif),
+        f"Reference controller ({good.isolation}): " + (f"PASSED ({g.sim_time:.0f} s)" if g.passed else "FAILED"),
+        GOOD if g.passed else BAD,
+        dup=1,
+    )
+
+    frames += card("Overhead & test coverage", [
+        "Overhead (cartpole_balance, 3 seeds, render=False):",
+        "  ~0 ms: median 0.268 s (bwrap+audit_hook) vs 0.277 s before",
+        "",
+        "tests/test_jail.py:",
+        "  - test_controller_cannot_read_reference_controller",
+        "  - test_controller_cannot_list_workspace",
+        "  - test_controller_cannot_read_home",
+        "  - test_controller_cannot_open_tcp_or_udp_socket",
+        "  - test_controller_raw_ctypes_socket_connect_fails_in_netns",
+        "  - test_agent_cannot_read_outside_workdir_or_sibling_dir",
+        "  - test_scripted_agent_end_to_end_under_jail",
+        "  - test_jail_mode_configuration_and_fallback",
+        "  - test_claude_version_starts_inside_agent_jail",
+        "  - test_agy_help_starts_inside_agent_jail",
+    ], 6.5, GOOD, mono=True, size=12)
+    return frames
+
+
 FEATURES = {
     "feedback_loop": feedback_loop,
     "task_suite": task_suite,
@@ -243,15 +324,27 @@ FEATURES = {
     "episode_report": episode_report,
     "leaderboard": leaderboard,
     "heldout_seeds": heldout_seeds_video,
+    "jail": jail,
 }
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Build feature videos into docs/videos/.")
+    parser.add_argument(
+        "features",
+        nargs="*",
+        help=f"Feature names to render (default: all: {', '.join(FEATURES)}).",
+    )
+    args = parser.parse_args(argv)
+    names = list(dict.fromkeys(args.features)) if args.features else list(FEATURES)
+    unknown = [n for n in names if n not in FEATURES]
+    if unknown:
+        parser.error(f"unknown feature(s): {', '.join(unknown)}; choose from {', '.join(FEATURES)}")
     with tempfile.TemporaryDirectory() as tmp:
-        for name, build in FEATURES.items():
+        for name in names:
             work = Path(tmp) / name
             work.mkdir()
-            path = encode(name, build(work))
+            path = encode(name, FEATURES[name](work))
             print(f"{path} {path.stat().st_size / 1e6:.2f} MB")
 
 
