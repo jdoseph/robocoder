@@ -154,7 +154,7 @@ def _randomization(seed_result, task) -> tuple[dict | None, int, list[str]]:
             errors.append(f"recorded randomization is missing {key}")
             continue
         v = raw[key]
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or (isinstance(v, float) and not math.isfinite(v)):
             errors.append(f"recorded randomization {key}={v!r} is not a finite number")
             continue
         lo, hi = config.ranges[key]
