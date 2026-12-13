@@ -86,11 +86,11 @@ def failure(reason: str, message: str) -> dict:
     return {"ok": False, "reason": reason, "message": message}
 
 
-def classify(exc: BaseException) -> dict:
+def classify(exc: BaseException, generic: str = "controller_exception") -> dict:
     traceback.print_exc()
     if isinstance(exc, MemoryError):
         return failure("memory_limit", "controller exceeded the 1 GiB memory limit")
-    return failure("controller_exception", f"{type(exc).__name__}: {exc}")
+    return failure(generic, f"{type(exc).__name__}: {exc}")
 
 
 def load(path: str):
@@ -135,8 +135,7 @@ def main() -> None:
     try:
         module = load(controller_path)
     except BaseException as exc:
-        traceback.print_exc()
-        send(failure("controller_import_error", f"{type(exc).__name__}: {exc}"))
+        send(classify(exc, "controller_import_error"))
         return
     send({"ok": True})
 

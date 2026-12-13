@@ -195,3 +195,16 @@ def test_oversized_reply_is_rejected_without_buffering_it_all(tmp_path: Path) ->
     assert failure.reason == "controller_exception"
     assert "reply" in failure.message
     assert elapsed < 3
+
+
+@pytest.mark.parametrize(
+    ("source", "reason"),
+    [
+        ("import os\nos.system('true')\ndef control(obs, t):\n    return [0]\n", "sandbox_violation"),
+        ("import os\ntry:\n    os.system('true')\nexcept BaseException:\n    pass\ndef control(obs, t):\n    return [0]\n", "sandbox_violation"),
+        ("x = bytearray(2 * 1024**3)\ndef control(obs, t):\n    return [0]\n", "memory_limit"),
+        ("raise ValueError('boom')\n", "controller_import_error"),
+    ],
+)
+def test_import_time_failures_are_classified(tmp_path: Path, source: str, reason: str) -> None:
+    assert failure_reason(tmp_path, source) == reason
