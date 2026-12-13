@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import difflib
+import json
 import math
 import os
 import re
@@ -33,7 +34,7 @@ from robocoder.heldout import (
     hide_salt_env,
     resolve_heldout_config,
 )
-from robocoder.redact import redact, scrub_tree
+from robocoder.redact import redact, redact_obj, scrub_tree
 from robocoder.leakaudit import audit_workdir, summarize_attempts
 from robocoder.safety import aggregate_safety
 from robocoder.sandbox import isolation_mode, resolve_jail_mode
@@ -130,6 +131,18 @@ def make_clip(report: EpisodeReport, dest: Path) -> bool:
         return subprocess.run(cmd, capture_output=True, timeout=60).returncode == 0 and dest.exists()
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+def _redact_report(report: EpisodeReport, secrets: Sequence[str]) -> EpisodeReport:
+    try:
+        d = json.loads(report.to_json())
+        new = redact_obj(d, secrets)
+        if new == d:
+            return report
+        return EpisodeReport.from_json(json.dumps(new))
+    except Exception:
+        log.exception("could not redact in-memory report")
+        return report
 
 
 def summarize(report: EpisodeReport) -> tuple[list[str], str]:
@@ -279,7 +292,7 @@ def solve(
             scan = getattr(agent, "limit_text", None)
             limit_match = detect_agent_limit(scan(log_text) if scan else log_text, getattr(agent, "limit_patterns", ()))
             if call.reported_model:
-                reported_model = call.reported_model
+                reported_model = redact(call.reported_model, secrets)
 
             controller = workdir / "controller.py"
             error: tuple[str, str] | None = None
@@ -335,6 +348,7 @@ def solve(
             report = evaluate(task, controller, SEEDS, eval_dir, render=render)
             eval_seconds = time.monotonic() - eval_start
             scrub_tree(workdir, secrets)
+            report = _redact_report(report, secrets)
             emit("eval_done", attempt=n, passed=report.passed, seconds=round(eval_seconds, 2), seeds=[
                 {"seed": s.seed, "passed": s.passed, "score": s.score, "message": redact(s.message, secrets),
                  "failure_reason": s.failure_reason} for s in report.seeds])
@@ -360,6 +374,8 @@ def solve(
                     out_dir=heldout_reports_dir() / ho_rel if ho_rel is not None else None,
                 )
                 heldout_report_ptr = (ho_rel / "report.json").as_posix() if ho_rel is not None else None
+                if ho_rel is not None:
+                    scrub_tree(heldout_reports_dir() / ho_rel, secrets)
                 failed, total = heldout_eval.failed, heldout_eval.total
                 heldout_rand = heldout_randomization(heldout_eval.report) if heldout_eval.report else None
                 heldout_passed, heldout_rate = failed == 0, round((total - failed) / total, 4)
@@ -396,7 +412,7 @@ def solve(
             ))
             shutil.copytree(workdir, out_dir / f"attempt_{n}", dirs_exist_ok=True)
             code, prev_eval = new_code, eval_dir
-            emit("attempt_finished", attempt=n, passed=attempts[-1].passed, score=attempts[-1].score, message=message)
+            emit("attempt_finished", attempt=n, passed=attempts[-1].passed, score=attempts[-1].score, message=redact(message, secrets))
             if attempts[-1].passed:
                 break
 

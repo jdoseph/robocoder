@@ -20,6 +20,18 @@ def redact(text: str, secrets: Iterable[str] = ()) -> str:
     return _KEY_SHAPES.sub(REDACTED, text)
 
 
+def redact_obj(obj, secrets: Iterable[str] = ()):
+    """Redact every string value (and dict key) inside a JSON-like structure; structure is never altered."""
+    secrets = tuple(secrets)
+    if isinstance(obj, str):
+        return redact(obj, secrets)
+    if isinstance(obj, list):
+        return [redact_obj(x, secrets) for x in obj]
+    if isinstance(obj, dict):
+        return {(redact(k, secrets) if isinstance(k, str) else k): redact_obj(v, secrets) for k, v in obj.items()}
+    return obj
+
+
 def scrub_tree(root: Path, secrets: Iterable[str] = ()) -> int:
     """Redact in place every UTF-8 text file under root (binary and oversized files are left alone). Returns files changed."""
     secrets = tuple(secrets)

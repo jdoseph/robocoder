@@ -138,7 +138,7 @@ class HttpLlmAgent:
         except (ValueError, AttributeError, IndexError, TypeError) as exc:
             return finish(False, f"http_llm: unparseable response ({type(exc).__name__}): {text[:500]}")
         usage = dict(input_tokens=tin if isinstance(tin, int) else None, output_tokens=tout if isinstance(tout, int) else None,
-                     reported_model=data.get("model") if isinstance(data.get("model"), str) else None)
+                     reported_model=redact(data["model"], self.secrets) if isinstance(data.get("model"), str) else None)
         code = extract_controller(reply)
         if code is None:
             return finish(False, f"http_llm: reply had no closed fenced code block with controller.py; reply was:\n{reply[:2000]}", **usage)
