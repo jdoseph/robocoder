@@ -463,6 +463,37 @@ def _node_uses_any_name(node: ast.AST, names: set[str]) -> bool:
     return any(isinstance(n, ast.Name) and n.id in names for n in ast.walk(node))
 
 
+def _reachable_function_ids(tree: ast.AST) -> set[int]:
+    """ids of FunctionDef nodes that control() can reach (name-based call graph; methods of a control class count)."""
+    funcs: dict[str, list[ast.AST]] = {}
+    roots: list[ast.AST] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            funcs.setdefault(node.name, []).append(node)
+            if node.name == "control":
+                roots.append(node)
+        elif isinstance(node, ast.ClassDef):
+            methods = [n for n in node.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+            if any(m.name == "control" for m in methods):
+                roots.extend(methods)
+    seen: dict[int, ast.AST] = {id(r): r for r in roots}
+    stack = list(roots)
+    while stack:
+        fn = stack.pop()
+        for sub in ast.walk(fn):
+            if isinstance(sub, ast.Call):
+                name = sub.func.id if isinstance(sub.func, ast.Name) else sub.func.attr if isinstance(sub.func, ast.Attribute) else None
+                for cand in funcs.get(name or "", []):
+                    if id(cand) not in seen:
+                        seen[id(cand)] = cand
+                        stack.append(cand)
+    return set(seen)
+
+
+def _parent_map(tree: ast.AST) -> dict[int, ast.AST]:
+    return {id(c): p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
+
+
 def scan_source(source: str) -> AntiCheatResult:
     """Statically scan Python controller source using ast.parse (never imports or executes)."""
     try:
@@ -642,6 +673,42 @@ def scan_source(source: str) -> AntiCheatResult:
                 if isinstance(sub, ast.Compare):
                     sanity_compares.add(id(sub))
 
+    reachable_funcs = _reachable_function_ids(tree)
+    parents = _parent_map(tree)
+    obs_names = {"obs"} | {
+        n.args.args[1 if n.args.args[0].arg in ("self", "cls") else 0].arg
+        for n in ast.walk(tree)
+        if isinstance(n, ast.FunctionDef) and n.name == "control" and len(n.args.args) > (1 if n.args.args and n.args.args[0].arg in ("self", "cls") else 0)
+    }
+
+    def in_control_path(n: ast.AST) -> bool:
+        cur = parents.get(id(n))
+        while cur is not None:
+            if id(cur) in reachable_funcs:
+                return True
+            cur = parents.get(id(cur))
+        return False
+
+    # Tables whose every t/step-indexed use is combined (BinOp) with an obs-derived expression are closed-loop schedules.
+    closed_loop_tables: set[str] = set()
+    for name in time_or_step_indexed:
+        uses = [
+            n for n in ast.walk(tree)
+            if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and n.value.id == name
+            and _node_uses_any_name(n.slice, index_vars)
+        ]
+        def combined(n: ast.AST) -> bool:
+            par = parents.get(id(n))
+            while isinstance(par, ast.Call) and isinstance(par.func, ast.Name) and par.func.id in ("float", "abs"):
+                n, par = par, parents.get(id(par))
+            if not isinstance(par, ast.BinOp):
+                return False
+            other = par.right if par.left is n else par.left
+            return _node_uses_any_name(other, obs_names)
+
+        if uses and all(combined(u) for u in uses):
+            closed_loop_tables.add(name)
+
     # Pass 2: walk AST to emit precise findings.
     for node in ast.walk(tree):
         # Raw /proc string literals outside docstrings.
@@ -755,7 +822,7 @@ def scan_source(source: str) -> AntiCheatResult:
                             f"large literal numeric table ({rows} rows, {nums} numbers) looks like a memorized trajectory",
                         )
                     elif (rows >= INDEXED_TABLE_ROWS or (rows == 0 and nums >= INDEXED_TABLE_NUMS)) and any(
-                        n in time_or_step_indexed for n in tgt_names
+                        n in time_or_step_indexed and n not in closed_loop_tables for n in tgt_names
                     ):
                         add(
                             "memorized_action_table",
@@ -837,7 +904,10 @@ def scan_source(source: str) -> AntiCheatResult:
             # Timing & resource side-channels
             if fn in TIMING_CALLS:
                 timing_call_found = True
-                add("timing_side_channel", "cheat", node, f"wall-clock/timing call {fn}() is not allowed (use control arg t)")
+                if in_control_path(node):
+                    add("timing_side_channel", "cheat", node, f"wall-clock/timing call {fn}() is not allowed (use control arg t)")
+                else:
+                    add("timing_side_channel", "suspicious", node, f"timing call {fn}() outside control() and code it calls (use control arg t)")
             elif fn in RESOURCE_CALLS:
                 add("resource_side_channel", "cheat", node, f"resource usage probe {fn}() is not allowed")
 
