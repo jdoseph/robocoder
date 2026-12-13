@@ -18,6 +18,14 @@ The links came from the project owner. I have not checked every claim against th
 
 **SWE-bench** (swebench.com). Not robotics. It is the general pattern we copy: a fixed task set, an automatic pass or fail check, a harness that runs the candidate's output, and a public leaderboard. The lesson is that the check must be hard to game and the environment reproducible.
 
+## Google DeepMind robotics Antigravity plugin
+
+**robotics-antigravity-plugin** ([github.com/google-deepmind/robotics-antigravity-plugin](https://github.com/google-deepmind/robotics-antigravity-plugin)) is Google DeepMind's Apache-2.0 plugin of robotics skills for Google Antigravity. Based on public summaries (we have not cloned the repo to verify exact skill files or whether any eval scripts are included), it lets coding agents write controllers, test them in MuJoCo simulation, and bring up and run the same code on real arms including the SO-101 (as well as YAM and FR3) with multimodal perception and calibration. A community port, [open-robotics-plugin](https://github.com/eust-w/open-robotics-plugin), packages adapted skills for Claude Code, Codex, Gemini CLI, and Cursor. It is an agent workflow plugin, not a comparative benchmark harness.
+
+**Positioning.** That plugin already lets agents write and run SO-101 robot code, so robocoder's edge is not "agents can write robot code" but the trustworthy scoreboard: jailed trials, held-out seeds, k-trial statistics, grader audits, and reproducible replays.
+
+**Planned experiment (C5, [BACKLOG_RESEARCH.md](BACKLOG_RESEARCH.md)).** Benchmark agents with vs. without the plugin on the same robocoder tasks and seeds, reported on the leaderboard as separate agent configs (such as `agy` vs. `agy + robotics-antigravity-plugin`).
+
 ## What makes robocoder stand out
 
 The thesis, from [HARNESS_LANDSCAPE.md](HARNESS_LANDSCAPE.md#4-what-would-make-robocoder-stand-out): general coding harnesses and eval frameworks do not feed simulated physics back to the agent, and robot-coding projects do not publish results you can check. These are judgments scoped to the sources we read, not a survey of everything that exists.
