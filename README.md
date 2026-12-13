@@ -93,6 +93,7 @@ python -m venv .venv && .venv/bin/pip install -r requirements.lock && .venv/bin/
 .venv/bin/robocoder eval arm_reach my_controller.py
 .venv/bin/robocoder run --agent claude --task cartpole_balance,arm_reach --max-attempts 3
 .venv/bin/robocoder regrade --dry-run          # rescore saved controllers under current task rules (drop --dry-run to write)
+.venv/bin/robocoder spec check my_spec.json     # validate a custom task spec (playground slice 2), run the zero-action gate, print its English description and hash; exit 0 ok, 2 invalid
 .venv/bin/robocoder replay runs/eval_cartpole_balance   # re-simulate recorded episodes from their action logs; exit 0 only if all verified (--json, --seed N)
 .venv/bin/robocoder leak-audit runs/<run_dir>   # scan agent logs and workdirs for reads of reference controllers, task sources, held-out seeds (or pass results/<run>.json; exit 1 if flagged)
 .venv/bin/robocoder leaderboard               # rewrites LEADERBOARD.md and docs/index.html
