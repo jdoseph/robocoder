@@ -1255,6 +1255,64 @@ def errored_attempts(work: Path) -> Frames:
     return frames
 
 
+def _suite_cli(work: Path, *args: str) -> tuple[str, int]:
+    env = dict(os.environ, PYTHONPATH=str(ROOT))
+    r = subprocess.run([sys.executable, "-m", "robocoder.cli", *args], capture_output=True, text=True, cwd=work, env=env)
+    return (r.stdout + r.stderr).rstrip("\n"), r.returncode
+
+
+def suite_resume(work: Path) -> Frames:
+    import shutil
+    import signal
+
+    demo = work / "suite_demo"
+    demo.mkdir()
+    shutil.copy(ROOT / "suites" / "example.toml", demo / "example.toml")
+    cart, arm = get_task("cartpole_balance"), get_task("arm_reach")
+    c_rep = run(cart.name, zero_controller(work, cart.action_dim), work, "sr_cart")
+    a_rep = run(arm.name, zero_controller(work, arm.action_dim), work, "sr_arm")
+    frames = card("Resume interrupted suites", [
+        "robocoder suite SUITE.toml runs a list of",
+        "agent x task x trial jobs.",
+        "",
+        "A box restart mid-suite used to lose the run.",
+        "Now: rerun the same command. Finished jobs are",
+        "skipped, interrupted and errored ones retried.",
+    ], 4.5)
+    frames += card("suites/example.toml", (demo / "example.toml").read_text().splitlines(), 4, ACCENT, mono=True, size=15)
+    # Real crash: SIGKILL the suite as soon as the first job has printed its result.
+    env = dict(os.environ, PYTHONPATH=str(ROOT))
+    proc = subprocess.Popen([sys.executable, "-m", "robocoder.cli", "suite", "example.toml"], cwd=demo, env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    first = proc.stdout.readline().rstrip("\n")
+    import time
+    time.sleep(0.4)  # job 2 is now running
+    proc.send_signal(signal.SIGKILL)
+    proc.wait()
+    frames += clip(gif_frames(c_rep.seeds[0].gif)[::2], "Job 1 cartpole_balance (scripted agent) finishes", FG, dup=2)
+    frames += _term_card("Suite killed (SIGKILL) during job 2", "$ robocoder suite example.toml", first + "\nKilled", -9, 4)
+    out, code = _suite_cli(demo, "suite", "example.toml", "--status")
+    frames += _term_card("State file survived the crash", "$ robocoder suite example.toml --status", out, code, 5)
+    out, code = _suite_cli(demo, "suite", "example.toml")
+    frames += clip(gif_frames(a_rep.seeds[0].gif)[::2], "Rerun: only the interrupted arm_reach job runs", GOOD, dup=2)
+    frames += _term_card("Rerun the same command", "$ robocoder suite example.toml", out, code, 5)
+    out2, code2 = _suite_cli(demo, "suite", "example.toml")
+    frames += _term_card("Run it again: nothing left to do", "$ robocoder suite example.toml", out2, code2, 4)
+    frames += card("How it stays safe", [
+        "results/suites/<suite>.state.json: status per job,",
+        "rewritten atomically (tmp + fsync + os.replace).",
+        "Result JSONs decide what is finished: same agent,",
+        "model, task, commit, trial, budget and held-out mode.",
+        "",
+        "Incomplete runs (usage limit, agent crash) are retried.",
+        "(Scripted agent = zero-action stub, so 'unsolved'.)",
+    ], 5.5, GOOD, mono=True, size=14)
+    assert all(f.shape == (H, W, 3) and f.std() > 5 for f in frames[:: FPS // 2]), "blank frame"
+    assert 15 <= len(frames) / FPS <= 40, len(frames) / FPS
+    print(f"duration {len(frames) / FPS:.1f}s")
+    return frames
+
+
 FEATURES = {
     "feedback_loop": feedback_loop,
     "task_suite": task_suite,
@@ -1277,6 +1335,7 @@ FEATURES = {
     "partial-credit": partial_credit,
     "pinned-env": pinned_env,
     "errored-attempts": errored_attempts,
+    "suite-resume": suite_resume,
 }
 
 
