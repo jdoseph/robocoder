@@ -12,7 +12,7 @@ def make_agent(name: str, model: str, timeout: float, jail: str = "auto") -> Age
     if name == "agy":
         return AgyAgent(model, timeout, jail=jail)
     if name == "scripted":
-        return ScriptedAgent(jail=jail)
+        return ScriptedAgent(model=model, jail=jail)
     raise KeyError(f"unknown agent {name!r}; available: {', '.join(AGENT_NAMES)}")
 
 

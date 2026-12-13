@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import difflib
+import os
 import re
 import shutil
 import subprocess
 import tempfile
 import time
 import uuid
+import warnings
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -141,10 +143,13 @@ def solve(
     jail: str | None = None,
     max_consecutive_agent_errors: int = DEFAULT_MAX_CONSECUTIVE_AGENT_ERRORS,
     heldout_round: str | None = None,
+    trial: int = 0,
 ) -> RunResult:
     """Runs the attempt loop. With results_dir, also saves the run JSON, final controller and clips there."""
     if max_consecutive_agent_errors < 1:
         raise ValueError("max_consecutive_agent_errors must be at least 1")
+    if trial < 0:
+        raise ValueError("trial must be >= 0")
     resolved_jail = resolve_jail_mode(getattr(agent, "jail", "auto") if jail is None else jail)
     heldout_cfg = resolve_heldout_config(round_id=heldout_round)
     run_id = uuid.uuid4().hex[:8]
@@ -278,16 +283,89 @@ def solve(
         heldout_mode=heldout_cfg.mode,
         heldout_round=heldout_cfg.round_id,
         heldout_salt_fingerprint=heldout_cfg.salt_fingerprint,
+        trial=trial,
     )
     if results_dir is not None:
         save_result(result, code, results_dir)
     return result
 
 
+def atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
+    """Write text atomically via a same-directory temp file + fsync + os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding=encoding,
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as f:
+            tmp_path = Path(f.name)
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def is_complete_result(result: RunResult) -> bool:
+    """True when a RunResult finished normally (not stopped early due to agent_limit/agent_error)."""
+    if result.stopped_reason:
+        return False
+    if not result.solved and result.attempts_used <= 0:
+        return False
+    return True
+
+
+def find_completed_result(
+    results_dir: Path,
+    *,
+    agent: str,
+    model: str,
+    task: str,
+    commit: str | None,
+    trial: int = 0,
+) -> RunResult | None:
+    """Return the latest complete RunResult in results_dir matching (agent, model, task, commit, trial)."""
+    if not results_dir.exists():
+        return None
+    matches: list[RunResult] = []
+    for p in sorted(results_dir.glob("*.json")):
+        if p.name == "index.json":
+            continue
+        try:
+            run = RunResult.from_json(p.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError) as exc:
+            warnings.warn(f"skipping invalid result file {p}: {exc}", stacklevel=2)
+            continue
+        if not is_complete_result(run):
+            continue
+        if (
+            run.agent == agent
+            and run.model == model
+            and run.task == task
+            and run.git_commit == commit
+            and run.trial == trial
+        ):
+            matches.append(run)
+    if not matches:
+        return None
+    matches.sort(key=lambda r: (r.started_at, r.run_id))
+    return matches[-1]
+
+
 def save_result(result: RunResult, final_code: str, results_dir: Path) -> Path:
     stem = f"{result.started_at[:10]}_{result.agent}_{result.task}_{result.run_id}"
-    (results_dir / "controllers").mkdir(parents=True, exist_ok=True)
-    (results_dir / "controllers" / f"{stem}.py").write_text(final_code)
+    atomic_write_text(results_dir / "controllers" / f"{stem}.py", final_code)
     path = results_dir / f"{stem}.json"
-    path.write_text(result.to_json())
+    atomic_write_text(path, result.to_json())
     return path

@@ -123,6 +123,8 @@ results/
 
 Per-attempt evaluation output (`report.json`, per-seed frame directories) is written under the attempt directory during the run. Only the pieces above are copied into `results/`.
 
+Suite resume (O1): `robocoder run --resume` over `agent × task × --trials` skips jobs with an existing complete result JSON in `results/` matching `(agent, model, task, git_commit, trial)` (re-running partial, `agent_limit`, and `agent_error` runs), and `save_result` writes results atomically via a same-directory `.tmp` file + `fsync` + `os.replace`.
+
 ## Leaderboard metrics
 
 Defined in `robocoder/leaderboard.py` and mirrored identically by `web/app.js`:

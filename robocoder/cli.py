@@ -15,6 +15,30 @@ def parse_seeds(text: str) -> list[int]:
     return [int(s) for s in text.split(",")]
 
 
+def _parse_agents(text: str) -> str:
+    from robocoder.agents import AGENT_NAMES
+
+    names = [a.strip() for a in text.split(",") if a.strip()]
+    if not names:
+        raise argparse.ArgumentTypeError("at least one agent is required")
+    invalid = [a for a in names if a not in AGENT_NAMES]
+    if invalid:
+        raise argparse.ArgumentTypeError(
+            f"invalid agent(s): {', '.join(invalid)} (choose from {', '.join(AGENT_NAMES)})"
+        )
+    return ",".join(names)
+
+
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid integer value: {text!r}") from exc
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be >= 1")
+    return value
+
+
 def cmd_list(args: argparse.Namespace) -> int:
     for task in TASKS.values():
         print(f"{task.name:<18} {task.difficulty:<12} {task.goal}")
@@ -50,18 +74,51 @@ def cmd_run(args: argparse.Namespace) -> int:
     from datetime import datetime
 
     from robocoder.agents import make_agent
-    from robocoder.loop import solve
+    from robocoder.loop import find_completed_result, git_commit, solve
 
-    names = list(TASKS) if args.task == "all" else args.task.split(",")
-    agent = make_agent(args.agent, args.model, args.timeout, jail=args.jail)
+    agent_names = [a.strip() for a in args.agent.split(",") if a.strip()]
+    task_names = list(TASKS) if args.task == "all" else [t.strip() for t in args.task.split(",") if t.strip()]
+    trials = getattr(args, "trials", 1)
+    resume = getattr(args, "resume", False)
+    results_dir = Path("results")
+    commit = git_commit() if resume else None
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     all_solved = True
-    for name in names:
-        task = get_task(name)
-        out_dir = Path("runs") / f"{stamp}_{agent.name}_{task.name}"
-        result = solve(task, agent, args.max_attempts, out_dir, Path("results"), jail=args.jail, heldout_round=args.heldout_round)
-        print(f"{task.name:<18} {'SOLVED' if result.solved else 'unsolved':<9} attempts={result.attempts_used} heldout={result.heldout_pass_rate} mode={result.heldout_mode} wall={result.total_wall_seconds:.0f}s")
-        all_solved &= result.solved
+    for agent_name in agent_names:
+        agent = make_agent(agent_name, args.model, args.timeout, jail=args.jail)
+        for name in task_names:
+            task = get_task(name)
+            for trial in range(trials):
+                if resume:
+                    existing = find_completed_result(
+                        results_dir,
+                        agent=agent.name,
+                        model=agent.model,
+                        task=task.name,
+                        commit=commit,
+                        trial=trial,
+                    )
+                    if existing is not None:
+                        print(
+                            f"{task.name:<18} {'SOLVED' if existing.solved else 'unsolved':<9} "
+                            f"SKIPPED (complete run_id={existing.run_id} trial={trial})"
+                        )
+                        all_solved &= existing.solved
+                        continue
+                suffix = f"_t{trial}" if trials > 1 else ""
+                out_dir = Path("runs") / f"{stamp}_{agent.name}_{task.name}{suffix}"
+                result = solve(
+                    task,
+                    agent,
+                    args.max_attempts,
+                    out_dir,
+                    results_dir,
+                    jail=args.jail,
+                    heldout_round=args.heldout_round,
+                    trial=trial,
+                )
+                print(f"{task.name:<18} {'SOLVED' if result.solved else 'unsolved':<9} attempts={result.attempts_used} heldout={result.heldout_pass_rate} mode={result.heldout_mode} wall={result.total_wall_seconds:.0f}s")
+                all_solved &= result.solved
     return 0 if all_solved else 1
 
 
@@ -114,13 +171,15 @@ def main(argv: list[str] | None = None) -> int:
     p_ref.set_defaults(func=cmd_reference)
 
     p_run = sub.add_parser("run", help="let a coding agent solve tasks")
-    p_run.add_argument("--agent", required=True, choices=["claude", "agy", "scripted"])
+    p_run.add_argument("--agent", required=True, type=_parse_agents, help="agent name or comma-separated list (claude, agy, scripted)")
     p_run.add_argument("--task", required=True)
     p_run.add_argument("--max-attempts", type=int, default=4)
     p_run.add_argument("--model", default="default")
     p_run.add_argument("--timeout", type=float, default=600.0)
     p_run.add_argument("--jail", default="auto", choices=["auto", "bwrap", "none"])
     p_run.add_argument("--heldout-round", default=None, help="held-out seed round identifier (overrides ROBOCODER_HELDOUT_ROUND)")
+    p_run.add_argument("--trials", type=_positive_int, default=1, help="number of trials per (agent, task)")
+    p_run.add_argument("--resume", action="store_true", help="skip (agent, model, task, commit, trial) jobs that already have a complete result in results/")
     p_run.set_defaults(func=cmd_run)
 
     p_salt = sub.add_parser("heldout-salt", help="create or inspect the gitignored held-out seed salt")
