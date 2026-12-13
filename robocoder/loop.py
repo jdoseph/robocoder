@@ -380,7 +380,7 @@ def solve(
         score=attempts[-1].score if attempts else None,
         leak_audit=summarize_attempts(
             [a.leak_audit for a in attempts if a.leak_audit], [a.attempt for a in attempts if a.leak_audit],
-            error_audits, [e.attempt for e in agent_errors],
+            error_audits,  # numbered by agent_error_<k> index, same as `robocoder leak-audit` rescans
         ) if attempts or error_audits else None,
     )
     if results_dir is not None:
