@@ -150,3 +150,10 @@ Follow-ups: `summarize()` keeps every distinct `env_diff` value per key (`record
 - #55 `_copy_workdir` keeps in-tree symlinks as relative links and drops escaping ones (`tests/test_issue55.py`).
 - #56 `check_url` rejects `@` in netloc and an empty port; #57 bool token counts rejected and `HTTPError` closed (`tests/test_http_llm_agent.py`).
 - #58 replay latency docs: tolerance-mode edits in the last L actions are `diverged`/`tampered` with `first_divergent_step` None.
+
+## Security review fixes (secA)
+
+- #59 `prepare_workdir` never copies symlinks from the previous eval dir into `feedback/` (`tests/test_sec_a.py`).
+- #60 `solve` treats a symlinked/outside-workdir `controller.py` as unreadable and a symlinked `agent.log` as empty; both reads are redacted with `agent.secrets`.
+- #61 `redact_obj` redacts values only (keys untouched); `_redact_report` never falls back to the unredacted report.
+- #62 `scrub_tree` redacts `*.json` structurally (load/redact_obj/dump), falling back to bytes only for invalid JSON.

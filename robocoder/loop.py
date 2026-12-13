@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import difflib
+import dataclasses
 import json
 import math
 import os
@@ -104,7 +105,12 @@ def prepare_workdir(task: TaskSpec, workdir: Path, previous_code: str, previous:
     if previous is None or previous_eval is None:
         (workdir / "FEEDBACK.md").write_text(f"{note}No previous attempt. Write the first controller.\n")
         return
-    shutil.copytree(previous_eval, feedback, ignore=shutil.ignore_patterns("*.gif", "report.json", "replay*.json*"))
+    _pat = shutil.ignore_patterns("*.gif", "report.json", "replay*.json*")
+
+    def _skip(d, names):
+        return set(_pat(d, names)) | {n for n in names if (Path(d) / n).is_symlink()}
+
+    shutil.copytree(previous_eval, feedback, symlinks=True, ignore=_skip)
     text = report_markdown(previous).replace(str(previous_eval), "feedback")
     (workdir / "FEEDBACK.md").write_text(f"Result of your previous controller.\n\n{note}{text}")
 
@@ -170,7 +176,11 @@ def _redact_report(report: EpisodeReport, secrets: Sequence[str]) -> EpisodeRepo
         return EpisodeReport.from_json(json.dumps(new))
     except Exception:
         log.exception("could not redact in-memory report")
-        return report
+        try:
+            return dataclasses.replace(report, seeds=[
+                dataclasses.replace(x, message=redact(x.message, secrets)) for x in report.seeds])
+        except Exception:
+            return dataclasses.replace(report, seeds=[])
 
 
 def summarize(report: EpisodeReport) -> tuple[list[str], str]:
@@ -226,10 +236,25 @@ def _leak_seeds(task: TaskSpec, cfg: HeldoutConfig) -> list[int]:
         return []
 
 
-def _read_agent_log(log_path: Path | None) -> str:
+def _safe_file(path: Path, workdir: Path) -> bool:
+    """True iff path is a regular, non-symlink file that resolves inside workdir."""
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        path.resolve().relative_to(workdir.resolve())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _read_agent_log(log_path: Path | None, workdir: Path | None = None, secrets: Sequence[str] = ()) -> str:
     if log_path is None:
         return ""
+    if workdir is not None and not _safe_file(log_path, workdir):
+        return ""
     try:
+        if workdir is not None:
+            return redact(log_path.read_text(encoding="utf-8", errors="replace"), secrets)
         return log_path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
@@ -315,7 +340,7 @@ def solve(
             if cancelled():
                 stopped_reason = "cancelled"
                 break
-            log_text = _read_agent_log(call.log_path)
+            log_text = _read_agent_log(call.log_path, workdir, secrets)
             leak = audit_workdir(workdir, task, log_path=call.log_path, heldout_seeds=leak_seeds, secrets=leak_secrets)
             scan = getattr(agent, "limit_text", None)
             limit_match = detect_agent_limit(scan(log_text) if scan else log_text, getattr(agent, "limit_patterns", ()))
@@ -332,7 +357,9 @@ def solve(
                     error = ("agent_failed", "agent call failed")
             else:
                 try:
-                    new_code = controller.read_text(encoding="utf-8")
+                    if not _safe_file(controller, workdir):
+                        raise OSError("controller.py is missing or is a symlink/outside the workdir")
+                    new_code = redact(controller.read_text(encoding="utf-8"), secrets)
                 except (OSError, UnicodeDecodeError) as exc:
                     if limit_match is not None:
                         error = ("agent_limit", f"agent stopped due to usage/rate limit ({limit_match})")

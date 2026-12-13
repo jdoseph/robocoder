@@ -37,14 +37,14 @@ def redact(text: str, secrets: Iterable[str] = ()) -> str:
 
 
 def redact_obj(obj, secrets: Iterable[str] = ()):
-    """Redact every string value (and dict key) inside a JSON-like structure; structure is never altered."""
+    """Redact every string value inside a JSON-like structure; structure is never altered."""
     secrets = tuple(secrets)
     if isinstance(obj, str):
         return redact(obj, secrets)
     if isinstance(obj, list):
         return [redact_obj(x, secrets) for x in obj]
     if isinstance(obj, dict):
-        return {(redact(k, secrets) if isinstance(k, str) else k): redact_obj(v, secrets) for k, v in obj.items()}
+        return {k: redact_obj(v, secrets) for k, v in obj.items()}
     return obj
 
 
@@ -85,7 +85,16 @@ def scrub_tree(root: Path, secrets: Iterable[str] = (), dropped: list | None = N
             data = p.read_bytes()
         except OSError:
             continue
-        new = redact_bytes(data, secrets)
+        new = None
+        if p.suffix == ".json":
+            try:
+                new = json.dumps(redact_obj(json.loads(data.decode("utf-8")), secrets), indent=2 if b"\n" in data.strip() else None).encode("utf-8")
+                if json.loads(new) == json.loads(data):
+                    new = data
+            except (ValueError, RecursionError):
+                new = None
+        if new is None:
+            new = redact_bytes(data, secrets)
         if new != data:
             mode = p.stat().st_mode
             try:
