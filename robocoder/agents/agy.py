@@ -9,6 +9,24 @@ from robocoder.agents.base import (
 )
 
 
+def parse_agy_result(log: str) -> tuple[int | None, int | None, float | None]:
+    """(input_tokens, output_tokens, cost_usd) from `agy --output-format json` output.
+
+    agy's usage has total_tokens == input_tokens + output_tokens (12329 + 279 == 12608), so cache_read_tokens is
+    already inside input_tokens and is not added; thinking_tokens is reported separately and not counted.
+    agy reports no dollar cost, so cost is always None (unknown), never estimated from prices."""
+    docs = result_documents(split_agent_log(log)[0])
+    for doc in reversed(docs or []):
+        usage = doc.get("usage")
+        if not isinstance(usage, dict):
+            continue
+        try:
+            return int(usage["input_tokens"]), int(usage["output_tokens"]), None
+        except (KeyError, TypeError, ValueError):
+            return None, None, None
+    return None, None, None
+
+
 def agy_limit_text(log: str) -> str:
     """The part of an agy log that may be scanned for limit signatures.
 
@@ -62,4 +80,4 @@ class AgyAgent:
         ok, seconds, out = run_cli(cmd, workdir, self.timeout, jail=self.jail, ro_binds=ro_binds, rw_binds=rw_binds)
         log_path = workdir / "agent.log"
         log_path.write_text(out)
-        return AgentCallResult(ok, seconds, log_path)
+        return AgentCallResult(ok, seconds, log_path, *parse_agy_result(out))

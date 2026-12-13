@@ -103,7 +103,7 @@ def test_lucky_rerun_does_not_turn_failed_task_into_100_percent() -> None:
     assert by_agent["reliable"][:3] == ["reliable", "1 / 1", "100%"]
     assert by_agent["lucky"][:3] == ["lucky", "1 / 2", "50%"]
     assert by_agent["lucky"][4] == "15s"
-    assert by_agent["lucky"][7] == "50%"
+    assert by_agent["lucky"][9] == "50%"
 
     matrix_by_agent = {row[0]: row for row in matrix[1]}
     cp_idx = matrix[0].index("cartpole_balance")
@@ -129,9 +129,9 @@ def test_mean_over_trials_averaged_equally_across_tasks() -> None:
 
     by_agent = {row[0]: row for row in overall[1]}
     assert by_agent["mixed"][:3] == ["mixed", "2 / 3", "75%"]
-    assert by_agent["mixed"][7] == "75%"
+    assert by_agent["mixed"][9] == "75%"
     assert by_agent["spammer"][:3] == ["spammer", "5 / 6", "50%"]
-    assert by_agent["spammer"][7] == "50%"
+    assert by_agent["spammer"][9] == "50%"
 
     matrix_by_agent = {row[0]: row for row in matrix[1]}
     a_idx = matrix[0].index("task_a")

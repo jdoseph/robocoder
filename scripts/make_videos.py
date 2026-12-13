@@ -827,6 +827,88 @@ def deterministic_replay(work: Path) -> Frames:
     return frames
 
 
+def cost_per_success(work: Path) -> Frames:
+    from robocoder.leaderboard import tables
+    from robocoder.types import AttemptRecord, RunResult
+
+    task = get_task("arm_reach")
+    good_rep = run(task.name, task.reference_path, work, "cps_good")
+    bad_rep = run(task.name, zero_controller(work, task.action_dim), work, "cps_bad")
+    g, b = good_rep.seeds[0], bad_rep.seeds[0]
+
+    frames = card("Cost per success: a pass rate hides the bill", [
+        "Two agents can both solve the task, 3 runs out of 3.",
+        "One of them spends 10x more on failed attempts.",
+        "",
+        "A pass rate cannot tell them apart.",
+        "Cost per solve can.",
+    ], 4.5)
+    frames += clip(gif_frames(g.gif)[::2], f"Good controller: {'PASS' if g.passed else 'FAIL'}. One attempt, paid once.", GOOD, dup=2)
+    frames += clip(gif_frames(b.gif)[::2], f"Bad controller: {'PASS' if b.passed else 'FAIL'} ({b.failure_reason}). Still billed.", BAD, dup=2)
+    frames += card("Failed work costs money", [
+        "Every agent call is billed, whether or not it passes:",
+        "  failed attempts, incomplete runs, agent errors.",
+        "",
+        "So the leaderboard sums ALL of that spend and divides",
+        "by the number of successes.",
+    ], 4)
+
+    def rec(i: int, ok: bool, cost: float | None, tok: int | None) -> AttemptRecord:
+        return AttemptRecord(attempt=i, passed=ok, failure_reasons=[] if ok else ["reach"], agent_seconds=1.0, eval_seconds=1.0,
+                             input_tokens=tok, output_tokens=None if tok is None else tok // 4, cost_usd=cost)
+
+    def fake(agent: str, i: int, solved: bool, calls: list[tuple[float | None, int | None]], stopped: str | None = None) -> RunResult:
+        atts = [rec(j + 1, solved and j == len(calls) - 1, c, t) for j, (c, t) in enumerate(calls)]
+        return RunResult(
+            agent=agent, model="default", task="arm_reach", solved=solved, attempts_used=len(atts), attempts=atts,
+            total_wall_seconds=1.0, started_at="2026-01-01T00:00:00+00:00", harness_version="0", git_commit=None,
+            run_id=f"{agent}{i}", trial=i, stopped_reason=stopped,
+        )
+
+    runs = [fake("agent-A", i, True, [(0.10, 4000)] * 4) for i in range(3)]
+    runs.append(fake("agent-A", 3, False, [(0.10, 4000)] * 2, stopped="agent_limit"))
+    runs += [fake("agent-B", i, True, [(0.04, 1600)]) for i in range(3)]
+    runs += [fake("agent-C", i, True, [(None, None)] * 2) for i in range(3)]
+    runs += [fake("agent-D", i, False, [(0.05, 2000)] * 2) for i in range(3)]
+    (header, rows), _ = tables(runs)
+    want = ["agent", "pass rate", "cost", "cost / solve", "tokens / solve"]
+    idx = [header.index(c) for c in want]
+    by_agent = {r[0]: r for r in rows}
+    assert by_agent["agent-C"][header.index("cost / solve")] == "unknown"
+    assert by_agent["agent-D"][header.index("cost / solve")] == "no solves"
+    table = [[r[i] for i in idx] for r in rows]
+    widths = [max(len(x[j]) for x in [want, *table]) for j in range(len(want))]
+    fmt = lambda r: "  ".join(c.ljust(w) for c, w in zip(r, widths))
+    frames += card("SYNTHETIC runs, real Overall table", [
+        "A: 3 solved (4 calls each) + 1 incomplete run, all billed",
+        "B: 3 solved, 1 call each      C: usage not reported",
+        "D: 0 solved, cost known",
+        "",
+        fmt(want), *[fmt(r) for r in table],
+    ], 8, ACCENT, mono=True, size=13)
+    frames += card("The rule", [
+        "cost / solve = ALL spend / successes",
+        "  includes failed and incomplete runs and agent errors",
+        "",
+        "unknown   if any call lacks a cost (never a partial sum)",
+        "no solves if cost is known but nothing solved",
+        "",
+        "Same pass rate (100%), very different bill: A vs B.",
+    ], 6, GOOD, mono=True, size=15)
+    frames += card("Where it appears", [
+        "LEADERBOARD.md: Overall table, cost / solve column",
+        "Web viewer: #leaderboard",
+        "",
+        "claude reports USD, so its cost is known.",
+        "agy reports tokens only, so its cost stays unknown",
+        "(tokens / solve is still shown).",
+    ], 5, ACCENT)
+    assert all(f.shape == (H, W, 3) and f.std() > 5 for f in frames[:: FPS // 2]), "blank frame"
+    assert 25 <= len(frames) / FPS <= 35, len(frames) / FPS
+    print(f"duration {len(frames) / FPS:.1f}s")
+    return frames
+
+
 FEATURES = {
     "feedback_loop": feedback_loop,
     "task_suite": task_suite,
@@ -843,6 +925,7 @@ FEATURES = {
     "safety-envelope-2": safety_envelope_2,
     "adapters": adapters,
     "deterministic-replay": deterministic_replay,
+    "cost-per-success": cost_per_success,
 }
 
 

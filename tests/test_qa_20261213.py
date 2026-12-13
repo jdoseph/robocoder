@@ -109,6 +109,6 @@ def test_pass_rate_and_heldout_round_half_up_identically_in_markdown_and_web(tas
     exact = sum(Fraction(k, n) for k, n in task_rates) / len(task_rates) * 100
     want = f"{int(exact + Fraction(1, 2))}%"
     assert overall[1][0][2] == want
-    assert overall[1][0][7] == want
+    assert overall[1][0][9] == want
     assert overall[1] == web["overall"]
     assert matrix[1] == web["matrix"]

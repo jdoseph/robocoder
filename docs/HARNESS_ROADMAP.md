@@ -32,7 +32,7 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 - **Sandboxed controller & agent jail:** controller child (`controller_host.py`, `sandbox.py`) runs in a bubblewrap mount/PID/network/IPC/UTS/user jail (`bwrap+audit_hook`, falling back to `unshare+audit_hook`/`audit_hook`) with rlimits, audit hook, and scrubbed env; agent CLIs (`robocoder/agents/base.py`) run under bubblewrap (`--jail auto|bwrap|none`) hiding `/workspace`, `$HOME`, and sibling attempts while keeping network and CLI auth/config binds ([ARCHITECTURE.md](ARCHITECTURE.md#sandbox-model)).
 - **Episodes and reports:** `episode.py` runs seeds and writes per-seed verdicts, metrics, traceback tails, frames, contact sheets, GIFs, and controller SHA-256 (`render.py` uses CPU EGL; render errors do not fail episodes).
 - **Attempt loop:** `loop.py` gives each attempt a fresh workdir with `TASK.md`, prior `controller.py`, and `FEEDBACK.md`, keeping code, diffs, failure reasons, timings, and clips.
-- **Agent adapters:** `claude`, `agy`, and `scripted` (`claude` reports tokens and cost; `agy` token accounting is incomplete), plus config-driven TOML adapters in `agents/` (`codex`, `gemini`, `aider`, `cursor`; `robocoder agents` lists them).
+- **Agent adapters:** `claude`, `agy`, and `scripted` (`claude` reports tokens and cost; `agy` reports tokens only, cost stays unknown), plus config-driven TOML adapters in `agents/` (`codex`, `gemini`, `aider`, `cursor`; `robocoder agents` lists them).
 - **Leaderboard, viewer, CLI:** `leaderboard.py` writes `LEADERBOARD.md` and `results/index.json`; `web/` serves the viewer with a static allowlist (`O5`, `bbd516c`, Playwright-tested); CLI has `list`, `eval`, `reference`, `run` (`--trials`, `--resume`), `heldout-salt`, `leaderboard`, `regrade`, `agents`.
 - **Held-out hidden seeds:** landed ([Landscape #1](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder)).
 
@@ -188,6 +188,7 @@ Interleaved with D–J per the build order (`D+E -> A, F, G, B, H, I, J, C`).
    - **What:** Compute and rank agents by dollars per solved task and wall-clock minutes per solved task on the leaderboard (leaving missing telemetry blank, never estimated).
    - **Why:** Pass rate alone hides burn rate; users care what a solve costs in money and time.
    - **Done when:** `leaderboard.py` and `web/app.js` render `$/solve` and `min/solve` identically, with unit tests covering solved, unsolved, and missing-telemetry runs.
+   - **Status: DONE for the leaderboard and viewer (cost / tokens per solve; video [docs/videos/cost-per-success.mp4](videos/cost-per-success.mp4)).** `cost / solve` and `tokens / solve` columns in `LEADERBOARD.md` and `#leaderboard`, defined in the `leaderboard.py` docstring: spend over all records of all runs, divided by solved complete trials, `unknown` unless every record is known, `no solves` at zero successes. Tests: `tests/test_cost_per_success.py` and `web/tests/cost-per-success.spec.mjs` (Python/JS parity). `agy` tokens are captured (`parse_agy_result`, `tests/test_agy_usage.py`); agy reports no `$`, so its `cost / solve` stays `unknown`. Not done: `min/solve`.
 
 **Additional Agent quality items:**
 

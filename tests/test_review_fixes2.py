@@ -80,8 +80,8 @@ def test_leaderboard_metrics_and_parity_with_web() -> None:
 
     overall, matrix = tables(runs)
     by_agent = {row[0]: row for row in overall[1]}
-    assert by_agent["beta"] == ["beta", "4 / 4", "100%", "1.3", "1m01s", "-", "-", "100%"]
-    assert by_agent["alpha"] == ["alpha", "2 / 10", "8%", "1.5", "3s", "170", "$0.13", "21%"]
+    assert by_agent["beta"] == ["beta", "4 / 4", "100%", "1.3", "1m01s", "-", "-", "unknown", "unknown", "100%"]
+    assert by_agent["alpha"] == ["alpha", "2 / 10", "8%", "1.5", "3s", "170", "$0.13", "unknown", "unknown", "21%"]
 
     matrix_by_agent = {row[0]: row for row in matrix[1]}
     t1_idx = matrix[0].index("t1")

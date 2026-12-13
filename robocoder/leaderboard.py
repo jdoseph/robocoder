@@ -29,6 +29,19 @@ Metric definitions (shared with web/app.js):
   present, or ``"-"``.
 - Cost: sum of finite ``cost_usd`` across all attempts and agent errors of all
   runs for the agent (2 decimal places, half-up), or ``"-"``.
+- Cost / solve: spend is every attempt record AND agent-error record of ALL runs of
+  the agent (complete, incomplete, solved or not): failed work costs money. Successes
+  are the solved complete trials (the numerator of ``trials solved``). The cell is
+  total spend USD / successes, 2 decimals half-up (after snapping to 6 decimals, as
+  for percentages) with ``$``, but only when there is at least one record and every
+  record has a finite non-negative ``cost_usd`` (negative or non-finite values count as
+  unknown; so do totals >= 1e15 USD or token totals beyond 2**53-1); otherwise ``"unknown"`` (a partial total is never
+  shown). With fully known cost and zero successes it is ``"no solves"``.
+- Tokens / solve: total ``input_tokens + output_tokens`` (a missing side counts 0) /
+  successes, rounded half-up to an integer with thousands separators. A record is
+  known when ``input_tokens`` or ``output_tokens`` is present and every present count
+  is finite and non-negative; if any record is unknown, or there are none, ``"unknown"``; zero successes with known tokens is
+  ``"no solves"``.
 - Held-out pass rate: per-task mean of finite ``heldout_pass_rate`` over
   complete trials, averaged equally across tasks with at least one finite
   ``heldout_pass_rate`` (whole percentage, half-up), or ``"-"``.
@@ -132,7 +145,62 @@ def tokens_and_cost(runs: list[RunResult]) -> tuple[str, str]:
         if a.input_tokens is not None or a.output_tokens is not None
     ]
     costs = [a.cost_usd for a in records if a.cost_usd is not None and math.isfinite(a.cost_usd)]
-    return (f"{sum(tokens):,}" if tokens else "-", f"${fmt_fixed(sum(costs), 2)}" if costs else "-")
+    cost_total = _seq_sum(costs)
+    cost_ok = bool(costs) and math.isfinite(cost_total) and abs(cost_total) < _MAX_USD
+    return (f"{_seq_sum(tokens):,}" if tokens else "-", f"${fmt_fixed(cost_total, 2)}" if cost_ok else "-")
+
+
+def _snap_half_up(value: float, places: int) -> str:
+    # Same snap-to-6-decimals rule as fmt_pct, so web/app.js (toFixed(6)) agrees on ties.
+    return f"{Decimal(f'{value + 0.0:.6f}').quantize(Decimal(10) ** -places, rounding=ROUND_HALF_UP):.{places}f}"
+
+
+def _seq_sum(xs) -> float:
+    """Left-to-right naive sum, like JS reduce (3.12+ sum() compensates floats, which would differ)."""
+    total = 0
+    for x in xs:
+        total += x
+    return total
+
+
+_MAX_USD = 1e15  # sums at or above this (or non-finite) are shown as unknown
+_MAX_SAFE_INT = 2**53 - 1  # JS Number.MAX_SAFE_INTEGER
+
+
+def _valid(x: float | None) -> bool:
+    return x is not None and math.isfinite(x) and x >= 0
+
+
+def per_solve(runs: list[RunResult], successes: int) -> tuple[str, str]:
+    """(cost / solve, tokens / solve) cells; see the module docstring. ``runs`` in input order."""
+    records = [rec for r in runs for rec in (*r.attempts, *r.agent_errors)]
+    cost_known = bool(records) and all(_valid(a.cost_usd) for a in records)
+    tok_known = bool(records) and all(
+        (a.input_tokens is not None or a.output_tokens is not None)
+        and (a.input_tokens is None or _valid(a.input_tokens))
+        and (a.output_tokens is None or _valid(a.output_tokens))
+        for a in records
+    )
+    cost_total = _seq_sum(a.cost_usd for a in records) if cost_known else 0
+    if cost_known and not (math.isfinite(cost_total) and cost_total < _MAX_USD):
+        cost_known = False
+    tok_total = _seq_sum((a.input_tokens or 0) + (a.output_tokens or 0) for a in records) if tok_known else 0
+    if tok_known and not (math.isfinite(tok_total) and tok_total <= _MAX_SAFE_INT):
+        tok_known = False
+    if cost_known and successes:
+        cost = f"${_snap_half_up(cost_total / successes, 2)}"
+    else:
+        cost = "no solves" if cost_known else "unknown"
+    if tok_known and successes:
+        if float(tok_total).is_integer():
+            q, rem = divmod(int(tok_total), successes)  # exact, mirrors BigInt in web/app.js
+        else:
+            q = math.floor(tok_total / successes)
+            rem = math.fmod(tok_total, successes)
+        tokens = f"{q + (1 if rem * 2 >= successes else 0):,}"
+    else:
+        tokens = "no solves" if tok_known else "unknown"
+    return cost, tokens
 
 
 def _format_cell(runs: list[RunResult]) -> str:
@@ -171,7 +239,9 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
         all_solved = [r for r in all_complete if r.solved]
         task_rates = [sum(1 for r in complete if r.solved) / len(complete) for complete in complete_by_task]
         rate = statistics.mean(task_rates) if task_rates else -1.0
-        tokens, cost = tokens_and_cost([r for rs in by_task.values() for r in rs])
+        agent_runs = [r for r in runs if label(r) == name]  # input order, same as web/app.js
+        tokens, cost = tokens_and_cost(agent_runs)
+        cost_per, tokens_per = per_solve(agent_runs, len(all_solved))
         walls = [
             r.total_wall_seconds
             for r in all_complete
@@ -190,6 +260,8 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
             fmt_duration(statistics.median(walls)) if walls else "-",
             tokens,
             cost,
+            cost_per,
+            tokens_per,
             fmt_pct(statistics.mean(task_heldouts)) if task_heldouts else "-",
         ]))
     overall.sort(key=lambda x: (-x[0], x[1]))
@@ -206,7 +278,7 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
         matrix.append(row)
 
     overall_table = (
-        ["agent", "trials solved / complete", "pass rate", "mean attempts to solve", "median wall time", "tokens", "cost", "held-out pass rate"],
+        ["agent", "trials solved / complete", "pass rate", "mean attempts to solve", "median wall time", "tokens", "cost", "cost / solve", "tokens / solve", "held-out pass rate"],
         [row for _, _, row in overall],
     )
     return overall_table, (["agent", *task_names], matrix)

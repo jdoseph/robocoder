@@ -27,7 +27,7 @@ Leaderboard numbers are computed in the browser from the index: tasks solved ove
 
 ### Leaderboard (`index.html`)
 
-- Overall table: one row per agent and model. Columns: solved / attempted, pass rate, mean attempts to solve, median wall time. Sortable by clicking a header.
+- Overall table: one row per agent and model. Columns: trials solved / complete, pass rate, mean attempts to solve, median wall time, tokens, cost, cost / solve, tokens / solve, held-out. `cost / solve` and `tokens / solve` divide spend over every attempt and agent-error record of all runs by solved complete trials; `unknown` when any record lacks the figure or has a negative or non-finite value, `no solves` at zero successes (`perSolve` in `app.js`, mirroring `leaderboard.per_solve`; fixture `fixtures/cost-per-success.json`, spec `tests/cost-per-success.spec.mjs`). Sortable by clicking a header.
 - Task matrix below it: rows are agents, columns are tasks. A cell reads `✓ 2 att, 3m10s` or `✗ 4 att`. Clicking a cell opens the viewer for that run. If an agent has several runs of a task, the cell shows the best one and a count.
 - Trials table (`#trials`, below the matrix): one row per `(agent, model, task)` with trial count n, `pass@1 (95% CI)` such as `60% [23%, 88%]`, and `pass^k` (`-` when n < k); `#trials-note` states k. Computed by `trialsView` in `app.js`, mirroring `robocoder/stats.py`; covered by `tests/multi-trial.spec.mjs` with `fixtures/multi-trial.json` and by the Python/JS parity test in `tests/test_multitrial.py`.
 - Filters: task and agent. Nothing else.

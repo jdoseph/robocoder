@@ -38,6 +38,42 @@ const fmtDur = (x) => {
 const fmtNum = (x, d = 1) => (x == null ? "-" : x.toFixed(d));
 // Mirrors leaderboard.fmt_pct: snap float noise to 6 decimals, then round half up (issue #6).
 const pct = (x) => `${Number((x * 100).toFixed(6)).toFixed(0)}%`;
+// Mirrors leaderboard._snap_half_up: snap to 6 decimals, then round half up on the decimal digits (x finite, 0 <= x < 1e15).
+const snapHalfUp = (x, places) => {
+  const [i, f] = (x + 0).toFixed(6).split(".");
+  let n = BigInt(i + f.slice(0, places));
+  if (f[places] >= "5") n += 1n;
+  const d = n.toString().padStart(places + 1, "0");
+  return places ? d.slice(0, -places) + "." + d.slice(-places) : d;
+};
+const validNum = (x) => typeof x === "number" && Number.isFinite(x) && x >= 0;
+// Mirrors leaderboard.per_solve: 'unknown' unless every record is known, 'no solves' at zero successes.
+function perSolve(atts, successes) {
+  let costKnown = atts.length > 0 && atts.every((x) => validNum(x.cost_usd));
+  let tokKnown = atts.length > 0 && atts.every((x) =>
+    (x.input_tokens != null || x.output_tokens != null) &&
+    (x.input_tokens == null || validNum(x.input_tokens)) && (x.output_tokens == null || validNum(x.output_tokens)));
+  const costTotal = costKnown ? sum(atts.map((x) => x.cost_usd)) : 0;
+  if (costKnown && !(Number.isFinite(costTotal) && costTotal < 1e15)) costKnown = false;
+  const total = tokKnown ? sum(atts.map((x) => (x.input_tokens || 0) + (x.output_tokens || 0))) : 0;
+  if (tokKnown && !(Number.isFinite(total) && total <= Number.MAX_SAFE_INTEGER)) tokKnown = false;
+  const cost = costKnown && successes ? "$" + snapHalfUp(costTotal / successes, 2) : costKnown ? "no solves" : "unknown";
+  let tokens = tokKnown ? "no solves" : "unknown";
+  if (tokKnown && successes) {
+    let q, rem;
+    if (Number.isInteger(total)) {
+      const S = BigInt(successes);  // exact integer arithmetic (total is a safe integer)
+      q = BigInt(total) / S;
+      rem = Number(BigInt(total) % S);
+      q = Number(q);
+    } else {
+      q = Math.floor(total / successes);
+      rem = total % successes;
+    }
+    tokens = (q + (rem * 2 >= successes ? 1 : 0)).toLocaleString("en-US");
+  }
+  return { cost, tokens };
+}
 const agentKey = (r) => (r.model && r.model !== "default" ? `${r.agent} (${r.model})` : r.agent);
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const isIncomplete = (r) => Boolean(r.stopped_reason) && !r.solved;
@@ -137,6 +173,7 @@ function leaderboard(runs) {
     const atts = rs.flatMap((r) => [...r.attempts, ...(r.agent_errors || [])]);
     const tok = atts.filter((x) => x.input_tokens != null || x.output_tokens != null).map((x) => (x.input_tokens || 0) + (x.output_tokens || 0));
     const cst = atts.filter((x) => x.cost_usd != null && Number.isFinite(x.cost_usd)).map((x) => x.cost_usd);
+    const per = perSolve(atts, allSolved.length);
     const walls = allComplete.map((r) => r.total_wall_seconds).filter((x) => x != null && Number.isFinite(x));
     const taskHo = completeByTask
       .map((ts) => ts.map((r) => r.heldout_pass_rate).filter((x) => x != null && Number.isFinite(x)))
@@ -151,10 +188,12 @@ function leaderboard(runs) {
       medWall: median(walls),
       tok: tok.length ? sum(tok) : null,
       cst: cst.length ? sum(cst) : null,
+      costPer: per.cost,
+      tokPer: per.tokens,
       ho: taskHo.length ? mean(taskHo) : null,
     };
   }).sort((x, y) => ((y.passRate ?? -1) - (x.passRate ?? -1)) || cmp(x.a, y.a));
-  const head = ["Agent", "Trials solved", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost", "Held-out"];
+  const head = ["Agent", "Trials solved", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost", "Cost / solve", "Tokens / solve", "Held-out"];
   const t1 = el("table", { id: "leaderboard" },
     el("thead", {}, el("tr", {}, ...head.map((h, i) => el("th", i ? { class: "num" } : {}, h)))),
     el("tbody", {}, ...rows.map((r) => el("tr", {},
@@ -164,7 +203,9 @@ function leaderboard(runs) {
       el("td", { class: "num" }, fmtNum(r.meanAtt)),
       el("td", { class: "num" }, fmtDur(r.medWall)),
       el("td", { class: "num" }, r.tok == null ? "-" : r.tok.toLocaleString("en-US")),
-      el("td", { class: "num" }, r.cst == null ? "-" : `$${r.cst.toFixed(2)}`),
+      el("td", { class: "num" }, r.cst == null || !(Math.abs(r.cst) < 1e15) ? "-" : `$${r.cst.toFixed(2)}`),
+      el("td", { class: "num" }, r.costPer),
+      el("td", { class: "num" }, r.tokPer),
       el("td", { class: "num heldout" }, r.ho == null ? "-" : pct(r.ho)),
     ))));
   const t2 = el("table", { id: "matrix" },
