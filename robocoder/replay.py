@@ -1,6 +1,9 @@
 """Deterministic replay: re-simulate a recorded episode from its post-safety-filter action log, without the controller.
 
 Status per seed: verified | diverged | no_replay_data | task_changed.
+Domain-randomized (held-out) seeds replay too: the recorded SeedResult.randomization (physics scales + latency) is
+re-applied; the log holds the controller's issued actions and replay re-runs the latency queue. Backward compatible
+with nominal logs (randomization None) and older randomized logs (same issued-action recording).
 Modes: bit-exact (same MuJoCo version + machine + OS as recorded: the sha256 chain must match exactly) or
 tolerance (otherwise: observations compared with |a-b| <= tol*(1+|b|), tol default 1e-9, plus the verdict).
 """
@@ -9,10 +12,12 @@ from __future__ import annotations
 
 import json
 import math
+from collections import deque
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from robocoder.backend import MujocoBackend
+from robocoder.randomize import LATENCY_KEY, PARAM_KEYS, SCALE_KEYS, nominal_params
 from robocoder.replay_record import (
     CHAIN_SEED,
     action_log_hash,
@@ -29,6 +34,7 @@ from robocoder.types import EpisodeReport, Sample
 
 CHECK_NAME = "replay_check.json"
 DEFAULT_TOLERANCE = 1e-9
+MAX_LATENCY_STEPS = 1000
 STATUSES = ("verified", "diverged", "no_replay_data", "task_changed")
 
 
@@ -129,6 +135,26 @@ def replay_seed(report: EpisodeReport, report_dir: Path, seed_result, tolerance:
         )
 
 
+def _randomization(seed_result) -> tuple[dict | None, int]:
+    """The recorded domain-randomization params (None for nominal/visible/older logs) and its latency in control steps."""
+    raw = getattr(seed_result, "randomization", None)
+    if raw is None:
+        return None, 0
+    if not isinstance(raw, dict):
+        raise ValueError("recorded randomization is not an object")
+    params = {**nominal_params(), **raw}
+    for key in PARAM_KEYS:
+        v = params[key]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            raise ValueError(f"recorded randomization {key}={v!r} is not a finite number")
+    latency = params[LATENCY_KEY]
+    if latency != int(latency) or not 0 <= latency <= MAX_LATENCY_STEPS:
+        raise ValueError(f"recorded randomization latency_steps={latency!r} is out of range")
+    if any(params[k] <= 0 for k in SCALE_KEYS):
+        raise ValueError("recorded randomization has a non-positive physics scale")
+    return params, int(latency)
+
+
 def _replay_seed(report: EpisodeReport, report_dir: Path, seed_result, tolerance: float) -> SeedReplayResult:
     seed, rpath = seed_result.seed, report_dir / "report.json"
     now_env = environment()
@@ -207,6 +233,12 @@ def _replay_seed(report: EpisodeReport, report_dir: Path, seed_result, tolerance
         fk = ShadowKinematics(task.xml_path, config.fk_sites, config.fk_joints) if config.uses_fk else None
         envelope = SafetyEnvelope(config, task.action_dim, None, fk)
     backend = MujocoBackend(task)
+    # Held-out seeds ran under recorded domain randomization: re-apply the physics and reproduce the latency queue.
+    # The log holds the actions the controller issued (before the latency queue), exactly as the episode loop saw them.
+    # Sensor noise only perturbs what the controller saw, never the sim, so it needs no replay. Visible/older logs: None.
+    params, latency = _randomization(seed_result)
+    backend.randomize(params)
+    pending: deque = deque()
     backend.reset(seed)
     history: list[Sample] = []
     prev, first, v, state_trip = CHAIN_SEED, None, None, None
@@ -241,7 +273,11 @@ def _replay_seed(report: EpisodeReport, report_dir: Path, seed_result, tolerance
             diffs.append(f"task verdict {v.status} reached at step {k} but the recording continues to step {n - 1}")
             break
         if action is not None:
-            backend.apply(action)
+            if latency:  # same queue as episode.run_episode: the action issued at step k lands at step k + latency
+                pending.append(action)
+                action = pending.popleft() if len(pending) > latency else None
+            if action is not None:
+                backend.apply(action)
             backend.step()
     steps = n - 1
 
