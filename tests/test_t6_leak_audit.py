@@ -288,3 +288,15 @@ def test_explicit_heldout_range_and_seed_context_still_flagged() -> None:
     for line in ("for s in range(1000, 1010):", "range(1000,1005)", "seed=1003", "held out 1007"):
         found = scan_text(line + "\n", source="agent.log", task=TASK)
         assert _cats(found) == [("heldout_seed", "mention")], line
+
+
+@pytest.mark.parametrize("cmd", [
+    'grep "def control" reference_controller.py',
+    'rg "def control" reference_controller.py',
+    'python -c "import os" reference_controller.py',
+])
+def test_quoted_args_do_not_trim_real_reads_into_an_echo(cmd: str) -> None:
+    """#41: trimming quote-bearing tokens must not leave a bare ``reference_controller.py`` that matches the README."""
+    task = get_task("so101_pick_place")
+    found = scan_text(cmd + "\n", source="agent.log", task=task)
+    assert _cats(found) == [("reference_controller", "read")], cmd
