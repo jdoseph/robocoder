@@ -406,3 +406,26 @@ def test_replay_env_diff_on_diverged_version_change_and_cli(run_dir, tmp_path, c
     assert main(["replay", str(d)]) == 1
     table = capsys.readouterr().out
     assert "mujoco" in table and "3.0.0" in table
+
+
+def test_exception_fallback_still_reports_env_diff(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(rp, "_replay_seed", boom)
+    monkeypatch.setattr(rp, "environment", lambda: {"mujoco": "2.0", "numpy": "1.0"})
+    sr = SimpleNamespace(seed=0, env={"mujoco": "1.0", "numpy": "1.0"})
+    r = rp.replay_seed(None, tmp_path, sr)
+    assert r.status == "diverged"
+    assert r.env_diff == {"mujoco": {"recorded": "1.0", "current": "2.0"}}
+
+
+def test_exception_fallback_env_diff_failure_is_swallowed(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(rp, "_replay_seed", lambda *a, **k: 1 / 0)
+    monkeypatch.setattr(rp, "diff_environments", lambda *a, **k: 1 / 0)
+    r = rp.replay_seed(None, tmp_path, SimpleNamespace(seed=0, env=None))
+    assert r.status == "diverged" and r.env_diff == {}

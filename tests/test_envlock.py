@@ -266,14 +266,14 @@ def test_cli_env_check_mismatch_and_missing_exit_1(tmp_path: Path, monkeypatch, 
     assert {r["package"]: r["status"] for r in data} == {"pkg_a": "ok", "pkg_b": "missing"}
 
 
-def test_cli_env_check_unlocked_still_exits_0(tmp_path: Path, monkeypatch, capsys):
+def test_cli_env_check_unlocked_core_exits_1(tmp_path: Path, monkeypatch, capsys):
     import robocoder.envlock as envlock
 
     lock = tmp_path / "req.lock"
     lock.write_text("mujoco==4.1.0\n")
     monkeypatch.setattr(envlock, "installed_versions", lambda: {"mujoco": "4.1.0", "pillow": "13.0.0"})
 
-    assert main(["env-check", "--lock", str(lock), "--json"]) == 0
+    assert main(["env-check", "--lock", str(lock), "--json"]) == 1
     data = json.loads(capsys.readouterr().out)
     assert {r["package"]: r["status"] for r in data} == {"mujoco": "ok", "pillow": "unlocked"}
 
@@ -423,3 +423,57 @@ def test_pyproject_requires_python_agrees_with_lock_and_ci():
     ci_py = re.search(r'python-version:\s*["\']?([0-9]+\.[0-9]+)["\']?', ci_text)
     assert ci_py, "python-version not found in .github/workflows/ci.yml"
     assert Version(ci_py.group(1)) in proj_spec
+
+
+def test_core_package_missing_from_lock_fails():
+    from robocoder.envlock import all_locked_ok, compare_lock
+
+    res = compare_lock([("mujoco", "1.0")], {"mujoco": "1.0", "numpy": "2.0"})
+    assert {e.package: e.status for e in res} == {"mujoco": "ok", "numpy": "unlocked"}
+    assert not all_locked_ok(res)
+
+
+def test_extra_unlocked_does_not_fail():
+    from robocoder.envlock import all_locked_ok, compare_lock
+
+    res = compare_lock([("mujoco", "1.0")], {"mujoco": "1.0", "zzz": "2.0"}, include_unlocked=True)
+    assert any(e.package == "zzz" and e.status == "unlocked" for e in res)
+    assert all_locked_ok(res)
+
+
+def test_cli_core_package_missing_from_lock_exit_1(tmp_path: Path, monkeypatch, capsys):
+    import robocoder.envlock as envlock
+
+    lock = tmp_path / "req.lock"
+    lock.write_text("mujoco==4.1.0\n")
+    monkeypatch.setattr(envlock, "installed_versions", lambda: {"mujoco": "4.1.0", "numpy": "2.5.5"})
+    assert main(["env-check", "--lock", str(lock)]) == 1
+    out = capsys.readouterr().out
+    assert "numpy" in out and "missing from the lock" in out
+
+
+def test_version_equivalence_compare():
+    from robocoder.envlock import compare_lock
+
+    res = compare_lock(
+        [("pillow", "v13.0.0"), ("numpy", "2.5.5.0"), ("mujoco", "1.0")],
+        {"pillow": "13.0.0", "numpy": "2.5.5", "mujoco": "1.1"},
+    )
+    assert {e.package: e.status for e in res} == {"pillow": "ok", "numpy": "ok", "mujoco": "mismatch"}
+
+
+def test_version_compare_falls_back_without_packaging(monkeypatch):
+    import builtins
+
+    from robocoder.envlock import compare_lock
+
+    real = builtins.__import__
+
+    def fake(name, *a, **k):
+        if name.startswith("packaging"):
+            raise ImportError(name)
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", fake)
+    res = compare_lock([("a", "1.0"), ("b", "1.0.0")], {"a": "1.0", "b": "1.0"})
+    assert {e.package: e.status for e in res} == {"a": "ok", "b": "mismatch"}

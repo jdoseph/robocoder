@@ -120,6 +120,20 @@ def installed_versions() -> dict[str, str]:
     return versions
 
 
+def _versions_equal(locked: str, installed: str) -> bool:
+    """PEP 440 equality when `packaging` is importable; plain string equality otherwise."""
+    if locked == installed:
+        return True
+    try:
+        from packaging.version import InvalidVersion, Version
+    except ImportError:
+        return False
+    try:
+        return Version(locked) == Version(installed)
+    except InvalidVersion:
+        return False
+
+
 def compare_lock(
     locked: Sequence[tuple[str, str]],
     installed: Mapping[str, str] | None = None,
@@ -144,7 +158,7 @@ def compare_lock(
         inst_ver = norm_installed.get(norm)
         if inst_ver is None:
             status: Status = "missing"
-        elif inst_ver == locked_ver:
+        elif _versions_equal(locked_ver, inst_ver):
             status = "ok"
         else:
             status = "mismatch"
@@ -179,8 +193,21 @@ def check_lock(
 
 
 def all_locked_ok(entries: Sequence[LockCheckEntry]) -> bool:
-    """Return True when every locked package matches (no mismatch or missing)."""
-    return not any(e.status in ("mismatch", "missing") for e in entries)
+    """True when no pin mismatches/is missing and no core package is installed but absent from the lock.
+
+    Extra (non-core) ``unlocked`` entries never fail the check.
+    """
+    core = {normalize_name(c) for c in CORE_PACKAGES}
+    return not any(
+        e.status in ("mismatch", "missing") or (e.status == "unlocked" and normalize_name(e.package) in core)
+        for e in entries
+    )
+
+
+def unlocked_core(entries: Sequence[LockCheckEntry]) -> list[str]:
+    """Names of core packages that are installed but missing from the lock."""
+    core = {normalize_name(c) for c in CORE_PACKAGES}
+    return [e.package for e in entries if e.status == "unlocked" and normalize_name(e.package) in core]
 
 
 def format_table(entries: Sequence[LockCheckEntry]) -> str:

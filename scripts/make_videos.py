@@ -9,6 +9,7 @@ import os
 os.environ.setdefault("MUJOCO_GL", "egl")
 
 import subprocess
+import sys
 import tempfile
 import textwrap
 from pathlib import Path
@@ -1090,6 +1091,88 @@ def partial_credit(work: Path) -> Frames:
     return frames
 
 
+def _cli(*args: str) -> tuple[str, int]:
+    env = dict(os.environ, PYTHONPATH=str(ROOT))
+    r = subprocess.run([sys.executable, "-m", "robocoder.cli", *args], capture_output=True, text=True, cwd=ROOT, env=env)
+    return (r.stdout + r.stderr).rstrip("\n"), r.returncode
+
+
+def _term_card(title: str, cmd: str, out: str, code: int, seconds: float) -> Frames:
+    img = Image.new("RGB", (W, H), BG)
+    d = ImageDraw.Draw(img)
+    d.text((24, 14), title, fill=ACCENT, font=font(22))
+    f = font(13, True)
+    lines = [(cmd, ACCENT)] + [(ln[:72], FG) for ln in out.splitlines()]
+    lines.append((f"exit {code}", GOOD if code == 0 else BAD))
+    y = 52
+    for text, col in lines:
+        d.text((24, y), text, fill=col, font=f)
+        y += 19
+    return [np.asarray(img)] * round(seconds * FPS)
+
+
+def pinned_env(work: Path) -> Frames:
+    import shutil
+
+    from robocoder import replay as rp
+
+    task = get_task("cartpole_balance")
+    rec = run(task.name, task.reference_path, work, "pe_rec")
+    rep_dir = work / "pe_rec"
+    rjson = json.loads((rep_dir / "report.json").read_text())
+    env = rjson["seeds"][0]["env"]
+    frames = card("Pinned environment", [
+        "requirements.lock pins the exact runtime versions.",
+        "",
+        "Why: a different MuJoCo / NumPy / rendering version",
+        "changes the physics a little. Bit-exact replay breaks",
+        "and scores shift between machines, with no warning.",
+        "",
+        "robocoder env-check catches it before that happens.",
+    ], 5, ACCENT, mono=True, size=15)
+    frames += clip(gif_frames(rec.seeds[0].gif), "Recorded run: environment saved with it", GOOD)
+    frames += card("Recorded environment (report.json)",
+                   [f"{k:<9} {v}" for k, v in env.items()] + ["", "Written next to every episode's action log."],
+                   4, GOOD, mono=True, size=16)
+    lock = ROOT / "requirements.lock"
+    pins = [ln for ln in lock.read_text().splitlines() if ln and not ln.startswith("#")]
+    frames += card("requirements.lock", pins + ["", "pyproject.toml keeps >= bounds; the lock is exact."],
+                   5, ACCENT, mono=True, size=15)
+    out, code = _cli("env-check")
+    frames += _term_card("Environment matches the lock", "$ robocoder env-check", out, code, 5)
+    bad_lock = work / "bad.lock"
+    bad_lines = []
+    for ln in lock.read_text().splitlines():
+        if ln.startswith("numpy=="):
+            ln = "numpy==9.9.9"
+        bad_lines.append(ln)
+    bad_lock.write_text("\n".join(bad_lines) + "\n")
+    out, code = _cli("env-check", "--lock", str(bad_lock))
+    frames += _term_card("One pin changed: numpy bumped", f"$ robocoder env-check --lock {bad_lock.name}", out, code, 5)
+    other = work / "pe_other_machine"
+    shutil.copytree(rep_dir, other)
+    rj = json.loads((other / "report.json").read_text())
+    rj["seeds"][0]["env"]["mujoco"] = "3.9.9"
+    (other / "report.json").write_text(json.dumps(rj))
+    res = rp.replay(other, write=False)[0]
+    lines = [f"seed 0   {res.status}   mode={res.mode}", ""]
+    for k, d in res.env_diff.items():
+        lines.append(f"env_diff {k}:")
+        lines.append(f"  recorded {d['recorded']}")
+        lines.append(f"  current  {d['current']}")
+    lines += ["", *wrap("Recorded as if on another machine: the result says versions changed.", 56)]
+    frames += card("robocoder replay (mujoco edited in copy)", lines, 6,
+                   GOOD if res.status == "verified" else BAD, mono=True, size=16)
+    frames += card("Why it matters", [
+        "Same lock, same physics, same score.",
+        "",
+        "Mismatch? env-check says which package differs.",
+        "Replay lists env_diff: which versions changed,",
+        "so you know it is the environment, not the agent.",
+    ], 5, GOOD, size=17)
+    return frames
+
+
 FEATURES = {
     "feedback_loop": feedback_loop,
     "task_suite": task_suite,
@@ -1110,6 +1193,7 @@ FEATURES = {
     "anti-cheat": anti_cheat,
     "domain-randomization": domain_randomization,
     "partial-credit": partial_credit,
+    "pinned-env": pinned_env,
 }
 
 

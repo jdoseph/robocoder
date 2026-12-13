@@ -324,7 +324,7 @@ def cmd_regrade(args: argparse.Namespace) -> int:
 
 
 def cmd_env_check(args: argparse.Namespace) -> int:
-    from robocoder.envlock import LockFileError, all_locked_ok, check_lock, format_table
+    from robocoder.envlock import LockFileError, all_locked_ok, check_lock, format_table, unlocked_core
 
     try:
         entries = check_lock(args.lock)
@@ -335,6 +335,12 @@ def cmd_env_check(args: argparse.Namespace) -> int:
         print(json.dumps([e.to_dict() for e in entries], indent=2))
     else:
         print(format_table(entries))
+    missing_core = unlocked_core(entries)
+    if missing_core:
+        print(
+            f"error: core package(s) missing from the lock: {', '.join(missing_core)}; add exact pins to requirements.lock",
+            file=sys.stderr if args.json else sys.stdout,
+        )
     return 0 if all_locked_ok(entries) else 1
 
 

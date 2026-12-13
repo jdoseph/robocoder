@@ -68,6 +68,7 @@ Each feature has a short video in `docs/videos/`; [docs/FEATURES.md](docs/FEATUR
 - [Anti-cheat detectors](docs/videos/anti-cheat.mp4)
 - [Domain randomization on held-out seeds](docs/videos/domain-randomization.mp4)
 - [Partial credit](docs/videos/partial-credit.mp4)
+- [Pinned environment (dependency lock)](docs/videos/pinned-env.mp4)
 
 Design docs: [architecture](docs/ARCHITECTURE.md), [frontend](docs/FRONTEND.md), [harness roadmap](docs/HARNESS_ROADMAP.md), [competitors](docs/COMPETITORS.md), [QA](docs/QA.md), [harness landscape](docs/HARNESS_LANDSCAPE.md).
 

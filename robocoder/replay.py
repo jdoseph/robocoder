@@ -118,9 +118,14 @@ def replay_seed(report: EpisodeReport, report_dir: Path, seed_result, tolerance:
     try:
         return _replay_seed(report, Path(report_dir), seed_result, tolerance)
     except Exception as exc:  # a malformed or hostile recording must never crash a scan
+        try:
+            ediff = diff_environments(getattr(seed_result, "env", None), environment())
+        except Exception:
+            ediff = {}
         return SeedReplayResult(
             seed_result.seed if isinstance(seed_result.seed, int) else -1, "diverged",
             differences=[f"replay could not be evaluated: {type(exc).__name__}: {exc}"], report=str(Path(report_dir) / "report.json"),
+            env_diff=ediff,
         )
 
 
