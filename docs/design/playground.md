@@ -1,0 +1,90 @@
+# Design: plain-English task builder (D) and zero-install web playground (E)
+
+Status: **design only, no code.** Required step before any user-facing build (see [HARNESS_ROADMAP.md](../HARNESS_ROADMAP.md) items D, E, H, I, U2, U3, D6).
+Inputs: two independent critiques (Claude and agy/Gemini) of [HARNESS_ROADMAP.md](../HARNESS_ROADMAP.md), [FRONTEND.md](../FRONTEND.md), [BACKLOG_RESEARCH.md](../BACKLOG_RESEARCH.md). Raw text lives in `/workspace/robocoder-lanes/pg-claude.out` and `pg-agy.out` on the box (not committed).
+Neither critic ran code; claims about the harness come from the docs and layout. Verify during slice 0.
+
+## Decision gist
+
+1. The LLM never writes MJCF or Python. It emits a typed JSON spec built from a catalog and composable check terms (D6), and a deterministic compiler produces the task. D6 is a prerequisite of D.
+2. The agent is not run in the browser. The browser is a static UI; a separate Python server (`robocoder serve`) runs the loop, streams events over SSE, and keeps keys in memory only. `web/server.mjs` stays static.
+3. Ship local-first (`robocoder serve` on localhost, BYO key), then a hosted mode only after sandbox hardening. User-built tasks never enter the main leaderboard.
+
+## Where the critics agree
+
+- **D6 first.** Spec = robot + catalog objects + D6 terms (`reached`, `held_for`, `not_touched`, `within_limit`, ...). No LLM-authored MJCF or Python `check()`. LLM output is untrusted input.
+- **Preview and confirm gate** (U2, U3): rendered still, a plain-English check generated from the *compiled spec* (not the prompt), cost estimate, then run. The spec hash becomes the task version (T3).
+- **Validation before showing a task:** scene loads, settles without NaN, goal not already satisfied at reset (zero-action must fail), bounded by `safety.toml`.
+- **Do not build MuJoCo WASM (U10) for the MVP.** Use it later for replay only.
+- **Keep `web/server.mjs` static.** The playground needs a separate server component (FRONTEND.md's "nothing writes to the server" no longer holds for it).
+- **BYO key by default (H), no host key in the MVP.** Keys are never written to logs, `RunResult`, or disk; O10 (log redaction) is a blocker for H, tested with a canary key.
+- **Defer desk-photo ingestion (C8).** Brittle, post-MVP.
+- **User tasks stay off the main leaderboard.**
+- **Public hosting is blocked on sandbox gaps:** cgroups, seccomp, egress limits, rate limits and queue (roadmap T4 and O-series).
+- **Slice it:** each slice shippable on its own.
+
+## Where they disagree, and the choice
+
+| Topic | Claude | agy | Chosen |
+|---|---|---|---|
+| Build order | E before D (E with existing tasks is shippable; D is the riskiest) | D6 compiler first, then agent adapter, translator, UI | **E-shell first on existing tasks (Claude), but D6 compiler is the next slice, before any LLM translator.** E-shell is cheap and de-risks the layout. |
+| Agent in the playground | Reuse CLI agents (`claude`, `agy`) on the server; "a browser agent is a different product" | New zero-tool `HttpLlmAgent` (Anthropic/OpenAI HTTP) that only returns `controller.py` text | **`HttpLlmAgent` (agy).** Host CLIs are bound to `$HOME` auth and need a shell sandbox; BYO key fits HTTP. Local mode may also expose CLI agents (open question 3). |
+| Key handling | Key injected into the agent process env; verify the controller cannot read it | Key sent per request via header, held in RAM, never in env | **agy's.** With no agent process there is no env to leak. Strict provider host allowlist (no arbitrary `base_url`) against SSRF. |
+| Sandbox model | Throwaway microVM/container (gVisor/Firecracker) around bwrap | Non-root container + cgroup v2 + seccomp-bpf + concurrency semaphore + 120 s TTL | **Container with cgroup v2 + seccomp (agy) as the minimum; microVM is the upgrade if hosted traffic is open.** Egress allowlist proxy is needed only where an agent calls a model; with `HttpLlmAgent` the model call happens in the API process, so the controller worker gets no network. |
+| Streaming | SSE | SSE plus an `on_event` callback and cancel flag in `loop.solve` | **SSE with `on_event`/cancel in `solve`.** |
+| Validation | Adds a solvability probe (planner/random policy) and a round-trip English-to-spec test; "unverified" label | Hard physical bounds in the schema (workspace annulus, mass/size, jaw width) | **Both:** bounds in the schema (cheap, deterministic) plus an "unverified" label where no reference/probe solves it. Round-trip test uses the template renderer on the spec side, not a second LLM call, in the MVP. |
+| MVP breadth | One robot (`arm_reach`), reach and push; hosted mode as a later slice | Two rigs (`so101`, `arm_2link`), 4 objects, 6 check terms, keyless demo mode | **Start with one rig and reach/push goals (Claude), add the second rig and the keyless demo mode in the following slice.** |
+| Held-out seeds | Not discussed | 2-3 visible seeds by default, opt-in "Verify robustness" with held-out seeds | **agy's.** Fast feedback by default; held-out stays an explicit, labelled action. |
+| Hosted at all in v1? | Question: HF Space or `uvx`/Docker may satisfy "zero-install" | Question: local-first vs hosted | **Local-first plus a static replay viewer; hosted is gated on slice 6.** |
+
+## UX flow
+
+1. `#/play`: pick a robot, a starter chip (I), or type a goal. Paste a key (session memory only) or press **Run demo** (scripted controller, no key).
+2. **Preview and confirm:** server compiles the spec; UI shows the initial-state render, the one-sentence generated check, tolerances as form fields (edits change the spec, not XML), and the cost estimate (U3). The user confirms; the spec hash is stored.
+3. **Run:** three panes: goal/templates, live replay of the current attempt, and the `controller.py` diff against the previous attempt with the plain-English failure summary (F). Header: budget, spend, stop.
+4. **Finish:** permalink and remix (J, G) later; export `controller.py` and spec JSON. Custom runs are excluded from `results/index.json`.
+
+## Architecture
+
+| Piece | Where |
+|---|---|
+| UI, diff view, replay | Browser, static, no build step (`web/`, new `#/play` route) |
+| NL -> `CustomTaskSpec` JSON (structured output, at most 2 validation-repair retries) | Server |
+| Compiler (rig templates + D6 check AST + auto `progress()` + rig `safety.toml`), generated into `tasks_user/<hash>/` | Server, pure Python |
+| Agent: `HttpLlmAgent` sends TASK.md + FEEDBACK.md (+ key frames), extracts `controller.py` | Server API process |
+| Controller execution | Server worker: existing bwrap + audit hook + `SafetyEnvelope` + anticheat; hosted adds container, cgroups, seccomp |
+| Streaming | SSE from `robocoder serve` |
+| Physics in the browser (WASM) | Not in the MVP |
+
+Keys: browser memory (optional `sessionStorage`, never `localStorage`), sent per request over HTTPS in a header, never in URLs or permalinks, redacted by O10, covered by a canary-key test over every output file and log.
+
+## MVP slice plan
+
+0. **Verify (S):** check the claims neither critic verified (harness env scrubbing, `loop.solve` hooks, `make_clip` seed choice). Update this doc.
+1. **E0 (S):** read-only playground shell: templates (I), replay of a saved run next to the code diff and F summaries on existing data. No execution.
+2. **D6 + compiler (M):** `CustomTaskSpec` schema, catalog, one rig (`arm_reach`), reach and push, template English renderer, validation gate, unit tests. Form-built, no LLM.
+3. **`HttpLlmAgent` + streaming `solve()` (M):** Anthropic/OpenAI adapter, O10 redaction and canary test, `on_event` and cancel in `solve`.
+4. **`robocoder serve` + `#/play` run flow (M):** SSE, BYO key, cost estimate, preview/confirm, Playwright e2e against a scripted backend (no secrets in CI).
+5. **NL translator (S):** structured output, repair loop, mocked round-trip tests; second rig (`so101`/`arm_2link`) and keyless demo mode.
+6. **Hosted hardening (M, launch gate):** container, cgroups v2, seccomp, T4 CPU-time timeouts, per-IP limits, queue, GC, kill switch; invite-only first.
+7. **Later:** J/G permalinks and remix, more goal families, photos (C8), WASM replay/execution (U10).
+
+## Risks
+
+- Impossible or trivial generated tasks pollute scores. Mitigation: schema bounds, zero-action-must-fail, "unverified" label, separate "community" namespace.
+- Misunderstood goal. Mitigation: confirm gate with a check described from the compiled spec.
+- Cost surprise. Estimate from real per-attempt token figures; say so when unknown.
+- Hosted abuse (mining, scanning, prompt injection via goal text). Mitigation: no network for controller workers, caps, rate limits.
+- Key leakage and user distrust of pasting keys. Canary test, provider allowlist, demo mode.
+- CPU/EGL saturation causes false timeouts. Bounded queue, 2-3 seeds default, land T4 before hosting.
+- Determinism between server and any future WASM build. Pin versions and label the engine.
+
+## Open questions
+
+1. Is a hosted playground in v1, or are local `robocoder serve`, an HF Space viewer, or a one-line Docker/`uvx` command enough for "zero-install"?
+2. Free tier (host key, abuse control, budget cap) or BYO only? Current choice: BYO only.
+3. Should localhost mode also expose `claude`/`agy` CLI agents next to `HttpLlmAgent`?
+4. Should D6 stay builder-only so existing benchmark `task_hash` values do not churn, or be adopted for hand-written tasks too?
+5. Persistence for permalinks/remix: retention, deletion, privacy.
+6. First spec grammar: which robots and goal families give the best day-one result?
+7. Does a reference solution or probe exist for generated tasks, or is "unverified" the best we can do?
