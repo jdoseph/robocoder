@@ -15,7 +15,8 @@ from typing import Any, Callable, Mapping, Sequence
 
 NONFINITE, JOINT_LIMIT, VEL_LIMIT = "safety_nonfinite", "safety_joint_limit", "safety_vel_limit"
 WATCHDOG, ESTOP, SUSTAINED = "safety_watchdog", "safety_estop", "safety_sustained_clamp"
-TRIP_CODES = (NONFINITE, JOINT_LIMIT, VEL_LIMIT, WATCHDOG, ESTOP, SUSTAINED)
+WORKSPACE, FLOOR = "safety_workspace", "safety_floor"
+TRIP_CODES = (NONFINITE, JOINT_LIMIT, VEL_LIMIT, WATCHDOG, ESTOP, SUSTAINED, WORKSPACE, FLOOR)
 
 _EFFORT_ONLY = ("torque_max", "max_action_delta")
 _POSITION_ONLY = ("q_min", "q_max", "max_relative_target")
@@ -44,6 +45,12 @@ class SafetyConfig:
     qd_max: Any = None  # hard limit on measured joint speed: trips
     watchdog_s: Any = None  # controller reply deadline: trips
     consecutive_clamp_trip: int | None = None  # N clamped steps in a row: trips
+    fk_sites: Any = None  # sites (end effector, ...) whose forward-kinematics position is bounded
+    fk_joints: Any = None  # joint names the action/q vector maps to (needed when the model has other joints)
+    ee_box_min: Any = None  # workspace box for every fk site, world frame; set together with ee_box_max
+    ee_box_max: Any = None
+    table_z: Any = None  # fk sites must stay at or above this height
+    check_target_fk: bool = False  # position control: also check fk(clamped target) before commanding it
 
     def __post_init__(self) -> None:
         if self.control not in ("effort", "position"):
@@ -70,9 +77,52 @@ class SafetyConfig:
                 raise ValueError("safety: q_min and q_max lengths do not match")
             if any(a >= b for a, b in zip(lo * (width // len(lo)), hi * (width // len(hi)))):
                 raise ValueError("safety: q_min must be below q_max")
+        self._validate_workspace()
         n = self.consecutive_clamp_trip
         if n is not None and (isinstance(n, bool) or not isinstance(n, int) or n < 1):
             raise ValueError("safety: consecutive_clamp_trip must be a positive integer")
+
+    def _validate_workspace(self) -> None:
+        if (self.ee_box_min is None) != (self.ee_box_max is None):
+            raise ValueError("safety: ee_box_min and ee_box_max must be set together")
+        if not isinstance(self.check_target_fk, bool):
+            raise ValueError("safety: check_target_fk must be true or false")
+        for name in ("ee_box_min", "ee_box_max"):
+            value = getattr(self, name)
+            if value is not None:
+                vec = _numbers(name, value, False)
+                if len(vec) != 3:
+                    raise ValueError(f"safety: {name} must be [x, y, z]")
+                object.__setattr__(self, name, vec)
+        if self.ee_box_min is not None and any(a >= b for a, b in zip(self.ee_box_min, self.ee_box_max)):
+            raise ValueError("safety: ee_box_min must be below ee_box_max on every axis")
+        if self.table_z is not None:
+            vec = _numbers("table_z", self.table_z, False)
+            if len(vec) != 1:
+                raise ValueError("safety: table_z must be a single number")
+            object.__setattr__(self, "table_z", vec[0])
+        if self.fk_joints is not None:
+            object.__setattr__(self, "fk_joints", _names("fk_joints", self.fk_joints))
+        bounded = self.ee_box_min is not None or self.table_z is not None
+        if self.fk_sites is not None:
+            object.__setattr__(self, "fk_sites", _names("fk_sites", self.fk_sites))
+        elif bounded:
+            raise ValueError("safety: ee_box_* / table_z need fk_sites")
+        if (self.fk_sites is not None or self.fk_joints is not None or self.check_target_fk) and not bounded:
+            raise ValueError("safety: fk_sites / fk_joints / check_target_fk need ee_box_min+ee_box_max or table_z")
+        if self.check_target_fk and self.control != "position":
+            raise ValueError("safety: check_target_fk is only valid in position control")
+
+    @property
+    def uses_fk(self) -> bool:
+        return self.ee_box_min is not None or self.table_z is not None
+
+
+def _names(name: str, value: Any) -> tuple[str, ...]:
+    items = [value] if isinstance(value, str) else value
+    if not isinstance(items, (list, tuple)) or not items or not all(isinstance(x, str) and x for x in items):
+        raise ValueError(f"safety: {name} must be a non-empty list of names, got {value!r}")
+    return tuple(items)
 
 
 def _expand(value: Any, n: int) -> tuple[float, ...]:
@@ -112,8 +162,16 @@ class SafetySummary:
 
 
 class SafetyEnvelope:
-    def __init__(self, config: SafetyConfig, action_dim: int, estop: Callable[[], bool] | None = None) -> None:
-        self.config, self.n, self._estop = config, action_dim, estop
+    def __init__(
+        self,
+        config: SafetyConfig,
+        action_dim: int,
+        estop: Callable[[], bool] | None = None,
+        fk: Callable[[Sequence[float]], Mapping[str, Sequence[float]]] | None = None,
+    ) -> None:
+        self.config, self.n, self._estop, self._fk = config, action_dim, estop, fk
+        if config.uses_fk and fk is None:
+            raise ValueError("safety: workspace/floor bounds need an fk callable (q -> {site: (x, y, z)})")
         c = config
         self._torque = _vec(c.torque_max, action_dim, "torque_max")
         self._delta = _vec(c.max_action_delta, action_dim, "max_action_delta")
@@ -154,19 +212,53 @@ class SafetyEnvelope:
             return None
         return out if len(out) == self.n and all(math.isfinite(x) for x in out) else None
 
-    def check_state(self, state: Mapping[str, Any], t: float) -> bool:
-        """Measured-state checks (joint speed limit); trips and returns False on a violation."""
+    def _check_pose(self, q: Sequence[float], t: float, what: str) -> bool:
+        """Workspace box and table floor for every fk site at joint vector q; trips and returns False on a violation."""
         c = self.config
-        if self.tripped or c.qd_max is None:
-            return not self.tripped
-        qd = self._measured(state, "qd")
-        if qd is None:
-            self.trip(NONFINITE, f"measured joint velocities missing or non-finite at t={t:.2f} s")
+        try:
+            sites = self._fk(q)  # type: ignore[misc]
+            points = {k: [float(x) for x in v] for k, v in sites.items()}
+            ok = bool(points) and set(c.fk_sites) <= set(points) and all(len(p) == 3 and all(math.isfinite(x) for x in p) for p in points.values())
+        except Exception:  # fail closed: a broken fk must never read as 'inside the workspace'
+            ok = False
+        if not ok:
+            self.trip(NONFINITE, f"forward kinematics of the {what} failed or was non-finite at t={t:.2f} s")
             return False
-        worst = max(abs(x) for x in qd)
-        if worst > c.qd_max:
-            self.trip(VEL_LIMIT, f"joint speed {worst:.2f} exceeded the {c.qd_max:g} limit at t={t:.2f} s")
+        for site, p in points.items():
+            if c.table_z is not None and p[2] < c.table_z:
+                self.trip(FLOOR, f"{site} {what} z={p[2]:.3f} m is below the table (z={c.table_z:g}) at t={t:.2f} s")
+                return False
+            if c.ee_box_min is not None and not all(lo <= x <= hi for x, lo, hi in zip(p, c.ee_box_min, c.ee_box_max)):
+                self.trip(
+                    WORKSPACE,
+                    f"{site} {what} at ({p[0]:.3f}, {p[1]:.3f}, {p[2]:.3f}) m left the workspace box at t={t:.2f} s",
+                )
+                return False
+        return True
+
+    def check_state(self, state: Mapping[str, Any], t: float) -> bool:
+        """Measured-state checks (joint speed limit, workspace/floor via fk); trips and returns False on a violation."""
+        c = self.config
+        if not self.tripped and self._estop is not None and self._estop():
+            self.trip(ESTOP, f"emergency stop at t={t:.2f} s")
+        if self.tripped:
             return False
+        if c.qd_max is not None:
+            qd = self._measured(state, "qd")
+            if qd is None:
+                self.trip(NONFINITE, f"measured joint velocities missing or non-finite at t={t:.2f} s")
+                return False
+            worst = max(abs(x) for x in qd)
+            if worst > c.qd_max:
+                self.trip(VEL_LIMIT, f"joint speed {worst:.2f} exceeded the {c.qd_max:g} limit at t={t:.2f} s")
+                return False
+        if c.uses_fk:
+            q = self._measured(state, "q")
+            if q is None:
+                self.trip(NONFINITE, f"measured joint positions missing or non-finite at t={t:.2f} s")
+                return False
+            if not self._check_pose(q, t, "measured pose"):
+                return False
         return True
 
     def filter(self, raw: Sequence[float], state: Mapping[str, Any], t: float) -> list[float]:
@@ -206,6 +298,8 @@ class SafetyEnvelope:
         if self._delta is not None:
             limit("slew", [p - d for p, d in zip(self._prev, self._delta)], [p + d for p, d in zip(self._prev, self._delta)])
         if not self.check_state(state, t):
+            return self._safe_action()
+        if c.check_target_fk and not self._check_pose(action, t, "commanded target"):
             return self._safe_action()
         if counts and c.mode == "strict":
             self.trip(JOINT_LIMIT, f"strict mode: command clamped ({', '.join(counts)}) at t={t:.2f} s")

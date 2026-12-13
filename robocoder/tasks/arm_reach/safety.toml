@@ -7,3 +7,10 @@ max_action_delta = 20.0   # N*m per 20 ms step
 qd_max = 30.0             # rad/s (reference peaks near 20), hard limit on measured joint speed
 watchdog_s = 0.5          # controller must reply within this
 consecutive_clamp_trip = 100  # 2 s of back-to-back clamping is a stuck controller, not a transient
+
+# Workspace + floor, from forward kinematics of the measured joint angles (the arm moves in the x-z plane, base at the
+# origin, reach 0.9 m). Targets span x 0.16..0.80 and z -0.67..0.67; the box and floor leave margin for overshoot.
+fk_sites = ["ee"]
+ee_box_min = [-0.05, -0.1, -0.85]
+ee_box_max = [0.88, 0.1, 0.88]
+table_z = -0.78

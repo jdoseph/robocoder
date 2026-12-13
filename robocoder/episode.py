@@ -4,13 +4,12 @@ import hashlib
 import time
 from pathlib import Path
 from dataclasses import asdict
-from typing import Callable, Sequence
+from typing import Callable, Mapping, Sequence
 
-import mujoco
-import numpy as np
-
-from robocoder.render import Snapshot, render_episode, snapshot
-from robocoder.safety import WATCHDOG, SafetyEnvelope, task_safety_config
+from robocoder.backend import MujocoBackend, RobotBackend, SigintEstop, combine_estops
+from robocoder.kinematics import ShadowKinematics
+from robocoder.render import Snapshot, render_episode
+from robocoder.safety import ESTOP, WATCHDOG, SafetyEnvelope, task_safety_config
 from robocoder.sandbox import ControllerFailure, ControllerProcess, isolation_mode
 from robocoder.taskversion import task_hash
 from robocoder.types import EpisodeReport, Sample, SeedResult, TaskSpec, Verdict
@@ -25,53 +24,67 @@ def run_episode(
     render: bool,
     out_dir: Path,
     estop: Callable[[], bool] | None = None,
+    backend: RobotBackend | None = None,
+    fk: Callable[[Sequence[float]], Mapping[str, Sequence[float]]] | None = None,
 ) -> SeedResult:
-    model = mujoco.MjModel.from_xml_path(str(task.xml_path))
-    data = mujoco.MjData(model)
-    task.reset(model, data, np.random.default_rng(seed))
-    mujoco.mj_forward(model, data)
-
-    substeps = round(1 / (task.control_hz * model.opt.timestep))
+    backend = backend if backend is not None else MujocoBackend(task)
     max_steps = round(task.time_limit * task.control_hz)
     history: list[Sample] = []
     snaps: list[Snapshot] = []
     verdict = Verdict("running", None, "", {})
     failure: ControllerFailure | None = None
-    config = task_safety_config(task)
-    envelope = SafetyEnvelope(config, task.action_dim, estop) if config else None
-    timeouts = {"step_timeout": config.watchdog_s} if config and config.watchdog_s else {}
+    envelope: SafetyEnvelope | None = None
 
+    # torque_off sits in the outermost finally so every exit (pass, trip, crash, timeout, jail kill, Ctrl-C,
+    # a failure during startup or observe) cuts power; it is idempotent, so the extra calls are harmless.
     try:
-        with ControllerProcess(
-            controller_path, task.action_dim, WALL_LIMIT_S, allow_nonfinite=envelope is not None, **timeouts
-        ) as controller:
-            controller.reset(seed)
-            for k in range(max_steps + 1):
-                t = k / task.control_hz
-                obs = task.observe(model, data)
-                history.append(Sample(t, obs))
-                snaps.append(snapshot(data, t))
-                verdict = task.check(history)
-                if verdict.status != "running":
-                    if envelope is not None and verdict.status == "passed":
-                        envelope.check_state(obs, t)  # a final-step violation must not be accepted as success
-                    break
-                raw = controller.step(obs, t)
-                if envelope is not None:
-                    raw = envelope.filter(raw, obs, t)
-                    if envelope.tripped:
-                        break
-                action = np.clip(raw, *task.action_range)
-                task.apply(model, data, action)
-                for _ in range(substeps):
-                    mujoco.mj_step(model, data)
-    except ControllerFailure as exc:
-        if envelope is not None and exc.reason == "step_timeout":
-            envelope.trip(WATCHDOG, exc.message)
-        else:
-            failure = exc
+        config = task_safety_config(task)
+        if config is not None and config.uses_fk and fk is None:
+            fk = ShadowKinematics(task.xml_path, config.fk_sites, config.fk_joints)
+        timeouts = {"step_timeout": config.watchdog_s} if config and config.watchdog_s else {}
+        with SigintEstop(enabled=config is not None) as sigint:
+            if config is not None:
+                envelope = SafetyEnvelope(config, task.action_dim, combine_estops(estop, sigint), fk)
+            try:
+                with ControllerProcess(
+                    controller_path, task.action_dim, WALL_LIMIT_S, allow_nonfinite=envelope is not None, **timeouts
+                ) as controller:
+                    backend.reset(seed)
+                    controller.reset(seed)
+                    for k in range(max_steps + 1):
+                        t = k / task.control_hz
+                        obs = backend.observe()
+                        history.append(Sample(t, obs))
+                        snap = backend.snapshot(t) if hasattr(backend, "snapshot") else None
+                        if snap is not None:
+                            snaps.append(snap)
+                        verdict = task.check(history)
+                        if verdict.status != "running":
+                            if envelope is not None:
+                                envelope.check_state(obs, t)  # a final-step trip wins over pass and timeout alike
+                            break
+                        raw = controller.step(obs, t)
+                        if envelope is not None:
+                            raw = envelope.filter(raw, obs, t)
+                            if envelope.tripped:
+                                break
+                        backend.apply(raw)
+                        backend.step()
+            except ControllerFailure as exc:
+                if envelope is not None and exc.reason == "step_timeout":
+                    if sigint():  # Ctrl-C during a blocked step is an e-stop, not a hung controller
+                        envelope.trip(ESTOP, "emergency stop (SIGINT) during a controller step")
+                    else:
+                        envelope.trip(WATCHDOG, exc.message)
+                else:
+                    failure = exc
+            if envelope is not None and envelope.tripped or failure is not None:
+                backend.torque_off()  # immediately, before rendering or reporting
+    finally:
+        backend.torque_off()
 
-    rendered = render_episode(model, snaps, out_dir) if render and snaps else None
+    render_model = getattr(backend, "render_model", None)
+    rendered = render_episode(render_model, snaps, out_dir) if render and snaps and render_model is not None else None
     sim_time = history[-1].t if history else 0.0
     tripped = envelope is not None and envelope.tripped
     passed = failure is None and not tripped and verdict.status == "passed"

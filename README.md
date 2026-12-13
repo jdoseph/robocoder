@@ -61,6 +61,7 @@ Each feature has a short video in `docs/videos/`; [docs/FEATURES.md](docs/FEATUR
 - [Multi-trial scores](docs/videos/multi-trial.mp4)
 - [SO-101 reach task](docs/videos/so101.mp4)
 - [SO-101 pick-and-place task](docs/videos/so101_pick_place.mp4)
+- [Safety envelope, part 2: workspace + floor](docs/videos/safety-envelope-2.mp4)
 
 Design docs: [architecture](docs/ARCHITECTURE.md), [frontend](docs/FRONTEND.md), [harness roadmap](docs/HARNESS_ROADMAP.md), [competitors](docs/COMPETITORS.md), [QA](docs/QA.md), [harness landscape](docs/HARNESS_LANDSCAPE.md).
 

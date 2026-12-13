@@ -195,7 +195,19 @@ def run_arm(tmp_path: Path, source: str, seeds=(0,)) -> EpisodeReport:
     tmp_path.mkdir(parents=True, exist_ok=True)
     path = tmp_path / "c.py"
     path.write_text(source)
-    return evaluate(get_task("arm_reach"), path, list(seeds), tmp_path / "out", render=False)
+    # these tests exercise the clamp/trip stages; workspace/floor have their own tests (test_r3b_envelope.py), and a
+    # falling or spinning arm would otherwise reach the table or leave the box first
+    import robocoder.episode as episode
+    from dataclasses import replace
+
+    real = episode.task_safety_config
+    episode.task_safety_config = lambda task: replace(
+        real(task), fk_sites=None, ee_box_min=None, ee_box_max=None, table_z=None
+    )
+    try:
+        return evaluate(get_task("arm_reach"), path, list(seeds), tmp_path / "out", render=False)
+    finally:
+        episode.task_safety_config = real
 
 
 def test_arm_reach_declares_safety_and_reference_has_no_trips(tmp_path: Path) -> None:

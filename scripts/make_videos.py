@@ -16,6 +16,7 @@ import imageio.v3 as iio
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from robocoder.demo import write_demo_controller
 from robocoder.heldout import heldout_seeds, overfit_arm_reach_source
 from robocoder.episode import evaluate, report_markdown, safety_line
 from robocoder.tasks import TASKS, get_task
@@ -462,6 +463,38 @@ def safety_envelope(work: Path) -> Frames:
     return frames
 
 
+def safety_envelope_2(work: Path) -> Frames:
+    dive = run("arm_reach", write_demo_controller(work, "table_dive"), work, "se2_floor")
+    escape = run("arm_reach", write_demo_controller(work, "box_escape"), work, "se2_box")
+    floor, box = dive.seeds[0], escape.seeds[0]
+    frames = card("Safety envelope, part 2", [
+        "Joint limits are not enough: a legal joint pose can",
+        "still put the gripper through the table.",
+        "The harness now computes forward kinematics from the",
+        "MEASURED joint angles and checks the end effector",
+        "against a workspace box and a table floor.",
+        "Declared in safety.toml: ee_box_min/max, table_z.",
+    ], 5)
+    frames += clip(gif_frames(floor.gif), "A scripted controller dives the arm toward the table.", BAD, dup=2)
+    frames += card("Floor trip", [
+        f"failure_reason: {floor.failure_reason}",
+        *wrap(floor.message, 60),
+        "",
+        "Torque is cut the moment the check trips, before",
+        "anything else happens (torque_off, idempotent).",
+    ], 5, BAD)
+    frames += clip(gif_frames(box.gif), "Another one throws the arm out of its allowed box.", BAD, dup=2)
+    frames += card("Workspace trip", [
+        f"failure_reason: {box.failure_reason}",
+        *wrap(box.message, 60),
+        "",
+        "Why it matters: agent-written code must not be able",
+        "to hit the table or leave its box on a real arm.",
+        "Ctrl-C is an e-stop too; torque is cut on every exit.",
+    ], 6, BAD)
+    return frames
+
+
 MARGINAL_CARTPOLE = (
     "def control(obs, t):\n"
     "    return [2.6 * obs['cart_x'] + 9.7 * obs['cart_v'] + 18.0 * obs['pole_angle'] + 11.5 * obs['pole_vel']]\n"
@@ -621,6 +654,7 @@ FEATURES = {
     "multi-trial": multi_trial,
     "so101": so101_reach,
     "so101_pick_place": so101_pick_place,
+    "safety-envelope-2": safety_envelope_2,
 }
 
 
