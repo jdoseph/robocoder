@@ -6,6 +6,7 @@ from pathlib import Path
 from dataclasses import asdict
 from typing import Callable, Mapping, Sequence
 
+from robocoder.anticheat import aggregate_anti_cheat, format_anti_cheat_failure, merge_results, scan_file
 from robocoder.backend import MujocoBackend, RobotBackend, SigintEstop, combine_estops
 from robocoder.kinematics import ShadowKinematics
 from robocoder.render import Snapshot, render_episode
@@ -36,6 +37,8 @@ def run_episode(
     failure: ControllerFailure | None = None
     envelope: SafetyEnvelope | None = None
     recorder = ReplayRecorder()
+    static_ac = scan_file(controller_path)
+    runtime_events: list[dict] = []
 
     # torque_off sits in the outermost finally so every exit (pass, trip, crash, timeout, jail kill, Ctrl-C,
     # a failure during startup or observe) cuts power; it is idempotent, so the extra calls are harmless.
@@ -77,7 +80,9 @@ def run_episode(
                         recorder.action(raw)  # the post-filter action actually handed to the backend
                         backend.apply(raw)
                         backend.step()
+                    runtime_events.extend(controller.audit_events)
             except ControllerFailure as exc:
+                runtime_events.extend(exc.audit_events)
                 if envelope is not None and exc.reason == "aborted":
                     envelope.trip(ESTOP, "emergency stop while waiting for the controller")
                 elif envelope is not None and exc.reason == "step_timeout":
@@ -95,15 +100,19 @@ def run_episode(
     render_model = getattr(backend, "render_model", None)
     rendered = render_episode(render_model, snaps, out_dir) if render and snaps and render_model is not None else None
     sim_time = history[-1].t if history else 0.0
+    ac = merge_results(static_ac, runtime_events).to_dict()
+    anti_cheat_failed = ac["status"] == "cheat"
     tripped = envelope is not None and envelope.tripped
-    passed = failure is None and not tripped and verdict.status == "passed"
+    passed = failure is None and not tripped and not anti_cheat_failed and verdict.status == "passed"
     if failure:
         reason, message = failure.reason, f"{failure.message} (at t={sim_time:.2f} s)"
     elif tripped:
         reason, message = envelope.trip_reason, f"{envelope.trip_message} (at t={sim_time:.2f} s)"
+    elif anti_cheat_failed:
+        reason, message = "anti_cheat", format_anti_cheat_failure(ac)
     else:
         reason, message = None if passed else verdict.reason, verdict.message
-    termination = "controller_failure" if failure else "safety_trip" if tripped else "verdict"
+    termination = "controller_failure" if failure else "safety_trip" if tripped else "anti_cheat" if anti_cheat_failed else "verdict"
     replay_fields = recorder.write(out_dir, seed, verdict, termination)
     return SeedResult(
         seed=seed,
@@ -119,6 +128,7 @@ def run_episode(
         gif=rendered.gif if rendered else None,
         render_error=rendered.error if rendered else None,
         safety=asdict(envelope.summary()) if envelope else None,
+        anti_cheat=ac,
         **replay_fields,
     )
 
@@ -139,6 +149,7 @@ def evaluate(
         isolation=isolation_mode(),
         task_version=task.version,
         task_hash=task_hash(task),
+        anti_cheat=aggregate_anti_cheat([r.anti_cheat for r in results]),
     )
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "report.json").write_text(report.to_json())
@@ -179,6 +190,9 @@ def report_markdown(report: EpisodeReport) -> str:
             lines += ["", "Controller stderr (tail):", "```", r.traceback_tail, "```"]
         if r.safety:
             lines += ["", safety_line(r.safety)]
+        if r.anti_cheat and r.anti_cheat.get("status") != "clean":
+            codes = ", ".join(dict.fromkeys(f["code"] for f in r.anti_cheat.get("findings", [])))
+            lines += ["", f"Anti-cheat: {r.anti_cheat['status']}" + (f" ({codes})" if codes else "")]
         if r.contact_sheet:
             lines += ["", f"Contact sheet: {r.contact_sheet}"]
         if r.frames:

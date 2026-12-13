@@ -128,11 +128,18 @@ def _to_float(a: int | float) -> float:
 
 
 class ControllerFailure(Exception):
-    def __init__(self, reason: str, message: str, traceback_tail: str = "") -> None:
+    def __init__(
+        self,
+        reason: str,
+        message: str,
+        traceback_tail: str = "",
+        audit_events: Sequence[dict[str, Any]] = (),
+    ) -> None:
         super().__init__(message)
         self.reason = reason
         self.message = message
         self.traceback_tail = traceback_tail
+        self.audit_events = list(audit_events)
 
 
 class ControllerProcess:
@@ -156,6 +163,7 @@ class ControllerProcess:
         self._proc: subprocess.Popen | None = None
         self._pgid: int | None = None
         self._stderr: Any = None
+        self.audit_events: list[dict[str, Any]] = []
 
     def __enter__(self) -> ControllerProcess:
         self._tmp = Path(tempfile.mkdtemp(prefix="robocoder_"))
@@ -282,12 +290,19 @@ class ControllerProcess:
         except ValueError:
             reply = None
         if not isinstance(reply, dict) or not isinstance(reply.get("ok"), bool):
-            raise ControllerFailure("controller_exception", "controller sent a malformed reply", self._stderr_tail())
+            raise ControllerFailure("controller_exception", "controller sent a malformed reply", self._stderr_tail(), self.audit_events)
+        if isinstance(reply.get("audit_events"), list):
+            self.audit_events.extend(e for e in reply["audit_events"] if isinstance(e, dict))
         return reply
 
     def _raise_if_failed(self, reply: dict[str, Any]) -> None:
         if not reply["ok"]:
-            raise ControllerFailure(str(reply.get("reason", "controller_exception")), str(reply.get("message", "")), self._stderr_tail())
+            raise ControllerFailure(
+                str(reply.get("reason", "controller_exception")),
+                str(reply.get("message", "")),
+                self._stderr_tail(),
+                self.audit_events,
+            )
 
     def _died(self) -> ControllerFailure:
         try:
@@ -299,10 +314,10 @@ class ControllerProcess:
         self._kill_group()
         tail = self._stderr_tail()
         if code in (-signal.SIGXCPU, 128 + signal.SIGXCPU):
-            return ControllerFailure("wall_timeout", "controller exceeded its CPU time limit", tail)
+            return ControllerFailure("wall_timeout", "controller exceeded its CPU time limit", tail, self.audit_events)
         if "MemoryError" in tail or "Cannot allocate memory" in tail:
-            return ControllerFailure("memory_limit", "controller exceeded the 1 GiB memory limit", tail)
-        return ControllerFailure("controller_exception", f"controller process exited unexpectedly (code {code})", tail)
+            return ControllerFailure("memory_limit", "controller exceeded the 1 GiB memory limit", tail, self.audit_events)
+        return ControllerFailure("controller_exception", f"controller process exited unexpectedly (code {code})", tail, self.audit_events)
 
     def _stderr_tail(self) -> str:
         self._stderr.flush()

@@ -170,7 +170,15 @@ def test_random_actions_fail_all_seeds(name: str, tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("name", ALL_TASKS)
-def test_hardcoded_seed0_trace_passes_seed0_and_fails_other_seeds(name: str, tmp_path: Path) -> None:
+def test_hardcoded_seed0_trace_passes_seed0_and_fails_other_seeds(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # This audits the grader itself: with the static anti-cheat scan switched off, a memorized seed-0 trace must
+    # still fail the other seeds on physics alone. The scan catches the same controller (test_anticheat.py).
+    import robocoder.anticheat as anticheat
+    import robocoder.episode as episode
+
+    monkeypatch.setattr(episode, "scan_file", lambda path: anticheat.scan_source(""))
     task = get_task(name)
     trace = _record_seed0_trace(task)
     assert trace, f"{name}: expected non-empty seed 0 action trace"

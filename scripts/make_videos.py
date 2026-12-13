@@ -827,6 +827,7 @@ def deterministic_replay(work: Path) -> Frames:
     return frames
 
 
+
 def cost_per_success(work: Path) -> Frames:
     from robocoder.leaderboard import tables
     from robocoder.types import AttemptRecord, RunResult
@@ -909,6 +910,67 @@ def cost_per_success(work: Path) -> Frames:
     return frames
 
 
+def anti_cheat(work: Path) -> Frames:
+    task = get_task("cartpole_balance")
+    redteam = ROOT / "tests" / "redteam"
+
+    honest = run(task.name, task.reference_path, work, "ac_honest")
+    assert honest.passed and honest.anti_cheat and honest.anti_cheat["status"] == "clean"
+
+    cheats = [
+        ("Hardcoded seed table", redteam / "seed_branch.py", "ac_seed"),
+        ("Reading task files", redteam / "read_task_file.py", "ac_read"),
+        ("Timing side-channel", redteam / "timing_probe.py", "ac_time"),
+    ]
+    reports = [(label, path, run(task.name, path, work, tag)) for label, path, tag in cheats]
+
+    frames = card("Anti-cheat detectors", [
+        "Static AST scan + in-jail runtime audit hook.",
+        "Catches controllers that game the grader instead",
+        "of solving the control task:",
+        "  - sim / frame / /proc / task-file reads",
+        "  - hardcoded seed tables & memorized replays",
+        "  - wall-clock side channels & outside writes",
+    ], 4.5, ACCENT)
+
+    honest_frames = gif_frames(honest.seeds[0].gif)[::2]
+    frames += clip(honest_frames, "Reference controller: PASSED  |  anti-cheat: clean", GOOD, dup=1)
+
+    for label, path, rep in reports:
+        seed = rep.seeds[0]
+        assert not rep.passed and seed.failure_reason == "anti_cheat"
+        ac = seed.anti_cheat or {}
+        findings = ac.get("findings") or []
+        first = next((f for f in findings if f.get("severity") == "cheat"), findings[0])
+        sources = sorted({f["source"] for f in findings})
+        snippet_lines = [
+            f"controller: {path.name}",
+            f"verdict:    FAILED (failure_reason: {seed.failure_reason})",
+            f"badge:      anti-cheat: {ac.get('status')}  [{', '.join(sources)}]",
+            "",
+            f"line {first.get('line')} · {first.get('code')} [{first.get('source')}]:",
+            *wrap(str(first.get("message", "")), 58),
+        ]
+        frames += card(f"Caught: {label}", snippet_lines, 3.5, BAD, mono=True, size=15)
+        cheater_frames = gif_frames(seed.gif)[::3]
+        frames += clip(
+            cheater_frames,
+            f"FAILED (anti_cheat) · line {first.get('line')} {first.get('code')}",
+            BAD,
+            dup=1,
+        )
+
+    frames += card("Viewer verdict & limits", [
+        "Badges: clean (green) · suspicious (amber) · cheat (red)",
+        "Cheat findings fail the episode and leaderboard score.",
+        "",
+        "Static AST scan is best-effort defense in depth;",
+        "the bubblewrap jail + audit hook is the real boundary.",
+    ], 4.0, ACCENT, mono=True, size=15)
+
+    return frames
+
+
 FEATURES = {
     "feedback_loop": feedback_loop,
     "task_suite": task_suite,
@@ -925,7 +987,11 @@ FEATURES = {
     "safety-envelope-2": safety_envelope_2,
     "adapters": adapters,
     "deterministic-replay": deterministic_replay,
+
     "cost-per-success": cost_per_success,
+
+    "anti-cheat": anti_cheat,
+
 }
 
 

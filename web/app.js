@@ -259,6 +259,26 @@ function replayEl(r) {
   return el("p", { id: "replay-badge", class: `num replay-badge ${cls}`, "data-status": String(r.status) }, `${label}${extra}`);
 }
 
+// Anti-cheat badge from AttemptRecord.anti_cheat (robocoder/anticheat.py); absent when never checked.
+function antiCheatEl(ac) {
+  if (!ac || typeof ac !== "object") return null;
+  const map = {
+    clean: ["anti-cheat: clean", "ac-clean"],
+    suspicious: ["anti-cheat: suspicious", "ac-suspicious"],
+    cheat: ["anti-cheat: cheat", "ac-cheat"],
+  };
+  const [label, cls] = map[ac.status] || ["anti-cheat: clean", "ac-clean"];
+  const kids = [el("p", { id: "anticheat-badge", class: `num ac-badge ${cls}`, "data-status": String(ac.status) }, label)];
+  if (ac.status !== "clean" && ac.findings.length) {
+    kids.push(el("ul", { id: "anticheat-findings", class: "ac-findings num" }, ...ac.findings.map((f) => {
+      const loc = f.line != null ? `line ${f.line} · ` : "";
+      const src = f.source ? ` [${f.source}]` : "";
+      return el("li", {}, `${loc}${f.code || "finding"}${src}: ${f.message || ""}`);
+    })));
+  }
+  return el("div", { id: "anticheat", "data-status": String(ac.status) }, ...kids);
+}
+
 function runView(runs, id) {
   const run = runs.find((r) => r.run_id === id);
   if (!run) return [el("p", { class: "error" }, `No run ${id}`), el("p", {}, el("a", { href: "#/" }, "← Leaderboard"))];
@@ -276,6 +296,7 @@ function runView(runs, id) {
         at.message ? el("span", {}, ` ${at.message}`) : null),
       ...(at.safety ? [safetyEl(at.safety)] : []),
       ...(at.replay ? [replayEl(at.replay)] : []),
+      ...(at.anti_cheat ? [antiCheatEl(at.anti_cheat)] : []),
       el("p", { id: "heldout", class: "num" }, `Held-out: ${yesNo(at.heldout_passed)}`,
         at.heldout_pass_rate != null ? ` (${pct(at.heldout_pass_rate)})` : null),
       el("h2", {}, "Diff vs previous attempt"),
@@ -347,6 +368,9 @@ function clean(data) {
       controller_code: String(x.controller_code ?? ""),
       diff_from_previous: String(x.diff_from_previous ?? ""),
       replay: x.replay && typeof x.replay === "object" && !Array.isArray(x.replay) ? x.replay : null,
+      anti_cheat: x.anti_cheat && typeof x.anti_cheat === "object" && !Array.isArray(x.anti_cheat)
+        ? { ...x.anti_cheat, findings: Array.isArray(x.anti_cheat.findings) ? x.anti_cheat.findings.filter((f) => f && typeof f === "object") : [] }
+        : null,
       safety: x.safety && typeof x.safety === "object" && !Array.isArray(x.safety)
         ? { ...x.safety, trip_reasons: Array.isArray(x.safety.trip_reasons) ? x.safety.trip_reasons.map(String) : [] }
         : null,

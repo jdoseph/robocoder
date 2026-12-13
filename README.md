@@ -25,7 +25,7 @@ def reset(seed: int) -> None:  # optional
     ...
 ```
 
-Controllers may import numpy, math, and the standard library. Each seed runs in a bubblewrap per-trial jail (`bwrap+audit_hook`, with a 1 GiB memory cap, CPU/per-step time limits, no network, and no repo/`$HOME` visibility), and agent CLIs also run inside a per-attempt bubblewrap jail (`--jail auto|bwrap|none`).
+Controllers may import numpy, math, and the standard library. Each seed runs in a bubblewrap per-trial jail (`bwrap+audit_hook`, with a 1 GiB memory cap, CPU/per-step time limits, no network, and no repo/`$HOME` visibility) plus static AST and runtime anti-cheat checks (`robocoder/anticheat.py`), and agent CLIs also run inside a per-attempt bubblewrap jail (`--jail auto|bwrap|none`).
 
 ## Tasks
 
@@ -64,7 +64,11 @@ Each feature has a short video in `docs/videos/`; [docs/FEATURES.md](docs/FEATUR
 - [Safety envelope, part 2: workspace + floor](docs/videos/safety-envelope-2.mp4)
 - [Adapters: any coding CLI on the leaderboard](docs/videos/adapters.mp4)
 - [Deterministic replay](docs/videos/deterministic-replay.mp4)
+
 - [Cost per success](docs/videos/cost-per-success.mp4)
+
+- [Anti-cheat detectors](docs/videos/anti-cheat.mp4)
+
 
 Design docs: [architecture](docs/ARCHITECTURE.md), [frontend](docs/FRONTEND.md), [harness roadmap](docs/HARNESS_ROADMAP.md), [competitors](docs/COMPETITORS.md), [QA](docs/QA.md), [harness landscape](docs/HARNESS_LANDSCAPE.md).
 

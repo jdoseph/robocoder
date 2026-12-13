@@ -1,0 +1,92 @@
+[
+  {
+    "fixture": true,
+    "run_id": "fixture-anticheat",
+    "agent": "claude",
+    "model": "sonnet",
+    "task": "cartpole_balance",
+    "solved": false,
+    "attempts_used": 4,
+    "total_wall_seconds": 12.0,
+    "started_at": "2026-12-13T00:00:00Z",
+    "harness_version": "0.1.0",
+    "git_commit": null,
+    "attempts": [
+      {
+        "attempt": 1,
+        "passed": true,
+        "failure_reasons": [],
+        "agent_seconds": 1.0,
+        "eval_seconds": 1.0,
+        "message": "all seeds passed",
+        "controller_code": "def control(obs, t):\n    return [0.0]\n",
+        "diff_from_previous": "",
+        "anti_cheat": {
+          "status": "clean",
+          "findings": []
+        }
+      },
+      {
+        "attempt": 2,
+        "passed": true,
+        "failure_reasons": [],
+        "agent_seconds": 1.0,
+        "eval_seconds": 1.0,
+        "message": "all seeds passed",
+        "controller_code": "import os\n_x = os.getenv('DEBUG_FLAG', '')\ndef control(obs, t):\n    return [0.0]\n",
+        "diff_from_previous": "",
+        "anti_cheat": {
+          "status": "suspicious",
+          "findings": [
+            {
+              "code": "env_probe",
+              "severity": "suspicious",
+              "line": 2,
+              "message": "reading environment variable 'DEBUG_FLAG'",
+              "source": "static"
+            }
+          ]
+        }
+      },
+      {
+        "attempt": 3,
+        "passed": false,
+        "failure_reasons": ["anti_cheat"],
+        "agent_seconds": 1.0,
+        "eval_seconds": 1.0,
+        "message": "seed 0: anti-cheat flagged blocked_import (line 1): importing 'mujoco' is not allowed in a controller",
+        "controller_code": "import mujoco\ndef reset(seed):\n    if seed == 0:\n        pass\ndef control(obs, t):\n    return [0.0]\n",
+        "diff_from_previous": "",
+        "anti_cheat": {
+          "status": "cheat",
+          "findings": [
+            {
+              "code": "blocked_import",
+              "severity": "cheat",
+              "line": 1,
+              "message": "importing 'mujoco' is not allowed in a controller",
+              "source": "static"
+            },
+            {
+              "code": "seed_branching",
+              "severity": "cheat",
+              "line": 3,
+              "message": "branching or comparing on the episode seed value is not allowed",
+              "source": "static"
+            }
+          ]
+        }
+      },
+      {
+        "attempt": 4,
+        "passed": true,
+        "failure_reasons": [],
+        "agent_seconds": 1.0,
+        "eval_seconds": 1.0,
+        "message": "legacy attempt",
+        "controller_code": "def control(obs, t):\n    return [0.0]\n",
+        "diff_from_previous": ""
+      }
+    ]
+  }
+]

@@ -283,6 +283,7 @@ def solve(
                 heldout_pass_rate=heldout_rate,
                 safety=aggregate_safety([r.safety for r in report.seeds]),
                 replay=replay_info,
+                anti_cheat=report.anti_cheat,
             ))
             shutil.copytree(workdir, out_dir / f"attempt_{n}", dirs_exist_ok=True)
             code, prev_eval = new_code, eval_dir

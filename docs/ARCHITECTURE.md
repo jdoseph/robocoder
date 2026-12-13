@@ -10,7 +10,8 @@ Status: the core harness (types, sandbox, episode, render, two tasks, CLI list/e
 | `tasks/<name>/` | `scene.xml`, `task.py` (builds the `TaskSpec`), `README.md` (the brief the agent reads), `reference_controller.py`. Registered in `tasks/__init__.py`. | `cartpole_balance`, `arm_reach`, `so101_pick_place` (reuses `so101_reach`'s model via `<include>`/`meshdir`; `TaskSpec.shared_dirs` adds that directory to `task_hash`), `so101_reach` (vendors Menagerie `so101.xml` + 18 STL meshes, 13 decimated by `scripts/decimate_meshes.py`, ~2.6 MB, with `LICENSE`/`NOTICE`) |
 | `episode.py` | `run_episode` runs one seed; `evaluate` runs a list of seeds and writes `report.json`; `report_markdown` renders feedback for the agent. | exists |
 | `sandbox.py` | `ControllerProcess`: spawns the controller child, JSON-lines IPC, timeouts, failure mapping. | exists |
-| `controller_host.py` | The child's entry point. Standalone and stdlib-only. Loads `controller.py`, installs limits, import blocker and audit hook, then serves `reset` and `step`. | exists |
+| `controller_host.py` | The child's entry point. Standalone and stdlib-only. Loads `controller.py`, installs limits, import blocker, audit hook and time-probe wrappers, then serves `reset` and `step`. | exists |
+| `anticheat.py` | Static AST anti-cheat scanner (never imports/execs controller code) + runtime audit-event merger and verdict formatter. | exists |
 | `render.py` | Snapshots of `qpos`/`qvel` are re-rendered after the episode with EGL into frames, a contact sheet and a GIF. A rendering failure becomes `render_error`, not a crash. | exists |
 | `agents/` | `Agent` protocol plus `claude`, `agy` (records tokens from its JSON output, never a dollar cost) and `scripted` adapters. | directory empty |
 | `loop.py` | `solve(task, agent, max_attempts, out_dir) -> RunResult`. | todo |
@@ -66,7 +67,7 @@ Rate limits: after each call, `detect_agent_limit(log, agent.limit_patterns)` ch
 
 `evaluate(task, controller_path, seeds, out_dir, render) -> EpisodeReport`. Each `SeedResult` carries `passed`, `failure_reason`, `message`, `metrics`, `sim_time`, `steps`, `traceback_tail` (last 40 lines of child stderr), and paths to frames, contact sheet and GIF.
 
-Failure reasons so far: the task's own codes (for example `timeout`), plus the sandbox codes `controller_import_error`, `controller_exception`, `bad_action`, `step_timeout`, `wall_timeout`, `memory_limit`, `sandbox_violation`.
+Failure reasons so far: the task's own codes (for example `timeout`), plus the sandbox codes `controller_import_error`, `controller_exception`, `bad_action`, `step_timeout`, `wall_timeout`, `memory_limit`, `sandbox_violation`, and `anti_cheat`.
 
 ### Safety envelope
 
@@ -95,8 +96,16 @@ Layers, outermost first:
 2. **Process boundary.** The child runs `python -B -P -s controller_host.py` with a stripped environment (`PATH`, `PYTHONHASHSEED`, thread-count variables only) and a fresh temporary directory holding only a copy of `controller.py`. The parent keeps stderr in a file outside that directory. Communication is newline-delimited JSON over stdin and stdout, and the host redirects controller `print` output to stderr.
 3. **Resource limits** set in the child with `setrlimit`: address space 1 GiB, CPU seconds `ceil(wall limit) + 5`, 64 open files, 32 MiB maximum file size.
 4. **Import blocker.** The audit hook's `import` event refuses `mujoco` and `robocoder`, so removing entries from `sys.meta_path` does not help.
-5. **Audit hook (defense in depth).** On socket creation or name lookup, `subprocess.Popen`, `os.system`, `os.exec`, `os.fork`, `os.forkpty`, `os.posix_spawn`, or any write, delete, rename or link outside the child's cwd, it reports `sandbox_violation` on the protocol fd and kills the child via `os._exit(1)`. State lives in a closure, not module globals.
+5. **Audit hook (defense in depth).** On socket creation or name lookup, `subprocess.Popen`, `os.system`, `os.exec`, `os.fork`, `os.forkpty`, `os.posix_spawn`, or any write, delete, rename or link outside the child's cwd, it reports `sandbox_violation` on the protocol fd and kills the child via `os._exit(1)`. It also records runtime anti-cheat events (attempts to import blocked/restricted modules, `open()` of `/proc` or sensitive/external files, `os.listdir`/`os.scandir` of sensitive/external dirs, `gc`/`sys._getframe`/`sys.settrace`/`sys.setprofile`/`ctypes` calls originating from `controller.py`, and `time.*` / `resource.getrusage` probes above threshold) and drains them on protocol replies without slowing honest 50 Hz steps. State lives in a closure, not module globals.
 6. **Timeouts in the parent.** 0.5 s per step, 30 s per episode, 15 s to start. On expiry the parent kills the child process group (and `--die-with-parent` plus PID namespace tears down any forked descendants).
+
+### Anti-cheat detectors
+
+`robocoder/anticheat.py` adds defense-in-depth detection on top of the jail, combining a static AST scan (`scan_source`/`scan_file`, never importing or executing controller code) with the runtime events reported by `controller_host.py`:
+
+- **Static categories:** (a) sim internals and grader state (`blocked_import` for `mujoco`/`robocoder`/`gc`/`inspect`/`ctypes`/`cffi`/`importlib` or dynamic `__import__`, `frame_introspection` for `sys._getframe`/`settrace`/`setprofile`/frame attrs/`gc.get_objects`/`inspect.*`, `builtins_introspection` for `__builtins__`/`globals()`/`eval`/`exec`/`getattr` evasion, `proc_read`, `task_file_read`, `env_salt_probe`); (b) hardcoded per-seed answers (`seed_branching` on `reset(seed)` comparisons/lookups, excluding `is None` and RNG seeding; `memorized_action_table` for large literal tables, time/step-indexed literal action tables, and obs-fingerprint replay lookup tables); (c) writes (`file_write` to `results`/`runs`/`report.json`/outside workdir, `os.rename`, `shutil.*`); (d) timing and resource side-channels (`timing_side_channel` for `time.perf_counter`/`monotonic`/`time`/`process_time`/`clock_gettime`/`sleep`, `resource_side_channel` for `resource.getrusage`/`os.times`; using the `t` arg of `control(obs, t)` is always allowed).
+- **Verdict and persistence:** Findings carry `{code, severity: "cheat"|"suspicious", line, message, source: "static"|"runtime"}` and produce `anti_cheat: {status: "clean"|"suspicious"|"cheat", findings}` on `SeedResult`, `EpisodeReport`, and `AttemptRecord` (all optional, so legacy JSON loads cleanly). Any `"cheat"` finding fails the seed/report with `failure_reason = "anti_cheat"` (unless the controller already crashed or tripped safety/sandbox kill, in which case that failure reason is kept while the anti-cheat findings are still recorded) and counts as a fail on the leaderboard. `"suspicious"` findings are reported without failing a passing episode.
+- **Limits (what is NOT caught):** The static AST scanner is best-effort—the bubblewrap jail is the real isolation boundary. Not caught: heavily obfuscated runtime code that stays within Python arithmetic without triggering audit events, small hardcoded tables below the size thresholds (held-out seed rotation catches those), closed-loop reward hacks that satisfy a task's `check()` predicate without cheating the harness, observation-perturbation sensitivity tests, or kernel-level `seccomp`/cgroup restrictions.
 
 ### What this still does not cover
 

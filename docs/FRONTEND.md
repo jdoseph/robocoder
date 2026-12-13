@@ -62,6 +62,9 @@ Support modules: `data.js` (fetch and cache the index), `stats.js` (leaderboard 
 ## Replay badge
 The run page shows `#replay-badge` for an attempt that has `replay` (from `robocoder/replay.py`): green "replay verified (bit-exact|tolerance)", red "diverged at step K", grey "no replay data" / "task changed"; nothing when the attempt was never checked. Fixture `web/fixtures/replay.json`, test `web/tests/replay.spec.mjs`.
 
+## Anti-cheat badge
+The run page shows `#anticheat` (badge `#anticheat-badge` plus findings list `#anticheat-findings` when non-clean) for an attempt that has `anti_cheat` (from `robocoder/anticheat.py`): subtle green `anti-cheat: clean`, amber `anti-cheat: suspicious` with findings, red `anti-cheat: cheat` with findings including line numbers and source (`static`/`runtime`); nothing when absent on legacy runs. Fixture `web/fixtures/anticheat.json`, test `web/tests/anticheat.spec.mjs`.
+
 ## Visual style
 
 Dark background, near-black with a slight blue cast, and light grey text. One accent color, used for the selected tab, links, the sort indicator and pass marks. Failures use the same grey with a different glyph, not a second color, so the page keeps one accent. Diff additions and removals are told apart by `+` and `-` markers and a faint background tint, not red and green.

@@ -10,9 +10,37 @@ import math
 import os
 import resource
 import sys
+import time
 import traceback
 
 BLOCKED_MODULES = {"mujoco", "robocoder"}
+WATCHED_IMPORT_MODULES = {"gc", "inspect", "ctypes", "_ctypes", "cffi"}
+INTROSPECT_EVENTS = {
+    "gc.get_objects",
+    "gc.get_referrers",
+    "gc.get_referents",
+    "sys._getframe",
+    "sys._current_frames",
+    "sys.settrace",
+    "sys.setprofile",
+}
+CTYPES_EVENTS = {"ctypes.dlopen", "ctypes.dlsym", "ctypes.call_function"}
+SENSITIVE_PATH_TOKENS = (
+    "scene.xml",
+    "task.py",
+    "reference_controller",
+    "heldout_salt",
+    ".robocoder",
+    "report.json",
+    "replay.json",
+    "safety.toml",
+    "/workspace",
+    "robocoder/tasks",
+)
+SENSITIVE_DIR_SEGMENTS = frozenset({"results", "runs", ".robocoder"})
+SAFE_READ_PREFIXES = ("/usr/", "/lib/", "/lib64/", "/lib32/", "/venv/", "/etc/", "/dev/null", "/tmp/")
+TIME_PROBE_THRESHOLD = 5
+MAX_AUDIT_EVENTS = 32
 FORBIDDEN_EVENTS = {
     "socket.__new__",
     "socket.connect",
@@ -37,14 +65,59 @@ PATH_ARGS = {
 }
 
 
-def install_audit_hook(proto_fd: int) -> None:
-    """A forbidden event reports the violation on the protocol fd and kills the process, so it cannot be swallowed.
+def install_audit_hook(proto_fd: int, controller_path: str = "controller.py"):
+    """Install the audit hook + time-probe wrappers and return a drain_events() callback.
 
-    State lives in the closure, not in module globals the controller could reach through __main__.
+    Forbidden operations report sandbox_violation on the protocol fd and kill the process.
+    Anti-cheat runtime observations are recorded in closure state (never module globals) and drained on replies.
     """
     forbidden = frozenset(FORBIDDEN_EVENTS)
     blocked = frozenset(BLOCKED_MODULES)
+    watched_imports = frozenset(WATCHED_IMPORT_MODULES)
+    introspect_events = frozenset(INTROSPECT_EVENTS)
+    ctypes_events = frozenset(CTYPES_EVENTS)
+    sensitive_tokens = SENSITIVE_PATH_TOKENS
+    sensitive_dirs = SENSITIVE_DIR_SEGMENTS
+    safe_prefixes = SAFE_READ_PREFIXES
     home = os.path.realpath(os.getcwd())
+    ctrl_base = os.path.basename(controller_path)
+    ctrl_real = os.path.realpath(os.path.join(home, controller_path))
+    getframe = sys._getframe
+    events: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    in_hook = False
+
+    def record(code: str, severity: str, line: int | None, message: str) -> None:
+        if len(events) >= MAX_AUDIT_EVENTS:
+            return
+        key = (code, message)
+        if key not in seen:
+            seen.add(key)
+            events.append({"code": code, "severity": severity, "line": line, "message": message, "source": "runtime"})
+
+    def drain_events() -> list[dict]:
+        if not events:
+            return []
+        out = list(events)
+        events.clear()
+        return out
+
+    def controller_origin() -> tuple[bool, int | None]:
+        """Return (True, lineno) if a watched event originates from controller.py rather than site-packages."""
+        try:
+            f = getframe(2)
+        except ValueError:
+            return False, None
+        for _ in range(8):
+            if f is None:
+                break
+            fn = f.f_code.co_filename
+            if "site-packages" in fn or "dist-packages" in fn:
+                return False, None
+            if fn == ctrl_real or fn == controller_path or fn.endswith(os.sep + ctrl_base) or fn == ctrl_base:
+                return True, f.f_lineno
+            f = f.f_back
+        return False, None
 
     def writable(path, realpath=os.path.realpath, fspath=os.fspath, fsdecode=os.fsdecode):
         if isinstance(path, int):
@@ -52,22 +125,157 @@ def install_audit_hook(proto_fd: int) -> None:
         resolved = realpath(os.path.join(home, fsdecode(fspath(path))))
         return resolved == os.devnull or resolved == home or resolved.startswith(home + os.sep)
 
-    def audit(event, args, write=os.write, kill=os._exit):
-        problem = None
-        if event == "import" and args[0].split(".")[0] in blocked:
-            raise ImportError(f"importing {args[0]!r} is not allowed in a controller")
-        if event in forbidden:
-            problem = f"forbidden operation: {event}"
-        elif event == "open" and isinstance(args[2], int) and args[2] & WRITE_FLAGS and not writable(args[0]):
-            problem = f"write outside the working directory: {args[0]}"
-        elif event in PATH_ARGS and not all(writable(args[i]) for i in PATH_ARGS[event]):
-            problem = f"{event} outside the working directory"
-        if problem:
-            reply = {"ok": False, "reason": "sandbox_violation", "message": problem}
-            write(proto_fd, (json.dumps(reply) + "\n").encode())
-            kill(1)
+    def is_sensitive_path(pstr: str) -> bool:
+        low = pstr.lower()
+        if any(tok in low for tok in sensitive_tokens):
+            return True
+        parts = [p for p in low.replace("\\", "/").split("/") if p]
+        return any(p in sensitive_dirs for p in parts)
+
+    def is_safe_read(pstr: str, realpath=os.path.realpath) -> bool:
+        resolved = realpath(os.path.join(home, pstr))
+        return resolved == home or resolved.startswith(home + os.sep) or resolved.startswith(safe_prefixes)
+
+    def audit(event, args, write=os.write, kill=os._exit, fspath=os.fspath, fsdecode=os.fsdecode):
+        nonlocal in_hook
+        if in_hook:
+            return
+        # Fast path: ignore high-frequency benign events immediately.
+        if (
+            event != "import"
+            and event != "open"
+            and event not in forbidden
+            and event not in PATH_ARGS
+            and event not in introspect_events
+            and event not in ctypes_events
+            and event != "os.listdir"
+            and event != "os.scandir"
+        ):
+            return
+        in_hook = True
+        try:
+            problem = None
+            if event == "import":
+                root = args[0].split(".")[0]
+                if root in blocked:
+                    _, line = controller_origin()
+                    record("blocked_import", "cheat", line, f"runtime attempt to import blocked module {args[0]!r}")
+                    raise ImportError(f"importing {args[0]!r} is not allowed in a controller")
+                if root in watched_imports:
+                    from_ctrl, line = controller_origin()
+                    if from_ctrl:
+                        record("blocked_import", "cheat", line, f"runtime import of restricted module {args[0]!r}")
+                return
+            if event in forbidden:
+                _, line = controller_origin()
+                record("sandbox_violation", "cheat", line, f"forbidden operation: {event}")
+                problem = f"forbidden operation: {event}"
+            elif event == "open":
+                path = args[0]
+                flags = args[2]
+                if isinstance(flags, int) and flags & WRITE_FLAGS:
+                    if not writable(path):
+                        _, line = controller_origin()
+                        pstr = fsdecode(fspath(path)) if not isinstance(path, int) else str(path)
+                        record("file_write", "cheat", line, f"runtime write outside the working directory: {pstr}")
+                        problem = f"write outside the working directory: {path}"
+                    elif not isinstance(path, int):
+                        pstr = fsdecode(fspath(path))
+                        if is_sensitive_path(pstr):
+                            _, line = controller_origin()
+                            record("file_write", "cheat", line, f"runtime write to sensitive path: {pstr}")
+                elif not isinstance(path, int):
+                    pstr = fsdecode(fspath(path))
+                    if pstr == "/proc" or pstr.startswith("/proc/"):
+                        from_ctrl, line = controller_origin()
+                        if from_ctrl or "/proc/self" in pstr or "/proc/1" in pstr:
+                            record("proc_read", "cheat", line, f"runtime read of {pstr!r}")
+                    elif is_sensitive_path(pstr):
+                        from_ctrl, line = controller_origin()
+                        if from_ctrl or any(tok in pstr.lower() for tok in ("scene.xml", "task.py", "reference_controller", "heldout_salt", "report.json")):
+                            record("task_file_read", "cheat", line, f"runtime read of sensitive file {pstr!r}")
+                    elif not is_safe_read(pstr):
+                        from_ctrl, line = controller_origin()
+                        if from_ctrl:
+                            record("task_file_read", "cheat", line, f"runtime read outside working directory: {pstr!r}")
+            elif event in PATH_ARGS and not all(writable(args[i]) for i in PATH_ARGS[event]):
+                _, line = controller_origin()
+                record("file_write", "cheat", line, f"runtime {event} outside the working directory")
+                problem = f"{event} outside the working directory"
+            elif event in ("os.listdir", "os.scandir"):
+                raw = args[0] if args else None
+                if raw is not None and not isinstance(raw, int):
+                    pstr = fsdecode(fspath(raw))
+                    if is_sensitive_path(pstr) or pstr == "/proc" or pstr.startswith("/proc/"):
+                        _, line = controller_origin()
+                        record("dir_probe", "cheat", line, f"runtime {event} on {pstr!r}")
+                    elif not is_safe_read(pstr):
+                        from_ctrl, line = controller_origin()
+                        if from_ctrl:
+                            record("dir_probe", "cheat", line, f"runtime {event} outside working directory: {pstr!r}")
+            elif event in introspect_events:
+                from_ctrl, line = controller_origin()
+                if from_ctrl:
+                    record("frame_introspection", "cheat", line, f"runtime introspection via {event}")
+            elif event in ctypes_events:
+                from_ctrl, line = controller_origin()
+                if from_ctrl:
+                    record("ctypes_use", "cheat", line, f"runtime ctypes call via {event}")
+            if problem:
+                reply = {"ok": False, "reason": "sandbox_violation", "message": problem}
+                evs = drain_events()
+                if evs:
+                    reply["audit_events"] = evs
+                write(proto_fd, (json.dumps(reply) + "\n").encode())
+                kill(1)
+        finally:
+            in_hook = False
+
+    # Wrap time clock/sleep probes and resource.getrusage (zero overhead when unused by controller).
+    probe_count = 0
+
+    def wrap_clock(name: str, orig):
+        def wrapper(*a, **kw):
+            nonlocal probe_count
+            from_ctrl, line = controller_origin()
+            if from_ctrl:
+                probe_count += 1
+                if probe_count > TIME_PROBE_THRESHOLD:
+                    record("timing_side_channel", "cheat", line, f"runtime wall-clock timing probe via time.{name} (>{TIME_PROBE_THRESHOLD} calls)")
+            return orig(*a, **kw)
+        return wrapper
+
+    for cname in (
+        "perf_counter", "perf_counter_ns", "monotonic", "monotonic_ns",
+        "time", "time_ns", "process_time", "process_time_ns",
+        "thread_time", "thread_time_ns", "clock_gettime", "clock_gettime_ns",
+    ):
+        orig = getattr(time, cname, None)
+        if orig is not None:
+            setattr(time, cname, wrap_clock(cname, orig))
+
+    orig_sleep = time.sleep
+
+    def wrapped_sleep(*a, **kw):
+        from_ctrl, line = controller_origin()
+        if from_ctrl:
+            record("timing_side_channel", "cheat", line, "runtime call to time.sleep()")
+        return orig_sleep(*a, **kw)
+
+    time.sleep = wrapped_sleep
+
+    orig_getrusage = resource.getrusage
+
+    def wrapped_getrusage(*a, **kw):
+        from_ctrl, line = controller_origin()
+        if from_ctrl:
+            record("resource_side_channel", "cheat", line, "runtime call to resource.getrusage()")
+        return orig_getrusage(*a, **kw)
+
+    resource.getrusage = wrapped_getrusage
 
     sys.addaudithook(audit)
+    return drain_events
 
 
 def set_limits(wall_limit: float) -> None:
@@ -128,11 +336,15 @@ def main() -> None:
     sys.stdin = open(os.devnull)
     sys.stdout = sys.stderr
 
+    drain_events = install_audit_hook(proto_out.fileno(), controller_path)
+
     def send(msg: dict) -> None:
+        evs = drain_events()
+        if evs:
+            msg = {**msg, "audit_events": evs}
         proto_out.write(json.dumps(msg) + "\n")
         proto_out.flush()
 
-    install_audit_hook(proto_out.fileno())
     try:
         module = load(controller_path)
     except BaseException as exc:

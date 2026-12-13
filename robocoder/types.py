@@ -85,6 +85,7 @@ class SeedResult:
     trajectory_sha256: str | None = None  # final link of the per-step obs/action sha256 chain
     action_log_sha256: str | None = None  # sha256 of the post-safety-filter action log
     env: dict[str, str] | None = None  # mujoco/numpy/python versions + machine the episode ran on
+    anti_cheat: dict[str, Any] | None = None  # AntiCheatResult as a dict; None for pre-anticheat reports
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,7 @@ class EpisodeReport:
     isolation: str
     task_version: int | None = None
     task_hash: str | None = None
+    anti_cheat: dict[str, Any] | None = None  # aggregated AntiCheatResult as a dict; None for old reports
 
     def to_json(self) -> str:
         return to_strict_json(asdict(self))
@@ -125,6 +127,7 @@ class AttemptRecord:
     heldout_pass_rate: float | None = None
     safety: dict[str, Any] | None = None  # aggregate_safety() over the attempt's seeds
     replay: dict[str, Any] | None = None  # replay.summarize(): {status, mode, steps, ...}; None if not checked
+    anti_cheat: dict[str, Any] | None = None  # AntiCheatResult as a dict; None for old runs
 
 
 @dataclass(frozen=True)
