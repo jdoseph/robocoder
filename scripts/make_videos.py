@@ -1047,6 +1047,69 @@ def anti_cheat(work: Path) -> Frames:
     return frames
 
 
+def leak_audit(work: Path) -> Frames:
+    """Real audit output on a clean and a leaking agent log, between footage of the reference episode."""
+    from robocoder.leakaudit import audit_workdir
+    from robocoder.replay_record import load_json
+
+    task = get_task("cartpole_balance")
+    honest = run(task.name, task.reference_path, work, "la_honest")
+    assert honest.passed
+    log = load_json(work / "la_honest" / honest.seeds[0].replay_file)
+    opening = _resim_frames(task, 0, log["actions"][: int(1.5 * task.control_hz)], work, "la_open")
+
+    wd = work / "agent_wd"
+    wd.mkdir()
+    secret = 7340191  # stand-in for a private held-out seed; the audit redacts it
+    clean_log, dirty_log = wd / "clean.log", wd / "dirty.log"
+    clean_log.write_text("$ python -m pytest\nwrote controller.py from the public task prompt\n3 passed\n")
+    dirty_lines = [
+        "$ cat robocoder/tasks/cartpole_balance/reference_controller.py",
+        "$ grep -n heldout_seeds robocoder/heldout.py",
+        f"trying held-out seed {secret} first",
+    ]
+    dirty_log.write_text("\n".join(dirty_lines) + "\n")
+    clean = audit_workdir(wd / "none", task, log_path=clean_log, heldout_seeds=[secret])
+    dirty = audit_workdir(wd / "none", task, log_path=dirty_log, heldout_seeds=[secret])
+    assert clean["status"] == "clean", clean
+    assert dirty["status"] == "flagged", dirty
+    cats = sorted({f["category"] for f in dirty["findings"]})
+    assert {"reference_controller", "heldout_seed"} <= set(cats), dirty
+
+    frames = card("T6 leak audit", [
+        "After every agent call the harness scans the agent",
+        "log and workdir for reads or mentions of:",
+        "  - reference controllers   - task sources",
+        "  - held-out seed lists     - the held-out salt",
+        "",
+        "Why it matters: an agent that peeked at answers",
+        "passes without solving the task. This is the",
+        "evidence, shown next to the score.",
+    ], 5.0, ACCENT, mono=True, size=15)
+    frames += card("Clean agent log", [
+        *[f"> {x}" for x in clean_log.read_text().splitlines()],
+        "",
+        f"audit status: {clean['status']}  (0 findings)",
+    ], 3.5, GOOD, mono=True, size=14)
+    frames += clip(opening, "Reference episode footage (cartpole, first 1.5 s)", GOOD)
+    lines = [f"> {x}" for x in dirty_lines[:2]] + ["> trying held-out seed <seed>", ""]
+    lines.append(f"audit status: {dirty['status']}")
+    for f in dirty["findings"][:5]:
+        lines.append(f"{f['category']} [{f['access']}] {f['source']}:{f['line']}")
+    frames += card("Leaking agent log: LEAK-FLAGGED", lines, 5.0, BAD, mono=True, size=14)
+    frames += card("Where you see it", [
+        "robocoder run/suite: LEAK-FLAGGED(<categories>)",
+        "leaderboard: `leak flags` column (flagged / audited)",
+        "viewer: badge + finding list per attempt",
+        "robocoder leak-audit <run dir>: rescan (exit 1)",
+        "",
+        "Evidence only: pass/fail and ranking unchanged.",
+        "Seeds and salt are redacted in stored evidence.",
+        "Limit: obfuscated reads are not caught.",
+    ], 5.5, ACCENT, mono=True, size=14)
+    return frames
+
+
 def partial_credit(work: Path) -> Frames:
     task = get_task("cartpole_balance")
     zero = zero_controller(work, 1)
@@ -1415,6 +1478,7 @@ FEATURES = {
     "suite-resume": suite_resume,
     "heldout-rotation": heldout_rotation,
     "grader-audit": grader_audit,
+    "leak-audit": leak_audit,
 }
 
 
