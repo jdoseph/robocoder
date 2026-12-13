@@ -51,8 +51,11 @@ class ControllerProcess:
 
     def __enter__(self) -> ControllerProcess:
         self._tmp = Path(tempfile.mkdtemp(prefix="robocoder_"))
+        cwd = self._tmp / "cwd"
+        cwd.mkdir()
+        shutil.copy(self.controller_path, cwd / "controller.py")
         self._stderr = open(self._tmp / "stderr.log", "w+b")
-        cmd = [sys.executable, "-P", "-s", str(HOST_SCRIPT), str(self.controller_path), str(self.wall_limit)]
+        cmd = [sys.executable, "-B", "-P", "-s", str(HOST_SCRIPT), "controller.py", str(self.wall_limit)]
         if unshare_available():
             cmd = ["unshare", "-rn", *cmd]
         env = {
@@ -62,7 +65,7 @@ class ControllerProcess:
             "OMP_NUM_THREADS": "1",
         }
         self._proc = subprocess.Popen(
-            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr, cwd=self._tmp, env=env
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr, cwd=cwd, env=env
         )
         self._deadline = time.monotonic() + self.wall_limit
         try:

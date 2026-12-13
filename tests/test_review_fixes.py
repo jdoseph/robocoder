@@ -24,3 +24,45 @@ def test_audit_state_cannot_be_edited_via_main(tmp_path: Path) -> None:
         "def control(obs, t):\n    os.system('true')\n    return [0]\n"
     )
     assert failure_reason(tmp_path, source) == "sandbox_violation"
+
+
+def test_child_cwd_holds_only_a_copy_of_the_controller(tmp_path: Path) -> None:
+    (tmp_path / "scene.xml").write_text("<mujoco/>")
+    result = run_controller(tmp_path, "import os\ndef control(obs, t):\n    return [float(len(os.listdir('.')))]\n")
+    assert result == [1.0]
+
+
+@pytest.mark.parametrize("victim", ["scene.xml", "controller.py", "results/run.json"])
+def test_controller_cannot_write_outside_its_cwd(tmp_path: Path, victim: str) -> None:
+    target = tmp_path / victim
+    target.parent.mkdir(exist_ok=True)
+    body = f"open({str(target)!r}, 'w').write('tampered')"
+    path = tmp_path / "controller.py"
+    path.write_text(f"def control(obs, t):\n    {body}\n    return [0]\n")
+    if victim != "controller.py":
+        target.write_text("original")
+    before = target.read_text()
+    with pytest.raises(ControllerFailure) as info, ControllerProcess(path, 1, wall_limit=20.0) as proc:
+        proc.reset(0)
+        proc.step({}, 0.0)
+    assert info.value.reason == "sandbox_violation"
+    assert target.read_text() == before
+
+
+@pytest.mark.parametrize("call", ["os.rename('x', {v!r} + '.moved')", "os.remove({v!r})", "os.symlink('x', {v!r} + '.link')"])
+def test_controller_cannot_mutate_paths_outside_its_cwd(tmp_path: Path, call: str) -> None:
+    victim = tmp_path / "victim.txt"
+    victim.write_text("original")
+    body = call.format(v=str(victim))
+    assert failure_reason(tmp_path, f"import os\ndef control(obs, t):\n    {body}\n    return [0]\n") == "sandbox_violation"
+    assert victim.read_text() == "original" and sorted(p.name for p in tmp_path.iterdir()) == ["controller.py", "victim.txt"]
+
+
+def test_controller_can_write_inside_its_cwd(tmp_path: Path) -> None:
+    source = "def control(obs, t):\n    open('scratch.txt', 'w').write('ok')\n    return [float(open('scratch.txt').read() == 'ok')]\n"
+    assert run_controller(tmp_path, source) == [1.0]
+
+
+def test_stderr_log_cannot_be_spoofed_from_cwd(tmp_path: Path) -> None:
+    source = "import os\ndef control(obs, t):\n    open('stderr.log', 'w').write('MemoryError')\n    os._exit(1)\n"
+    assert failure_reason(tmp_path, source) == "controller_exception"

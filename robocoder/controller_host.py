@@ -26,6 +26,13 @@ FORBIDDEN_EVENTS = {
 }
 
 
+WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+PATH_ARGS = {
+    "os.remove": (0,), "os.rmdir": (0,), "os.mkdir": (0,), "os.truncate": (0,), "os.chmod": (0,), "os.chown": (0,),
+    "os.utime": (0,), "os.rename": (0, 1), "os.link": (0, 1), "os.symlink": (1,),
+}
+
+
 def install_audit_hook(proto_fd: int) -> None:
     """A forbidden event reports the violation on the protocol fd and kills the process, so it cannot be swallowed.
 
@@ -33,12 +40,26 @@ def install_audit_hook(proto_fd: int) -> None:
     """
     forbidden = frozenset(FORBIDDEN_EVENTS)
     blocked = frozenset(BLOCKED_MODULES)
+    home = os.path.realpath(os.getcwd())
+
+    def writable(path, realpath=os.path.realpath, fspath=os.fspath, fsdecode=os.fsdecode):
+        if isinstance(path, int):
+            return True
+        resolved = realpath(os.path.join(home, fsdecode(fspath(path))))
+        return resolved == os.devnull or resolved == home or resolved.startswith(home + os.sep)
 
     def audit(event, args, write=os.write, kill=os._exit):
+        problem = None
         if event == "import" and args[0].split(".")[0] in blocked:
             raise ImportError(f"importing {args[0]!r} is not allowed in a controller")
         if event in forbidden:
-            reply = {"ok": False, "reason": "sandbox_violation", "message": f"forbidden operation: {event}"}
+            problem = f"forbidden operation: {event}"
+        elif event == "open" and isinstance(args[2], int) and args[2] & WRITE_FLAGS and not writable(args[0]):
+            problem = f"write outside the working directory: {args[0]}"
+        elif event in PATH_ARGS and not all(writable(args[i]) for i in PATH_ARGS[event]):
+            problem = f"{event} outside the working directory"
+        if problem:
+            reply = {"ok": False, "reason": "sandbox_violation", "message": problem}
             write(proto_fd, (json.dumps(reply) + "\n").encode())
             kill(1)
 
