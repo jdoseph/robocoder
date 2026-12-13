@@ -45,3 +45,13 @@ test("legacy malformed agent_errors never render undefined/NaN", async ({ page }
   expect(txt).not.toMatch(/undefined|NaN/);
   await expect(page.locator(".incomplete-banner")).toContainText("agent crash");
 });
+
+test("complete and failed run pages render no stray 'null' text nodes", async ({ page }) => {
+  for (const id of ["ok-run", "bad-run", "inc-run"]) {
+    await page.goto(url + "#/run/" + id);
+    await expect(page.locator(".viewer")).toBeVisible();
+    const nulls = await page.locator("#app").evaluate((app) =>
+      [...app.childNodes].filter((n) => n.nodeType === 3 && n.nodeValue.includes("null")).length);
+    expect(nulls, id).toBe(0);
+  }
+});
