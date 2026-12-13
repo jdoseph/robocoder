@@ -137,4 +137,15 @@ class RunResult:
     @staticmethod
     def from_json(text: str) -> RunResult:
         d = json.loads(text)
-        return RunResult(**{**d, "attempts": [AttemptRecord(**a) for a in d["attempts"]]})
+        if not isinstance(d, dict) or not isinstance(d.get("attempts"), list):
+            raise ValueError("expected a RunResult JSON object with an 'attempts' list")
+        if any(not isinstance(a, dict) for a in d["attempts"]):
+            raise ValueError("each attempt must be a JSON object")
+        run = RunResult(**{**d, "attempts": [AttemptRecord(**a) for a in d["attempts"]]})
+        if not all(isinstance(v, str) for v in (run.agent, run.model, run.task, run.started_at, run.harness_version, run.run_id)):
+            raise ValueError("RunResult string fields must be strings")
+        if not isinstance(run.solved, bool) or not isinstance(run.attempts_used, int) or isinstance(run.attempts_used, bool):
+            raise ValueError("RunResult solved/attempts_used have invalid types")
+        if run.total_wall_seconds is not None and (not isinstance(run.total_wall_seconds, (int, float)) or isinstance(run.total_wall_seconds, bool)):
+            raise ValueError("RunResult total_wall_seconds must be a number or None")
+        return run

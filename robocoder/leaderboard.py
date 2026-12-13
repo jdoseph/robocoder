@@ -26,6 +26,7 @@ from __future__ import annotations
 import html
 import math
 import statistics
+import warnings
 from collections import defaultdict
 from dataclasses import asdict
 from decimal import Decimal, ROUND_HALF_UP
@@ -52,7 +53,14 @@ def fmt_pct(ratio: float) -> str:
 def load_results(results_dir: Path) -> list[RunResult]:
     if not results_dir.exists():
         return []
-    runs = [RunResult.from_json(p.read_text()) for p in sorted(results_dir.glob("*.json")) if p.name != INDEX_NAME]
+    runs: list[RunResult] = []
+    for p in sorted(results_dir.glob("*.json")):
+        if p.name == INDEX_NAME:
+            continue
+        try:
+            runs.append(RunResult.from_json(p.read_text(encoding="utf-8")))
+        except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError) as exc:
+            warnings.warn(f"skipping invalid result file {p}: {exc}", stacklevel=2)
     return sorted(runs, key=lambda r: (r.started_at, r.run_id))
 
 
