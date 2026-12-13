@@ -63,6 +63,31 @@ test("regraded run displays regrade summary line and tolerates malformed regrade
       ],
     },
     {
+      run_id: "legacy-no-version",
+      agent: "claude",
+      model: "default",
+      task: "cartpole_balance",
+      solved: false,
+      attempts_used: 1,
+      total_wall_seconds: 5.0,
+      started_at: "2026-12-09T00:00:00Z",
+      harness_version: "0.1.0",
+      git_commit: "abc1234",
+      heldout_passed: null,
+      heldout_pass_rate: null,
+      stopped_reason: null,
+      agent_errors: [],
+      regrades: [
+        {
+          regraded_at: "2026-12-13T10:30:00+00:00",
+          previous: { solved: true },
+          new: { solved: false },
+          failure_reasons: [],
+        },
+      ],
+      attempts: [],
+    },
+    {
       run_id: "malformed-regrades-str",
       agent: "agy",
       model: "default",
@@ -140,4 +165,10 @@ test("regraded run displays regrade summary line and tolerates malformed regrade
     await expect(page.locator("p.regrade")).toHaveCount(0);
     await expect(page.locator("p.error")).toHaveCount(0);
   }
+
+  // Legacy result with no task_version anywhere: no "v?" and no dangling "under"
+  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/t3-regrade.json") + "#/run/legacy-no-version");
+  const legacy = page.locator("p.regrade");
+  await expect(legacy).toBeVisible();
+  await expect(legacy).toHaveText("regraded 2026-12-13: not solved · was solved");
 });
