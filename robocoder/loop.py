@@ -360,6 +360,9 @@ def solve(
                 {"seed": s.seed, "passed": s.passed, "score": s.score, "message": redact(s.message, secrets),
                  "failure_reason": s.failure_reason} for s in report.seeds])
 
+            if cancelled():
+                stopped_reason = "cancelled"
+                break
             clip = None
             if results_dir is not None and render:
                 rel = f"clips/{run_id}_a{n}.mp4"
