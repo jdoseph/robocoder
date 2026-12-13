@@ -7,8 +7,9 @@ Metric definitions (shared with web/app.js):
   runs have ``stopped_reason`` set and ``solved`` False, e.g. ``agent_limit`` or
   ``agent_error``). Incomplete runs are excluded from solve-rate, attempt, wall,
   held-out, and partial-credit denominators; a task with only incomplete runs is
-  excluded from the task denominator and shown as ``incomplete (<stopped_reason>)``
-  in the per-task matrix.
+  excluded from the task denominator and shown as ``⚠ incomplete: <label>``
+  in the per-task matrix. ``incomplete`` and ``agent errors`` columns count incomplete runs
+  and total AgentErrorRecords of all runs for the agent.
 - Best run per (agent, task): used only to pick the representative run for
   per-cell detail and links (never for headline ranking). Solved beats
   completed-unsolved beats incomplete; ties break by fewer ``attempts_used``,
@@ -50,7 +51,7 @@ Metric definitions (shared with web/app.js):
   ``score`` over those scored complete trials; averaged equally across those
   tasks, formatted as a whole percentage half-up (via ``fmt_pct``, same
   6-decimal snap as pass rate), or ``"-"`` when no complete trial is scored.
-- Per-task matrix cell: ``"-"`` if no runs; ``"incomplete (<stopped_reason>)"``
+- Per-task matrix cell: ``"-"`` if no runs; ``"⚠ incomplete: usage limit"`` (agent_limit) or ``"⚠ incomplete: agent crash"`` (agent_error)
   if only incomplete runs; for 1 complete trial, ``"✓ <att> att, <dur>"`` or
   ``"✗ <att> att"``; for ``n >= 2`` complete trials with ``k`` solved,
   ``"✓ k/n (<att> att, <dur>)"`` when ``k == n``, ``"✗ 0/n (<att> att)"`` when
@@ -208,11 +209,18 @@ def per_solve(runs: list[RunResult], successes: int) -> tuple[str, str]:
     return cost, tokens
 
 
+INCOMPLETE_NOTE = (
+    "Incomplete runs (agent crash or usage limit) are excluded from pass rate; "
+    "they are not controller failures. Tokens and cost include them."
+)
+_REASON_LABELS = {"agent_limit": "usage limit", "agent_error": "agent crash"}
+
+
 def _format_cell(runs: list[RunResult]) -> str:
     complete = [r for r in runs if not is_incomplete(r)]
     if not complete:
         b = best_run(runs)
-        return f"incomplete ({b.stopped_reason})"
+        return f"⚠ incomplete: {_REASON_LABELS.get(b.stopped_reason, b.stopped_reason)}"
     n = len(complete)
     k = sum(1 for r in complete if r.solved)
     b = best_run(complete)
@@ -265,6 +273,8 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
         overall.append((rate, name, [
             name,
             f"{len(all_solved)} / {len(all_complete)}",
+            str(sum(1 for r in agent_runs if is_incomplete(r))),
+            str(sum(len(r.agent_errors) for r in agent_runs)),
             fmt_pct(rate) if task_rates else "-",
             fmt_fixed(statistics.mean(r.attempts_used for r in all_solved), 1) if all_solved else "-",
             fmt_duration(statistics.median(walls)) if walls else "-",
@@ -289,7 +299,7 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
         matrix.append(row)
 
     overall_table = (
-        ["agent", "trials solved / complete", "pass rate", "mean attempts to solve", "median wall time", "tokens", "cost", "cost / solve", "tokens / solve", "held-out pass rate", "partial credit"],
+        ["agent", "trials solved / complete", "incomplete", "agent errors", "pass rate", "mean attempts to solve", "median wall time", "tokens", "cost", "cost / solve", "tokens / solve", "held-out pass rate", "partial credit"],
         [row for _, _, row in overall],
     )
     return overall_table, (["agent", *task_names], matrix)
@@ -350,7 +360,7 @@ def stale_runs_count(runs: list[RunResult]) -> int:
 
 
 def render_markdown(overall: Table, matrix: Table, stale_count: int = 0, trials: tuple[list[str], list[list[str]], int] | None = None) -> str:
-    body = f"# Leaderboard\n\n## Overall\n\n{markdown_table(overall)}\n\n## Per task\n\n{markdown_table(matrix)}\n"
+    body = f"# Leaderboard\n\n## Overall\n\n{markdown_table(overall)}\n\n_{INCOMPLETE_NOTE}_\n\n## Per task\n\n{markdown_table(matrix)}\n"
     if trials is not None and trials[1]:
         body += f"\n## Trials\n\n{markdown_table((trials[0], trials[1]))}\n\n_{trials_note(trials[2])}_\n"
     if stale_count > 0:
@@ -366,7 +376,7 @@ def render_html(overall: Table, matrix: Table, trials: tuple[list[str], list[lis
     )
     return (
         f"<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>robocoder leaderboard</title>"
-        f"<style>{css}</style></head><body>\n<h1>Leaderboard</h1>\n<h2>Overall</h2>\n{html_table(overall)}\n"
+        f"<style>{css}</style></head><body>\n<h1>Leaderboard</h1>\n<h2>Overall</h2>\n{html_table(overall)}\n<p>{html.escape(INCOMPLETE_NOTE)}</p>\n"
         f"<h2>Per task</h2>\n{html_table(matrix)}\n"
         + (f"<h2>Trials</h2>\n{html_table((trials[0], trials[1]))}\n<p>{html.escape(trials_note(trials[2]))}</p>\n" if trials and trials[1] else "")
         + "</body></html>\n"

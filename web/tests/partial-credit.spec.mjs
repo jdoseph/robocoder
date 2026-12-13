@@ -5,7 +5,7 @@ const url = "/web/index.html?data=" + encodeURIComponent("/web/fixtures/partial-
 test("leaderboard shows partial credit column after Held-out with '-' when unscored", async ({ page }) => {
   await page.goto(url);
   await expect(page.locator("#leaderboard thead th")).toHaveText([
-    "Agent", "Trials solved", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost",
+    "Agent", "Trials solved", "Incomplete", "Agent errors", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost",
     "Cost / solve", "Tokens / solve", "Held-out", "Partial credit",
   ]);
   const rows = page.locator("#leaderboard tbody tr");
@@ -14,7 +14,7 @@ test("leaderboard shows partial credit column after Held-out with '-' when unsco
   for (const r of await rows.all()) {
     const c = await r.locator("td").allTextContents();
     order.push(c[0]);
-    byAgent[c[0]] = { passRate: c[2], partialCredit: c[10] };
+    byAgent[c[0]] = { passRate: c[4], partialCredit: c[12] };
   }
   // Headline ranking stays pass rate (partial credit is secondary only)
   expect(order).toEqual(["unscored", "winner", "high_partial", "mixed_tie", "incomplete_only"]);

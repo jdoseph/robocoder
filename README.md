@@ -65,6 +65,7 @@ Each feature has a short video in `docs/videos/`; [docs/FEATURES.md](docs/FEATUR
 - [Adapters: any coding CLI on the leaderboard](docs/videos/adapters.mp4)
 - [Deterministic replay](docs/videos/deterministic-replay.mp4)
 - [Cost per success](docs/videos/cost-per-success.mp4)
+- [Errored attempts](docs/videos/errored-attempts.mp4)
 - [Anti-cheat detectors](docs/videos/anti-cheat.mp4)
 - [Domain randomization on held-out seeds](docs/videos/domain-randomization.mp4)
 - [Partial credit](docs/videos/partial-credit.mp4)

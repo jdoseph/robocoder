@@ -325,7 +325,7 @@ def test_loop_and_leaderboard_count_cheat_as_fail(tmp_path: Path) -> None:
 
     overall, matrix = tables([run])
     assert overall[1][0][1] == "0 / 1"
-    assert overall[1][0][2] == "0%"
+    assert overall[1][0][4] == "0%"
 
 
 def test_anti_cheat_failed_episode_replays_cleanly(tmp_path: Path) -> None:

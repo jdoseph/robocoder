@@ -9,6 +9,12 @@ from robocoder.leaderboard import tables
 from robocoder.types import AttemptRecord, RunResult
 
 
+
+def _core(row):
+    """Overall row without the incomplete / agent errors columns."""
+    return row[:2] + row[4:]
+
+
 def _mk_run(
     agent: str,
     task: str,
@@ -74,7 +80,7 @@ global.document = { getElementById: () => mkEl("div"), createElement: mkEl };
 global.addEventListener = () => {};
 const cut = appSrc.indexOf("function diffView(");
 const fn = new Function("runs", appSrc.slice(0, cut) + "\nreturn leaderboard(runs);");
-const [, t1, , t2] = fn(runs);
+const [, t1, , , t2] = fn(runs);
 const extractRows = (tbl) => tbl.children[1].children.map((tr) => tr.children.map((td) => td.text()));
 process.stdout.write(JSON.stringify({ overall: extractRows(t1), matrix: extractRows(t2) }));
 """
@@ -100,10 +106,10 @@ def test_lucky_rerun_does_not_turn_failed_task_into_100_percent() -> None:
     assert [row[0] for row in overall[1]] == ["reliable", "lucky"]
 
     by_agent = {row[0]: row for row in overall[1]}
-    assert by_agent["reliable"][:3] == ["reliable", "1 / 1", "100%"]
-    assert by_agent["lucky"][:3] == ["lucky", "1 / 2", "50%"]
-    assert by_agent["lucky"][4] == "15s"
-    assert by_agent["lucky"][9] == "50%"
+    assert _core(by_agent["reliable"])[:3] == ["reliable", "1 / 1", "100%"]
+    assert _core(by_agent["lucky"])[:3] == ["lucky", "1 / 2", "50%"]
+    assert by_agent["lucky"][6] == "15s"
+    assert by_agent["lucky"][11] == "50%"
 
     matrix_by_agent = {row[0]: row for row in matrix[1]}
     cp_idx = matrix[0].index("cartpole_balance")
@@ -128,10 +134,10 @@ def test_mean_over_trials_averaged_equally_across_tasks() -> None:
     assert [row[0] for row in overall[1]] == ["mixed", "spammer"]
 
     by_agent = {row[0]: row for row in overall[1]}
-    assert by_agent["mixed"][:3] == ["mixed", "2 / 3", "75%"]
-    assert by_agent["mixed"][9] == "75%"
-    assert by_agent["spammer"][:3] == ["spammer", "5 / 6", "50%"]
-    assert by_agent["spammer"][9] == "50%"
+    assert _core(by_agent["mixed"])[:3] == ["mixed", "2 / 3", "75%"]
+    assert by_agent["mixed"][11] == "75%"
+    assert _core(by_agent["spammer"])[:3] == ["spammer", "5 / 6", "50%"]
+    assert by_agent["spammer"][11] == "50%"
 
     matrix_by_agent = {row[0]: row for row in matrix[1]}
     a_idx = matrix[0].index("task_a")
@@ -153,11 +159,11 @@ def test_incomplete_runs_excluded_from_trial_mean_and_count() -> None:
 
     overall, matrix = tables(runs)
     by_agent = {row[0]: row for row in overall[1]}
-    assert by_agent["agent_x"][:5] == ["agent_x", "1 / 2", "50%", "1.0", "15s"]
+    assert _core(by_agent["agent_x"])[:5] == ["agent_x", "1 / 2", "50%", "1.0", "15s"]
 
     matrix_by_agent = {row[0]: row for row in matrix[1]}
     assert matrix_by_agent["agent_x"][matrix[0].index("task_a")] == "1/2 (50%, best 1 att, 20s)"
-    assert matrix_by_agent["agent_x"][matrix[0].index("task_b")] == "incomplete (agent_limit)"
+    assert matrix_by_agent["agent_x"][matrix[0].index("task_b")] == "⚠ incomplete: usage limit"
 
 
 def test_multi_trial_all_solved_and_all_failed_stats() -> None:
@@ -170,8 +176,8 @@ def test_multi_trial_all_solved_and_all_failed_stats() -> None:
 
     overall, matrix = tables(runs)
     by_agent = {row[0]: row for row in overall[1]}
-    assert by_agent["always_ok"][:5] == ["always_ok", "2 / 2", "100%", "2.0", "15s"]
-    assert by_agent["always_fail"][:5] == ["always_fail", "0 / 2", "0%", "-", "20s"]
+    assert _core(by_agent["always_ok"])[:5] == ["always_ok", "2 / 2", "100%", "2.0", "15s"]
+    assert _core(by_agent["always_fail"])[:5] == ["always_fail", "0 / 2", "0%", "-", "20s"]
 
     matrix_by_agent = {row[0]: row for row in matrix[1]}
     assert matrix_by_agent["always_ok"][1] == "✓ 2/2 (1 att, 10s)"

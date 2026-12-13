@@ -1,0 +1,88 @@
+[
+ {
+  "run_id": "ok-run",
+  "agent": "winner",
+  "model": "default",
+  "task": "cartpole_balance",
+  "solved": true,
+  "attempts_used": 1,
+  "total_wall_seconds": 10.0,
+  "started_at": "2026-01-01T00:00:00Z",
+  "harness_version": "0.1.0",
+  "git_commit": null,
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "stopped_reason": null,
+  "agent_errors": [],
+  "attempts": [
+   {
+    "attempt": 1,
+    "passed": true,
+    "failure_reasons": [],
+    "agent_seconds": 1.0,
+    "eval_seconds": 1.0,
+    "controller_code": "def control(obs, t): return [0.0]",
+    "diff_from_previous": ""
+   }
+  ]
+ },
+ {
+  "run_id": "bad-run",
+  "agent": "loser",
+  "model": "default",
+  "task": "cartpole_balance",
+  "solved": false,
+  "attempts_used": 1,
+  "total_wall_seconds": 10.0,
+  "started_at": "2026-01-01T00:00:00Z",
+  "harness_version": "0.1.0",
+  "git_commit": null,
+  "heldout_passed": false,
+  "heldout_pass_rate": 0.0,
+  "stopped_reason": null,
+  "agent_errors": [],
+  "attempts": [
+   {
+    "attempt": 1,
+    "passed": false,
+    "failure_reasons": [
+     "pole_fell"
+    ],
+    "agent_seconds": 1.0,
+    "eval_seconds": 1.0,
+    "controller_code": "def control(obs, t): return [0.0]",
+    "diff_from_previous": ""
+   }
+  ]
+ },
+ {
+  "run_id": "inc-run",
+  "agent": "limited",
+  "model": "default",
+  "task": "cartpole_balance",
+  "solved": false,
+  "attempts_used": 0,
+  "total_wall_seconds": 10.0,
+  "started_at": "2026-01-01T00:00:00Z",
+  "harness_version": "0.1.0",
+  "git_commit": null,
+  "heldout_passed": false,
+  "heldout_pass_rate": 0.0,
+  "stopped_reason": "agent_limit",
+  "agent_errors": [
+   {
+    "attempt": 1,
+    "reason": "agent_failed",
+    "message": "claude crashed",
+    "agent_seconds": 3.0
+   },
+   {
+    "attempt": 1,
+    "reason": "agent_limit",
+    "message": "usage limit reached",
+    "agent_seconds": 2.0
+   }
+  ],
+  "attempts": []
+ }
+]

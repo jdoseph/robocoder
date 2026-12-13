@@ -33,8 +33,8 @@ def test_leaderboard_tables_and_index(tmp_path: Path) -> None:
     generate(results, md, page)
     text = md.read_text()
 
-    assert "| claude (opus) | 1 / 2 | 50% | 2.0 | 4m05s | 660 | $2.00 |" in text
-    assert "| scripted | 0 / 2 | 0% | - | 4s | - | - |" in text
+    assert "| claude (opus) | 1 / 2 | 0 | 0 | 50% | 2.0 | 4m05s | 660 | $2.00 |" in text
+    assert "| scripted | 0 / 2 | 0 | 0 | 0% | - | 4s | - | - |" in text
     assert text.index("claude (opus) |") < text.index("| scripted |")
     assert "| claude (opus) | ✗ 4 att | ✓ 2 att, 3m10s |" in text
     assert "| scripted | ✗ 2 att | ✗ 2 att |" in text
@@ -75,7 +75,7 @@ def test_load_results_skips_corrupt_and_foreign_json_with_warning(tmp_path: Path
         runs = generate(results, md, page)
 
     assert [r.run_id for r in runs] == ["good1"]
-    assert "| claude (sonnet) | 1 / 1 | 100% |" in md.read_text()
+    assert "| claude (sonnet) | 1 / 1 | 0 | 0 | 100% |" in md.read_text()
     assert "claude (sonnet)" in page.read_text()
     index = json.loads((results / "index.json").read_text())
     assert [r["run_id"] for r in index] == ["good1"]

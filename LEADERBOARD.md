@@ -2,11 +2,13 @@
 
 ## Overall
 
-| agent | trials solved / complete | pass rate | mean attempts to solve | median wall time | tokens | cost | cost / solve | tokens / solve | held-out pass rate |
-|---|---|---|---|---|---|---|---|---|---|
-| agy | 3 / 3 | 100% | 1.0 | 4m32s | - | - | unknown | unknown | 100% |
-| claude | 2 / 2 | 100% | 1.5 | 33s | 265,902 | $0.18 | $0.09 | 132,951 | 100% |
-| scripted | 0 / 5 | 0% | - | 2s | - | - | unknown | unknown | - |
+| agent | trials solved / complete | incomplete | agent errors | pass rate | mean attempts to solve | median wall time | tokens | cost | cost / solve | tokens / solve | held-out pass rate | partial credit |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| agy | 3 / 3 | 0 | 0 | 100% | 1.0 | 4m32s | - | - | unknown | unknown | 100% | - |
+| claude | 2 / 2 | 0 | 0 | 100% | 1.5 | 33s | 265,902 | $0.18 | $0.09 | 132,951 | 100% | - |
+| scripted | 0 / 5 | 0 | 0 | 0% | - | 2s | - | - | unknown | unknown | - | - |
+
+_Incomplete runs (agent crash or usage limit) are excluded from pass rate; they are not controller failures. Tokens and cost include them._
 
 ## Per task
 
@@ -33,4 +35,4 @@
 
 _k = 1 (the most trials in any group); pass^k is the chance all k trials solve the task, '-' when a group has fewer than k trials. CI is the Wilson 95% interval._
 
-_3 run(s) were graded under older or unknown task rules; run `robocoder regrade` to rescore them._
+_10 run(s) were graded under older or unknown task rules; run `robocoder regrade` to rescore them._

@@ -140,11 +140,25 @@ def _run_trial_job(job: dict) -> tuple[dict, "RunResult"]:
 
 def _print_result(job: dict, result: "RunResult", trials: int) -> None:
     where = f" trial={job['trial']}" if trials > 1 else ""
+    incomplete = bool(result.stopped_reason) and not result.solved
+    status = "SOLVED" if result.solved else "INCOMPLETE" if incomplete else "unsolved"
+    extra = ""
+    if incomplete:
+        extra += f" stopped={result.stopped_reason}"
+    if result.agent_errors:
+        extra += f" agent_errors={len(result.agent_errors)}"
     print(
-        f"{job['task']:<18} {'SOLVED' if result.solved else 'unsolved':<9} attempts={result.attempts_used} "
-        f"heldout={result.heldout_pass_rate} mode={result.heldout_mode} wall={result.total_wall_seconds:.0f}s{where}",
+        f"{job['task']:<18} {status:<10} attempts={result.attempts_used} "
+        f"heldout={result.heldout_pass_rate} mode={result.heldout_mode} wall={result.total_wall_seconds:.0f}s{extra}{where}",
         flush=True,
     )
+
+
+def _summary_line(results: list) -> str:
+    solved = sum(1 for r in results if r.solved)
+    incomplete = sum(1 for r in results if r.stopped_reason and not r.solved)
+    errors = sum(len(r.agent_errors) for r in results)
+    return f"Summary: {solved} solved, {len(results) - solved - incomplete} unsolved, {incomplete} incomplete ({errors} agent errors)"
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -167,6 +181,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         heldout_cfg = resolve_heldout_config(round_id=args.heldout_round)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     all_solved = True
+    all_results: list = []
     jobs: list[dict] = []
     for agent_name in agent_names:
         agent = make_agent(agent_name, args.model, args.timeout, jail=args.jail)
@@ -202,6 +217,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         for job in jobs:
             _, result = _run_trial_job(job)
             _print_result(job, result, trials)
+            all_results.append(result)
             all_solved &= result.solved
     else:
         import multiprocessing
@@ -214,10 +230,13 @@ def cmd_run(args: argparse.Namespace) -> int:
                 for fut in as_completed(futures):
                     job, result = fut.result()
                     _print_result(job, result, trials)
+                    all_results.append(result)
                     all_solved &= result.solved
             except BaseException:
                 pool.shutdown(wait=True, cancel_futures=True)
                 raise
+    if len(all_results) > 1:
+        print(_summary_line(all_results), flush=True)
     return 0 if all_solved else 1
 
 

@@ -46,3 +46,6 @@ img, video { max-width:100% }
   table { display:block; overflow-x:auto; white-space:nowrap }
   .viewer { grid-template-columns:1fr }
 }
+.warn { color:#e0a030 }
+.incomplete-banner { color:#e0a030; border:1px solid #e0a030; background:rgba(224,160,48,.1); padding:8px 12px; border-radius:4px }
+.agent-errors table { max-width:900px }

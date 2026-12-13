@@ -21,7 +21,11 @@
         "clip": "clips/033bbe3d_a1.mp4",
         "heldout_passed": true,
         "heldout_pass_rate": 1.0,
-        "safety": null
+        "safety": null,
+        "replay": null,
+        "anti_cheat": null,
+        "heldout_randomization": null,
+        "score": null
       }
     ],
     "total_wall_seconds": 105.09,
@@ -42,6 +46,7 @@
     "max_attempts": null,
     "task_version": 2,
     "task_hash": "aa0599402b074b64f97e0e0fdebefbf27991c807ecb7f0eac665b808a5d4bebc",
+    "score": null,
     "regrades": [
       {
         "regraded_at": "2026-12-13T03:36:21+00:00",
@@ -69,7 +74,8 @@
         "failure_reasons": [],
         "message": "all seeds passed"
       }
-    ]
+    ],
+    "reported_model": null
   },
   {
     "agent": "agy",
@@ -93,7 +99,11 @@
         "clip": "clips/7e220524_a1.mp4",
         "heldout_passed": true,
         "heldout_pass_rate": 1.0,
-        "safety": null
+        "safety": null,
+        "replay": null,
+        "anti_cheat": null,
+        "heldout_randomization": null,
+        "score": null
       }
     ],
     "total_wall_seconds": 271.51,
@@ -114,6 +124,7 @@
     "max_attempts": null,
     "task_version": 1,
     "task_hash": "3e56b190f978744b7df198f5dd237b247ba95d8d28f868182f650ff90a7f460e",
+    "score": null,
     "regrades": [
       {
         "regraded_at": "2026-12-13T03:36:19+00:00",
@@ -141,7 +152,8 @@
         "failure_reasons": [],
         "message": "all seeds passed"
       }
-    ]
+    ],
+    "reported_model": null
   },
   {
     "agent": "claude",
@@ -165,7 +177,11 @@
         "clip": "clips/ac163ed3_a1.mp4",
         "heldout_passed": true,
         "heldout_pass_rate": 1.0,
-        "safety": null
+        "safety": null,
+        "replay": null,
+        "anti_cheat": null,
+        "heldout_randomization": null,
+        "score": null
       }
     ],
     "total_wall_seconds": 27.72,
@@ -186,6 +202,7 @@
     "max_attempts": null,
     "task_version": 2,
     "task_hash": "aa0599402b074b64f97e0e0fdebefbf27991c807ecb7f0eac665b808a5d4bebc",
+    "score": null,
     "regrades": [
       {
         "regraded_at": "2026-12-13T03:36:24+00:00",
@@ -213,7 +230,8 @@
         "failure_reasons": [],
         "message": "all seeds passed"
       }
-    ]
+    ],
+    "reported_model": null
   },
   {
     "agent": "claude",
@@ -239,7 +257,11 @@
         "clip": "clips/a012a578_a1.mp4",
         "heldout_passed": null,
         "heldout_pass_rate": null,
-        "safety": null
+        "safety": null,
+        "replay": null,
+        "anti_cheat": null,
+        "heldout_randomization": null,
+        "score": null
       },
       {
         "attempt": 2,
@@ -256,7 +278,11 @@
         "clip": "clips/a012a578_a2.mp4",
         "heldout_passed": true,
         "heldout_pass_rate": 1.0,
-        "safety": null
+        "safety": null,
+        "replay": null,
+        "anti_cheat": null,
+        "heldout_randomization": null,
+        "score": null
       }
     ],
     "total_wall_seconds": 38.33,
@@ -277,6 +303,7 @@
     "max_attempts": null,
     "task_version": 1,
     "task_hash": "3e56b190f978744b7df198f5dd237b247ba95d8d28f868182f650ff90a7f460e",
+    "score": null,
     "regrades": [
       {
         "regraded_at": "2026-12-13T03:36:21+00:00",
@@ -304,7 +331,8 @@
         "failure_reasons": [],
         "message": "all seeds passed"
       }
-    ]
+    ],
+    "reported_model": null
   },
   {
     "agent": "scripted",
@@ -330,7 +358,11 @@
         "clip": "clips/63fde086_a1.mp4",
         "heldout_passed": null,
         "heldout_pass_rate": null,
-        "safety": null
+        "safety": null,
+        "replay": null,
+        "anti_cheat": null,
+        "heldout_randomization": null,
+        "score": null
       }
     ],
     "total_wall_seconds": 1.39,
@@ -351,6 +383,7 @@
     "max_attempts": null,
     "task_version": 2,
     "task_hash": "aa0599402b074b64f97e0e0fdebefbf27991c807ecb7f0eac665b808a5d4bebc",
+    "score": null,
     "regrades": [
       {
         "regraded_at": "2026-12-13T03:36:27+00:00",
@@ -380,7 +413,8 @@
         ],
         "message": "seed 0: pole angle reached 0.37 rad at t=0.42 s (limit 0.35)"
       }
-    ]
+    ],
+    "reported_model": null
   },
   {
     "agent": "scripted",
@@ -406,7 +440,11 @@
         "clip": "clips/70586a67_a1.mp4",
         "heldout_passed": null,
         "heldout_pass_rate": null,
-        "safety": null
+        "safety": null,
+        "replay": null,
+        "anti_cheat": null,
+        "heldout_randomization": null,
+        "score": null
       }
     ],
     "total_wall_seconds": 2.0,
@@ -427,6 +465,7 @@
     "max_attempts": null,
     "task_version": 1,
     "task_hash": "3e56b190f978744b7df198f5dd237b247ba95d8d28f868182f650ff90a7f460e",
+    "score": null,
     "regrades": [
       {
         "regraded_at": "2026-12-13T03:36:25+00:00",
@@ -456,7 +495,8 @@
         ],
         "message": "seed 0: end effector was 0.628 m from the target at t=5.00 s moving at 0.091 m/s (needs < 0.02 m and < 0.05 m/s for 0.5 s)"
       }
-    ]
+    ],
+    "reported_model": null
   },
   {
     "agent": "scripted",
@@ -482,7 +522,11 @@
         "clip": "clips/45749348_a1.mp4",
         "heldout_passed": null,
         "heldout_pass_rate": null,
-        "safety": null
+        "safety": null,
+        "replay": null,
+        "anti_cheat": null,
+        "heldout_randomization": null,
+        "score": null
       }
     ],
     "total_wall_seconds": 3.75,
@@ -503,6 +547,7 @@
     "max_attempts": null,
     "task_version": 1,
     "task_hash": "b3660489debf9dd5fad654c65e2cb299c3bef0ccd045f41b0438387273554cc5",
+    "score": null,
     "regrades": [
       {
         "regraded_at": "2026-12-13T03:36:27+00:00",
@@ -532,7 +577,8 @@
         ],
         "message": "seed 0: block was 0.389 m from the goal at t=15.00 s (closest 0.389 m, needs < 0.05 m)"
       }
-    ]
+    ],
+    "reported_model": null
   },
   {
     "agent": "scripted",
@@ -558,7 +604,11 @@
         "clip": "clips/f8931613_a1.mp4",
         "heldout_passed": null,
         "heldout_pass_rate": null,
-        "safety": null
+        "safety": null,
+        "replay": null,
+        "anti_cheat": null,
+        "heldout_randomization": null,
+        "score": null
       }
     ],
     "total_wall_seconds": 2.24,
@@ -579,6 +629,7 @@
     "max_attempts": null,
     "task_version": 2,
     "task_hash": "6d9871f9d20c404deb1af3b28f8cd447a0d650792e0b18e710ae51b09d29cf96",
+    "score": null,
     "regrades": [
       {
         "regraded_at": "2026-12-13T03:36:28+00:00",
@@ -608,7 +659,8 @@
         ],
         "message": "seed 0: box was 0.890 m from the pad centre at t=20.00 s, height -0.000 m above the table, gap 0.130 m (needs < 0.03 m, resting, gap > 0.062 m for 0.5 s)"
       }
-    ]
+    ],
+    "reported_model": null
   },
   {
     "agent": "scripted",
@@ -634,7 +686,11 @@
         "clip": "clips/40137d50_a1.mp4",
         "heldout_passed": null,
         "heldout_pass_rate": null,
-        "safety": null
+        "safety": null,
+        "replay": null,
+        "anti_cheat": null,
+        "heldout_randomization": null,
+        "score": null
       }
     ],
     "total_wall_seconds": 2.2,
@@ -655,6 +711,7 @@
     "max_attempts": null,
     "task_version": 2,
     "task_hash": "e8ff3e56ba5cdb932dc6b3ca6a52e807f128448db2e42ac3852f1a6d3797b7fa",
+    "score": null,
     "regrades": [
       {
         "regraded_at": "2026-12-13T03:36:25+00:00",
@@ -684,7 +741,8 @@
         ],
         "message": "seed 0: torso pitch reached 0.51 rad at t=3.58 s (limit 0.5 rad)"
       }
-    ]
+    ],
+    "reported_model": null
   },
   {
     "agent": "agy",
@@ -708,7 +766,11 @@
         "clip": "clips/41ee9505_a1.mp4",
         "heldout_passed": true,
         "heldout_pass_rate": 1.0,
-        "safety": null
+        "safety": null,
+        "replay": null,
+        "anti_cheat": null,
+        "heldout_randomization": null,
+        "score": null
       }
     ],
     "total_wall_seconds": 378.14,
@@ -729,6 +791,7 @@
     "max_attempts": null,
     "task_version": 1,
     "task_hash": "b3660489debf9dd5fad654c65e2cb299c3bef0ccd045f41b0438387273554cc5",
+    "score": null,
     "regrades": [
       {
         "regraded_at": "2026-12-13T03:36:20+00:00",
@@ -756,6 +819,7 @@
         "failure_reasons": [],
         "message": "all seeds passed"
       }
-    ]
+    ],
+    "reported_model": null
   }
 ]

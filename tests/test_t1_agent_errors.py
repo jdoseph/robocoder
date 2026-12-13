@@ -35,6 +35,12 @@ class ScriptedOutcomeAgent:
         return AgentCallResult(ok, 0.25, log, 10, 5, 0.01)
 
 
+
+def _core(row):
+    """Overall row without the incomplete / agent errors columns."""
+    return row[:2] + row[4:]
+
+
 def test_transient_agent_failure_does_not_count_as_attempt(tmp_path: Path) -> None:
     task = get_task("cartpole_balance")
     ref_code = task.reference_path.read_text()
@@ -246,17 +252,17 @@ def test_leaderboard_excludes_incomplete_runs_from_solve_rate_and_matches_web() 
 
     overall, matrix = tables(runs)
     by_agent = {row[0]: row for row in overall[1]}
-    assert by_agent["agent_a"][:3] == ["agent_a", "1 / 1", "100%"]
-    assert by_agent["agent_a"][4] == "10s"
-    assert by_agent["agent_b"][:3] == ["agent_b", "0 / 0", "-"]
-    assert by_agent["agent_b"][4] == "-"
-    assert by_agent["agent_c"][:3] == ["agent_c", "0 / 1", "0%"]
+    assert _core(by_agent["agent_a"])[:3] == ["agent_a", "1 / 1", "100%"]
+    assert by_agent["agent_a"][6] == "10s"
+    assert _core(by_agent["agent_b"])[:3] == ["agent_b", "0 / 0", "-"]
+    assert by_agent["agent_b"][6] == "-"
+    assert _core(by_agent["agent_c"])[:3] == ["agent_c", "0 / 1", "0%"]
     assert [row[0] for row in overall[1]] == ["agent_a", "agent_c", "agent_b"]
 
     matrix_by_agent = {row[0]: row for row in matrix[1]}
     arm_idx = matrix[0].index("arm_reach")
-    assert matrix_by_agent["agent_a"][arm_idx] == "incomplete (agent_limit)"
-    assert matrix_by_agent["agent_b"][arm_idx] == "incomplete (agent_error)"
+    assert matrix_by_agent["agent_a"][arm_idx] == "⚠ incomplete: usage limit"
+    assert matrix_by_agent["agent_b"][arm_idx] == "⚠ incomplete: agent crash"
     assert matrix_by_agent["agent_c"][arm_idx] == "✗ 2 att"
 
     driver = r"""
@@ -277,7 +283,7 @@ global.document = { getElementById: () => mkEl("div"), createElement: mkEl };
 global.addEventListener = () => {};
 const cut = appSrc.indexOf("function diffView(");
 const fn = new Function("runs", appSrc.slice(0, cut) + "\nreturn leaderboard(runs);");
-const [, t1, , t2] = fn(runs);
+const [, t1, , , t2] = fn(runs);
 const extractRows = (tbl) => tbl.children[1].children.map((tr) => tr.children.map((td) => td.text()));
 process.stdout.write(JSON.stringify({ overall: extractRows(t1), matrix: extractRows(t2) }));
 """

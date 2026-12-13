@@ -28,12 +28,12 @@ def _run(agent, rid, solved, attempts, errors=(), stopped=None, task="t") -> Run
 def _cells(runs, agent="a"):
     overall, _ = tables(runs)
     row = next(r for r in overall[1] if r[0] == agent)
-    return row[7], row[8]
+    return row[9], row[10]
 
 
 def test_header_has_cost_per_solve_columns_after_cost() -> None:
     overall, _ = tables([_run("a", "r", True, [_att(passed=True, c=1.0)])])
-    assert overall[0][5:] == HEADER_TAIL
+    assert overall[0][7:] == HEADER_TAIL
     assert "cost / solve" in render_markdown(overall, ([], []))
 
 
@@ -106,7 +106,7 @@ def test_markdown_and_web_agree_on_fixture() -> None:
     overall, _ = tables(runs)
     web = _run_web_leaderboard(runs)
     assert overall[1] == web["overall"]
-    assert {r[0]: r[7:9] for r in overall[1]}["tie"] == ["$0.51", "2"]
+    assert {r[0]: r[9:11] for r in overall[1]}["tie"] == ["$0.51", "2"]
 
 
 # ---- review fixes: invalid values, summation order, overflow, int formatting ----
@@ -120,7 +120,7 @@ def _both(runs, agent="a"):
     py = _cells(runs, agent)
     web = _run_web_leaderboard(runs)["overall"]
     w = next(r for r in web if r[0] == agent)
-    return py, (w[7], w[8])
+    return py, (w[9], w[10])
 
 
 @pytest.mark.parametrize("c", [-0.05, -0.5, -0.005, -0.004, -1.235])
@@ -163,7 +163,7 @@ def test_summation_order_matches_input_order() -> None:
     assert py == web
     overall, _ = tables(runs)
     w = next(r for r in _run_web_leaderboard(runs)["overall"] if r[0] == "a")
-    assert overall[1][0][6] == w[6]
+    assert overall[1][0][8] == w[8]
 
 
 @pytest.mark.parametrize("vals", [[1e21], [1e26], [1e308, 1e308], [1e15], [1e14]])

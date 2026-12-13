@@ -88,11 +88,11 @@ test("multi-trial leaderboard ranks by mean over complete trials and shows per-c
   // steady (100%) must rank above lucky (50%) even though lucky had a lucky win
   await expect(rows.nth(0).locator("td").nth(0)).toHaveText("steady");
   await expect(rows.nth(0).locator("td").nth(1)).toHaveText("1 / 1");
-  await expect(rows.nth(0).locator("td").nth(2)).toHaveText("100%");
+  await expect(rows.nth(0).locator("td").nth(4)).toHaveText("100%");
 
   await expect(rows.nth(1).locator("td").nth(0)).toHaveText("lucky");
   await expect(rows.nth(1).locator("td").nth(1)).toHaveText("1 / 2");
-  await expect(rows.nth(1).locator("td").nth(2)).toHaveText("50%");
+  await expect(rows.nth(1).locator("td").nth(4)).toHaveText("50%");
 
   const luckyCell = page.locator("#matrix a", { hasText: "1/2 (50%, best 2 att, 10s)" });
   await expect(luckyCell).toBeVisible();

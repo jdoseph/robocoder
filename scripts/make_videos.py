@@ -1173,6 +1173,88 @@ def pinned_env(work: Path) -> Frames:
     return frames
 
 
+def errored_attempts(work: Path) -> Frames:
+    from robocoder.leaderboard import tables
+    from robocoder.types import AgentErrorRecord, AttemptRecord, RunResult
+
+    task = get_task("arm_reach")
+    bad_rep = run(task.name, zero_controller(work, task.action_dim), work, "ea_bad")
+    good_rep = run(task.name, task.reference_path, work, "ea_good")
+    b, g = bad_rep.seeds[0], good_rep.seeds[0]
+
+    frames = card("Agent errors are not attempts", [
+        "Sometimes the coding agent itself fails:",
+        "  the CLI crashes, times out, or hits a usage limit.",
+        "",
+        "No controller was written, so nothing was graded.",
+        "Counting that as a failed attempt blames the",
+        "controller for an outage.",
+    ], 4.5)
+    frames += clip(gif_frames(b.gif)[::2], f"A real failed attempt: controller ran, {b.failure_reason}. Counts.", BAD, dup=2)
+    frames += clip(gif_frames(g.gif)[::2], f"A real solved attempt: {'PASS' if g.passed else 'FAIL'}. Counts.", GOOD, dup=2)
+    frames += card("An agent error: nothing ran in MuJoCo", [
+        "agent_errors[0]:",
+        "  attempt 1   reason agent_limit",
+        "  message     usage limit reached, resets in 5h",
+        "",
+        "Run stopped: stopped_reason = agent_limit",
+        "-> incomplete, left OUT of the pass-rate denominator.",
+    ], 5, ACCENT, mono=True, size=16)
+
+    def rec(i: int, ok: bool) -> AttemptRecord:
+        return AttemptRecord(attempt=i, passed=ok, failure_reasons=[] if ok else ["reach"], agent_seconds=1.0, eval_seconds=1.0)
+
+    def fake(agent: str, i: int, solved: bool, n_att: int, errors: int = 0, stopped: str | None = None) -> RunResult:
+        atts = [rec(j + 1, solved and j == n_att - 1) for j in range(n_att)]
+        errs = [AgentErrorRecord(attempt=n_att + 1, reason=stopped or "agent_error", message="usage limit", agent_seconds=2.0)
+                for _ in range(errors)]
+        return RunResult(
+            agent=agent, model="default", task="arm_reach", solved=solved, attempts_used=len(atts), attempts=atts,
+            total_wall_seconds=1.0, started_at="2026-01-01T00:00:00+00:00", harness_version="0", git_commit=None,
+            run_id=f"{agent}{i}", trial=i, agent_errors=errs, stopped_reason=stopped,
+        )
+
+    runs = [fake("agent-A", 0, True, 1), fake("agent-A", 1, True, 2), fake("agent-A", 2, False, 0, errors=2, stopped="agent_limit")]
+    runs += [fake("agent-B", 0, True, 1), fake("agent-B", 1, True, 1), fake("agent-B", 2, False, 3)]
+    (header, rows), _ = tables(runs)
+    low = [h.lower() for h in header]
+    want = [h for h in header if h.lower() in ("agent", "pass rate") or "incomplete" in h.lower() or "agent error" in h.lower()]
+    assert any("incomplete" in h for h in low) and any("agent error" in h for h in low), header
+    idx = [header.index(c) for c in want]
+    table = [[r[i] for i in idx] for r in rows]
+    widths = [max(len(x[j]) for x in [want, *table]) for j in range(len(want))]
+    fmt = lambda r: "  ".join(c.ljust(w) for c, w in zip(r, widths))
+    frames += card("SYNTHETIC runs, real Overall table", [
+        "A: 2 solved + 1 run stopped by a usage limit",
+        "B: 2 solved + 1 run whose controller failed",
+        "",
+        fmt(want), *[fmt(r) for r in table],
+        "",
+        "A: 2/2 complete = 100%. B: 2/3 = 67%.",
+        "The outage is shown, not scored.",
+    ], 8, ACCENT, mono=True, size=14)
+    shot = ROOT / "docs" / "videos" / "_t1_viewer.png"
+    if shot.exists():
+        img = Image.open(shot).convert("RGB")
+        img.thumbnail((W, H - 40))
+        canvas = Image.new("RGB", (W, H), BG)
+        canvas.paste(img, ((W - img.width) // 2, 4))
+        ImageDraw.Draw(canvas).text((24, H - 32), "Viewer: amber banner + Agent errors table, no X attempt rows", fill=FG, font=font(16))
+        frames += [np.asarray(canvas)] * round(5 * FPS)
+    frames += card("Where it shows", [
+        "CLI:   INCOMPLETE ... stopped=agent_limit agent_errors=2",
+        "       Summary: 2 solved, 1 unsolved, 1 incomplete",
+        "LEADERBOARD.md + web: Incomplete, Agent errors columns",
+        "Viewer: amber banner, separate Agent errors table",
+        "",
+        "Cost still counts the failed calls (they were billed).",
+    ], 5.5, GOOD, mono=True, size=14)
+    assert all(f.shape == (H, W, 3) and f.std() > 5 for f in frames[:: FPS // 2]), "blank frame"
+    assert 15 <= len(frames) / FPS <= 40, len(frames) / FPS
+    print(f"duration {len(frames) / FPS:.1f}s")
+    return frames
+
+
 FEATURES = {
     "feedback_loop": feedback_loop,
     "task_suite": task_suite,
@@ -1194,6 +1276,7 @@ FEATURES = {
     "domain-randomization": domain_randomization,
     "partial-credit": partial_credit,
     "pinned-env": pinned_env,
+    "errored-attempts": errored_attempts,
 }
 
 

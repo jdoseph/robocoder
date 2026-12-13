@@ -55,7 +55,7 @@ def test_trials_table_empty() -> None:
 def test_existing_overall_and_matrix_unchanged_by_trials() -> None:
     runs = _group("lucky", "t1", [True, False, False, True, True])
     overall, matrix = tables(runs)
-    assert overall[1][0][:3] == ["lucky", "3 / 5", "60%"]
+    assert overall[1][0][:2] + overall[1][0][4:5] == ["lucky", "3 / 5", "60%"]
     assert matrix[1][0][1] == "3/5 (60%, best 1 att, 10s)"
 
 

@@ -81,13 +81,15 @@ const wallKey = (r) => (r.total_wall_seconds != null && Number.isFinite(r.total_
 const bestRun = (rs) => [...rs].sort((a, b) =>
   (!a.solved - !b.solved) || (isIncomplete(a) - isIncomplete(b)) || (a.attempts_used - b.attempts_used) ||
   (wallKey(a) - wallKey(b)) || cmp(a.run_id, b.run_id))[0];
+const REASON_LABELS = { agent_limit: "usage limit", agent_error: "agent crash" };
+const INCOMPLETE_NOTE = "Incomplete runs (agent crash or usage limit) are excluded from pass rate; they are not controller failures. Tokens and cost include them.";
 const yesNo = (v) => (v == null ? "–" : v ? "✓ pass" : "✗ fail");
 
 function cellInfo(rs) {
   const complete = rs.filter((r) => !isIncomplete(r));
   if (!complete.length) {
     const b = bestRun(rs);
-    return { run: b, cls: "muted", text: `incomplete (${b.stopped_reason})` };
+    return { run: b, cls: "warn", text: `⚠ incomplete: ${REASON_LABELS[b.stopped_reason] || b.stopped_reason}` };
   }
   const n = complete.length;
   const k = complete.filter((r) => r.solved).length;
@@ -188,6 +190,8 @@ function leaderboard(runs) {
       passRate: taskRates.length ? mean(taskRates) : null,
       solved: allSolved.length,
       attempted: allComplete.length,
+      incomplete: rs.filter(isIncomplete).length,
+      agentErrors: sum(rs.map((r) => (r.agent_errors || []).length)),
       meanAtt: mean(allSolved.map((r) => r.attempts_used)),
       medWall: median(walls),
       tok: tok.length ? sum(tok) : null,
@@ -198,12 +202,14 @@ function leaderboard(runs) {
       score: taskScores.length ? mean(taskScores) : null,
     };
   }).sort((x, y) => ((y.passRate ?? -1) - (x.passRate ?? -1)) || cmp(x.a, y.a));
-  const head = ["Agent", "Trials solved", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost", "Cost / solve", "Tokens / solve", "Held-out", "Partial credit"];
+  const head = ["Agent", "Trials solved", "Incomplete", "Agent errors", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost", "Cost / solve", "Tokens / solve", "Held-out", "Partial credit"];
   const t1 = el("table", { id: "leaderboard" },
     el("thead", {}, el("tr", {}, ...head.map((h, i) => el("th", i ? { class: "num" } : {}, h)))),
     el("tbody", {}, ...rows.map((r) => el("tr", {},
       el("td", {}, r.a),
       el("td", { class: "num" }, `${r.solved} / ${r.attempted}`),
+      el("td", { class: "num incomplete-count" }, String(r.incomplete)),
+      el("td", { class: "num agent-error-count" }, String(r.agentErrors)),
       el("td", { class: "num" }, r.passRate == null ? "-" : pct(r.passRate)),
       el("td", { class: "num" }, fmtNum(r.meanAtt)),
       el("td", { class: "num" }, fmtDur(r.medWall)),
@@ -214,6 +220,7 @@ function leaderboard(runs) {
       el("td", { class: "num heldout" }, r.ho == null ? "-" : pct(r.ho)),
       el("td", { class: "num partial-credit" }, r.score == null ? "-" : pct(r.score)),
     ))));
+  const note = el("p", { id: "incomplete-note", class: "muted" }, INCOMPLETE_NOTE);
   const t2 = el("table", { id: "matrix" },
     el("thead", {}, el("tr", {}, el("th", {}, "Agent"), ...tasks.map((t) => el("th", {}, t)))),
     el("tbody", {}, ...agents.map((a) => el("tr", {}, el("td", {}, a), ...tasks.map((t) => {
@@ -222,7 +229,7 @@ function leaderboard(runs) {
       const { run: r, cls, text } = cellInfo(rs);
       return el("td", {}, el("a", { href: `#/run/${encodeURIComponent(r.run_id)}`, class: cls ? `num ${cls}` : "num" }, text));
     })))));
-  return [el("h2", {}, "Leaderboard"), t1, el("h2", {}, "Per task"), t2, ...trialsView(runs)];
+  return [el("h2", {}, "Leaderboard"), t1, note, el("h2", {}, "Per task"), t2, ...trialsView(runs)];
 }
 
 function diffView(text) {
@@ -348,6 +355,21 @@ function runView(runs, id) {
     list.append(el("li", {}, b));
   });
   if (run.attempts.length) show(run.attempts[0]);
+  const errs = run.agent_errors || [];
+  const reasonLabel = REASON_LABELS[run.stopped_reason] || run.stopped_reason;
+  const banner = isIncomplete(run)
+    ? el("p", { class: "incomplete-banner" }, `⚠ Run incomplete (${reasonLabel}) — excluded from pass rate, not a controller failure`)
+    : null;
+  const errSection = errs.length
+    ? el("div", { class: "agent-errors" },
+      el("h2", {}, `Agent errors (${errs.length})`),
+      el("table", {},
+        el("thead", {}, el("tr", {}, ...["Before attempt", "Reason", "Agent time", "Message"].map((h) => el("th", {}, h)))),
+        el("tbody", {}, ...errs.map((e) => el("tr", {},
+          el("td", { class: "num" }, String(e.attempt)), el("td", { class: "num" }, e.reason),
+          el("td", { class: "num" }, fmtDur(e.agent_seconds)), el("td", {}, e.message))))))
+    : null;
+  const noAttempts = run.attempts.length ? null : el("p", { class: "muted no-attempts" }, "No controller attempts were graded in this run");
   const statusText = run.solved ? "solved" : isIncomplete(run) ? `incomplete (${run.stopped_reason})` : "not solved";
   const errCount = (run.agent_errors || []).length;
   const errSuffix = errCount ? ` · ${errCount} agent error${errCount === 1 ? "" : "s"}` : "";
@@ -371,8 +393,11 @@ function runView(runs, id) {
     el("h2", {}, `${agentKey(run)} on ${run.task}`),
     el("p", { class: "muted num" },
       `${statusText} · ${run.attempts_used} attempts${errSuffix} · ${fmtDur(run.total_wall_seconds)} · held-out ${yesNo(run.heldout_passed)}${scoreSuffix}`),
+    banner,
     ...regradeNodes,
-    el("div", { class: "viewer" }, list, detail),
+    errSection,
+    noAttempts,
+    ...(run.attempts.length ? [el("div", { class: "viewer" }, list, detail)] : []),
   ];
 }
 
@@ -389,7 +414,13 @@ function clean(data) {
     total_wall_seconds: Number(r.total_wall_seconds) || 0,
     stopped_reason: r.stopped_reason ? String(r.stopped_reason) : null,
     score: unit(r.score),
-    agent_errors: (Array.isArray(r.agent_errors) ? r.agent_errors : []).filter((x) => x && typeof x === "object"),
+    agent_errors: (Array.isArray(r.agent_errors) ? r.agent_errors : []).filter((x) => x && typeof x === "object").map((x) => ({
+      ...x,
+      attempt: Number.isFinite(Number(x.attempt)) && x.attempt != null ? Number(x.attempt) : 0,
+      reason: String(x.reason ?? "unknown"),
+      message: String(x.message ?? ""),
+      agent_seconds: Number.isFinite(Number(x.agent_seconds)) && x.agent_seconds != null ? Number(x.agent_seconds) : 0,
+    })),
     regrades: (Array.isArray(r.regrades) ? r.regrades : [])
       .filter((x) => x && typeof x === "object" && !Array.isArray(x))
       .map((x) => ({

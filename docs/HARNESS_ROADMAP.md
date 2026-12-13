@@ -15,10 +15,10 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 **Status 2026-12-13 12:45 JST:** done: O5 (bbd516c), O2 CI (af86264), T1 (7772371), T2 grader audit (1213015), T7 (5c0cc03), held-out salt T5 (f716f4b), O1 resume (106a966; budget/held-out matching fixed in bb6342d), T3 task versioning + `robocoder regrade`. R3 sim slice done (see item 9; hardware parts open). Next by build order: Trustworthy score 1-6.
 
 1. **O5 — Static server allowlist** — `S` · *DONE (`bbd516c`)* · Serve only `web/`, `results/`, and `docs/` from `web/server.mjs` · [O5](BACKLOG_RESEARCH.md#L141)
-2. **T1 — Agent errors are not attempts** — `S` · Count agent CLI failures, timeouts, and usage-limit stops as `errored` (not failed attempts) and report separately · [T1](BACKLOG_RESEARCH.md#L47)
+2. **T1 — Agent errors are not attempts** — `S` · *DONE (`7772371` data + denominators; display: CLI INCOMPLETE/summary, leaderboard Incomplete + Agent errors columns, viewer banner + Agent errors table, #29)* · Count agent CLI failures, timeouts, and usage-limit stops as `errored` (not failed attempts) and report separately · [T1](BACKLOG_RESEARCH.md#L47)
 3. **O1 — Resume interrupted suites** — `S` · `robocoder suite` runs agent/task jobs, skips finished ones, and retries errored ones · [O1](BACKLOG_RESEARCH.md#L137)
 4. **O2 — GitHub Actions CI** — `S` · Cheap CI (no secrets, no paid model calls) running pytest, reference controllers, grader audit, and Playwright on every push · [O2](BACKLOG_RESEARCH.md#L138)
-5. **T7 — Rank by mean over trials, not `best_run`** — `S` · Make mean across trials the headline metric and demote `best_run` to a secondary column · [T7](BACKLOG_RESEARCH.md#L53)
+5. **T7 — Rank by mean over trials, not `best_run`** — `S` · *DONE (`5c0cc03`)* · Make mean across trials the headline metric and demote `best_run` to a secondary column · [T7](BACKLOG_RESEARCH.md#L53)
 6. **T5 — Held-out seed rotation** — `S` · Derive held-out seeds from a secret per-round salt that is never committed (gitignored file or env var) and rotate between rounds · [T5](BACKLOG_RESEARCH.md#L51)
 7. **T2 — Grader audit suite** — `M` · Keep per-task passing reference variants plus failing exploit/near-miss controllers and run them in CI · [T2](BACKLOG_RESEARCH.md#L48)
 8. **T3 — Task versioning + regrade command** — `S` · *DONE (2026-12-13; regraded the 10 runs in results/, 0 verdicts changed)* · Store task version and content hash in every result and add `robocoder regrade` to rescore saved controllers after task fixes · [T3](BACKLOG_RESEARCH.md#L49)

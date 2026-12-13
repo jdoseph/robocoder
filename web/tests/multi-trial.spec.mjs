@@ -21,9 +21,9 @@ test("existing leaderboard ranking still uses mean solve rate", async ({ page })
   await page.goto(url);
   const rows = page.locator("#leaderboard tbody tr");
   await expect(rows.nth(0).locator("td").nth(0)).toHaveText("ace");
-  await expect(rows.nth(0).locator("td").nth(2)).toHaveText("100%");
+  await expect(rows.nth(0).locator("td").nth(4)).toHaveText("100%");
   await expect(rows.nth(1).locator("td").nth(0)).toHaveText("fresh (v2)");
   await expect(rows.nth(2).locator("td").nth(0)).toHaveText("lucky");
   await expect(rows.nth(2).locator("td").nth(1)).toHaveText("3 / 5");
-  await expect(rows.nth(2).locator("td").nth(2)).toHaveText("60%");
+  await expect(rows.nth(2).locator("td").nth(4)).toHaveText("60%");
 });

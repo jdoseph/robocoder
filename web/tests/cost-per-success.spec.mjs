@@ -5,14 +5,14 @@ const url = "/web/index.html?data=" + encodeURIComponent("/web/fixtures/cost-per
 test("leaderboard shows cost / solve and tokens / solve, honest about unknowns", async ({ page }) => {
   await page.goto(url);
   await expect(page.locator("#leaderboard thead th")).toHaveText([
-    "Agent", "Trials solved", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost",
+    "Agent", "Trials solved", "Incomplete", "Agent errors", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost",
     "Cost / solve", "Tokens / solve", "Held-out", "Partial credit",
   ]);
   const rows = page.locator("#leaderboard tbody tr");
   const byAgent = {};
   for (const r of await rows.all()) {
     const c = await r.locator("td").allTextContents();
-    byAgent[c[0]] = c.slice(7, 9);
+    byAgent[c[0]] = c.slice(9, 11);
   }
   // spend counts the failed run, the incomplete run and the agent_error record: $0.50 / 1 solve
   expect(byAgent.costed).toEqual(["$0.50", "515"]);
