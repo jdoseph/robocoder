@@ -58,7 +58,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 def urllib_transport(url: str, headers: dict, body: bytes, timeout: float) -> tuple[int, bytes]:
     check_url(url)
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    opener = urllib.request.build_opener(_NoRedirect)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)  # env proxies must never see the key
     try:
         with opener.open(req, timeout=timeout) as resp:
             return resp.status, resp.read(8_000_000)
