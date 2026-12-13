@@ -333,6 +333,13 @@ function physicsEl(rows) {
     table);
 }
 
+// Reason codes plus the one-sentence message; shared by the run viewer and #/play.
+function failureP(at) {
+  return el("p", { id: "failure" },
+    el("span", { class: "num" }, at.failure_reasons.join(", ") || (at.passed ? "" : "unknown")),
+    at.message ? el("span", {}, ` ${at.message}`) : null);
+}
+
 function runView(runs, id) {
   const run = runs.find((r) => r.run_id === id);
   if (!run) return [el("p", { class: "error" }, `No run ${id}`), el("p", {}, el("a", { href: "#/" }, "← Leaderboard"))];
@@ -346,9 +353,7 @@ function runView(runs, id) {
     detail.replaceChildren(
       clipEl(at.clip),
       el("h2", {}, at.passed ? "Passed" : "Failed"),
-      el("p", { id: "failure" },
-        el("span", { class: "num" }, reasons.join(", ") || (at.passed ? "" : "unknown")),
-        at.message ? el("span", {}, ` ${at.message}`) : null),
+      failureP(at),
       ...(at.safety ? [safetyEl(at.safety)] : []),
       ...(at.replay ? [replayEl(at.replay)] : []),
       ...(at.anti_cheat ? [antiCheatEl(at.anti_cheat)] : []),
@@ -403,10 +408,10 @@ function runView(runs, id) {
     const newStatus = (rg.new.solved ?? run.solved) ? "solved" : "not solved";
     const reasons = rg.failure_reasons.length ? ` (${rg.failure_reasons.join(", ")})` : "";
     const prevStatus = rg.previous.solved ? "solved" : "not solved";
-    const prevVer = rg.previous.task_version != null ? `v${rg.previous.task_version}` : "";
+    const prevVer = rg.previous.task_version != null ? `task v${rg.previous.task_version}` : "an unrecorded task version";
     regradeNodes.push(
       el("p", { class: "muted regrade" },
-        `regraded ${date}${newVer}: ${newStatus}${reasons} · was ${prevStatus}${prevVer ? ` under ${prevVer}` : ""}`),
+        `regraded ${date}${newVer}: ${newStatus}${reasons} · was ${prevStatus} under ${prevVer}`),
     );
   }
   const scoreSuffix = typeof run.score === "number" && Number.isFinite(run.score) ? ` · partial credit ${pct(run.score)}` : "";
@@ -509,6 +514,16 @@ async function main() {
     document.getElementById("source").append(el("span", { id: "dup-note", class: "muted" }, `${dupes} duplicate run(s) ignored`));
   }
   const render = () => {
+    if (/^#\/play(\/|$)/.test(location.hash)) {
+      // Lazy import: keeps app.js free of static imports (tests evaluate its source directly).
+      import("./play.js").then(({ playView, parsePlayHash }) => {
+        const play = parsePlayHash(location.hash);
+        if (play && /^#\/play(\/|$)/.test(location.hash)) {
+          app.replaceChildren(...playView(runs, { el, diffView, clipEl, failureP, fmtDur, agentKey, pct }, play));
+        }
+      });
+      return;
+    }
     const m = location.hash.match(/^#\/run\/(.+)$/);
     let id = null;
     if (m) {

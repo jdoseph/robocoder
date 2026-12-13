@@ -155,7 +155,7 @@ test("regraded run displays regrade summary line and tolerates malformed regrade
   await expect(regradeNote).toBeVisible();
   await expect(regradeNote).toHaveClass(/muted/);
   await expect(regradeNote).toContainText("regraded 2026-12-13 under task v2: not solved (pole_fell)");
-  await expect(regradeNote).toContainText("was solved");
+  await expect(regradeNote).toContainText("was solved under an unrecorded task version");
   await expect(regradeNote).not.toContainText("v?");
 
   // Malformed regrades (non-list and non-object entries) render without error and omit p.regrade
@@ -170,5 +170,5 @@ test("regraded run displays regrade summary line and tolerates malformed regrade
   await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/t3-regrade.json") + "#/run/legacy-no-version");
   const legacy = page.locator("p.regrade");
   await expect(legacy).toBeVisible();
-  await expect(legacy).toHaveText("regraded 2026-12-13: not solved · was solved");
+  await expect(legacy).toHaveText("regraded 2026-12-13: not solved · was solved under an unrecorded task version");
 });

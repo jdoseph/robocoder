@@ -53,3 +53,18 @@ img, video { max-width:100% }
 .leak-clean { color:#2e8b57 }
 .leak-unknown { color:#888 }
 .leak-findings { margin:.2em 0 1em 1.2em; padding:0; font-size:.9em }
+/* playground (#/play): three panes, stacked on narrow screens */
+.play-banner { color:#e0a030; border:1px solid #e0a030; background:rgba(224,160,48,.1); padding:8px 12px; border-radius:4px }
+.panes { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:16px; align-items:start }
+.pane { background:var(--panel); border:1px solid var(--line); border-radius:4px; padding:4px 14px 14px; min-width:0 }
+.pane h2 { margin-top:12px }
+.pane h3 { font-size:13px; margin:14px 0 6px; color:var(--muted); font-weight:500 }
+.templates { list-style:none; margin:0 0 12px; padding:0 }
+.templates li { border-bottom:1px solid var(--line); padding:6px 0 }
+.templates button, #play-attempts button { background:var(--bg); color:var(--text); border:1px solid var(--line); padding:4px 10px; border-radius:4px; cursor:pointer; font:inherit; min-height:32px }
+.templates button[aria-pressed=true], #play-attempts button[aria-pressed=true] { border-color:var(--accent) }
+.templates .goal, .templates .count { display:block; font-size:12.5px }
+#play-attempts { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0 }
+#run-select { width:100%; max-width:100%; background:var(--bg); color:var(--text); border:1px solid var(--line); padding:6px; font:inherit }
+button:focus-visible, select:focus-visible, a:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+@media (max-width: 900px) { .panes { grid-template-columns:1fr } }
