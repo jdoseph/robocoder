@@ -91,3 +91,19 @@ def test_stale_lock_file_does_not_block(env, monkeypatch):
     t.start()
     t.join(60)
     assert len(calls) == 1
+
+
+def test_unknown_agent_job_does_not_abort_suite(env, monkeypatch):
+    from robocoder.suite import load_state, state_path
+
+    (env / "s.toml").write_text(
+        'max_attempts = 1\n\n[[job]]\nagent = "bogus"\ntasks = ["cartpole_balance"]\n\n' + SUITE.split("max_attempts = 1\n", 1)[1]
+    )
+    calls: list[int] = []
+    orig = ScriptedAgent.write_controller
+    monkeypatch.setattr(ScriptedAgent, "write_controller", lambda self, w, p: (calls.append(1), orig(self, w, p))[1])
+    code = run_suite(Path("s.toml"))  # must not raise KeyError
+    assert code != 0
+    assert len(calls) == 1  # the scripted job still ran
+    jobs = load_state(state_path(Path("s.toml"), Path("results")))["jobs"]
+    assert [r["status"] for k, r in jobs.items() if k.startswith("bogus")] == ["error"]
