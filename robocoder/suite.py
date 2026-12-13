@@ -1,8 +1,11 @@
 """`robocoder suite SUITE.toml`: resumable agent/task job lists with a crash-safe state file."""
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import json
+import os
 import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
@@ -114,6 +117,34 @@ def save_state(path: Path, state: dict) -> None:
     atomic_write_text(path, json.dumps(state, indent=2, sort_keys=True))
 
 
+def job_lock_path(results_dir: Path, key: str) -> Path:
+    return results_dir / "suites" / "locks" / f"{hashlib.sha256(key.encode()).hexdigest()[:16]}.lock"
+
+
+@contextlib.contextmanager
+def _flock(path: Path):
+    """Exclusive advisory lock on `path`, blocking. The kernel drops it when the holder exits or
+    crashes, so a lock file left behind by a dead process never blocks anyone (no pid checks needed)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode())  # informational only
+        yield
+    finally:
+        os.close(fd)  # closing releases the lock
+
+
+def _commit_rec(sp: Path, key: str, rec: dict) -> None:
+    """Merge one job record into the on-disk state under a state lock, so concurrent suite runs
+    do not clobber each other's records."""
+    with _flock(sp.with_suffix(".lock")):
+        disk = load_state(sp)
+        disk["jobs"][key] = rec
+        save_state(sp, disk)
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -194,40 +225,44 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
     failed = incomplete = False
     results: list = []
     for job, key, plan, existing in rows:
-        rec = state["jobs"].setdefault(key, {})
-        if existing is not None:
-            print(f"{job['task']:<18} {'SOLVED' if existing.solved else 'unsolved':<9} SKIPPED (complete run_id={existing.run_id} trial={job['trial']})")
-            rec.update(status="complete", run_id=existing.run_id)
+        with contextlib.ExitStack() as stack:
+            if existing is None:
+                # One live runner per job: wait for another process running it, then reuse its result.
+                stack.enter_context(_flock(job_lock_path(results_dir, key)))
+                _, existing = _find(job, results_dir, commit, heldout_for(job["heldout_round"]))
+            rec = load_state(sp)["jobs"].get(key) or state["jobs"].get(key, {})
+            if existing is not None:
+                print(f"{job['task']:<18} {'SOLVED' if existing.solved else 'unsolved':<9} SKIPPED (complete run_id={existing.run_id} trial={job['trial']})")
+                rec.update(status="complete", run_id=existing.run_id)
+                rec.pop("error", None)
+                rec.setdefault("attempts", 0)
+                _commit_rec(sp, key, rec)
+                f, i = cli._classify(existing)
+                failed |= f
+                incomplete |= i
+                continue
             rec.pop("error", None)
-            rec.setdefault("attempts", 0)
-            save_state(sp, state)
-            f, i = cli._classify(existing)
-            failed |= f
-            incomplete |= i
-            continue
-        rec.pop("error", None)
-        rec.update(status="running", run_id=None, attempts=int(rec.get("attempts", 0)) + 1, updated_at=_now())
-        save_state(sp, state)
-        try:
-            run_job = {
-                **job, "results_dir": str(results_dir),
-                "out_dir": str(Path("runs") / f"{stamp}_{job['agent']}_{job['model']}_{job['task']}_t{job['trial']}"),
-            }
-            _, result = cli._run_trial_job(run_job)
-        except Exception as exc:
-            rec.update(status="error", error=f"{type(exc).__name__}: {exc}", updated_at=_now())
-            print(f"{job['task']:<18} ERROR      {type(exc).__name__}: {exc}", flush=True)
-            incomplete = True
-        else:
-            rec.update(status="complete" if loop.is_complete_result(result) else "incomplete", run_id=result.run_id, updated_at=_now())
-            rec.pop("error", None)
-            cli._print_result(job, result, job["trials"])
-            results.append(result)
-            f, i = cli._classify(result)
-            failed |= f
-            incomplete |= i
-        save_state(sp, state)
+            rec.update(status="running", run_id=None, attempts=int(rec.get("attempts", 0)) + 1, updated_at=_now())
+            _commit_rec(sp, key, rec)
+            try:
+                run_job = {
+                    **job, "results_dir": str(results_dir),
+                    "out_dir": str(Path("runs") / f"{stamp}_{job['agent']}_{job['model']}_{job['task']}_t{job['trial']}"),
+                }
+                _, result = cli._run_trial_job(run_job)
+            except Exception as exc:
+                rec.update(status="error", error=f"{type(exc).__name__}: {exc}", updated_at=_now())
+                print(f"{job['task']:<18} ERROR      {type(exc).__name__}: {exc}", flush=True)
+                incomplete = True
+            else:
+                rec.update(status="complete" if loop.is_complete_result(result) else "incomplete", run_id=result.run_id, updated_at=_now())
+                rec.pop("error", None)
+                cli._print_result(job, result, job["trials"])
+                results.append(result)
+                f, i = cli._classify(result)
+                failed |= f
+                incomplete |= i
+            _commit_rec(sp, key, rec)
     if results:
         print(cli._summary_line(results))
-    save_state(sp, state)
     return cli.outcome_exit_code(failed, incomplete)
