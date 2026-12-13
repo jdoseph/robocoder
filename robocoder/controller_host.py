@@ -4,7 +4,6 @@ Usage: python -P -s controller_host.py <controller.py> <wall_limit_seconds>
 Protocol: newline-delimited JSON on the original stdin/stdout.
 """
 
-import importlib.abc
 import importlib.util
 import json
 import math
@@ -15,9 +14,13 @@ import traceback
 
 BLOCKED_MODULES = {"mujoco", "robocoder"}
 FORBIDDEN_EVENTS = {
+    "socket.__new__",
     "socket.connect",
     "socket.bind",
     "socket.getaddrinfo",
+    "socket.gethostbyname",
+    "socket.gethostbyaddr",
+    "socket.getnameinfo",
     "subprocess.Popen",
     "os.system",
     "os.exec",
@@ -25,24 +28,46 @@ FORBIDDEN_EVENTS = {
     "os.forkpty",
     "os.posix_spawn",
 }
-violations: list[str] = []
 
 
-class SandboxViolation(BaseException):
-    pass
+WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+PATH_ARGS = {
+    "os.remove": (0,), "os.rmdir": (0,), "os.mkdir": (0,), "os.truncate": (0,), "os.chmod": (0,), "os.chown": (0,),
+    "os.utime": (0,), "os.rename": (0, 1), "os.link": (0, 1), "os.symlink": (1,),
+}
 
 
-class ModuleBlocker(importlib.abc.MetaPathFinder):
-    def find_spec(self, name, path, target=None):
-        if name.split(".")[0] in BLOCKED_MODULES:
-            raise ImportError(f"importing {name!r} is not allowed in a controller")
-        return None
+def install_audit_hook(proto_fd: int) -> None:
+    """A forbidden event reports the violation on the protocol fd and kills the process, so it cannot be swallowed.
 
+    State lives in the closure, not in module globals the controller could reach through __main__.
+    """
+    forbidden = frozenset(FORBIDDEN_EVENTS)
+    blocked = frozenset(BLOCKED_MODULES)
+    home = os.path.realpath(os.getcwd())
 
-def audit(event: str, args: tuple) -> None:
-    if event in FORBIDDEN_EVENTS:
-        violations.append(event)
-        raise SandboxViolation(f"forbidden operation: {event}")
+    def writable(path, realpath=os.path.realpath, fspath=os.fspath, fsdecode=os.fsdecode):
+        if isinstance(path, int):
+            return True
+        resolved = realpath(os.path.join(home, fsdecode(fspath(path))))
+        return resolved == os.devnull or resolved == home or resolved.startswith(home + os.sep)
+
+    def audit(event, args, write=os.write, kill=os._exit):
+        problem = None
+        if event == "import" and args[0].split(".")[0] in blocked:
+            raise ImportError(f"importing {args[0]!r} is not allowed in a controller")
+        if event in forbidden:
+            problem = f"forbidden operation: {event}"
+        elif event == "open" and isinstance(args[2], int) and args[2] & WRITE_FLAGS and not writable(args[0]):
+            problem = f"write outside the working directory: {args[0]}"
+        elif event in PATH_ARGS and not all(writable(args[i]) for i in PATH_ARGS[event]):
+            problem = f"{event} outside the working directory"
+        if problem:
+            reply = {"ok": False, "reason": "sandbox_violation", "message": problem}
+            write(proto_fd, (json.dumps(reply) + "\n").encode())
+            kill(1)
+
+    sys.addaudithook(audit)
 
 
 def set_limits(wall_limit: float) -> None:
@@ -61,18 +86,17 @@ def failure(reason: str, message: str) -> dict:
     return {"ok": False, "reason": reason, "message": message}
 
 
-def classify(exc: BaseException) -> dict:
+def classify(exc: BaseException, generic: str = "controller_exception") -> dict:
     traceback.print_exc()
-    if isinstance(exc, SandboxViolation):
-        return failure("sandbox_violation", str(exc))
     if isinstance(exc, MemoryError):
         return failure("memory_limit", "controller exceeded the 1 GiB memory limit")
-    return failure("controller_exception", f"{type(exc).__name__}: {exc}")
+    return failure(generic, f"{type(exc).__name__}: {exc}")
 
 
 def load(path: str):
     spec = importlib.util.spec_from_file_location("controller", path)
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     if not callable(getattr(module, "control", None)):
         raise ImportError("controller.py must define control(obs, t)")
@@ -108,13 +132,11 @@ def main() -> None:
         proto_out.write(json.dumps(msg) + "\n")
         proto_out.flush()
 
-    sys.meta_path.insert(0, ModuleBlocker())
-    sys.addaudithook(audit)
+    install_audit_hook(proto_out.fileno())
     try:
         module = load(controller_path)
     except BaseException as exc:
-        traceback.print_exc()
-        send(failure("controller_import_error", f"{type(exc).__name__}: {exc}"))
+        send(classify(exc, "controller_import_error"))
         return
     send({"ok": True})
 
@@ -126,8 +148,6 @@ def main() -> None:
             reply = handle(module, msg)
         except BaseException as exc:
             reply = classify(exc)
-        if reply["ok"] and violations:
-            reply = failure("sandbox_violation", f"forbidden operation: {violations[0]}")
         send(reply)
         if not reply["ok"]:
             return
