@@ -56,3 +56,11 @@ def test_json_output(capsys):
     rows = json.loads(capsys.readouterr().out)
     assert code == 0 and len(rows) >= 3
     assert {"task", "controller", "kind", "expected", "actual", "seeds_passed", "ok"} <= set(rows[0])
+
+
+@pytest.mark.parametrize("task", list(TASKS))
+def test_pass_variants_are_not_copies_of_the_reference(task):
+    ref = TASKS[task].reference_path.read_text()
+    for e in load_entries(task):
+        if e["expected"] == "pass":
+            assert e["path"].read_text().strip() != ref.strip(), f"{task}/{e['file']} is a verbatim reference copy"
