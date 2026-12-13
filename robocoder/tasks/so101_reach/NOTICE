@@ -3,7 +3,7 @@ so101.xml and LICENSE are vendored unmodified, and assets/*.stl are vendored wit
 commit 526cc497b73413ecd990200b926be9357c6e6b26, Apache-2.0 (see LICENSE). Only the 18 meshes so101.xml references are
 included. scene.xml, task.py, README.md, safety.toml and reference_controller.py are robocoder's own.
 
-Modification (Apache-2.0 section 4(b)): 15 of the 18 STL meshes in assets/ were simplified by vertex clustering to about 3,000 triangles each with
-scripts/decimate_meshes.py, to cut the directory from ~17 MB to under 3 MB. The three meshes used as collision geoms
+Modification (Apache-2.0 section 4(b)): 13 of the 18 STL meshes in assets/ were simplified by vertex clustering to about 3,000 triangles each with
+scripts/decimate_meshes.py, to cut the directory from ~17 MB to under 3 MB. The five meshes left unchanged are the three meshes used as collision geoms
 (wrist_roll_follower_so101_gripper_part0_v1, moving_jaw_so101_gripper_part0_v1, moving_jaw_so101_gripper_part1_v1) and meshes
 already under 3,000 triangles are unchanged. so101.xml is unmodified.

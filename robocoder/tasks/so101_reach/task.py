@@ -36,23 +36,39 @@ def to_radians(norm: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
     return lo + frac * (hi - lo)
 
 
-def reset(model: mujoco.MjModel, data: mujoco.MjData, rng: np.random.Generator) -> None:
-    mujoco.mj_resetData(model, data)
+MIN_START_DISTANCE = 0.08  # m: a do-nothing controller must never start inside the success radius
+
+
+def sample_goal(model: mujoco.MjModel, data: mujoco.MjData, rng: np.random.Generator) -> np.ndarray:
+    """Target = forward kinematics of a random pose inside the middle 50% of the arm joints' ranges (reachable with
+    margin), at least 6 cm above the floor and with the arm itself not in contact (so the pose is physically valid).
+    Leaves `data` in that pose."""
     lo, hi = joint_ranges(model)
     mid = (lo + hi) / 2
-    # Target: forward kinematics of a random pose inside the middle 50% of the arm joints' ranges (so it is reachable
-    # with margin), kept at least 6 cm above the floor.
     while True:
         q = mid + rng.uniform(-0.5, 0.5, 6) * (hi - lo) / 2
         q[0] = mid[0] + rng.uniform(-0.45, 0.45) * (hi[0] - lo[0])
         data.qpos[:] = q
         mujoco.mj_forward(model, data)
         goal = data.site(EE_SITE).xpos.copy()
-        if goal[2] > 0.06:
-            break
+        if goal[2] > 0.06 and data.ncon == 0:
+            return goal
+
+
+def reset(model: mujoco.MjModel, data: mujoco.MjData, rng: np.random.Generator) -> None:
+    mujoco.mj_resetData(model, data)
+    lo, hi = joint_ranges(model)
+    mid = (lo + hi) / 2
+    goal = sample_goal(model, data, rng)
     # Start: near the range centre, at rest, with the actuators already commanding the start pose (no sag at t=0).
-    start = mid + rng.uniform(-0.1, 0.1, 6) * (hi - lo)
-    start[5] = lo[5] + 0.3 * (hi[5] - lo[5])
+    # Resampled until the gripper starts at least MIN_START_DISTANCE from the target.
+    while True:
+        start = mid + rng.uniform(-0.1, 0.1, 6) * (hi - lo)
+        start[5] = lo[5] + 0.3 * (hi[5] - lo[5])
+        data.qpos[:] = start
+        mujoco.mj_forward(model, data)
+        if np.linalg.norm(data.site(EE_SITE).xpos - goal) >= MIN_START_DISTANCE:
+            break
     mujoco.mj_resetData(model, data)
     data.qpos[:] = start
     data.ctrl[:] = start
@@ -60,6 +76,8 @@ def reset(model: mujoco.MjModel, data: mujoco.MjData, rng: np.random.Generator) 
 
 
 def observe(model: mujoco.MjModel, data: mujoco.MjData) -> Observation:
+    mujoco.mj_kinematics(model, data)  # site pose / Jacobian must match the current qpos (mj_step leaves them one substep stale)
+    mujoco.mj_comPos(model, data)
     lo, hi = joint_ranges(model)
     q_rad = data.qpos[:6].copy()
     q_norm = to_normalized(q_rad, lo, hi)
@@ -135,5 +153,5 @@ TASK = TaskSpec(
     observe=observe,
     apply=apply,
     check=check,
-    version=1,  # bump whenever check/reset/scene changes
+    version=2,  # bump whenever check/reset/scene changes
 )

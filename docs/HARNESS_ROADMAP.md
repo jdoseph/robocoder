@@ -250,3 +250,4 @@ Interleaved with D–J per the build order (`D+E -> A, F, G, B, H, I, J, C`).
   - **What:** Add a sim-only stand-up/balance task using Pollen Robotics' Apache-2.0 Microduck MJCF (15 position actuators; open-loop `STAND` keyframe currently falls, so build a balancing reference controller first or fall back to starting from `SIT`; fetch ~25 MB meshes via a commit-pinned script).
   - **Why:** A recognizable open-source biped makes a strong later benchmark task once core scoring and viral items ship.
   - **Done when:** A commit-pinned fetch script retrieves the Microduck assets outside git, the reference controller passes `robocoder reference` across default seeds, and open-loop `STAND` / zero-action tests fail.
+- so101_reach `ee_jac` removal: decision deferred (needs documented kinematic chain + numpy FK/IK reference; not done in the 2026-12-13 review pass).

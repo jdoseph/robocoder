@@ -34,7 +34,7 @@ The five arm joints use LeRobot's `RANGE_M100_100`, the gripper uses `RANGE_0_10
 | `target` | m | `[x, y, z]` target, same frame as `ee` |
 
 ## Action
-Six normalized joint position targets `[shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll, gripper]`: arm joints in [-100, 100], gripper in [0, 100]. They drive the Menagerie position actuators (kp 998, force limit +/-2.94 N·m, damping 0.6) after conversion to radians. Control rate 50 Hz; physics step 5 ms. To build a LeRobot-style dict, use `{f"{n}.pos": a for n, a in zip(names, action)}`.
+Six normalized joint position targets `[shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll, gripper]`: arm joints in [-100, 100], gripper in [0, 100]. They drive the Menagerie position actuators (kp 998, actuator velocity damping kv 2.731, force limit +/-2.94 N·m, plus 0.6 passive joint damping, so about 3.3 N·m·s/rad of total damping) after conversion to radians. Control rate 50 Hz; physics step 5 ms. To build a LeRobot-style dict, use `{f"{n}.pos": a for n, a in zip(names, action)}`.
 
 ## Physics
 Menagerie model, unmodified: link masses 0.08-0.15 kg, gravity on, frictionloss and armature per STS3215 class. The servos are position-controlled, so a jump in target makes the arm accelerate at the servo's limit; move targets in small increments.
@@ -43,7 +43,11 @@ Menagerie model, unmodified: link masses 0.08-0.15 kg, gravity on, frictionloss 
 `safety.toml` is on: targets are clamped to the joint ranges (arm -100..100, gripper 0..100), to within 15 normalized units of the measured position per step (like LeRobot's `max_relative_target`), and measured joint speed above 5.0 rad/s trips (STS3215 no-load speed is about 4.7 rad/s at 7.4 V). Stall torque (about 2.9 N·m at 7.4 V) is the MJCF force limit. See `safety.toml` for sources.
 
 ## Start
-Every joint starts at rest, within about +/-10% of its range from the range centre, gripper partly open, actuators already holding that pose. The target is the gripper tip position of a random pose inside the middle half of the arm joints' ranges (pan within +/-45% of its range), at least 0.06 m above the floor, so it is always reachable.
+Every joint starts at rest, within about +/-10% of its range from the range centre, gripper partly open, actuators already holding that pose. The gripper tip starts at least 0.08 m from the target (so holding still never passes), and the target pose is collision-free. The target is the gripper tip position of a random pose inside the middle half of the arm joints' ranges (pan within +/-45% of its range), at least 0.06 m above the floor, so it is always reachable.
 
 ## Success
 The gripper tip must stay within 0.02 m of the target and move slower than 0.05 m/s for 0.5 s continuously, at some point before t = 6 s. Orientation and gripper opening do not matter.
+
+## Known limitations
+- Decision on `obs["ee_jac"]`: deferred. A real SO-101 never emits a MuJoCo Jacobian, and with it the task reduces to a short damped-least-squares snippet; removing it needs the kinematic chain documented here plus a reference doing FK/IK in numpy, which is not done yet.
+- The reference controller (greedy DLS) fails on roughly 0.5% of seeds; joint speed (`qd_max`) is checked at the 50 Hz control rate, not on every 5 ms physics substep.

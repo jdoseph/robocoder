@@ -152,8 +152,13 @@ def test_failed_start_leaks_no_tempdir(tmp_path: Path, monkeypatch: pytest.Monke
 
     import robocoder.sandbox as sandbox
 
+    private = tmp_path / "private_tmp"  # own tempdir: scanning the shared system one races with concurrent runs
+    private.mkdir()
+    monkeypatch.setenv("TMPDIR", str(private))
+    monkeypatch.setattr(tempfile, "tempdir", str(private))
+
     def leftovers() -> set[str]:
-        return {p.name for p in Path(tempfile.gettempdir()).glob("robocoder_*")}
+        return {p.name for p in private.glob("robocoder_*")}
 
     def boom(*args, **kwargs):
         raise OSError("no exec")

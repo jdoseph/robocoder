@@ -283,20 +283,25 @@ class SafetyEnvelope:
 
         counts: dict[str, int] = {}
 
-        def limit(kind: str, lo: Sequence[float], hi: Sequence[float]) -> None:
+        def limit(kind: str, lo: Sequence[float], hi: Sequence[float], tol: Sequence[float] | None = None) -> None:
             for i, a in enumerate(action):
                 if not lo[i] <= a <= hi[i]:
                     action[i] = min(max(a, lo[i]), hi[i])
-                    counts[kind] = 1  # counted per step, not per joint
+                    if tol is None or abs(a - action[i]) > tol[i]:
+                        counts[kind] = 1  # counted per step, not per joint
 
         if self._torque is not None:
             limit("bounds", [-x for x in self._torque], self._torque)
-        if self._q_min is not None:
-            limit("bounds", self._q_min, self._q_max)
         if self._rel is not None:
             limit("relative_target", [m - r for m, r in zip(q, self._rel)], [m + r for m, r in zip(q, self._rel)])
         if self._delta is not None:
             limit("slew", [p - d for p, d in zip(self._prev, self._delta)], [p + d for p, d in zip(self._prev, self._delta)])
+        if self._q_min is not None:
+            # Applied last so no earlier stage can push the output outside the bounds. Overshoots under 1% of the
+            # span (soft joint limits let measured q settle slightly past the range) are still clamped but not counted,
+            # so holding the measured position at a limit is not a "stuck controller".
+            tol = [0.01 * (h - l) for l, h in zip(self._q_min, self._q_max)]
+            limit("bounds", self._q_min, self._q_max, tol)
         if not self.check_state(state, t):
             return self._safe_action()
         if c.check_target_fk and not self._check_pose(action, t, "commanded target"):

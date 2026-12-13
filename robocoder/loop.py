@@ -46,7 +46,7 @@ CONTRACT = """# Controller contract
 Write `controller.py` in this directory. Plain Python; you may import numpy, math and the standard library only.
 
     def control(obs: dict, t: float) -> list[float]:
-        \"\"\"Called once per control step. Return {action_dim} floats, clipped by the harness to {low} .. {high}.\"\"\"
+        \"\"\"Called once per control step. Return {action_dim} floats, clipped by the harness to {low} .. {high} (a task may narrow the range for individual outputs; see TASK.md).\"\"\"
 
 Optional: `def reset(seed: int) -> None`, called at the start of each episode. Module-level state persists within one episode.
 

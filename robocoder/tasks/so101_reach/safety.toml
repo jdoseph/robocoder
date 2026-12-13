@@ -7,7 +7,7 @@ mode = "clamp"
 q_min = [-100.0, -100.0, -100.0, -100.0, -100.0, 0.0]
 q_max = [100.0, 100.0, 100.0, 100.0, 100.0, 100.0]
 # Same idea as LeRobot's max_relative_target: |target - measured| per 20 ms step, in normalized units. 15 units is
-# about 0.29 rad (~15 deg) on the widest joints, i.e. a step the servo needs ~60 ms to execute at full speed.
+# 0.25-0.42 rad (14-24 deg) depending on the joint (the joint spans differ), i.e. a step the servo needs ~60 ms to execute at full speed.
 # The reference moves at most 2 units/step.
 max_relative_target = 15.0
 # Feetech STS3215 no-load speed: 0.222 s per 60 deg at 7.4 V = 4.71 rad/s. Hard limit on the MEASURED joint speed

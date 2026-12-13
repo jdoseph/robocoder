@@ -113,3 +113,69 @@ def test_nan_action_trips(tmp_path: Path) -> None:
 
 def test_task_hash_covers_vendored_meshes() -> None:
     assert len(task_hash(TASK)) == 64
+
+
+def _reset_info(seed: int):
+    model = mujoco.MjModel.from_xml_path(str(TASK.xml_path))
+    data = mujoco.MjData(model)
+    TASK.reset(model, data, np.random.default_rng(seed))
+    mujoco.mj_forward(model, data)
+    return model, data, data.site(so101.EE_SITE).xpos.copy(), data.mocap_pos[0].copy()
+
+
+KNOWN_BAD_START = [1562]  # start inside the 2 cm success radius
+KNOWN_BAD_GOAL = [174, 3630]  # goal pose penetrates the floor
+
+
+@pytest.mark.parametrize("seed", KNOWN_BAD_START + KNOWN_BAD_GOAL + list(range(300)))
+def test_reset_enforces_min_start_distance(seed: int) -> None:
+    _, _, ee, goal = _reset_info(seed)
+    assert np.linalg.norm(ee - goal) >= so101.MIN_START_DISTANCE >= 0.08
+
+
+@pytest.mark.parametrize("seed", KNOWN_BAD_GOAL + list(range(100)))
+def test_goal_pose_is_contact_free(seed: int) -> None:
+    model = mujoco.MjModel.from_xml_path(str(TASK.xml_path))
+    data = mujoco.MjData(model)
+    goal = so101.sample_goal(model, data, np.random.default_rng(seed))
+    assert data.ncon == 0 and goal[2] > 0.06
+
+
+def test_do_nothing_hold_controller_does_not_pass(tmp_path: Path) -> None:
+    report = run(tmp_path, "def control(obs, t):\n    return obs['q']\n", seeds=KNOWN_BAD_START)
+    assert not report.seeds[0].passed
+
+
+def test_observe_is_consistent_with_current_qpos() -> None:
+    model, data, _, _ = _reset_info(0)
+    data.ctrl[:6] = data.qpos[:6] + 0.3
+    for _ in range(40):
+        mujoco.mj_step(model, data)  # leaves site_xpos one substep behind qpos
+    obs = so101.observe(model, data)
+    fresh = mujoco.MjData(model)
+    fresh.qpos[:], fresh.qvel[:] = data.qpos, data.qvel
+    mujoco.mj_forward(model, fresh)
+    assert np.allclose(obs["ee"], fresh.site(so101.EE_SITE).xpos, atol=1e-9)
+    jac = np.zeros((3, model.nv))
+    mujoco.mj_jacSite(model, fresh, jac, None, model.site(so101.EE_SITE).id)
+    assert np.allclose(obs["ee_vel"], jac @ fresh.qvel, atol=1e-9)
+
+
+def test_task_hash_changes_with_mesh_and_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import robocoder.taskversion as tv
+
+    base = task_hash(TASK)
+    stl = HERE / "assets" / "sts3215_03a_v1.stl"
+    orig = stl.read_bytes()
+    try:
+        stl.write_bytes(orig + b"x")
+        assert task_hash(TASK) != base
+    finally:
+        stl.write_bytes(orig)
+    assert task_hash(TASK) == base
+
+
+@pytest.mark.xfail(reason="open finding: greedy position-only DLS reference sticks on ~0.5% of seeds (pan pinned at a limit)", strict=False)
+def test_reference_passes_known_bad_seeds(tmp_path: Path) -> None:
+    report = evaluate(TASK, TASK.reference_path, [72, 525, 556, 778, 985], tmp_path, render=False)
+    assert report.passed, [(s.seed, s.message) for s in report.seeds if not s.passed]

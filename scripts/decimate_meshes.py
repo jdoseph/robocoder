@@ -60,7 +60,9 @@ def cluster(tris: np.ndarray, cell: float) -> np.ndarray:
     f = f[np.sort(first)]
     out = mean[f]
     area2 = np.linalg.norm(np.cross(out[:, 1] - out[:, 0], out[:, 2] - out[:, 0]), axis=1)
-    return out[area2 > 1e-18]
+    out = out.astype(np.float32)  # what write_stl stores: filter after the cast so no zero-area triangle appears
+    area2 = np.linalg.norm(np.cross(out[:, 1] - out[:, 0], out[:, 2] - out[:, 0]), axis=1)
+    return out[area2 > 0].astype(np.float64)
 
 
 def decimate(tris: np.ndarray, target: int) -> np.ndarray:

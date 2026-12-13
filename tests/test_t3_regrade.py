@@ -97,7 +97,7 @@ def test_task_versions_are_explicitly_set() -> None:
         "pick_place": 2,
         "biped_balance": 2,
         "arm_reach": 1,
-        "so101_reach": 1,
+        "so101_reach": 2,
         "so101_pick_place": 1,
         "block_push": 1,
     }

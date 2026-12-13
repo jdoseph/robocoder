@@ -325,3 +325,26 @@ def test_final_step_velocity_violation_is_not_a_pass(tmp_path: Path) -> None:
     src.write_text("def control(obs, t):\n    return [0.0, 0.0]\n")
     s = evaluate(fast, src, [0], tmp_path / "out", render=False).seeds[0]
     assert not s.passed and s.failure_reason == "safety_vel_limit"
+
+
+def _so101_envelope():
+    from robocoder.safety import SafetyEnvelope, task_safety_config
+    from robocoder.tasks import get_task
+
+    return SafetyEnvelope(task_safety_config(get_task("so101_reach")), 6)
+
+
+def test_relative_target_never_leaves_bounds() -> None:
+    env = _so101_envelope()
+    out = env.filter([0] * 6, {"q": [0, 0, 0, 0, 0, -20.0], "qd": [0] * 6}, 0.0)
+    assert out[5] >= 0.0
+    out = env.filter([0] * 6, {"q": [130, 0, 0, 0, 0, 0.0], "qd": [0] * 6}, 0.02)
+    assert out[0] <= 100.0
+
+
+def test_holding_at_soft_limit_overshoot_is_not_a_sustained_clamp() -> None:
+    env = _so101_envelope()
+    state = {"q": [0, -100.63, 0, 0, 100.73, 0.0], "qd": [0] * 6}
+    for i in range(200):
+        env.filter(list(state["q"]), state, i * 0.02)
+    assert env.trip_reason is None
