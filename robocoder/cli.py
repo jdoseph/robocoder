@@ -5,8 +5,13 @@ import sys
 import tempfile
 from pathlib import Path
 
+from typing import TYPE_CHECKING
+
 from robocoder.episode import evaluate, report_markdown
 from robocoder.tasks import TASKS, get_task
+
+if TYPE_CHECKING:
+    from robocoder.types import RunResult
 
 DEFAULT_SEEDS = "0,1,2"
 
@@ -70,15 +75,48 @@ def cmd_reference(args: argparse.Namespace) -> int:
     return 0 if all_passed else 1
 
 
+def _run_trial_job(job: dict) -> tuple[dict, "RunResult"]:
+    """Run one (agent, task, trial) job. Top-level so a spawned worker process can import it.
+
+    Each job builds its own agent and writes to its own run_id-named result files and its own
+    runs/ directory, so concurrent jobs share no state (results are written atomically).
+    """
+    from robocoder.agents import make_agent
+    from robocoder.loop import solve
+
+    agent = make_agent(job["agent"], job["model"], job["timeout"], jail=job["jail"])
+    result = solve(
+        get_task(job["task"]),
+        agent,
+        job["max_attempts"],
+        Path(job["out_dir"]),
+        Path(job["results_dir"]),
+        jail=job["jail"],
+        heldout_round=job["heldout_round"],
+        trial=job["trial"],
+    )
+    return job, result
+
+
+def _print_result(job: dict, result: "RunResult", trials: int) -> None:
+    where = f" trial={job['trial']}" if trials > 1 else ""
+    print(
+        f"{job['task']:<18} {'SOLVED' if result.solved else 'unsolved':<9} attempts={result.attempts_used} "
+        f"heldout={result.heldout_pass_rate} mode={result.heldout_mode} wall={result.total_wall_seconds:.0f}s{where}",
+        flush=True,
+    )
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     from datetime import datetime
 
     from robocoder.agents import make_agent
-    from robocoder.loop import find_completed_result, git_commit, solve
+    from robocoder.loop import find_completed_result, git_commit
 
     agent_names = [a.strip() for a in args.agent.split(",") if a.strip()]
     task_names = list(TASKS) if args.task == "all" else [t.strip() for t in args.task.split(",") if t.strip()]
     trials = getattr(args, "trials", 1)
+    workers = getattr(args, "workers", 1)
     resume = getattr(args, "resume", False)
     results_dir = Path("results")
     commit = git_commit() if resume else None
@@ -89,6 +127,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         heldout_cfg = resolve_heldout_config(round_id=args.heldout_round)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     all_solved = True
+    jobs: list[dict] = []
     for agent_name in agent_names:
         agent = make_agent(agent_name, args.model, args.timeout, jail=args.jail)
         for name in task_names:
@@ -113,19 +152,32 @@ def cmd_run(args: argparse.Namespace) -> int:
                         all_solved &= existing.solved
                         continue
                 suffix = f"_t{trial}" if trials > 1 else ""
-                out_dir = Path("runs") / f"{stamp}_{agent.name}_{task.name}{suffix}"
-                result = solve(
-                    task,
-                    agent,
-                    args.max_attempts,
-                    out_dir,
-                    results_dir,
-                    jail=args.jail,
-                    heldout_round=args.heldout_round,
-                    trial=trial,
-                )
-                print(f"{task.name:<18} {'SOLVED' if result.solved else 'unsolved':<9} attempts={result.attempts_used} heldout={result.heldout_pass_rate} mode={result.heldout_mode} wall={result.total_wall_seconds:.0f}s")
-                all_solved &= result.solved
+                jobs.append({
+                    "agent": agent_name, "model": args.model, "timeout": args.timeout, "jail": args.jail,
+                    "task": task.name, "trial": trial, "max_attempts": args.max_attempts,
+                    "heldout_round": args.heldout_round, "results_dir": str(results_dir),
+                    "out_dir": str(Path("runs") / f"{stamp}_{agent.name}_{task.name}{suffix}"),
+                })
+    if workers <= 1 or len(jobs) <= 1:
+        for job in jobs:
+            _, result = _run_trial_job(job)
+            _print_result(job, result, trials)
+            all_solved &= result.solved
+    else:
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor, as_completed
+
+        # spawn (not fork): each trial starts from a clean interpreter, with no inherited threads or state.
+        with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+            futures = [pool.submit(_run_trial_job, job) for job in jobs]
+            try:
+                for fut in as_completed(futures):
+                    job, result = fut.result()
+                    _print_result(job, result, trials)
+                    all_solved &= result.solved
+            except BaseException:
+                pool.shutdown(wait=True, cancel_futures=True)
+                raise
     return 0 if all_solved else 1
 
 
@@ -213,6 +265,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--jail", default="auto", choices=["auto", "bwrap", "none"])
     p_run.add_argument("--heldout-round", default=None, help="held-out seed round identifier (overrides ROBOCODER_HELDOUT_ROUND)")
     p_run.add_argument("--trials", type=_positive_int, default=1, help="number of trials per (agent, task)")
+    p_run.add_argument("--workers", type=_positive_int, default=1, help="run up to N (agent, task, trial) jobs in parallel worker processes (default 1: serial)")
     p_run.add_argument("--resume", action="store_true", help="skip (agent, model, task, commit, trial) jobs that already have a complete result in results/ with the same --max-attempts and held-out mode/round/salt")
     p_run.set_defaults(func=cmd_run)
 

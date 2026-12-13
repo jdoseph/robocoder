@@ -14,7 +14,8 @@ Status: the core harness (types, sandbox, episode, render, two tasks, CLI list/e
 | `render.py` | Snapshots of `qpos`/`qvel` are re-rendered after the episode with EGL into frames, a contact sheet and a GIF. A rendering failure becomes `render_error`, not a crash. | exists |
 | `agents/` | `Agent` protocol plus `claude`, `agy` and `scripted` adapters. | directory empty |
 | `loop.py` | `solve(task, agent, max_attempts, out_dir) -> RunResult`. | todo |
-| `leaderboard.py` | Builds `LEADERBOARD.md` and `results/index.json`. | todo |
+| `leaderboard.py` | Builds `LEADERBOARD.md` and `results/index.json`, including the per-group Trials table. | exists |
+| `stats.py` | `pass_at_1`, `pass_hat_k`, `pass_at_k`, `wilson_interval` (pure math, mirrored in `web/app.js`). | exists |
 | `web/` | Static viewer, see FRONTEND.md. | todo |
 
 ## Data flow
@@ -137,6 +138,8 @@ Per-attempt evaluation output (`report.json`, per-seed frame directories) is wri
 
 Suite resume (O1): `robocoder run --resume` over `agent × task × --trials` skips jobs with an existing complete result JSON in `results/` matching `(agent, model, task, git_commit, trial)` that was also run with the same `max_attempts` and the same held-out mode, round and salt fingerprint (issues #4, #5; results with no recorded budget are rerun) (re-running partial, `agent_limit`, and `agent_error` runs), and `save_result` writes results atomically via a same-directory `.tmp` file + `fsync` + `os.replace`.
 
+Multi-trial runs (roadmap item 2): `robocoder run --trials N` expands to one job per `(agent, task, trial)`; each job gets its own `runs/<stamp>_<agent>_<task>_t<trial>` directory, `run_id`, jail and result file (written atomically), so jobs share no state. `--workers N` (default 1, serial) dispatches jobs to a `ProcessPoolExecutor` using the `spawn` start method, so each trial starts in a clean interpreter. `--resume` decisions are made in the parent before dispatch, so a resumed parallel run skips finished trials exactly like a serial one. Known limit: timeouts are wall-clock (see QA risk 6, backlog T4), so more workers than physical cores can cause false `step_timeout` failures, and the pool does not rate-limit agent API calls.
+
 ## Leaderboard metrics
 
 Defined in `robocoder/leaderboard.py` and mirrored identically by `web/app.js`:
@@ -151,6 +154,7 @@ Defined in `robocoder/leaderboard.py` and mirrored identically by `web/app.js`:
 - **Tokens** and **cost**: summed across all attempts and `agent_errors` of all runs for the agent (including records with only `input_tokens` or only `output_tokens`; finite `cost_usd` formatted to 2 decimal places, half-up), or `-` when absent.
 - **Held-out pass rate**: per-task mean of finite `heldout_pass_rate` over complete trials, averaged equally across tasks with at least one finite `heldout_pass_rate` (whole percent, half-up), or `-`.
 - **Per-task matrix cell**: `-` when no runs exist; `incomplete (<stopped_reason>)` when only incomplete runs exist; `✓ <att> att, <dur>` or `✗ <att> att` for a single complete trial (`n = 1`); and for `n >= 2` complete trials with `k` solved, `✓ k/n (<att> att, <dur>)` when `k == n`, `✗ 0/n (<att> att)` when `k == 0`, or `k/n (<pct>%, best <att> att, <dur>)` when `0 < k < n`.
+- **Trials table** (`trials_table`, `robocoder/stats.py`): per `(agent label, task)` group of complete trials, `trials` = n, `pass@1 (95% CI)` = `c/n` with its Wilson 95% interval (`z = 1.96`, bounds clamped to `[0, 1]`, exactly 0 at c = 0 and 1 at c = n), and `pass^k` = `C(c,k)/C(n,k)` as a whole percent, where `k` is the largest n of any group on the board (so all groups are compared at the same k) and `-` means the group has fewer than k trials. All percentages use the same half-up rounding as the rest of the board. Ranking of the Overall table is unchanged.
 - **Ordering**: overall table sorted by descending headline pass rate (agents with no complete trials last) then ascending agent label; per-task matrix sorted by ascending agent label and ascending task name.
 
 ## Future: Rust sandbox runner

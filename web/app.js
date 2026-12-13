@@ -70,6 +70,59 @@ function cellInfo(rs) {
   return { run: b, cls: "", text: `${k}/${n} (${pct(k / n)}, best ${b.attempts_used} att, ${fmtDur(b.total_wall_seconds)})` };
 }
 
+// Mirrors robocoder/stats.py (pass@1, pass^k, Wilson 95% interval). Endpoints are pinned like Python.
+const WILSON_Z = 1.96;
+function wilson(c, n) {
+  const p = c / n;
+  const denom = 1 + (WILSON_Z * WILSON_Z) / n;
+  const center = (p + (WILSON_Z * WILSON_Z) / (2 * n)) / denom;
+  const half = (WILSON_Z * Math.sqrt((p * (1 - p)) / n + (WILSON_Z * WILSON_Z) / (4 * n * n))) / denom;
+  return [c === 0 ? 0 : Math.max(0, center - half), c === n ? 1 : Math.min(1, center + half)];
+}
+// C(c,k) / C(n,k) as a running product; exactly 0 when c < k.
+function passHatK(n, c, k) {
+  if (n === 0 || k > n) return null;
+  if (c < k) return 0;
+  let v = 1;
+  for (let i = 0; i < k; i++) v *= (c - i) / (n - i);
+  return v;
+}
+
+function trialsView(runs) {
+  const groups = new Map();
+  for (const r of runs) {
+    if (isIncomplete(r)) continue;
+    const key = JSON.stringify([agentKey(r), r.task]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(r);
+  }
+  const k = Math.max(0, ...[...groups.values()].map((g) => g.length));
+  const rows = [...groups.entries()]
+    .map(([key, g]) => [...JSON.parse(key), g])
+    .sort((x, y) => cmp(x[0], y[0]) || cmp(x[1], y[1]))
+    .map(([a, t, g]) => {
+      const n = g.length;
+      const c = g.filter((r) => r.solved).length;
+      const [lo, hi] = wilson(c, n);
+      const hat = passHatK(n, c, k);
+      return el("tr", {},
+        el("td", {}, a), el("td", {}, t),
+        el("td", { class: "num" }, String(n)),
+        el("td", { class: "num" }, `${pct(c / n)} [${pct(lo)}, ${pct(hi)}]`),
+        el("td", { class: "num" }, hat == null ? "-" : pct(hat)));
+    });
+  if (!rows.length) return [];
+  const head = ["Agent", "Task", "Trials", "pass@1 (95% CI)", "pass^k"];
+  return [
+    el("h2", {}, "Trials"),
+    el("table", { id: "trials" },
+      el("thead", {}, el("tr", {}, ...head.map((h, i) => el("th", i > 1 ? { class: "num" } : {}, h)))),
+      el("tbody", {}, ...rows)),
+    el("p", { id: "trials-note", class: "muted" },
+      `k = ${k} (the most trials in any group); pass^k is the chance all k trials solve the task, '-' when a group has fewer than k trials. CI is the Wilson 95% interval.`),
+  ];
+}
+
 function leaderboard(runs) {
   const agents = [...new Set(runs.map(agentKey))].sort();
   const tasks = [...new Set(runs.map((r) => r.task))].sort();
@@ -122,7 +175,7 @@ function leaderboard(runs) {
       const { run: r, cls, text } = cellInfo(rs);
       return el("td", {}, el("a", { href: `#/run/${encodeURIComponent(r.run_id)}`, class: cls ? `num ${cls}` : "num" }, text));
     })))));
-  return [el("h2", {}, "Leaderboard"), t1, el("h2", {}, "Per task"), t2];
+  return [el("h2", {}, "Leaderboard"), t1, el("h2", {}, "Per task"), t2, ...trialsView(runs)];
 }
 
 function diffView(text) {

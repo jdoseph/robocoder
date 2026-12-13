@@ -462,6 +462,67 @@ def safety_envelope(work: Path) -> Frames:
     return frames
 
 
+MARGINAL_CARTPOLE = (
+    "def control(obs, t):\n"
+    "    return [2.6 * obs['cart_x'] + 9.7 * obs['cart_v'] + 18.0 * obs['pole_angle'] + 11.5 * obs['pole_vel']]\n"
+)
+
+
+def multi_trial(work: Path) -> Frames:
+    from robocoder.leaderboard import fmt_pct, trials_note, trials_table
+    from robocoder.stats import pass_at_1, pass_hat_k, wilson_interval
+    from robocoder.types import RunResult
+
+    n_trials = 5
+    marginal = write_controller(work, "marginal", MARGINAL_CARTPOLE)
+    report = run("cartpole_balance", marginal, work, "mt", seeds=range(n_trials))
+    outcomes = [s.passed for s in report.seeds]
+    c = sum(outcomes)
+    lo, hi = wilson_interval(c, n_trials)
+    frames = card("Multi-trial scores", [
+        "One run is a coin flip, not a score.",
+        "Same controller, same task, 5 independent trials.",
+        "Each trial starts from a different random state.",
+        "(For a coding agent, a trial is a whole fresh run,",
+        " so luck in the code it writes adds even more spread.)",
+    ], 4.5)
+    for i, seed in enumerate(report.seeds):
+        verdict = "PASS" if seed.passed else f"FAIL ({seed.failure_reason})"
+        frames += clip(gif_frames(seed.gif)[::2], f"Trial {i + 1}/{n_trials}: {verdict}", GOOD if seed.passed else BAD, dup=1)
+    tally = "  ".join(f"T{i + 1} {'ok' if ok else 'XX'}" for i, ok in enumerate(outcomes))
+    frames += card("Five trials, five outcomes", [
+        tally, "",
+        f"pass@1 = mean success = {c}/{n_trials} = {fmt_pct(pass_at_1(n_trials, c))}",
+        f"Wilson 95% interval = [{fmt_pct(lo)}, {fmt_pct(hi)}]",
+        f"pass^{n_trials} = P(all {n_trials} succeed) = {fmt_pct(pass_hat_k(n_trials, c, n_trials))}",
+        "",
+        "pass^k is the reliability number: would you",
+        "trust this controller to work every time?",
+    ], 7, ACCENT, mono=True, size=16)
+
+    def fake(agent: str, ok: bool, i: int) -> RunResult:
+        return RunResult(
+            agent=agent, model="default", task="cartpole_balance", solved=ok, attempts_used=1, attempts=[],
+            total_wall_seconds=1.0, started_at="2026-01-01T00:00:00+00:00", harness_version="0", git_commit=None,
+            run_id=f"{agent}{i}", trial=i,
+        )
+
+    runs = [fake("marginal", ok, i) for i, ok in enumerate(outcomes)] + [fake("robust", True, i) for i in range(n_trials)]
+    header, rows, k = trials_table(runs)
+    lines = [" | ".join(header[:1] + header[2:]), *[" | ".join(r[:1] + r[2:]) for r in rows]]
+    frames += card("LEADERBOARD.md: Trials", [*lines, "", *wrap(trials_note(k), 70)], 8, GOOD, mono=True, size=14)
+    first = fake("marginal", outcomes[0], 0)
+    lo1, hi1 = wilson_interval(1, 1)
+    frames += card("Why one lucky run is not a score", [
+        f"Judge by trial 1 alone: {'pass' if first.solved else 'fail'} -> pass@1 100%.",
+        f"Its 95% interval is [{fmt_pct(lo1)}, {fmt_pct(hi1)}]: it excludes almost nothing.",
+        f"Five trials: {fmt_pct(pass_at_1(n_trials, c))}, [{fmt_pct(lo)}, {fmt_pct(hi)}], pass^{n_trials} {fmt_pct(pass_hat_k(n_trials, c, n_trials))}.",
+        "",
+        "robocoder run --trials 5 --workers 4",
+    ], 6, GOOD)
+    return frames
+
+
 FEATURES = {
     "feedback_loop": feedback_loop,
     "task_suite": task_suite,
@@ -472,6 +533,7 @@ FEATURES = {
     "jail": jail,
     "task-versioning": task_versioning,
     "safety-envelope": safety_envelope,
+    "multi-trial": multi_trial,
 }
 
 

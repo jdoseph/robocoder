@@ -37,6 +37,11 @@ Metric definitions (shared with web/app.js):
   ``"✗ <att> att"``; for ``n >= 2`` complete trials with ``k`` solved,
   ``"✓ k/n (<att> att, <dur>)"`` when ``k == n``, ``"✗ 0/n (<att> att)"`` when
   ``k == 0``, or ``"k/n (<pct>%, best <att> att, <dur>)"`` when ``0 < k < n``.
+- Trials table (per ``(agent label, task)`` group of complete trials): ``trials`` = n;
+  ``pass@1 (95% CI)`` = ``"<c/n pct> [<lo>, <hi>]"`` with the Wilson 95% interval
+  (``robocoder.stats``); ``pass^k`` = ``C(c,k)/C(n,k)`` as a whole percentage, where ``k`` is the
+  largest n of any group on the board, or ``"-"`` when the group has fewer than ``k`` trials.
+  Rows sort by ascending label then task. Groups with only incomplete runs are omitted.
 - Ordering: overall rows by descending headline pass rate (agents with no
   complete trials last) then ascending agent label; per-task matrix rows by
   ascending agent label and columns by ascending task name.
@@ -53,6 +58,7 @@ from dataclasses import asdict
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
+from robocoder.stats import pass_at_1, pass_hat_k, wilson_interval
 from robocoder.tasks import TASKS
 from robocoder.taskversion import task_hash
 from robocoder.types import RunResult, to_strict_json
@@ -206,6 +212,34 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
     return overall_table, (["agent", *task_names], matrix)
 
 
+TRIALS_HEADER = ["agent", "task", "trials", "pass@1 (95% CI)", "pass^k"]
+
+
+def trials_table(runs: list[RunResult]) -> tuple[list[str], list[list[str]], int]:
+    """Per (agent, task) multi-trial stats over complete trials. Returns (header, rows, k)."""
+    groups: dict[tuple[str, str], list[RunResult]] = defaultdict(list)
+    for r in runs:
+        if not is_incomplete(r):
+            groups[(label(r), r.task)].append(r)
+    k = max((len(rs) for rs in groups.values()), default=0)
+    rows = []
+    for (name, task) in sorted(groups):
+        rs = groups[(name, task)]
+        n, c = len(rs), sum(1 for r in rs if r.solved)
+        lo, hi = wilson_interval(c, n)  # n >= 1 here
+        hat = pass_hat_k(n, c, k)
+        rows.append([
+            name, task, str(n),
+            f"{fmt_pct(pass_at_1(n, c))} [{fmt_pct(lo)}, {fmt_pct(hi)}]",
+            "-" if hat is None else fmt_pct(hat),
+        ])
+    return TRIALS_HEADER, rows, k
+
+
+def trials_note(k: int) -> str:
+    return f"k = {k} (the most trials in any group); pass^k is the chance all k trials solve the task, '-' when a group has fewer than k trials. CI is the Wilson 95% interval."
+
+
 def markdown_table(table: Table) -> str:
     header, rows = table
     lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
@@ -232,14 +266,16 @@ def stale_runs_count(runs: list[RunResult]) -> int:
     )
 
 
-def render_markdown(overall: Table, matrix: Table, stale_count: int = 0) -> str:
+def render_markdown(overall: Table, matrix: Table, stale_count: int = 0, trials: tuple[list[str], list[list[str]], int] | None = None) -> str:
     body = f"# Leaderboard\n\n## Overall\n\n{markdown_table(overall)}\n\n## Per task\n\n{markdown_table(matrix)}\n"
+    if trials is not None and trials[1]:
+        body += f"\n## Trials\n\n{markdown_table((trials[0], trials[1]))}\n\n_{trials_note(trials[2])}_\n"
     if stale_count > 0:
         body += f"\n_{stale_count} run(s) were graded under older or unknown task rules; run `robocoder regrade` to rescore them._\n"
     return body
 
 
-def render_html(overall: Table, matrix: Table) -> str:
+def render_html(overall: Table, matrix: Table, trials: tuple[list[str], list[list[str]], int] | None = None) -> str:
     css = (
         "body{font-family:sans-serif;margin:2em auto;max-width:60em;padding:0 1em}"
         "table{border-collapse:collapse;margin-bottom:2em}"
@@ -248,17 +284,20 @@ def render_html(overall: Table, matrix: Table) -> str:
     return (
         f"<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>robocoder leaderboard</title>"
         f"<style>{css}</style></head><body>\n<h1>Leaderboard</h1>\n<h2>Overall</h2>\n{html_table(overall)}\n"
-        f"<h2>Per task</h2>\n{html_table(matrix)}\n</body></html>\n"
+        f"<h2>Per task</h2>\n{html_table(matrix)}\n"
+        + (f"<h2>Trials</h2>\n{html_table((trials[0], trials[1]))}\n<p>{html.escape(trials_note(trials[2]))}</p>\n" if trials and trials[1] else "")
+        + "</body></html>\n"
     )
 
 
 def generate(results_dir: Path, markdown_path: Path, html_path: Path) -> list[RunResult]:
     runs = load_results(results_dir)
     overall, matrix = tables(runs)
+    trials = trials_table(runs)
     markdown_path.parent.mkdir(parents=True, exist_ok=True)
-    markdown_path.write_text(render_markdown(overall, matrix, stale_count=stale_runs_count(runs)))
+    markdown_path.write_text(render_markdown(overall, matrix, stale_count=stale_runs_count(runs), trials=trials))
     html_path.parent.mkdir(parents=True, exist_ok=True)
-    html_path.write_text(render_html(overall, matrix))
+    html_path.write_text(render_html(overall, matrix, trials))
     results_dir.mkdir(parents=True, exist_ok=True)
     (results_dir / INDEX_NAME).write_text(to_strict_json([asdict(r) for r in runs]))
     return runs

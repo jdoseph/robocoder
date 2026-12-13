@@ -31,7 +31,7 @@ The links came from the project owner. I have not checked every claim against th
 The thesis, from [HARNESS_LANDSCAPE.md](HARNESS_LANDSCAPE.md#4-what-would-make-robocoder-stand-out): general coding harnesses and eval frameworks do not feed simulated physics back to the agent, and robot-coding projects do not publish results you can check. These are judgments scoped to the sources we read, not a survey of everything that exists.
 
 - **A physics-grounded fix loop.** After each attempt the agent gets time series and frames of what the robot did, not only pass or fail. Eureka feeds back training statistics; none of the coding harnesses we read feed back simulated behavior.
-- **A leaderboard you can trust.** Held-out seeds, a verifier the agent cannot reach, tamper checks, repeated trials with intervals, and a published bundle anyone can rerun. Many leaderboards show bare percentages.
+- **A leaderboard you can trust.** Held-out seeds, a verifier the agent cannot reach, tamper checks, repeated trials with intervals (pass@1 with a Wilson 95% interval and pass^k, shipped in roadmap item 2), and a published bundle anyone can rerun. Many leaderboards show bare percentages.
 - **Whole coding-agent CLIs, head to head, with cost per success.** The unit under test is `claude -p` or `agy -p` with its own tools and loop, as black boxes, on the same physical tasks.
 - **A viewer that explains.** Video, metric traces and the controller diff on one timeline, with typed failure reasons.
 - **Tasks others can add.** A Harbor-shaped task directory with versioning and re-grading, so tasks outlive any one agent.
