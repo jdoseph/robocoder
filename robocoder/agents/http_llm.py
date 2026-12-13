@@ -131,16 +131,16 @@ class HttpLlmAgent:
             return finish(False, f"http_llm: request failed: {type(exc).__name__}: {exc}")
         text = raw.decode("utf-8", errors="replace")
         if status != 200:
-            return finish(False, f"http_llm: HTTP {status}: {text[:1000]}")
+            return finish(False, f"http_llm: HTTP {status}: {redact(text, self.secrets)[:1000]}")
         try:
             data = json.loads(text)
             reply, tin, tout = self._parse(data)
         except (ValueError, AttributeError, IndexError, TypeError) as exc:
-            return finish(False, f"http_llm: unparseable response ({type(exc).__name__}): {text[:500]}")
+            return finish(False, f"http_llm: unparseable response ({type(exc).__name__}): {redact(text, self.secrets)[:500]}")
         usage = dict(input_tokens=tin if isinstance(tin, int) else None, output_tokens=tout if isinstance(tout, int) else None,
                      reported_model=redact(data["model"], self.secrets) if isinstance(data.get("model"), str) else None)
         code = extract_controller(reply)
         if code is None:
-            return finish(False, f"http_llm: reply had no closed fenced code block with controller.py; reply was:\n{reply[:2000]}", **usage)
+            return finish(False, f"http_llm: reply had no closed fenced code block with controller.py; reply was:\n{redact(reply, self.secrets)[:2000]}", **usage)
         (workdir / "controller.py").write_text(code, encoding="utf-8")
         return finish(True, f"http_llm: wrote controller.py ({len(code)} chars)\n{reply}", **usage)
