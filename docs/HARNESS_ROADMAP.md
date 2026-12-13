@@ -1,14 +1,28 @@
 # Harness roadmap
 
-Project backlog ordered to match the build sequence below. Sizes: `S` under a day, `M` a few days, `L` a week or more. Background research is in [HARNESS_LANDSCAPE.md](HARNESS_LANDSCAPE.md); system design and sandbox limits are in [ARCHITECTURE.md](ARCHITECTURE.md).
+Project backlog ordered to match the build sequence below. Sizes: `S` under a day, `M` a few days, `L` a week or more. Background research is in [HARNESS_LANDSCAPE.md](HARNESS_LANDSCAPE.md), [BACKLOG_RESEARCH.md](BACKLOG_RESEARCH.md), and [COMPETITORS.md](COMPETITORS.md); system design and sandbox limits are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
-**Build order:** Open v1 items -> Trustworthy score 1-6 -> D+E together -> A, F, G, B, H, I, J, C -> Better agent output 7-9 -> Viral 10-13 (incl. SO-101) -> P2 Microduck.
+**Build order:** Open v1 items -> P0 trust and ops -> Trustworthy score 1-6 -> D+E together -> A, F, G, B, H, I, J, C -> Better agent output 7-9 -> Viral 10-13 (incl. SO-101) -> P2 Microduck.
 
 ## Open v1 items
 
-- Remaining code-review findings (being fixed now).
+- ~~Remaining code-review findings~~ — *DONE (`fed8645`).*
 - Frontend design critique (`agy` + `claude` synthesis).
 - Real `claude` runs on `block_push`, `pick_place`, and `biped` push.
+
+## P0 trust and ops
+
+1. **O5 — Static server allowlist** — `S` · *DONE (`bbd516c`)* · Serve only `web/`, `results/`, and `docs/` from `web/server.mjs` · [O5](BACKLOG_RESEARCH.md#L141)
+2. **T1 — Agent errors are not attempts** — `S` · Count agent CLI failures, timeouts, and usage-limit stops as `errored` (not failed attempts) and report separately · [T1](BACKLOG_RESEARCH.md#L47)
+3. **O1 — Resume interrupted suites** — `S` · `robocoder suite` runs agent/task jobs, skips finished ones, and retries errored ones · [O1](BACKLOG_RESEARCH.md#L137)
+4. **O2 — GitHub Actions CI** — `S` · Cheap CI (no secrets, no paid model calls) running pytest, reference controllers, grader audit, and Playwright on every push · [O2](BACKLOG_RESEARCH.md#L138)
+5. **T7 — Rank by mean over trials, not `best_run`** — `S` · Make mean across trials the headline metric and demote `best_run` to a secondary column · [T7](BACKLOG_RESEARCH.md#L53)
+6. **T5 — Held-out seed rotation** — `S` · Derive held-out seeds from a secret per-round salt that is never committed (gitignored file or env var) and rotate between rounds · [T5](BACKLOG_RESEARCH.md#L51)
+7. **T2 — Grader audit suite** — `M` · Keep per-task passing reference variants plus failing exploit/near-miss controllers and run them in CI · [T2](BACKLOG_RESEARCH.md#L48)
+8. **T3 — Task versioning + regrade command** — `S` · Store task version and content hash in every result and add `robocoder regrade` to rescore saved controllers after task fixes · [T3](BACKLOG_RESEARCH.md#L49)
+9. **R3 — Real-robot safety envelope** — `M` · *P0 before any hardware run (none exist yet)* · Enforce joint limits, default-on `max_relative_target` step clamp, speed/workspace limits, stop key, and torque-off on exit · [R3](BACKLOG_RESEARCH.md#L99)
+
+**QA baseline:** The 24 concrete QA bug classes live in [BACKLOG_RESEARCH.md](BACKLOG_RESEARCH.md#qa-risk-likely-bug-classes-to-test) and drive every QA slice.
 
 ## What exists today
 
@@ -17,25 +31,25 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 - **Episodes and reports:** `episode.py` runs seeds and writes per-seed verdicts, metrics, traceback tails, frames, contact sheets, GIFs, and controller SHA-256 (`render.py` uses CPU EGL; render errors do not fail episodes).
 - **Attempt loop:** `loop.py` gives each attempt a fresh workdir with `TASK.md`, prior `controller.py`, and `FEEDBACK.md`, keeping code, diffs, failure reasons, timings, and clips.
 - **Agent adapters:** `claude`, `agy`, and `scripted` (`claude` reports tokens and cost; `agy` token accounting is incomplete).
-- **Leaderboard, viewer, CLI:** `leaderboard.py` writes `LEADERBOARD.md` and `results/index.json`; `web/` serves the viewer (Playwright-tested); CLI has `list`, `eval`, `reference`, `run`, `leaderboard`.
+- **Leaderboard, viewer, CLI:** `leaderboard.py` writes `LEADERBOARD.md` and `results/index.json`; `web/` serves the viewer with a static allowlist (`O5`, `bbd516c`, Playwright-tested); CLI has `list`, `eval`, `reference`, `run`, `leaderboard`.
 - **Held-out hidden seeds:** landed ([Landscape #1](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder)).
 
-**Known gaps:** task-level failure reasons are free-form strings; MuJoCo and numpy versions are not recorded in results; wall-clock timeouts depend on host load; the bwrap jail does not yet enforce seccomp-bpf, cgroup v2 limits, or domain-restricted agent egress.
+**Known gaps:** task-level failure reasons are free-form strings; MuJoCo and numpy versions are not recorded in results; wall-clock timeouts depend on host load; the bwrap jail does not yet enforce `seccomp`, `cgroups`, or domain-restricted agent egress.
 
 ## Trustworthy score
 
-1. **Per-trial jail** — `M` · *Done (bwrap; seccomp/cgroups and agent egress filtering left for hosted/untrusted mode)* · [Landscape #7](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder), [Architecture: Sandbox model](ARCHITECTURE.md#sandbox-model), [Agent file access](ARCHITECTURE.md#agent-file-access)
-   - **What:** Enforce no network (controller) and no reads/writes outside the attempt workdir (bubblewrap) for both the agent CLI (`--jail auto|bwrap|none`) and the controller process (`bwrap+audit_hook`).
+1. **Per-trial jail** — `M` · *DONE (`e46954e`, video [docs/videos/jail.mp4](videos/jail.mp4)); still open: `seccomp`, `cgroups` (plus domain-restricted agent egress for hosted/untrusted mode)* · [Landscape #7](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder), [Architecture: Sandbox model](ARCHITECTURE.md#sandbox-model), [Agent file access](ARCHITECTURE.md#agent-file-access)
+   - **What:** Enforce no network (controller) and no reads/writes outside the attempt workdir (bubblewrap) for both the agent CLI (`--jail auto|bwrap|none`) and the controller process (`bwrap+audit_hook`), recording jail mode per attempt.
    - **Why:** Both processes previously shared the host filesystem and could read repo code, `reference_controller.py`, or held-out seeds; Python audit hooks alone are a tripwire.
    - **Done:** Integration tests in `tests/test_jail.py` prove controllers fail on reference-controller/`/workspace`/`/home` reads and TCP/UDP sockets (including raw ctypes), fake agents fail on outside and sibling reads while writing `controller.py`, `claude --version` and `agy --help` start inside the jail, and `report.json` / run JSON record `isolation` and `jail`.
 
-2. **Multi-trial evaluation (`k >= 5`, `pass@1`, `pass^k`, CIs)** — `M` · [Landscape #2](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder) (folds in parallel rollouts [#14](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder))
-   - **What:** Run `k >= 5` independent trials per `(agent, task)` and report `pass@1`, `pass^k`, and Wilson confidence intervals on the leaderboard.
+2. **Multi-trial evaluation (`k >= 5`, `pass@1`, `pass^k`, CIs)** — `M` · [Landscape #2](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder) (folds in **O4** parallel seed/trial pool, `M`, needs `T4`, [O4](BACKLOG_RESEARCH.md#L140); pairs with P0 `T7`)
+   - **What:** Run `k >= 5` independent trials per `(agent, task)` in a worker-capped process pool and report `pass@1`, `pass^k`, and Wilson confidence intervals on the leaderboard.
    - **Why:** Single runs are noisy; a leaderboard without repeated trials and confidence intervals ranks by luck.
    - **Done when:** `robocoder run --trials 5` executes 5 isolated trials per `(agent, task)`, unit tests verify `pass@1`, `pass^k`, and Wilson interval math, and `LEADERBOARD.md` plus `web/` display them.
 
 3. **Domain randomization on held-out seeds** — `M` · [Landscape section 4](HARNESS_LANDSCAPE.md#4-what-would-make-robocoder-stand-out)
-   - **What:** Perturb friction, mass, sensor noise, and actuator latency deterministically on held-out seeds.
+   - **What:** Perturb friction, mass, sensor noise, and actuator latency deterministically on held-out seeds; for SO-101, center ranges on `mujoco.sysid` fitted parameters (`R1`) rather than guesses.
    - **Why:** Controllers tuned to nominal MJCF parameters overfit the exact simulator and fail under minor physical mismatch.
    - **Done when:** Held-out evaluation applies seeded parameter perturbations recorded in `report.json`, tests confirm deterministic perturbation per seed, and reference controllers pass the randomized held-out check.
 
@@ -49,17 +63,33 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
    - **Why:** Agents optimize for passing the verifier; without static and runtime tamper checks, reward-hacked controllers corrupt scores.
    - **Done when:** Static AST + runtime checks (including observation-perturbation sensitivity and clock/import guards) flag cheating with a typed `tamper` reason in `report.json`, catching a synthetic cheat test suite with zero false positives on reference controllers.
 
-6. **Deterministic replay with pinned versions** — `M` · [Landscape #7 & #10](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder) (folds in re-grading [#16](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder))
-   - **What:** Record pinned MuJoCo, numpy, Python, and task versions alongside controller SHA-256 and seed in every result, and support exact replay.
+6. **Deterministic replay with pinned versions** — `M` · [Landscape #7 & #10](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder) (folds in **O3** dependency lock for `mujoco`/`numpy`/`imageio`/`pillow`, `S`, [O3](BACKLOG_RESEARCH.md#L139); complements P0 `T3`)
+   - **What:** Pin and record exact MuJoCo, numpy, imageio, pillow, Python, and task versions alongside controller SHA-256 and seed in every result, and support exact replay.
    - **Why:** Solver and library updates silently alter MuJoCo physics, invalidating stored scores and breaking reproducible debugging.
-   - **Done when:** `report.json` and `RunResult` store exact MuJoCo/numpy/Python/task versions, and a `robocoder replay` test re-runs a saved run and asserts bit-identical verdicts and metrics under the pinned environment.
+   - **Done when:** `report.json` and `RunResult` store exact pinned dependency/Python/task versions, and a `robocoder replay` test re-runs a saved run and asserts bit-identical verdicts and metrics under the pinned environment.
+
+**Additional Trust, Ops, and QA items:**
+
+- **T4** — Load-independent timeouts via `CLOCK_THREAD_CPUTIME_ID` with wall-time backstop — `S` · [T4](BACKLOG_RESEARCH.md#L50)
+- **T6** — Leak audit scanning `agent.log` and workdir for reference, task-source, or held-out seed reads — `S` · [T6](BACKLOG_RESEARCH.md#L52)
+- **T10** — Record full evaluation budget (max attempts, seeds, timeouts, allowed tools, CLI version) in every run — `S` · [T10](BACKLOG_RESEARCH.md#L56)
+- **T12** — Reproducibility bundle per leaderboard (commit, task versions, pinned deps, run JSONs archive) — `S` · [T12](BACKLOG_RESEARCH.md#L58)
+- **O7** — Usage-limit detection in agent logs to stop suites cleanly and record a resume time — `S` · [O7](BACKLOG_RESEARCH.md#L143)
+- **O8** — Flake detector re-running reference controllers under load to catch timeout/nondeterminism regressions — `S` · [O8](BACKLOG_RESEARCH.md#L144)
+- **O9** — Result JSON schema validation on load, skipping malformed files with a warning — `S` · [O9](BACKLOG_RESEARCH.md#L145)
+- **O10** — Agent log redaction stripping API keys and tokens before commit or publish — `S` · [O10](BACKLOG_RESEARCH.md#L146)
+- **T8** *(P2)* — Private unpublished task set to score submitted agents without training-data contamination — `M` · [T8](BACKLOG_RESEARCH.md#L54)
+- **T9** *(P2)* — Procedural task variants (seeded masses, geometry, goal layouts, obstacles) — `L` · [T9](BACKLOG_RESEARCH.md#L55)
+- **T11** *(P2)* — Controller safety score (joint limits, peak force, forbidden collisions, jerk) alongside pass/fail — `M` · [T11](BACKLOG_RESEARCH.md#L57)
+- **T13** *(P2)* — Cross-platform determinism check re-running reference controllers across machines/architectures — `S` · [T13](BACKLOG_RESEARCH.md#L59)
+- **O6** *(P2)* — Disk and artifact budget capping `runs/` growth and dropping passing-seed frames by default — `S` · [O6](BACKLOG_RESEARCH.md#L142)
 
 ## Usable by an average person
 
 **Rule:** Every item in D–J gets a design critique from both Claude Code and Antigravity (Gemini), synthesized, before building.
 
 - **(D) Plain-English task builder** — `L`
-  - **What:** Turn a natural-language goal into a bounded MJCF scene and pass/fail check, with safety bounds and a human-readable check summary the user confirms before running.
+  - **What:** Turn a natural-language goal (or desk photos) into a bounded MJCF scene and composable pass/fail check (`D6`), with safety bounds and a human-readable check summary the user confirms before running.
   - **Why:** Non-experts cannot write MJCF XML or Python verifiers, and unconfirmed generated checks risk grading the wrong goal or unstable scenes.
   - **Done when:** A natural-language goal generates a validated MJCF + check within safety bounds, requires explicit confirmation of the plain-English check summary, and passes round-trip tests on sample prompts.
 
@@ -69,7 +99,7 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
   - **Done when:** A browser user with no local install can pick a robot, submit a goal, and watch live streamed attempts alongside per-attempt code diffs in `web/`, verified by an end-to-end Playwright test.
 
 - **(F) Plain-English failure/progress explanation per attempt** — `S`
-  - **What:** Generate a short plain-English summary of why each attempt failed and what improved relative to the prior attempt.
+  - **What:** Generate a short plain-English summary of why each attempt failed and what improved, built deterministically from typed failure codes and metrics via templates first (using an LLM only for wording so it cannot contradict the verdict).
   - **Why:** Raw tracebacks, joint numbers, and scalar metrics obscure what the robot actually did for non-technical users.
   - **Done when:** Every attempt emits a plain-English failure/progress summary displayed in the playground and viewer, covered by unit tests across common failure modes.
 
@@ -93,13 +123,28 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
   - **Why:** Iterating on a working or near-miss run is faster and more engaging than starting from scratch, turning viewers into contributors.
   - **Done when:** Remixing a saved run launches an isolated child run pre-populated with parent goal, controller, and lineage link without mutating the original.
 
+**Additional UX and builder items:**
+
+- **U1** — Guided 2-minute first run (pick template, watch attempts, read explanation, share) — `S` · [U1](BACKLOG_RESEARCH.md#L81)
+- **U2** — Goal preview before running (scene still + editable one-sentence check before spending agent calls) — `M` · [U2](BACKLOG_RESEARCH.md#L82)
+- **U3** — Up-front budget/time/cost estimate and live spend counter during runs — `S` · [U3](BACKLOG_RESEARCH.md#L83)
+- **U4** — Timeline event overlay on replay scrubber (contact, drop, fall, success window + plain reason) — `M` · [U4](BACKLOG_RESEARCH.md#L84)
+- **U6** — Plain-English labels for reason codes plus tooltip glossary (`seed`, `held-out`) — `S` · [U6](BACKLOG_RESEARCH.md#L86)
+- **U9** — Natural-language "make it ..." iterative edits fed into the next attempt's feedback — `M` · [U9](BACKLOG_RESEARCH.md#L89)
+- **D6** — Composable parameterized check terms (`reached`, `held_for`, `not_touched`, `within_limit`) for tasks and builder `D` — `M` · [D6](BACKLOG_RESEARCH.md#L129)
+- **U5** *(P2)* — Side-by-side attempt comparison view with code diff within the same run — `M` · [U5](BACKLOG_RESEARCH.md#L85)
+- **U7** *(P2)* — Accessibility (keyboard attempt/playback controls, clip captions, non-color-only pass/fail) — `S` · [U7](BACKLOG_RESEARCH.md#L87)
+- **U8** *(P2)* — Undo and restore any earlier attempt's controller in the playground — `S` · [U8](BACKLOG_RESEARCH.md#L88)
+- **U10** *(P2)* — Browser-only MuJoCo WASM replay (and later execution) without a server — `L` · [U10](BACKLOG_RESEARCH.md#L90)
+- **U11** *(P2)* — Open Graph social preview cards (last frame + result + title) on share links — `S` · [U11](BACKLOG_RESEARCH.md#L91)
+
 ## Distribution
 
 Interleaved with D–J per the build order (`D+E -> A, F, G, B, H, I, J, C`).
 
 - **(A) Multi-agent and open-weight adapters** — `M`
-  - **What:** Add adapters for Codex CLI, Cursor CLI, Aider, OpenHands, and open-weight models (Qwen, DeepSeek) via an OpenAI-compatible endpoint—building only those whose CLI/API exists on this box and documenting the rest as bring-your-own-key adapters.
-  - **Why:** Comparing only `claude` and `agy` is too narrow for a reference benchmark; broad agent and open-weight coverage makes the leaderboard authoritative.
+  - **What:** Add adapters for Codex CLI, Cursor CLI, Aider, OpenHands, and open-weight models (Qwen, DeepSeek) via an OpenAI-compatible endpoint—building only those whose CLI/API exists on this box and documenting the rest as bring-your-own-key adapters—plus declared `"agent + robotics plugin"` rows (`C5`).
+  - **Why:** Comparing only `claude` and `agy` is too narrow for a reference benchmark; broad agent, open-weight, and plugin coverage makes the leaderboard authoritative.
   - **Done when:** Every adapter available on the box passes a `robocoder run` smoke test emitting standard result/telemetry fields, and unavailable targets are documented as bring-your-own-key adapters against the adapter contract.
 
 - **(B) Hugging Face Space for leaderboard + replays** — `M`
@@ -112,10 +157,21 @@ Interleaved with D–J per the build order (`D+E -> A, F, G, B, H, I, J, C`).
   - **Why:** High-signal launch copy tied to real metrics and clips maximizes reach when ready while keeping all external publishing strictly human-only.
   - **Done when:** `docs/launch/` holds reviewed drafts for the X thread, Show HN post, and method write-up with explicit human-only publishing notes and zero automated posting code.
 
+**Additional Distribution, Ecosystem, and API items:**
+
+- **C5** — Benchmark DeepMind `robotics-antigravity-plugin` (`agy` / agents with vs. without plugin as declared leaderboard rows; see [COMPETITORS.md](COMPETITORS.md#google-deepmind-robotics-antigravity-plugin)) — `S` · [C5](BACKLOG_RESEARCH.md#L115)
+- **D1** — Harbor-shaped task directory (`task.toml` with limits, seeds, version, resource needs) — `M` · [D1](BACKLOG_RESEARCH.md#L124)
+- **D2** — Stable versioned Python API (`evaluate`, `solve`) and result JSON schema — `S` · [D2](BACKLOG_RESEARCH.md#L125)
+- **D8** — Task authoring guide + `robocoder task check` validator (reference pass, zero fail, deterministic reset, time limit, grader audit) — `S` · [D8](BACKLOG_RESEARCH.md#L131)
+- **D3** *(P2)* — MCP server exposing `run_episode`, `get_report`, and `render` with a metered budget — `M` · [D3](BACKLOG_RESEARCH.md#L126)
+- **D4** *(P2)* — Export runs to MCAP or Rerun `.rrd` for Foxglove, Rerun, and `mujoco.sysid` — `M` · [D4](BACKLOG_RESEARCH.md#L127)
+- **D5** *(P2)* — Import script wrapping pinned MuJoCo Menagerie / LeRobot models in a task template — `M` · [D5](BACKLOG_RESEARCH.md#L128)
+- **D7** *(P2)* — Lifecycle hooks at attempt start, episode end, and failure — `M` · [D7](BACKLOG_RESEARCH.md#L130)
+
 ## Better agent output
 
-7. **Richer feedback (failure summary + key frames)** — `M` · [Landscape #3](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder) (folds in failure taxonomy [#17](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder) and progress summary [#13](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder))
-   - **What:** Generate a compact plain-text physical failure summary (typed failure code, key state/error/contact trends) plus selected key frames after each attempt.
+7. **Richer feedback (failure summary + key frames)** — `M` · [Landscape #3](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder) (folds in failure taxonomy [#17](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder) and **A4** harness-written progress notes, `S`, [A4](BACKLOG_RESEARCH.md#L68); extended by `A1`, `A2`, `A10`)
+   - **What:** Generate a compact plain-text physical failure summary (typed failure code, key state/error/contact trends), cross-attempt progress notes, and selected key frames after each attempt.
    - **Why:** Pass/fail and raw tracebacks leave agents guessing why a robot fell or missed; physics-grounded feedback is the main edge over a generic coding harness.
    - **Done when:** `FEEDBACK.md` includes a structured plain-text failure summary and key-frame PNGs across all tasks, covered by snapshot tests and verified end-to-end in `loop.py`.
 
@@ -129,10 +185,23 @@ Interleaved with D–J per the build order (`D+E -> A, F, G, B, H, I, J, C`).
    - **Why:** Pass rate alone hides burn rate; users care what a solve costs in money and time.
    - **Done when:** `leaderboard.py` and `web/app.js` render `$/solve` and `min/solve` identically, with unit tests covering solved, unsolved, and missing-telemetry runs.
 
+**Additional Agent quality items:**
+
+- **A1** — Time-series feedback PNG plots (error, angle, contacts, actions) in `FEEDBACK.md` — `S` · [A1](BACKLOG_RESEARCH.md#L65)
+- **A2** — Action diagnostics in feedback (clip frequency, peak action, smoothness per seed) — `S` · [A2](BACKLOG_RESEARCH.md#L66)
+- **A3** — Fork next attempt from best attempt so far (not latest) and tell the agent — `M` · [A3](BACKLOG_RESEARCH.md#L67)
+- **A5** — Abstraction-level tracks reporting raw 50 Hz and optional higher-level action APIs separately — `M` · [A5](BACKLOG_RESEARCH.md#L69)
+- **A10** — Event-based feedback frame selection (first contact, drop, fall, closest approach) over even spacing — `S` · [A10](BACKLOG_RESEARCH.md#L74)
+- **A11** — Prompt, tool-limit, and turn-cap parity across all agent adapters, recorded in results — `S` · [A11](BACKLOG_RESEARCH.md#L75)
+- **A6** *(P2)* — Metered practice rollouts on visible seeds counted in budget (requires jail) — `M` · [A6](BACKLOG_RESEARCH.md#L70)
+- **A7** *(P2)* — Parallel candidate attempts (`N` candidates, keep best on visible seeds, charge all `N`) — `M` · [A7](BACKLOG_RESEARCH.md#L71)
+- **A8** *(P2)* — Cross-task read-only skill library of earlier solved controllers (declared condition) — `S` · [A8](BACKLOG_RESEARCH.md#L72)
+- **A9** *(P2)* — Optional two-step planner/executor split reported as a separate leaderboard row — `M` · [A9](BACKLOG_RESEARCH.md#L73)
+
 ## Viral
 
 10. **Head-to-head 3D browser replay on the same seed** — `L` · [Landscape #18](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder)
-    - **What:** Synchronized side-by-side 3D MuJoCo replay in `web/` comparing two agents on the same task and seed with scrubbed timeline and metrics.
+    - **What:** Synchronized side-by-side 3D MuJoCo replay in `web/` (using MuJoCo WASM `U10` from saved trajectories for static/HF Space hosting) comparing two agents on the same task and seed with scrubbed timeline, metrics, and optional pairwise vote (`C3`).
     - **Why:** Small GIFs hide spatial failure modes; interactive head-to-head 3D replays make model differences immediately obvious and shareable.
     - **Done when:** `web/` plays two saved trajectories side by side on the same seed in 3D with synchronized playback controls, verified by a Playwright test with zero console errors.
 
@@ -142,14 +211,35 @@ Interleaved with D–J per the build order (`D+E -> A, F, G, B, H, I, J, C`).
     - **Done when:** A CLI command exports a labeled multi-attempt MP4/GIF artifact from a saved run, verified by a test checking valid video output and expected attempt segments.
 
 12. **Public "beat the frontier model" challenge (Rust sandbox if justified)** — `L` · [Architecture: Future Rust sandbox runner](ARCHITECTURE.md#future-rust-sandbox-runner), [Landscape #7 & #20](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder)
-    - **What:** Publish a verifiable public submission flow to beat frontier model baselines, adding `robocoder-runner` in Rust (namespaces, Landlock, seccomp, cgroups) only if untrusted hosting or IPC measurements justify it.
+    - **What:** Publish a verifiable public submission flow with a public/private hidden seed split (preferring running submitted agents over uploaded controllers) to beat frontier baselines, adding `robocoder-runner` in Rust (namespaces, Landlock, seccomp, cgroups) only if untrusted hosting or IPC measurements justify it.
     - **Why:** Public challenges drive external engagement, while gating the Rust runner on measured need avoids premature two-language complexity.
-    - **Done when:** An external `controller.py` submission is graded end-to-end against held-out seeds into a verifiable leaderboard bundle; if Rust is triggered, `robocoder-runner` passes the `ControllerProcess` protocol tests and sandbox escape tests.
+    - **Done when:** An external submission is graded end-to-end against held-out seeds into a verifiable leaderboard bundle; if Rust is triggered, `robocoder-runner` passes the `ControllerProcess` protocol tests and sandbox escape tests.
 
-13. **SO-101 sim-to-real** — `M` · [Architecture: Contracts](ARCHITECTURE.md#contracts)
+13. **SO-101 sim-to-real** — `M` · [Architecture: Contracts](ARCHITECTURE.md#contracts) (requires P0 `R3` safety envelope and `R2` pre-flight check before any hardware run)
     - **What:** Add a pick or reach task using MuJoCo Menagerie's SO-ARM100/101 model, with an observation/action interface designed so the same `controller.py` can later drive a real SO-101 via Hugging Face LeRobot.
     - **Why:** Mapping a sim benchmark directly onto an affordable, widely owned desktop arm turns sim wins into real-world robot demos.
     - **Done when:** An `so101_reach` (or `so101_pick`) task fetches the pinned Menagerie model via script (no heavy meshes in git), passes `robocoder reference` and fails zero-action, and includes an adapter test verifying 1:1 joint state/action mapping to LeRobot SO-101 conventions.
+
+**Additional Real-robot items (for #13):**
+
+- **R1** — SO-101 system identification via `mujoco.sysid` (24 dynamics params + command delay from teleop log; feeds #3) — `M` · [R1](BACKLOG_RESEARCH.md#L97)
+- **R2** — Pre-flight hardware check (port, calibration loaded, joint ranges, motor response, plain-English errors) — `M` · [R2](BACKLOG_RESEARCH.md#L98)
+- **R4** — Sim rehearsal of the `R3` safety envelope reporting clamp trigger frequency — `S` · [R4](BACKLOG_RESEARCH.md#L100)
+- **R5** *(P2)* — Real vs. sim synchronized overlay (joint states + camera video over sim replay) — `M` · [R5](BACKLOG_RESEARCH.md#L101)
+- **R6** *(P2)* — Guided SO-101 calibration helper (incl. `wrist_roll` start position and leader/follower zero check) — `M` · [R6](BACKLOG_RESEARCH.md#L102)
+- **R7** *(P2)* — Phone browser as run camera uploading real clips to the run page — `M` · [R7](BACKLOG_RESEARCH.md#L103)
+- **R8** *(P2)* — Hardware-in-the-loop command/read latency measured and modeled as sim action delay — `S` · [R8](BACKLOG_RESEARCH.md#L104)
+- **R9** *(P2)* — Export real rollouts in Hugging Face `LeRobotDataset` format — `S` · [R9](BACKLOG_RESEARCH.md#L105)
+
+**Additional Community and viral items:**
+
+- **C2** — Human vs. agent track ranking hand-written controllers alongside agents on equal tasks/budget — `S` · [C2](BACKLOG_RESEARCH.md#L112)
+- **C1** *(P2)* — Weekly challenge rounds with public mid-week board and private final hidden-seed score — `M` · [C1](BACKLOG_RESEARCH.md#L111)
+- **C3** *(P2)* — Pairwise human preference votes on anonymous head-to-head replays ranked by Bradley-Terry with CIs — `M` · [C3](BACKLOG_RESEARCH.md#L113)
+- **C4** *(P2)* — Community task submissions auto-verified by grader audit (`T2`) and reference checks — `M` · [C4](BACKLOG_RESEARCH.md#L114)
+- **C6** *(P2)* — Embeddable replay iframe/web component for external sites — `S` · [C6](BACKLOG_RESEARCH.md#L116)
+- **C7** *(P2)* — Failure hall of fame gallery auto-curated by metrics (fastest fall, biggest overshoot) — `S` · [C7](BACKLOG_RESEARCH.md#L117)
+- **C8** *(P2)* — Task of the day from user-submitted desk photos (after task builder `D`) — `L` · [C8](BACKLOG_RESEARCH.md#L118)
 
 ## P2
 
