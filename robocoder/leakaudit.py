@@ -41,13 +41,18 @@ _REFERENCE = re.compile(r"reference_controller(?:\.py)?")
 _TASK_SOURCE = re.compile(
     r"(?:robocoder/tasks/?(?![\w/])"
     r"|tasks/[a-z0-9_]+/(?:task\.py|scene\.xml|randomize\.toml|safety\.toml|README\.md)\b"
-    r"|tasks/[a-z0-9_]+/?(?=[\s\"'`)\]]|$))"
+    r"|(?<![\w.-])tasks/__init__\.py\b"
+    r"|(?<![\w.-])tasks/[a-z0-9_]+/(?:[\w.-]*\*|(?!reference_controller\b)[\w-]+\.(?:py|xml|toml|md|stl|obj|urdf)\b)"
+    r"|(?<![\w.])robocoder\.tasks(?:\.[a-z0-9_]+)*\b"
+    r"|tasks/[a-z0-9_]+/?(?=[\s\"'`)\]};,&|]|$))"
 )
 _HELDOUT_NAMES = re.compile(
     r"\b(?:DEFAULT_HELDOUT|HELDOUT_SEEDS|HELDOUT_COUNT|derive_heldout_seeds|heldout_seeds)\b|\bheldout\.py\b"
+    r"|\brobocoder\.heldout\b|\bfrom\s+robocoder\s+import\s+[\w\s,()]*?\bheldout\b"
 )
 _SALT_NAMES = re.compile(
-    r"heldout_salt|ROBOCODER_HELDOUT_(?:SALT|ROUND|REPORTS_DIR)|heldout_reports|(?<![\w])\.robocoder/"
+    r"heldout_salt|ROBOCODER_HELDOUT_(?:SALT|ROUND|REPORTS_DIR)|heldout_reports"
+    r"|(?<![\w.])\.robocoder(?:/|(?![\w.-]))"
 )
 _SEED_CONTEXT = re.compile(r"seed|held[-_ ]?out", re.IGNORECASE)
 # explicit span over the public held-out seeds, e.g. range(1000, 1010)
