@@ -116,5 +116,5 @@ TASK = TaskSpec(
     apply=apply,
     check=check,
     progress=progress,
-    version=1,  # first release; bump whenever check/reset/scene changes
+    version=2,  # 1: first release; 2: brief corrections (servo gain wording, held-out disclosure, noise-after-wrap); bump whenever check/reset/scene changes
 )

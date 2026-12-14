@@ -7,7 +7,7 @@ A pole hangs from a cart that slides along a short rail. Swing the pole up by mo
 |---|---|---|
 | `cart_x` | m | cart position along the rail (0 = centre of the rail) |
 | `cart_v` | m/s | cart velocity |
-| `pole_angle` | rad | pole angle from vertical, **wrapped into (-pi, pi]**: 0 = pointing straight up, ±pi = hanging straight down, positive = tip leaning toward +x. It jumps from about +pi to about -pi when the pole swings through the bottom. |
+| `pole_angle` | rad | pole angle from vertical, **wrapped into (-pi, pi]**: 0 = pointing straight up, ±pi = hanging straight down, positive = tip leaning toward +x. It jumps from about +pi to about -pi when the pole swings through the bottom. On held-out seeds sensor noise is added after wrapping, so a noisy value can lie a few thousandths of a radian outside (-pi, pi]. |
 | `pole_vel` | rad/s | pole angular velocity (positive = tip moving toward +x), not wrapped |
 
 ## Action

@@ -41,7 +41,7 @@ def _ramp(angle_fn, x_fn=lambda t: 0.0, upto: float = mod.DURATION) -> list[Samp
 
 def test_registered_and_spec() -> None:
     assert TASK.difficulty == "hard"
-    assert TASK.version == 1
+    assert TASK.version == 2
     assert TASK.time_limit == 14.0 and TASK.control_hz == 50
     assert TASK.action_range == (-3.0, 3.0)
     assert TASK.progress is not None
@@ -275,3 +275,9 @@ def test_readme_physics_matches_scene() -> None:
 def test_audit_entries_present() -> None:
     kinds = {e["kind"] for e in load_entries("cartpole_swingup")}
     assert {"reference_variant", "near_miss", "exploit"} <= kinds
+
+
+def test_brief_says_noise_is_added_after_wrapping() -> None:
+    """#78: held-out noise is added to the already wrapped angle, so the observation can leave (-pi, pi] slightly."""
+    readme = (Path(TASK.xml_path).parent / "README.md").read_text()
+    assert "after wrapping" in readme
