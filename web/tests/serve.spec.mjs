@@ -32,7 +32,8 @@ test("viewer loads through robocoder serve with no console errors or CSP violati
   const problems = [];
   page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") problems.push(m.text()); });
   page.on("pageerror", (e) => problems.push(String(e)));
-  page.on("requestfailed", (r) => problems.push("failed " + r.url()));
+  // navigating away aborts an in-flight clip download (net::ERR_ABORTED); that is not a server failure
+  page.on("requestfailed", (r) => { if (!(r.url().endsWith(".mp4") && /ABORTED/.test(r.failure()?.errorText ?? ""))) problems.push("failed " + r.url()); });
   await page.goto(`${origin}/web/index.html?data=${encodeURIComponent("/web/fixtures/index.json")}`);
   await expect(page.locator("#leaderboard tbody tr")).toHaveCount(2);
   await page.locator("#matrix a", { hasText: "✓ 2 att" }).click();
