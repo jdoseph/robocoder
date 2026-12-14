@@ -175,7 +175,12 @@ def test_task_hash_changes_with_mesh_and_config(tmp_path: Path, monkeypatch: pyt
     assert task_hash(TASK) == base
 
 
-@pytest.mark.xfail(reason="open finding: greedy position-only DLS reference sticks on ~0.5% of seeds (pan pinned at a limit)", strict=False)
 def test_reference_passes_known_bad_seeds(tmp_path: Path) -> None:
     report = evaluate(TASK, TASK.reference_path, [72, 525, 556, 778, 985], tmp_path, render=False)
+    assert report.passed, [(s.seed, s.message) for s in report.seeds if not s.passed]
+
+
+def test_reference_passes_seed_sweep(tmp_path: Path) -> None:
+    seeds = sorted(set(range(200)) | {72, 80, 525, 556, 778, 985, 1272, 1442, 1623, 1675, 1720, 1727, 1836, 1848})
+    report = evaluate(TASK, TASK.reference_path, seeds, tmp_path, render=False)
     assert report.passed, [(s.seed, s.message) for s in report.seeds if not s.passed]
