@@ -477,11 +477,16 @@ def solve(
                 code.splitlines(keepends=True), new_code.splitlines(keepends=True), "previous/controller.py", "controller.py"
             ))
             attempt_score_value = attempt_score(report, heldout_eval, attempt_passed)
-            explanation = explain_attempt(
-                report.seeds, prev_summary, score=attempt_score_value,
-                heldout_failed=failed if heldout_eval is not None else None,
-                heldout_total=total if heldout_eval is not None else None,
-                changed_lines=count_changed_lines(diff) if n > 1 else None)
+            # hidden-seed results must not leak beyond the existing failed/total count: no blended score then
+            expl_score = None if heldout_eval is not None else attempt_score_value
+            try:
+                explanation = explain_attempt(
+                    report.seeds, prev_summary, score=expl_score,
+                    heldout_failed=failed if heldout_eval is not None else None,
+                    heldout_total=total if heldout_eval is not None else None,
+                    changed_lines=count_changed_lines(diff) if n > 1 else None)
+            except Exception:  # an explanation bug must never abort a run
+                explanation = ""
             attempts.append(AttemptRecord(
                 attempt=n,
                 passed=attempt_passed,
@@ -521,7 +526,7 @@ def solve(
                     chain_ok = False  # a partial chain would look complete
             _copy_workdir(workdir, out_dir / f"attempt_{n}")
             code, prev_eval = new_code, eval_dir
-            prev_explanation, prev_summary = explanation, attempt_summary(report.seeds, attempt_score_value)
+            prev_explanation, prev_summary = explanation, attempt_summary(report.seeds, expl_score)
             emit("attempt_finished", attempt=n, passed=attempts[-1].passed, score=attempts[-1].score, message=redact(message, secrets))
             if attempts[-1].passed:
                 break
