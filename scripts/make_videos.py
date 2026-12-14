@@ -1571,6 +1571,7 @@ def custom_spec_randomization(work: Path) -> Frames:
     ], 7, GOOD, mono=True, size=15)
     assert all(f.shape == (H, W, 3) and f.std() > 5 for f in frames[:: FPS // 2]), "blank frame"
     assert 10 <= len(frames) / FPS <= 40, len(frames) / FPS
+    return frames
 
 
 def serve_video(work: Path) -> Frames:
