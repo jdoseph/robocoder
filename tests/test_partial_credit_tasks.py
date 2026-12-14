@@ -39,6 +39,9 @@ BASE_VERSIONS_28B8152: dict[str, int] = {
 }
 
 ALL_TASK_NAMES = sorted(TASKS.keys())
+# the version-bump history and the hand-built quality ladders only exist for the original seven; the ladder tasks
+# (cartpole_swingup, block_push_wall, acrobot_swingup) test their own progress() in tests/test_<task>.py.
+LEGACY_TASK_NAMES = sorted(EXPECTED_VERSIONS)
 
 
 def _write_controller(path: Path, source: str) -> Path:
@@ -65,6 +68,13 @@ def _mean_score(scores: list[float | None]) -> float:
 
 
 @pytest.mark.parametrize("task_name", ALL_TASK_NAMES)
+def test_task_defines_progress(task_name: str) -> None:
+    task = get_task(task_name)
+    assert task.progress is not None and callable(task.progress)
+    assert task.version >= 1
+
+
+@pytest.mark.parametrize("task_name", LEGACY_TASK_NAMES)
 def test_task_defines_progress_and_bumps_version(task_name: str) -> None:
     task = get_task(task_name)
     assert task.progress is not None and callable(task.progress)
@@ -291,7 +301,7 @@ def control(obs, t):
     raise AssertionError(f"unhandled task {task.name}")
 
 
-@pytest.mark.parametrize("task_name", ALL_TASK_NAMES)
+@pytest.mark.parametrize("task_name", LEGACY_TASK_NAMES)
 def test_monotonicity_across_quality_levels(task_name: str, tmp_path: Path) -> None:
     task = get_task(task_name)
     seeds = [0, 1]

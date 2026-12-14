@@ -100,6 +100,10 @@ def test_task_versions_are_explicitly_set() -> None:
         "so101_reach": 4,
         "so101_pick_place": 4,
         "block_push": 3,
+        # ladder tasks, first release
+        "cartpole_swingup": 1,
+        "block_push_wall": 1,
+        "acrobot_swingup": 1,
     }
     assert set(TASKS) == set(expected)
     for name, ver in expected.items():

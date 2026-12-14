@@ -330,4 +330,9 @@ PINNED_BUILTIN_HASHES = {
 
 def test_builtin_task_hashes_unchanged():
     """The custom-task work (registry, richer brief) must not move any built-in task_hash."""
-    assert {n: task_hash(t) for n, t in TASKS.items()} == PINNED_BUILTIN_HASHES
+    hashes = {n: task_hash(t) for n, t in TASKS.items()}
+    assert {n: hashes[n] for n in PINNED_BUILTIN_HASHES} == PINNED_BUILTIN_HASHES
+    # the ladder tasks were added after the pin; they only need to exist and be distinct
+    extra = set(hashes) - set(PINNED_BUILTIN_HASHES)
+    assert {"cartpole_swingup", "block_push_wall", "acrobot_swingup"} <= extra
+    assert len(set(hashes.values())) == len(hashes)

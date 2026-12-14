@@ -37,7 +37,7 @@ from robocoder.randomize import (
 from robocoder.tasks import TASKS, get_task
 from robocoder.types import AttemptRecord, EpisodeReport, RunResult
 
-ENABLED = ["arm_reach", "block_push", "cartpole_balance", "pick_place", "biped_balance", "so101_reach", "so101_pick_place"]
+ENABLED = list(TASKS)  # every built-in task, including the ladder tasks
 SALT = "unit-test-salt"
 
 
@@ -67,7 +67,8 @@ def test_every_task_is_enabled_and_versions_bumped() -> None:
     for name in ENABLED:
         assert load_config(get_task(name)) is not None, name
     # domain randomization bumped every task once; partial credit (progress()) bumped each again
-    bumped = {"arm_reach": 3, "block_push": 3, "cartpole_balance": 4, "pick_place": 4, "biped_balance": 4, "so101_reach": 4, "so101_pick_place": 4}
+    bumped = {"arm_reach": 3, "block_push": 3, "cartpole_balance": 4, "pick_place": 4, "biped_balance": 4, "so101_reach": 4, "so101_pick_place": 4,
+              "cartpole_swingup": 1, "block_push_wall": 1, "acrobot_swingup": 1}
     for name, version in bumped.items():
         assert get_task(name).version == version
 

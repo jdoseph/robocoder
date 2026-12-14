@@ -252,7 +252,7 @@ def test_cli_spec_check(tmp_path, capsys):
     assert main(["spec", "check", str(triv)]) == 2
 
 
-def test_cli_list_still_seven(capsys):
+def test_cli_list_shows_every_builtin_task(capsys):
     from robocoder.cli import main
     assert main(["list"]) == 0
-    assert len(capsys.readouterr().out.strip().splitlines()) == 7
+    assert len(capsys.readouterr().out.strip().splitlines()) == len(TASKS)
