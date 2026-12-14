@@ -6,7 +6,9 @@ Three layers, all must hold for VERIFIED:
 3. replay: every attempt's stored controller is re-run on its stored visible seeds under the *task as stored* and
    its pass/fail, action-log hash and trajectory hash must equal the bundle's. Held-out seeds are private: they are
    re-run only when the held-out salt of the row is available here, and compared by pass/fail.
-A regrade rewrites verdict fields without updating the chain, so regraded rows read MISMATCH (see NEXT.md).
+Regraded rows: the original certificate stays valid (genesis bound to the original task hash) and each regrade entry is
+sealed into the chain (``chain._check_regrades``). The original bundles were produced under the old task, so layer 3
+instead re-runs the last attempt's controller under the current task and checks it against the latest regrade verdict.
 """
 
 from __future__ import annotations
@@ -87,6 +89,9 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
         if task_hash(task) != run.task_hash:
             rep.problems.append("task rules changed since this row was graded (task_hash differs); re-run under the stored task is impossible")
             return
+    if run.regrades:
+        _replay_regraded(run, task, rep)
+        return
     root = Path(results_dir).resolve()
     by_n = {a.attempt: a for a in run.attempts}
     for e in run.chain["attempts"]:
@@ -123,6 +128,24 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
         if run.score != last.score:
             rep.problems.append(f"row score {run.score} differs from the last attempt score {last.score}")
     _heldout(run, task, results_dir, rep)
+
+
+def _replay_regraded(run: RunResult, task, rep: VerifyReport) -> None:
+    """The latest regrade verdict must be reproducible: visible seeds pass iff a held-out verdict exists, then held-out."""
+    from robocoder import loop
+    from robocoder.episode import evaluate
+
+    last = run.attempts[-1]
+    with tempfile.TemporaryDirectory(prefix="robocoder_verify_rg_") as tmp:
+        ctrl = Path(tmp) / "controller.py"
+        ctrl.write_text(last.controller_code, encoding="utf-8")
+        report = evaluate(task, ctrl, loop.SEEDS, Path(tmp) / "eval", render=False)
+    rep.seeds_replayed += len(report.seeds)
+    if report.passed != (run.heldout_passed is not None):
+        rep.problems.append(f"regrade: visible seeds re-run passed={report.passed} but the row records heldout_passed={run.heldout_passed}")
+    rep.notes.append(f"regraded {len(run.regrades)}x: original bundles not replayed (graded under an older task); "
+                     "re-ran the last controller under the current task instead")
+    _heldout(run, task, Path("."), rep)
 
 
 def _heldout(run: RunResult, task, results_dir: Path, rep: VerifyReport) -> None:

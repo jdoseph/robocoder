@@ -61,6 +61,99 @@ def result_digest(run: RunResult) -> str:
     }))
 
 
+# --- regrade history -------------------------------------------------------------------------------------------------
+# A regrade changes verdict fields (and task_hash) after the fact. The original certificate (genesis, attempt links,
+# bundles) is kept untouched: genesis stays bound to the *original* task hash, ``chain.origin_result_sha256`` is the
+# digest of the row as first graded, and every regrade entry is sealed (``prev_result_sha256`` -> ``result_sha256``,
+# linked entry to entry by ``prev_entry_sha256``/``entry_sha256``). ``chain.result_sha256`` is the digest of the current
+# state and ``chain.regrade_head`` the last entry seal. ``regrades`` itself is not part of ``result_digest``.
+REGRADE_FIELDS = ("solved", "score", "task_version", "task_hash", "heldout_passed", "heldout_pass_rate", "heldout_mode",
+                  "heldout_round", "heldout_salt_fingerprint")
+
+
+def regrade_state(run: RunResult) -> dict:
+    """The verdict-bearing fields a regrade entry records in ``previous``/``new`` (plus the last attempt's score)."""
+    st = {k: getattr(run, k) for k in REGRADE_FIELDS}
+    st["attempt_score"] = run.attempts[-1].score if run.attempts else None
+    return st
+
+
+def _with_state(run: RunResult, st: dict) -> RunResult:
+    from dataclasses import replace
+
+    out = replace(run, **{k: st[k] for k in REGRADE_FIELDS})
+    if out.attempts and "attempt_score" in st:
+        out = replace(out, attempts=[*out.attempts[:-1], replace(out.attempts[-1], score=st["attempt_score"])])
+    return out
+
+
+def origin_task_hash(run: RunResult) -> str | None:
+    """The task hash the chain's genesis is bound to: the one the row was first graded under."""
+    if run.regrades and isinstance(run.regrades[0].get("previous"), dict):
+        return run.regrades[0]["previous"].get("task_hash")
+    return run.task_hash
+
+
+def entry_seal(entry: dict) -> str:
+    return sha256_hex(canonical({k: v for k, v in entry.items() if k != "entry_sha256"}))
+
+
+def rechain_regrade(old: RunResult, new: RunResult, entry: dict) -> tuple[dict, dict]:
+    """Seal ``entry`` (a regrade of ``old`` into ``new``; ``new.regrades`` need not hold it yet) and return
+    (sealed entry, updated chain). ``old`` must already pass ``verify_chain``."""
+    chain = dict(old.chain or {})
+    prev_entry = old.regrades[-1].get("entry_sha256") if old.regrades else None
+    sealed = {**entry, "prev_result_sha256": chain.get("result_sha256"), "result_sha256": result_digest(new),
+              "prev_entry_sha256": prev_entry,
+              "previous_attempt_score": old.attempts[-1].score if old.attempts else None,
+              "new_attempt_score": new.attempts[-1].score if new.attempts else None}
+    sealed["entry_sha256"] = entry_seal(sealed)
+    chain["origin_result_sha256"] = chain.get("origin_result_sha256") or chain.get("result_sha256")
+    chain["result_sha256"] = sealed["result_sha256"]
+    chain["regrade_head"] = sealed["entry_sha256"]
+    return sealed, chain
+
+
+def _check_regrades(run: RunResult) -> list[str]:
+    chain, regs = run.chain or {}, run.regrades
+    if not regs:
+        if chain.get("origin_result_sha256") or chain.get("regrade_head"):
+            return ["chain records a regrade but the result has no regrade entries"]
+        return []
+    out: list[str] = []
+    if not chain.get("regrade_head") or not chain.get("origin_result_sha256"):
+        return ["regrade entries are not recorded in the chain (regraded without re-chaining)"]
+    prev_seal, state = None, run
+    for i, e in enumerate(regs):
+        tag = f"regrade {i + 1}"
+        if not isinstance(e.get("previous"), dict) or not isinstance(e.get("new"), dict) or "entry_sha256" not in e:
+            return out + [f"{tag}: malformed or unsealed entry"]
+        if e.get("prev_entry_sha256") != prev_seal:
+            out.append(f"{tag}: does not link to the previous regrade entry")
+        if e["entry_sha256"] != entry_seal(e):
+            out.append(f"{tag}: entry was modified after it was sealed")
+        prev_seal = e["entry_sha256"]
+    if chain.get("regrade_head") != prev_seal:
+        out.append("chain regrade_head does not equal the last regrade entry")
+    # walk back from the current state: each entry's `new` must be what the row says, `previous` what it said before
+    for i in range(len(regs) - 1, -1, -1):
+        e, tag = regs[i], f"regrade {i + 1}"
+        try:
+            now = regrade_state(state)
+            if any(now.get(k) != v for k, v in {**e["new"], "attempt_score": e.get("new_attempt_score")}.items() if k in now):
+                out.append(f"{tag}: recorded new verdict does not match the row")
+            if result_digest(state) != e.get("result_sha256"):
+                out.append(f"{tag}: row does not hash to the sealed result_sha256")
+            state = _with_state(state, {**regrade_state(state), **e["previous"], "attempt_score": e.get("previous_attempt_score")})
+            if result_digest(state) != e.get("prev_result_sha256"):
+                out.append(f"{tag}: previous verdict does not hash to prev_result_sha256")
+        except Exception as exc:
+            return out + [f"{tag}: could not be checked: {type(exc).__name__}: {exc}"]
+    if result_digest(state) != chain.get("origin_result_sha256"):
+        out.append("original verdict (before all regrades) does not hash to origin_result_sha256")
+    return out
+
+
 def bundle_relpath(run_id: str, attempt: int) -> str:
     return f"{REPLAYS_DIRNAME}/{run_id}/attempt_{attempt}.json.gz"
 
@@ -179,13 +272,14 @@ def _verify_chain(run: RunResult, results_dir: Path) -> list[str]:
         return ["chain covers no attempts"]
     if chain.get("result_sha256") != result_digest(run):
         _fail(problems, "result fields (verdicts, scores, agent, mode or provenance) do not match result_sha256")
-    if chain.get("genesis") != genesis(run.run_id, run.task_hash):
+    problems += _check_regrades(run)
+    if chain.get("genesis") != genesis(run.run_id, origin_task_hash(run)):
         _fail(problems, "genesis does not match run id / task hash")
     if [e.get("attempt") for e in attempts] != list(range(1, len(attempts) + 1)):
         _fail(problems, "chain attempts are not numbered 1..n in order")
     if len(attempts) != len(run.attempts):
         _fail(problems, f"chain has {len(attempts)} attempts but the result has {len(run.attempts)}")
-    prev = genesis(run.run_id, run.task_hash)
+    prev = genesis(run.run_id, origin_task_hash(run))
     root = Path(results_dir).resolve()
     for i, e in enumerate(attempts):
         n = e.get("attempt")

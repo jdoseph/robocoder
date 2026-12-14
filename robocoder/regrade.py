@@ -11,6 +11,7 @@ from typing import TextIO
 import sys
 
 from robocoder import loop
+from robocoder.chain import rechain_regrade, verify_chain
 from robocoder.episode import evaluate
 from robocoder.heldout import (
     MODE_SALTED,
@@ -262,13 +263,22 @@ def regrade_results(
             # keep the last attempt's score in step with the run score
             updated = replace(updated, attempts=[*updated.attempts[:-1], replace(updated.attempts[-1], score=new_score)])
 
+        chain_note = ""
+        if run.chain:
+            if verify_chain(run, results_dir):
+                # never launder a row whose certificate is already broken: it stays MISMATCH
+                chain_note = " [chain already invalid: not re-chained]"
+            else:
+                sealed, new_chain = rechain_regrade(run, updated, regrade_entry)
+                updated = replace(updated, chain=new_chain, regrades=[*run.regrades, sealed])
+
         if not dry_run:
             loop.atomic_write_text(p, updated.to_json())
 
         dry_tag = " [dry-run]" if dry_run else ""
         print(
             f"{p.name}  {run.task}  {_verdict_label(run.solved)} -> {_verdict_label(new_solved)}  "
-            f"{_version_label(run.task_version)} -> {_version_label(task.version)}{dry_tag}",
+            f"{_version_label(run.task_version)} -> {_version_label(task.version)}{dry_tag}{chain_note}",
             file=stream,
         )
 
