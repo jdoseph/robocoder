@@ -291,19 +291,19 @@ def run_cli_ex(
     env = filtered_env(env_allow, workdir)
     proxy: egress.EgressProxy | None = None
     sock_dir: str | None = None
-    if egress_hosts is not None:
-        if effective_jail == "bwrap":
-            sock_dir = egress.make_socket_dir()
-            proxy = egress.EgressProxy(egress_hosts, unix_path=os.path.join(sock_dir, "proxy.sock"))
-            env.update(egress.proxy_env(egress.RELAY_PORT))
-        else:
-            proxy = egress.EgressProxy(egress_hosts, tcp=True)
-            env.update(egress.proxy_env(proxy.tcp_port))
-
     out_f = tempfile.TemporaryFile()
     err_f = tempfile.TemporaryFile()
     in_f = None
     try:
+        if egress_hosts is not None:
+            if effective_jail == "bwrap":
+                sock_dir = egress.make_socket_dir()
+                proxy = egress.EgressProxy(egress_hosts, unix_path=os.path.join(sock_dir, "proxy.sock"))
+                env.update(egress.proxy_env(egress.RELAY_PORT))
+            else:
+                proxy = egress.EgressProxy(egress_hosts, tcp=True)
+                env.update(egress.proxy_env(proxy.tcp_port))
+
         if stdin_text is not None:
             in_f = tempfile.TemporaryFile()
             in_f.write(stdin_text.encode())

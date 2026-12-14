@@ -49,7 +49,9 @@ def _connect_via(proxy_addr, target: str) -> bytes:
     s.sendall(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode())
     data = b""
     while b"\r\n\r\n" not in data:
-        data += s.recv(4096)
+        chunk = s.recv(4096)
+        assert chunk, f"proxy closed without a reply: {data!r}"
+        data += chunk
     if b" 200 " in data.split(b"\r\n")[0]:
         s.sendall(b"ping")
         data += s.recv(64)
@@ -166,3 +168,28 @@ def test_jail_opt_out_keeps_old_behaviour(tmp_path, echo):
     script.write_text(f"import socket;s=socket.create_connection(('127.0.0.1',{echo.port}),timeout=5);s.sendall(b'x');print(s.recv(8))")
     run = run_cli_ex([sys.executable, str(script)], tmp_path, 60, jail="bwrap", egress_hosts=None)
     assert run.ok and "PONG" in run.output
+
+
+@pytest.mark.parametrize("target", ["a.example:\u00b2", "a.example:" + "9" * 5000, "a.example:70000", "a.example:"])
+def test_proxy_rejects_malformed_port_with_400(target):
+    proxy = egress.EgressProxy(["a.example:443"], tcp=True)
+    try:
+        assert _connect_via(("127.0.0.1", proxy.tcp_port), target).startswith(b"HTTP/1.1 400")
+    finally:
+        proxy.close()
+
+
+def test_setup_failure_cleans_socket_dir_and_returns_error(tmp_path, monkeypatch):
+    if not bwrap_available():
+        pytest.skip("bwrap unavailable")
+    created = []
+    real = egress.make_socket_dir
+    monkeypatch.setattr(egress, "make_socket_dir", lambda: created.append(real()) or created[-1])
+
+    def boom(*a, **k):
+        raise OSError("bind failed")
+
+    monkeypatch.setattr(egress, "EgressProxy", boom)
+    with pytest.raises(OSError):
+        run_cli_ex(["/bin/true"], tmp_path, 20, jail="bwrap", egress_hosts=["a.example:443"])
+    assert created and not Path(created[0]).exists()

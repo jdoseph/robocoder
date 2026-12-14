@@ -93,7 +93,7 @@ class EgressProxy:
                 return
             target = parts[1]
             host, sep, port = target.rpartition(":")
-            if not sep or not port.isdigit():
+            if not sep or not (port.isascii() and port.isdigit()) or len(port) > 5 or int(port) > 65535:
                 self._reply(conn, "400 Bad Request")
                 return
             key = (host.strip("[]").lower().rstrip("."), int(port))
