@@ -2,7 +2,28 @@
 
 Project backlog ordered to match the build sequence below. Sizes: `S` under a day, `M` a few days, `L` a week or more. Background research is in [HARNESS_LANDSCAPE.md](HARNESS_LANDSCAPE.md), [BACKLOG_RESEARCH.md](BACKLOG_RESEARCH.md), and [COMPETITORS.md](COMPETITORS.md); system design and sandbox limits are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
-**Build order:** Open v1 items -> P0 trust and ops -> Trustworthy score 1-6 -> D+E together -> A, F, G, B, H, I, J, C -> Better agent output 7-9 -> Viral 10-13 (incl. SO-101) -> P2 Microduck.
+**Priority order (current):** the ranking in [MUST_HAVES.md](MUST_HAVES.md) supersedes the build order that follows it. Its signature idea is "every score ships with a certificate anyone can re-simulate and check". Ranked, with the roadmap item each maps to:
+
+| Rank | Must-have | Roadmap items | Status |
+|---|---|---|---|
+| 1 | A real leaderboard round (all 7 tasks, k >= 5, salted held-out) | Open v1 items, Trustworthy score 2, T5 | open: `results/` still has 10 `public-dev` single-trial runs |
+| 2 | Score certificates (replay bundle per row, `robocoder verify`) | T12, Trustworthy score 6 | open: `replay` is null on published rows |
+| 3 | Tasks that separate agents, plus a ladder | Better agent output 8, T9 | open |
+| 4 | Record full evaluation budget and versions | T10, A11 | open |
+| 5 | Playground run flow (`robocoder serve`) | E, H, U2, U3 | open (slice 4 designed, not built) |
+| 6 | Plain-English task builder and explanations | D, F, U6 | open |
+| 7 | Better feedback: event frames, plots, action diagnostics | Better agent output 7, A1, A2, A10 | open |
+| 8 | CPU-time timeouts, then parallel trials | T4, O4 | T4 DONE (`29daac4`, `b10abf8`); `--workers` exists |
+| 9 | Verify adapter agents for real | A | open: fake-CLI tests only |
+| 10 | Harness-written attempt memory, fork from best | A3, A4 | open |
+| 11 | Harness vs model measurement (effort, scaffold ablation) | new | open |
+| 12 | Agent egress control and env allowlist | Trustworthy score 1 follow-up | env allowlist DONE (`dad8f19`); egress open |
+| 13 | Goal preview and cost estimate before a run | U2, U3 | open |
+| 14-20 | `robocoder task check` (D8), HF Space (B), plugin rows (C5), shareable replays (G), human vs agent (C2), private task set (T8), SO-101 hardware path (R3, R2, 13) | as listed | open |
+
+Audit bugs fixed since the ranking was written: clip shows the first failing seed (`4943f21`), CPU-time step timeouts (`29daac4`), CLI agent env allowlist (`dad8f19`), so101_reach reference (`dc692e8`). Details and the open bugs are in [MUST_HAVES.md](MUST_HAVES.md#section-3-bugs-found).
+
+**Original build order (kept for the section layout below):** Open v1 items -> P0 trust and ops -> Trustworthy score 1-6 -> D+E together -> A, F, G, B, H, I, J, C -> Better agent output 7-9 -> Viral 10-13 (incl. SO-101) -> P2 Microduck.
 
 ## Open v1 items
 
@@ -36,7 +57,7 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 - **Leaderboard, viewer, CLI:** `leaderboard.py` writes `LEADERBOARD.md` and `results/index.json`; `web/` serves the viewer with a static allowlist (`O5`, `bbd516c`, Playwright-tested); CLI has `list`, `eval`, `reference`, `run` (`--trials`, `--resume`), `suite` (`--status`, `--dry-run`), `heldout-salt`, `leaderboard`, `regrade`, `replay`, `env-check`, `agents`.
 - **Held-out hidden seeds:** landed ([Landscape #1](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder)).
 
-**Known gaps:** task-level failure reasons are free-form strings; `RunResult` does not yet store a top-level dependency-version block (per-seed `SeedResult.env` and `replay.json.gz` do); wall-clock timeouts depend on host load; the bwrap jail does not yet enforce `seccomp`, `cgroups`, or domain-restricted agent egress.
+**Known gaps:** task-level failure reasons are free-form strings; `RunResult` does not yet store a top-level dependency-version block (per-seed `SeedResult.env` and `replay.json.gz` do); the bwrap jail does not yet enforce `seccomp`, `cgroups`, or domain-restricted agent egress. (Step timeouts are CPU-time based since `29daac4`; CLI agents get an environment allowlist since `dad8f19`.)
 
 ## Trustworthy score
 
@@ -49,7 +70,7 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
    - **What:** Run `k >= 5` independent trials per `(agent, task)` in a worker-capped process pool and report `pass@1`, `pass^k`, and Wilson confidence intervals on the leaderboard.
    - **Why:** Single runs are noisy; a leaderboard without repeated trials and confidence intervals ranks by luck.
    - **Done when:** `robocoder run --trials 5` executes 5 isolated trials per `(agent, task)`, unit tests verify `pass@1`, `pass^k`, and Wilson interval math, and `LEADERBOARD.md` plus `web/` display them.
-   - **Status: DONE** (video [docs/videos/multi-trial.mp4](videos/multi-trial.mp4)). `--trials N` (default 1, unchanged) runs N trials per `(agent, task)`, each recorded with its `trial` index and its own result file; `--workers N` (default 1 = serial) runs jobs in a spawned process pool. `robocoder/stats.py` has `pass_at_1`, `pass_hat_k` (`C(c,k)/C(n,k)`), `pass_at_k` and `wilson_interval`, tested against hand values and edge cases in `tests/test_stats.py`. `LEADERBOARD.md` and `web/` show a Trials table per `(agent, model, task)`: n, pass@1 with Wilson 95% CI, and pass^k (`-` below k trials), with Python/JS parity tests. Ranking is unchanged (mean solve rate). Still open: T4 (load-independent timeouts), so keep `--workers` at or below the physical core count or `step_timeout` flakes can appear; `--workers` does not cap agent API rate limits.
+   - **Status: DONE** (video [docs/videos/multi-trial.mp4](videos/multi-trial.mp4)). `--trials N` (default 1, unchanged) runs N trials per `(agent, task)`, each recorded with its `trial` index and its own result file; `--workers N` (default 1 = serial) runs jobs in a spawned process pool. `robocoder/stats.py` has `pass_at_1`, `pass_hat_k` (`C(c,k)/C(n,k)`), `pass_at_k` and `wilson_interval`, tested against hand values and edge cases in `tests/test_stats.py`. `LEADERBOARD.md` and `web/` show a Trials table per `(agent, model, task)`: n, pass@1 with Wilson 95% CI, and pass^k (`-` below k trials), with Python/JS parity tests. Ranking is unchanged (mean solve rate). T4 (load-independent timeouts) has since landed in `29daac4`; still keep `--workers` modest on a shared box; `--workers` does not cap agent API rate limits.
 
 3. **Domain randomization on held-out seeds** — `M` · [Landscape section 4](HARNESS_LANDSCAPE.md#4-what-would-make-robocoder-stand-out)
    - **What:** Perturb friction, mass, sensor noise, and actuator latency deterministically on held-out seeds; for SO-101, center ranges on `mujoco.sysid` fitted parameters (`R1`) rather than guesses.
@@ -76,7 +97,7 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 
 **Additional Trust, Ops, and QA items:**
 
-- **T4** — Load-independent timeouts via `CLOCK_THREAD_CPUTIME_ID` with wall-time backstop — `S` · [T4](BACKLOG_RESEARCH.md#L50)
+- **T4** — Load-independent timeouts with wall-time backstop — `S` · *DONE (`29daac4`: per-step limit is the CPU time of the controller process tree read from `/proc`, wall clock is a backstop; `b10abf8` fixes the message when `/proc` is unreadable, #76)* · [T4](BACKLOG_RESEARCH.md#L50)
 - **T6** — Leak audit scanning `agent.log` and workdir for reference, task-source, or held-out seed reads — `S` · *DONE (2026-12-14; `robocoder/leakaudit.py`, `robocoder leak-audit`, CLI `LEAK-FLAGGED`, leaderboard `leak flags` column, viewer badge)* · [T6](BACKLOG_RESEARCH.md#L52)
 - **T10** — Record full evaluation budget (max attempts, seeds, timeouts, allowed tools, CLI version) in every run — `S` · [T10](BACKLOG_RESEARCH.md#L56)
 - **T12** — Reproducibility bundle per leaderboard (commit, task versions, pinned deps, run JSONs archive) — `S` · [T12](BACKLOG_RESEARCH.md#L58)

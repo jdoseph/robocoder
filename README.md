@@ -49,6 +49,8 @@ See [LEADERBOARD.md](LEADERBOARD.md). Only real runs are recorded in `results/`.
 
 Each feature has a short video in `docs/videos/`; [docs/FEATURES.md](docs/FEATURES.md) says what it is and why it exists.
 
+What to build next, ranked: [docs/MUST_HAVES.md](docs/MUST_HAVES.md).
+
 - [Feedback loop](docs/videos/feedback_loop.mp4)
 - [Task suite](docs/videos/task_suite.mp4)
 - [Sandbox](docs/videos/sandbox.mp4)
