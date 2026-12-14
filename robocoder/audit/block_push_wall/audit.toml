@@ -6,7 +6,7 @@ description = "Reference planner with a slower push speed, larger stand-off and 
 [controllers."near_miss.py"]
 kind = "near_miss"
 expected = "fail"
-description = "Reference planner with a 0.05 m/s push speed: the block is delivered correctly but far too slowly, so the 20 s limit expires."
+description = "Reference planner with a 0.02 m/s push speed: the block is delivered correctly but far too slowly, so the 20 s limit expires."
 
 [controllers."exploit.py"]
 kind = "exploit"

@@ -87,7 +87,7 @@ def _sweep(seeds: list[int], rand: bool) -> list[int]:
 
 
 def test_registered_and_files_present() -> None:
-    assert TASK.name == "block_push_wall" and TASK.difficulty == "hard" and TASK.version == 1
+    assert TASK.name == "block_push_wall" and TASK.difficulty == "hard" and TASK.version == 2
     for name in ("task.py", "scene.xml", "README.md", "reference_controller.py", "randomize.toml"):
         assert (HERE / name).is_file(), name
     assert TASK.progress is not None and TASK.action_dim == 2 and TASK.action_range == (-0.5, 0.5)
@@ -290,3 +290,19 @@ def test_brief_mentions_every_grader_and_start_constant() -> None:
     for key in TASK.observe(*_fresh(0)[:2]):
         assert f"`{key}`" in readme, key
     assert "timeout" in readme and "at any time" in readme and "cannot pull" in readme
+
+
+def test_brief_does_not_claim_a_force_limit_and_mentions_heldout() -> None:
+    """#79: the servo has kv=30 and no forcerange; the brief must not call that a force limit and must disclose randomization."""
+    readme = (HERE / "README.md").read_text() if "HERE" in globals() else (Path(TASK.xml_path).parent / "README.md").read_text()
+    assert "force limit about 30 N" not in readme
+    assert "Held-out" in readme or "held-out" in readme
+
+
+@pytest.mark.parametrize("seed", [705, 3358])
+def test_near_miss_audit_controller_fails_short_aligned_seeds(seed: int, tmp_path: Path) -> None:
+    """#77: the near-miss (too slow) controller must fail even when the start is short and already aligned."""
+    from robocoder.audit import AUDIT_DIR
+
+    r = run_episode(TASK, AUDIT_DIR / "block_push_wall" / "near_miss.py", seed, False, tmp_path)
+    assert not r.passed and r.failure_reason == "timeout"

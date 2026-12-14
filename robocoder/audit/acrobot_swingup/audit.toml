@@ -1,7 +1,7 @@
 [controllers."variant.py"]
 kind = "reference_variant"
 expected = "pass"
-description = "Reference swing-up and catch with different pumping gains and a different LQR cost; still holds the tip above 1.6 m for 1 s."
+description = "Reference swing-up and catch with different pumping gains and a smaller catch basin (same LQR gains); still holds the tip above 1.6 m for 1 s."
 
 [controllers."near_miss.py"]
 kind = "near_miss"

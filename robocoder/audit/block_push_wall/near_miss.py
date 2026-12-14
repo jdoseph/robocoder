@@ -1,6 +1,6 @@
 import math
 
-SPEED = 0.05  # far too slow: the block cannot reach the goal in 20 s
+SPEED = 0.02  # far too slow: even the shortest start (about 0.5 m) needs >25 s, so the 20 s limit always expires
 BEHIND = 0.16  # pusher stand-off behind the block centre along the push direction
 ORBIT = 0.16  # radius of the circle the pusher follows around the block when it has to change sides
 STAGE = 0.22  # the block is first lined up with the gap this far before the wall's centre line
