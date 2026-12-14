@@ -59,6 +59,10 @@ def agy_binds() -> tuple[tuple[Path, ...], tuple[Path, ...]]:
     return ro, rw
 
 
+# Extra environment agy may read (auth code, Gemini/Google keys).
+AGY_ENV_ALLOW: tuple[str, ...] = ("AGY_*", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI")
+
+
 @dataclass
 class AgyAgent:
     model: str = "default"
@@ -77,7 +81,8 @@ class AgyAgent:
         if self.model != "default":
             cmd += ["--model", self.model]
         ro_binds, rw_binds = agy_binds()
-        ok, seconds, out = run_cli(cmd, workdir, self.timeout, jail=self.jail, ro_binds=ro_binds, rw_binds=rw_binds)
+        ok, seconds, out = run_cli(cmd, workdir, self.timeout, jail=self.jail, ro_binds=ro_binds, rw_binds=rw_binds,
+                                  env_allow=AGY_ENV_ALLOW)
         log_path = workdir / "agent.log"
         log_path.write_text(out)
         return AgentCallResult(ok, seconds, log_path, *parse_agy_result(out))

@@ -506,7 +506,7 @@ class GenericAgent:
         run = run_cli_ex(
             cmd, workdir, self.timeout, jail=self.jail,
             ro_binds=tuple(home / p for p in cfg.ro_binds), rw_binds=tuple(home / p for p in cfg.rw_binds),
-            stdin_text=stdin_text,
+            stdin_text=stdin_text, env_allow=cfg.env,
         )
         out = run.output
         if run.returncode is not None and run.returncode in cfg.limit_exit_codes:

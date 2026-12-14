@@ -48,6 +48,14 @@ def claude_binds() -> tuple[tuple[Path, ...], tuple[Path, ...]]:
     return ro, rw
 
 
+# Extra environment the claude CLI may read (OAuth token, API key, base URL, model overrides).
+CLAUDE_ENV_ALLOW: tuple[str, ...] = (
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR",
+)
+
+
 @dataclass
 class ClaudeAgent:
     model: str = "default"
@@ -69,7 +77,8 @@ class ClaudeAgent:
         if self.model != "default":
             cmd += ["--model", self.model]
         ro_binds, rw_binds = claude_binds()
-        ok, seconds, out = run_cli(cmd, workdir, self.timeout, jail=self.jail, ro_binds=ro_binds, rw_binds=rw_binds)
+        ok, seconds, out = run_cli(cmd, workdir, self.timeout, jail=self.jail, ro_binds=ro_binds, rw_binds=rw_binds,
+                                  env_allow=CLAUDE_ENV_ALLOW)
         log_path = workdir / "agent.log"
         log_path.write_text(out)
         return AgentCallResult(ok, seconds, log_path, *parse_result(out))

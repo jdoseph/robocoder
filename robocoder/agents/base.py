@@ -233,6 +233,38 @@ def _agent_bwrap_cmd(
     return args
 
 
+# Environment a CLI agent inherits: exact names or trailing-* prefixes. Everything else (GH_TOKEN, cloud keys, ...) is dropped.
+# Each agent adds its own credentials through run_cli_ex(env_allow=...); NEVER_PASS_ENV is dropped even if an agent asks for it.
+BASE_ENV_ALLOW: tuple[str, ...] = (
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDIR", "LANG", "LC_*", "TZ",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_CONFIG_DIRS", "XDG_DATA_DIRS",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE",
+)
+NEVER_PASS_ENV: tuple[str, ...] = ("OLDPWD",)
+NEVER_PASS_PREFIXES: tuple[str, ...] = ("ROBOCODER_HELDOUT_",)
+
+
+def _env_allowed(name: str, patterns: Sequence[str]) -> bool:
+    if name in NEVER_PASS_ENV or name.startswith(NEVER_PASS_PREFIXES):
+        return False
+    for p in patterns:
+        if p in ("", "*"):
+            raise ValueError(f"invalid env allow pattern {p!r}")
+    return any(name.startswith(p[:-1]) if p.endswith("*") else name == p for p in patterns)
+
+
+def filtered_env(env_allow: Sequence[str], workdir: Path, source: dict[str, str] | None = None) -> dict[str, str]:
+    patterns = (*BASE_ENV_ALLOW, *env_allow)
+    for p in patterns:
+        if p in ("", "*"):
+            raise ValueError(f"invalid env allow pattern {p!r}")
+    env = {k: v for k, v in (os.environ if source is None else source).items()
+           if _env_allowed(k, patterns)}
+    env["PWD"] = str(workdir)
+    return env
+
+
 def run_cli_ex(
     cmd: list[str],
     workdir: Path,
@@ -242,16 +274,13 @@ def run_cli_ex(
     ro_binds: Sequence[Path] = (),
     rw_binds: Sequence[Path] = (),
     stdin_text: str | None = None,
+    env_allow: Sequence[str] = (),
 ) -> CliRun:
     """Like run_cli, but also returns the exit code. stdin_text, if given, is written to the agent's stdin."""
     start = time.monotonic()
     workdir = Path(workdir).resolve()
     effective_jail = resolve_jail_mode(jail)
-    env = os.environ.copy()
-    env["PWD"] = str(workdir)
-    env.pop("OLDPWD", None)
-    env.pop("ROBOCODER_HELDOUT_SALT", None)
-    env.pop("ROBOCODER_HELDOUT_REPORTS_DIR", None)
+    env = filtered_env(env_allow, workdir)
 
     out_f = tempfile.TemporaryFile()
     err_f = tempfile.TemporaryFile()
@@ -317,9 +346,11 @@ def run_cli(
     ro_binds: Sequence[Path] = (),
     rw_binds: Sequence[Path] = (),
     stdin_text: str | None = None,
+    env_allow: Sequence[str] = (),
 ) -> tuple[bool, float, str]:
     """Runs a CLI agent in workdir. Returns (ok, seconds, stdout plus stderr text)."""
-    run = run_cli_ex(cmd, workdir, timeout, jail=jail, ro_binds=ro_binds, rw_binds=rw_binds, stdin_text=stdin_text)
+    run = run_cli_ex(cmd, workdir, timeout, jail=jail, ro_binds=ro_binds, rw_binds=rw_binds, stdin_text=stdin_text,
+                     env_allow=env_allow)
     return run.ok, run.seconds, run.output
 
 

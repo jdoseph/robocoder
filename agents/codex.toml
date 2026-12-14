@@ -18,7 +18,7 @@ command = ["codex", "exec", "--sandbox", "workspace-write", "--skip-git-repo-che
 prompt_via = "stdin"
 model_args = ["-m", "{model}"]
 timeout = 900
-# Variable NAMES the CLI may read; the agent inherits the harness environment. Never put values here.
+# Variable NAMES the CLI may read; only these variables (plus a base allowlist) reach the agent. Never put values here.
 env = ["OPENAI_API_KEY", "CODEX_HOME"]
 
 [jail]
