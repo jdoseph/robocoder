@@ -303,6 +303,8 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
         self.close_connection = True
+        if self.command == "HEAD":
+            return
         try:
             while True:
                 events, done = run.events_after(last, self.server.keepalive_s)

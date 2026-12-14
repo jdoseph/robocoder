@@ -6,6 +6,7 @@ mirrors the data-driven ones (``gate()`` there); keep the ids and rules in sync.
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -51,9 +52,12 @@ def row_mode(run: RunResult) -> str:
 
 
 def provenance_complete(run: RunResult) -> bool:
-    """Every row records the model (resolved), CLI version, attempt budget and a hash chain."""
+    """Every row records the model (resolved), CLI version, attempt budget, a hash chain, and a clean harness checkout
+    (harness_dirty is False and harness_git_sha a full 40-hex commit): a modified or git-less harness is not rankable."""
     p = run.provenance
-    return bool(p and run.chain and p.model_source != "unresolved" and p.cli_version and p.max_attempts is not None)
+    return bool(p and run.chain and p.model_source != "unresolved" and p.cli_version and p.max_attempts is not None
+                and p.harness_dirty is False and isinstance(p.harness_git_sha, str)
+                and re.fullmatch(r"[0-9a-f]{40}", p.harness_git_sha))
 
 
 def verify_runs(runs: Sequence[RunResult], results_dir: Path) -> tuple[list[RunResult], int]:

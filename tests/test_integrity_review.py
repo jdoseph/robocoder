@@ -133,3 +133,12 @@ def test_init_salt_custom_path_does_not_claim_default(tmp_path, capsys):
     rc = cli.main(["heldout", "init-salt", "--path", str(tmp_path / "s")])
     out = capsys.readouterr().out
     assert rc == 0 and "salted by default" not in out and "ROBOCODER_HELDOUT_SALT" in out
+
+
+@pytest.mark.parametrize("sha, dirty", [("a" * 40, True), ("a" * 40, None), (None, False), ("abc123", False)])
+def test_dirty_or_gitless_harness_is_not_publishable(solved, sha, dirty):
+    """#98: harness_dirty must be False and harness_git_sha a full 40-hex commit."""
+    run, _ = solved
+    assert I.is_publishable(replace(run, provenance=replace(run.provenance, harness_git_sha="a" * 40, harness_dirty=False)))
+    bad = replace(run.provenance, harness_git_sha=sha, harness_dirty=dirty)
+    assert not I.is_publishable(replace(run, provenance=bad))

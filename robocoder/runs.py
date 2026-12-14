@@ -11,6 +11,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -120,7 +121,8 @@ class RunManager:
     def _expire(self) -> None:
         now = time.monotonic()
         for rid in [r.id for r in self.runs.values() if r.finished_at is not None and now - r.finished_at > FINISHED_TTL_S]:
-            del self.runs[rid]
+            run = self.runs.pop(rid)
+            shutil.rmtree(run.dir, ignore_errors=True)  # controller code, bundles and work/ must not pile up on disk
 
     # --- start
     def validate(self, payload: dict) -> tuple[str, str, str, int]:
@@ -212,7 +214,7 @@ class RunManager:
             with run.cond:  # status flips and the semaphore frees together, so "done" implies "can start another"
                 run.status, run.error, run.summary = status, error, summary
                 run.finished_at = time.monotonic()
+                for ev in final:  # same acquisition (cond is reentrant): no reader sees "done" without run_finished
+                    run.push(ev)
                 self._sem.release()
                 run.cond.notify_all()
-            for ev in final:
-                run.push(ev)

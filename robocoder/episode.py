@@ -24,6 +24,12 @@ from robocoder.types import EpisodeReport, Sample, SeedResult, TaskSpec, Verdict
 
 WALL_LIMIT_S = 30.0
 MAX_UNSOLVED_SCORE = 0.99
+WALL_PER_SIM_S = 1.5  # wall seconds allowed per simulated second, so long tasks keep the same per-step budget
+
+
+def wall_limit_for(task: TaskSpec) -> float:
+    """Per-episode wall limit: at least WALL_LIMIT_S, and 1.5x the task time limit (acrobot: 40 s -> 60 s)."""
+    return max(WALL_LIMIT_S, WALL_PER_SIM_S * task.time_limit)
 
 
 def _seed_score(
@@ -102,7 +108,7 @@ def run_episode(
                 envelope = SafetyEnvelope(config, task.action_dim, stop, fk)
             try:
                 with ControllerProcess(
-                    controller_path, task.action_dim, WALL_LIMIT_S, allow_nonfinite=envelope is not None,
+                    controller_path, task.action_dim, wall_limit_for(task), allow_nonfinite=envelope is not None,
                     abort=stop if envelope is not None else None, **timeouts
                 ) as controller:
                     if hasattr(backend, "randomize"):
