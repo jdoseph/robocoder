@@ -1856,6 +1856,71 @@ def scoring_integrity(work: Path) -> Frames:
     return frames
 
 
+def verify_cert(work: Path) -> Frames:
+    """Real local run into a temp results dir, then the real `robocoder verify` CLI on it: VERIFIED, and MISMATCH after a
+    1-byte edit of the replay and after editing the stored score. Nothing here is a leaderboard result."""
+    import shutil
+
+    from robocoder.agents.base import AgentCallResult
+    from robocoder.loop import solve
+
+    class RefAgent:
+        name, model, jail = "scripted", "reference", "auto"
+
+        def __init__(self, task):
+            self.task = task
+
+        def write_controller(self, workdir, prompt):
+            shutil.copy(self.task.reference_path, workdir / "controller.py")
+            (workdir / "agent.log").write_text("reference controller copied\n")
+            return AgentCallResult(True, 0.0, workdir / "agent.log")
+
+    task = get_task("arm_reach")
+    res = work / "results"
+    run_result = solve(task, RefAgent(task), 1, work / "runs", res, render=False)
+    row = next(p for p in res.glob("*.json") if p.name != "index.json")
+    rep = run("arm_reach", task.reference_path, work, "ref")
+    frames = card("robocoder verify", [
+        "A leaderboard row is a score certificate:",
+        "controller + episode reports + replay files, hash-chained.",
+        "`robocoder verify <result.json|run_id>` re-checks the",
+        "chain, then RE-RUNS the stored controller on its stored",
+        "seeds and compares pass/fail and trajectory hashes.",
+        "",
+        "Why: a score you can re-derive does not need trust.",
+    ], 5.0)
+    frames += clip(gif_frames(rep.seeds[0].gif)[::2], "stored controller, stored seed 0: re-simulated (arm_reach)", GOOD)
+    out, code = _cli("verify", str(row), "--results-dir", str(res))
+    frames += _term_card("1. untouched row", f"robocoder verify {row.name[:34]}", out, code, 6.0)
+    assert code == 0 and "VERIFIED" in out, out
+    bad = work / "bad"
+    shutil.copytree(res, bad)
+    data = json.loads((bad / row.name).read_text())
+    data["score"] = 0.01
+    (bad / row.name).write_text(json.dumps(data))
+    out, code = _cli("verify", str(bad / row.name), "--results-dir", str(bad))
+    frames += _term_card("2. someone edits the stored score", f"robocoder verify {row.name[:34]}", out, code, 6.0)
+    assert code == 2 and "MISMATCH" in out, out
+    bad2 = work / "bad2"
+    shutil.copytree(res, bad2)
+    f = bad2 / run_result.chain["attempts"][0]["replay_file"]
+    raw = bytearray(f.read_bytes())
+    raw[-1] ^= 0x01
+    f.write_bytes(bytes(raw))
+    out, code = _cli("verify", str(bad2 / row.name), "--results-dir", str(bad2))
+    frames += _term_card("3. one byte flipped in the replay", f"robocoder verify {row.name[:34]}", out, code, 6.0)
+    assert code == 2, out
+    frames += card("Gate: verify condition", [
+        "`robocoder leaderboard` runs verify on every published",
+        "row and writes the result to results/gate.json.",
+        "The 'verify' condition is met only if all of them pass,",
+        "so the preview label stays until every score re-derives.",
+    ], 5.0, GOOD)
+    assert all(fr.shape == (H, W, 3) and fr.std() > 5 for fr in frames[:: FPS // 2]), "blank frame"
+    assert 10 <= len(frames) / FPS <= 40, len(frames) / FPS
+    return frames
+
+
 FEATURES = {
     "serve": serve_video,
     "scoring-integrity": scoring_integrity,
@@ -1888,6 +1953,7 @@ FEATURES = {
 
     "custom-spec-randomization": custom_spec_randomization,
     "failure-feedback": failure_feedback,
+    "verify": verify_cert,
 }
 
 
