@@ -2503,7 +2503,115 @@ def event_frames(work: Path) -> Frames:
     return frames
 
 
+def egress(work: Path) -> Frames:
+    """Real jailed runs against a local echo server: allowed host tunnelled, other host 403, direct connect blocked."""
+    import socket
+    import threading
+
+    from robocoder.agents import make_agent
+    from robocoder.agents.base import run_cli_ex
+    from robocoder.egress import policy_record
+
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(8)
+    port = srv.getsockname()[1]
+
+    def serve() -> None:
+        while True:
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                return
+            c.recv(64)
+            c.sendall(b"PONG")
+            c.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    client = work / "egress_client.py"
+    client.write_text(
+        "import socket, sys\n"
+        "host, port = sys.argv[1], int(sys.argv[2])\n"
+        "s = socket.create_connection(('127.0.0.1', 3128), timeout=10)\n"
+        "s.sendall(f'CONNECT {host}:{port} HTTP/1.1\\r\\nHost: {host}\\r\\n\\r\\n'.encode())\n"
+        "head = b''\n"
+        "while b'\\r\\n\\r\\n' not in head:\n"
+        "    head += s.recv(1024)\n"
+        "print('proxy:', head.split(b'\\r\\n')[0].decode())\n"
+        "if b' 200 ' in head.split(b'\\r\\n')[0]:\n"
+        "    s.sendall(b'ping'); print('server:', s.recv(16).decode())\n"
+    )
+    direct = work / "egress_direct.py"
+    direct.write_text(
+        "import socket, sys\n"
+        "try:\n"
+        "    socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=3)\n"
+        "    print('direct connect: OK (open network)')\n"
+        "except OSError as e:\n"
+        "    print('direct connect: BLOCKED', type(e).__name__)\n"
+    )
+    allow = [f"127.0.0.1:{port}"]
+
+    def jailed(script: Path, *args: str, hosts=allow) -> str:
+        r = run_cli_ex([sys.executable, str(script), *args], work, 60, jail="bwrap", egress_hosts=hosts)
+        return r.output.strip()
+
+    out_ok = jailed(client, "127.0.0.1", str(port))
+    out_bad = jailed(client, "evil.example", "443")
+    out_direct = jailed(direct, str(port))
+    out_off = jailed(direct, str(port), hosts=None)
+    srv.close()
+
+    frames = card("Agent egress control", [
+        "Agent CLIs used to keep full internet access, so an",
+        "agent could look up answers on the web.",
+        "",
+        "Now, under the bwrap jail, the agent has NO network",
+        "interface. Its only way out is a relay to a harness",
+        "proxy that tunnels CONNECT to the agent's model API",
+        "hosts only (e.g. api.anthropic.com). Everything else",
+        "gets 403. --egress off opts out; provenance records it.",
+        "",
+        "Next: real jailed runs against a local test server.",
+    ], 6.0, size=16)
+    frames += _term_card("Allowed host: tunnelled", f"jailed client -> CONNECT 127.0.0.1:{port} (in allowlist)", out_ok, None, 5.0)
+    frames += _term_card("Other host: blocked (403)", "jailed client -> CONNECT evil.example:443 (not in allowlist)", out_bad, None, 5.0)
+    frames += _term_card("No way around the proxy", "jailed client -> direct connect to the same server", out_direct, None, 4.5)
+    frames += _term_card("--egress off", "same direct connect, egress_hosts=None", out_off, None, 4.0)
+
+    claude = make_agent("claude", "default")
+    off = make_agent("claude", "default", egress="off")
+    prov = [
+        "Provenance.egress for claude (jail bwrap):",
+        *wrap(json.dumps(policy_record(claude, "bwrap")), 66),
+        "",
+        "with --jail none (advisory, env-only):",
+        *wrap(json.dumps(policy_record(claude, "none")), 66),
+        "",
+        "with --egress off:",
+        *wrap(json.dumps(policy_record(off, "bwrap")), 66),
+    ]
+    frames += card("Recorded in provenance", prov, 6.5, GOOD, mono=True, size=13)
+
+    task = get_task("cartpole_balance")
+    good = run(task.name, task.reference_path, work, "egress_ref", seeds=(0,))
+    g = good.seeds[0]
+    frames += clip(gif_frames(g.gif), "scripted agent makes no network calls: scored as usual " + ("(PASSED)" if g.passed else "(FAILED)"),
+                   GOOD if g.passed else BAD, dup=1)
+    frames += card("Tests & flag", [
+        "robocoder run --egress allowlist|off   (default: allowlist)",
+        "",
+        "tests/test_egress.py: allowed host reachable, other",
+        "host 403, direct connect blocked in the jail, opt-out",
+        "keeps old behaviour, provenance recorded.",
+        "",
+        "Open: host lists unverified against real CLI runs.",
+    ], 4.5, GOOD, size=15)
+    return frames
+
+
 FEATURES = {
+    "egress": egress,
     "serve": serve_video,
     "serve-run-flow": serve_run_flow,
     "viewer-chain-verify": viewer_chain_verify,
