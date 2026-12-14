@@ -475,7 +475,10 @@ async function verifyChain(run, base) {
     } else if (!attempts.length) {
       bad("chain covers no attempts");
     } else {
-      const genesis = await sha256Hex(`robocoder-chain-v${CHAIN_VERSION}|${run.run_id}|${run.task_hash ?? ""}`);
+      // a regrade keeps the genesis bound to the task hash the row was first graded under (mirrors chain.origin_task_hash)
+      const first = Array.isArray(run.regrades) && run.regrades.length ? run.regrades[0] : null;
+      const originHash = first && isObjLike(first.previous) ? first.previous.task_hash : run.task_hash;
+      const genesis = await sha256Hex(`robocoder-chain-v${CHAIN_VERSION}|${run.run_id}|${originHash ?? ""}`);
       if (chain.genesis !== genesis) bad("genesis does not match run id / task hash");
       if (!attempts.every((e, i) => e.attempt === i + 1)) bad("chain attempts are not numbered 1..n in order");
       if (attempts.length !== run.attempts.length) bad(`chain has ${attempts.length} attempts but the result has ${run.attempts.length}`);

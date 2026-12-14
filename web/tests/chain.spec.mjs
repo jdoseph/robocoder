@@ -108,3 +108,28 @@ test("attempt numbers must line up with the chain: reordered attempts are broken
   await expect(page.locator("#chain-badge")).toHaveAttribute("data-status", "broken");
   await expect(page.locator("#chain-problems")).toContainText("does not match chain attempt");
 });
+
+test("chain badge: a regraded row (task_hash changed, regrades[0].previous.task_hash = original) still verifies", async ({ page }) => {
+  await page.route("**/fixtures/chainfx/index.json", async (route) => {
+    const runs = await (await route.fetch()).json();
+    const orig = runs[0].task_hash;
+    runs[0].task_hash = "regraded-" + String(orig);
+    runs[0].regrades = [{ regraded_at: "2026-12-15T00:00:00+00:00", git_commit: "abc", previous: { solved: runs[0].solved, score: runs[0].score, task_version: 1, task_hash: orig },
+      new: { solved: runs[0].solved, score: runs[0].score, task_version: 2, task_hash: runs[0].task_hash }, failure_reasons: [], message: "" }];
+    await route.fulfill({ json: runs });
+  });
+  await page.goto(url("chainfx", RUN));
+  await expect(page.locator("#chain-badge")).toHaveAttribute("data-status", "verified");
+});
+
+test("chain badge: a regraded row whose original task hash is forged is broken", async ({ page }) => {
+  await page.route("**/fixtures/chainfx/index.json", async (route) => {
+    const runs = await (await route.fetch()).json();
+    const orig = runs[0].task_hash;
+    runs[0].task_hash = "regraded-" + String(orig);
+    runs[0].regrades = [{ previous: { task_hash: "forged" }, new: { task_hash: runs[0].task_hash } }];
+    await route.fulfill({ json: runs });
+  });
+  await page.goto(url("chainfx", RUN));
+  await expect(page.locator("#chain-badge")).toHaveAttribute("data-status", "broken");
+});
