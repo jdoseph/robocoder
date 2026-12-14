@@ -417,6 +417,9 @@ def solve(
                 {"seed": s.seed, "passed": s.passed, "score": s.score, "message": redact(s.message, secrets),
                  "failure_reason": s.failure_reason} for s in report.seeds])
 
+            if cancelled():  # a listener may cancel on eval_done
+                stopped_reason = "cancelled"
+                break
             clip = None
             clip_seed = clip_seed_passed = None
             if results_dir is not None and render:
