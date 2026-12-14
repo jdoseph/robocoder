@@ -10,7 +10,7 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 | 2 | Score certificates (replay bundle per row, `robocoder verify`) | T12, Trustworthy score 6 | open: `replay` is null on published rows |
 | 3 | Tasks that separate agents, plus a ladder | Better agent output 8, T9 | open |
 | 4 | Record full evaluation budget and versions | T10, A11 | open |
-| 5 | Playground run flow (`robocoder serve`) | E, H, U2, U3 | open (slice 4 designed, not built) |
+| 5 | Playground run flow (`robocoder serve`) | E, H, U2, U3 | partly built: serve shell + run API + SSE + cancel done (slice 4 steps 1-4 backend); spec preview/estimate and the `#/play` run UI are open |
 | 6 | Plain-English task builder and explanations | D, F, U6 | open |
 | 7 | Better feedback: event frames, plots, action diagnostics | Better agent output 7, A1, A2, A10 | open |
 | 8 | CPU-time timeouts, then parallel trials | T4, O4 | T4 DONE (`29daac4`, `b10abf8`); `--workers` exists |

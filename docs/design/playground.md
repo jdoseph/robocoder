@@ -84,7 +84,7 @@ Checked against `robocoder/sandbox.py`, `agents/base.py`, `loop.py` at d9d2732.
 
 ## Slice 4 design (serve + run flow)
 
-Status: **step 1 built (serve shell + guards, `robocoder/serve.py`); steps 2-6 not built.** Inputs: two critiques of the slice 4 plan (Claude: `fm2/claudeC.out`, agy: `fm3/agyC.out`, on the box, not committed). Facts below were checked against the code at 4063162.
+Status: **steps 1, 3 and 4 (backend) built: serve shell + guards, run manager (`robocoder/runs.py`), SSE with `Last-Event-ID`, cancel token, canary audit; `estop` plumbed through every task and the held-out stage. Not built: step 2 (spec preview, estimate, bounded `_COMPILED`), step 5 (`#/play` run UI), clips endpoint, `/api/runs/{id}/clips`, idle-TTL cancel, `confirmed_spec_hash` (registered task ids only).** Inputs: two critiques of the slice 4 plan (Claude: `fm2/claudeC.out`, agy: `fm3/agyC.out`, on the box, not committed). Facts below were checked against the code at 4063162.
 
 ### Where the critics agree
 
