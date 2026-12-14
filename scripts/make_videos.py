@@ -1630,7 +1630,7 @@ def serve_video(work: Path) -> Frames:
         d.text((12, H - 36), caption, fill=color, font=font(14))
         return [np.asarray(img)] * round(seconds * FPS)
 
-    frames = card("robocoder serve: the viewer, locally and guarded", [
+    frames = card("robocoder serve: local and guarded", [
         "One local server for the web viewer and, in the next",
         "steps, the run API. Any web page you visit could try to",
         "call a server on 127.0.0.1 (cross-site POST, DNS",
