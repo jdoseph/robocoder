@@ -733,3 +733,37 @@ def test_gemini_binds_only_its_own_files() -> None:
     assert ".gemini" not in cfg.rw_binds
     assert all(b.startswith(".gemini/") for b in cfg.rw_binds)
     assert not any("antigravity" in b for b in cfg.rw_binds)
+
+
+# ------------------------------------- real-CLI findings (2026-12-15 adapters lane)
+
+
+def _shipped() -> dict:
+    configs, problems = load_all(Path(__file__).resolve().parents[1] / "agents")
+    assert problems == []
+    return configs
+
+
+def test_codex_accepts_codex_api_key_env() -> None:
+    # Real `codex exec` said: "Not logged in. Run `codex login` or set CODEX_API_KEY."
+    assert "CODEX_API_KEY" in _shipped()["codex"].env
+
+
+def test_gemini_trusts_the_attempt_workdir() -> None:
+    # Real gemini 0.73: "Approval mode overridden to default because the current folder is not trusted"
+    # which silently disables yolo in headless runs; --skip-trust is the documented fix.
+    cmd, _ = GenericAgent(_shipped()["gemini"], jail="none").build_command(Path("/w"), "P")
+    assert "--skip-trust" in cmd and "yolo" in cmd
+
+
+def test_aider_does_not_phone_home_or_wait_for_update_prompts() -> None:
+    cmd, _ = GenericAgent(_shipped()["aider"], jail="none").build_command(Path("/w"), "P")
+    assert "--no-check-update" in cmd and "--no-analytics" in cmd
+
+
+@pytest.mark.parametrize("jail", ["none", "bwrap"])
+def test_missing_binary_is_a_failed_call_not_a_crash(tmp_path: Path, jail: str) -> None:
+    from robocoder.agents.base import run_cli_ex
+
+    run = run_cli_ex(["definitely-not-installed-cli-xyz", "x"], tmp_path, 5, jail=jail)
+    assert run.ok is False and "not found" in run.output

@@ -3,7 +3,8 @@
 #       https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/headless.md
 #
 # Invocation:
-#   gemini -p PROMPT [-m MODEL] --approval-mode yolo --output-format json
+#   gemini -p PROMPT [-m MODEL] --skip-trust --approval-mode yolo --output-format json
+# --skip-trust: without it gemini 0.73 prints "Approval mode overridden to default because the current folder is not trusted" and yolo is silently off.
 # --approval-mode yolo auto-approves tool calls (file edits); the bwrap jail is what contains it.
 # --output-format json prints one JSON object with `response`, `stats` and (on failure) `error`.
 # Documented exit codes: 0 success, 1 general/API error, 42 input error, 53 turn limit exceeded.
@@ -13,7 +14,7 @@ name = "gemini"
 description = "Google Gemini CLI (gemini -p)"
 docs_url = "https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/headless.md"
 binary = "gemini"
-command = ["gemini", "-p", "{prompt}", "{model_args}", "--approval-mode", "yolo", "--output-format", "json"]
+command = ["gemini", "-p", "{prompt}", "{model_args}", "--skip-trust", "--approval-mode", "yolo", "--output-format", "json"]
 prompt_via = "arg"
 model_args = ["-m", "{model}"]
 timeout = 900

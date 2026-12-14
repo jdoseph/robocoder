@@ -259,3 +259,22 @@ agy (gemini-4-neon-high) review of the run flow, 11 findings. Reproduced by a fa
 - 2026-12-15 taskbuilder reviews (two fresh haiku subagents, `git diff origin/main..HEAD`). Reproduced and fixed test-first: unhashable check `subject` -> TypeError (#100, fixes #100), arm_reach explicit point with nonzero y silently dropped, `randomize` in an LLM spec not disclosed at the confirm step (now a note; `render_english` unchanged so existing task hashes keep), partial file after a failed write, bad-character key and Ctrl-D at the prompt gave tracebacks. Not fixed (listed in NEXT.md): fallback ignores negation and distances ("push 5 cm" = "push 20 cm"; the English shown exposes the actual target), `centimeters`/`.05` not parsed as tolerance.
 - 2026-12-15 qabugs lane (fixes #95-#99, each with a test that failed first): #95 `Runs._work` pushes `run_finished` inside the same `cond` acquisition as the status flip (`tests/test_qa_sse_gap.py`, xfail dropped); #99 `HEAD /events` returns headers only and `_expire` removes the run dir (`test_head_events_has_no_body`, `test_expired_run_dir_is_deleted`); #96 `episode.wall_limit_for(task)` = max(30 s, 1.5 x time_limit) (acrobot 60 s, README states it; `tests/test_qa_wall_limit.py`); #97 `validate_gate` now also runs the rig reference on the gate seeds with the spec's randomization and rejects ranges under which a seed it passes nominally fails (`tests/test_qa_gate_randomize.py`); #98 `integrity.provenance_complete` requires `harness_dirty is False` and a 40-hex `harness_git_sha` (`test_dirty_or_gitless_harness_is_not_publishable`; a dirty worktree makes new rows ineligible, which is intended). Web mirror (`web/app.js` `provenanceComplete`) not updated: see NEXT.md.
 - 2026-12-15 anti-cheat verdict fail-closed (lane anticheatverdict). Re-checked [#18](https://github.com/jdoseph/robocoder/issues/18) and [#25](https://github.com/jdoseph/robocoder/issues/25) against main: both repros (frame-walk drain, forged reply events, forged pipe line, busy flag, clock unwrap, seen pre-seed) are already closed by the private events pipe and per-step `end_step()` check, with tests in `tests/test_anticheat_issue18.py` / `issue25.py` (155 anti-cheat tests pass). Remaining gap fixed: a missing, garbled or out-of-sequence event stream was only `suspicious` (a passing episode stayed clean-ish); it is now a `cheat` `runtime_events_missing` finding, so the seed fails as tampered (test seen failing first). Known gap, unchanged: calling an original clock captured before tampering is unobservable; the two-reviewer pass was skipped for this one-line change.
+
+## 2026-12-15 adapters lane (real-CLI check of Codex / Gemini / Aider / Cursor)
+
+Each CLI was tried on `cartpole_balance` through the harness. **None completed an agent turn**, because this box has no credentials for any of them, so no adapter has been verified end to end here.
+
+| Adapter | Installed | Result | Why |
+|---|---|---|---|
+| codex | codex-cli 0.177.4 (npm, `~/.npm-global/bin`) | not run for real | `codex login status` prints "Not logged in"; `codex exec` asks for `codex login` or `CODEX_API_KEY` |
+| gemini | gemini 0.73.0 (npm) | not run for real | `error.code 41`: no auth method (needs `GEMINI_API_KEY`, Vertex or GCA); the box's Gemini quota is separately exhausted |
+| aider | aider 0.86.2 (pip) | not run for real | "No LLM model was specified and no API keys were provided" |
+| cursor | `cursor-agent` not installed | not run | no free install path without a Cursor login |
+
+Bugs found from the real binaries and fixed (tests in `tests/test_adapters.py`):
+- codex: also read `CODEX_API_KEY` (the variable the CLI names in its own error); it was not in the env allowlist.
+- gemini: add `--skip-trust`; without it gemini 0.73 silently drops `--approval-mode yolo` in an untrusted folder.
+- aider: add `--no-check-update --no-analytics` so headless runs never block or phone home.
+- `run_cli_ex`: a missing binary under the bwrap jail raised `FileNotFoundError` out of the harness (seen with `cursor-agent`); it is now a failed call.
+
+Open gap: the harness reports a failed CLI call only as "agent call failed", without the CLI's own message, which made the auth failures above slow to diagnose. Not fixed in this slice. No video was made, since no adapter ran.

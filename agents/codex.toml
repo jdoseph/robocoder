@@ -19,7 +19,7 @@ prompt_via = "stdin"
 model_args = ["-m", "{model}"]
 timeout = 900
 # Variable NAMES the CLI may read; only these variables (plus a base allowlist) reach the agent. Never put values here.
-env = ["OPENAI_API_KEY", "CODEX_HOME"]
+env = ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_HOME"]
 
 [jail]
 # Read-only install dirs for npm/nvm/pnpm installs; only bound if they exist in $HOME.

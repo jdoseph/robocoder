@@ -309,9 +309,8 @@ def run_cli_ex(
             in_f.write(stdin_text.encode())
             in_f.flush()
             in_f.seek(0)
-        spawn_cmd = (_agent_bwrap_cmd(cmd, workdir, ro_binds=ro_binds, rw_binds=rw_binds, egress_sock_dir=sock_dir)
-                     if effective_jail == "bwrap" else cmd)
         try:
+            spawn_cmd = _agent_bwrap_cmd(cmd, workdir, ro_binds=ro_binds, rw_binds=rw_binds, egress_sock_dir=sock_dir) if effective_jail == "bwrap" else cmd
             proc = subprocess.Popen(
                 spawn_cmd,
                 cwd=workdir,
