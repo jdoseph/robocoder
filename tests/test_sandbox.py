@@ -218,6 +218,20 @@ def test_backstop_smaller_than_step_limit_is_honoured(tmp_path: Path) -> None:
     assert time.monotonic() - start < 1.5
 
 
+def test_unreadable_proc_backstop_expiry_names_the_backstop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ControllerProcess, "_cpu_used", lambda self, base: None)
+    path = _sleeper(tmp_path)
+    with pytest.raises(ControllerFailure) as info, ControllerProcess(
+        path, 1, wall_limit=20.0, step_timeout=3.0, step_wall_backstop=0.2
+    ) as proc:
+        proc.reset(0)
+        proc.step({}, 0.0)
+    assert info.value.reason == "step_timeout"
+    assert "wall backstop" in info.value.message
+    assert "0.2 s" in info.value.message
+    assert "did not respond within 3 s" not in info.value.message
+
+
 def test_startup_is_not_limited_by_the_step_backstop(tmp_path: Path) -> None:
     path = _sleeper(tmp_path, import_sleep=1.0)
     with ControllerProcess(path, 1, wall_limit=20.0, step_timeout=0.1, step_wall_backstop=0.3) as proc:

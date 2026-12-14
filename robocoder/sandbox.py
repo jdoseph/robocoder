@@ -446,7 +446,7 @@ class ControllerProcess:
                         next_cpu_check = time.monotonic() + 0.1
                         continue
                     message = f"controller did not respond within {step_limit:g} s"
-                    if used is not None and used < step_limit:  # backstop reached before the step deadline
+                    if (used is not None and used < step_limit) or (used is None and backstop < step_deadline):  # backstop reached before the step deadline
                         message = f"controller did not respond within the {backstop - started:g} s wall backstop ({step_limit:g} s CPU limit)"
                 else:
                     message = f"controller did not respond within the {backstop - started:g} s wall backstop ({step_limit:g} s CPU limit)"
