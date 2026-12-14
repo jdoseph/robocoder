@@ -39,6 +39,7 @@ from robocoder.heldout import (
 from robocoder.redact import redact, redact_obj, scrub_tree
 from robocoder.chain import build_chain, result_digest, write_bundle
 from robocoder.provenance import collect_provenance
+from robocoder.memory import LESSONS_FILE, AttemptMemo, attempt_notes, best_memo, build_lessons, fork_note, rank_value
 from robocoder.leakaudit import audit_workdir, summarize_attempts
 from robocoder.safety import aggregate_safety
 from robocoder.sandbox import isolation_mode, resolve_jail_mode
@@ -310,6 +311,7 @@ def solve(
     trial: int = 0,
     on_event: Callable[[dict[str, Any]], None] | None = None,
     cancel: threading.Event | Callable[[], bool] | None = None,
+    attempt_memory: bool = True,
 ) -> RunResult:
     """Runs the attempt loop. With results_dir, also saves the run JSON, final controller and clips there.
 
@@ -317,6 +319,8 @@ def solve(
     cancelled, run_finished); exceptions it raises are logged and ignored. cancel is a threading.Event or a callable,
     checked before each attempt, after each agent call and after each evaluation, and handed to every visible-seed episode as its estop (tasks with a safety envelope stop mid-episode); a cancelled run is recorded with
     stopped_reason='cancelled' (an attempt whose agent call finished but was not evaluated is discarded).
+    attempt_memory (default on; recorded in provenance): the next attempt starts from the best attempt so far (by score) and gets
+    a harness-written LESSONS.md; off restores the old start-from-latest behaviour for ablations.
     Anything the agent wrote is scrubbed of the agent's `secrets` and generic API-key shapes (robocoder/redact.py)."""
     if max_consecutive_agent_errors < 1:
         raise ValueError("max_consecutive_agent_errors must be at least 1")
@@ -343,6 +347,10 @@ def solve(
     chain_bytes = 0
     chain_ok = True
     secrets = tuple(getattr(agent, "secrets", ()) or ())
+    memos: list[AttemptMemo] = []
+    eval_notes: dict[int, str] = {}
+    last_code = code
+    fork_note_text = ""
 
     def emit(type_: str, **fields: Any) -> None:
         if on_event is None:
@@ -371,7 +379,9 @@ def solve(
             n = len(attempts) + 1
             call_index += 1
             workdir = scratch / f"call_{call_index}"
-            prepare_workdir(task, workdir, code, report, prev_eval, retry_note + eval_note + drop_next, prev_explanation)
+            prepare_workdir(task, workdir, code, report, prev_eval, fork_note_text + retry_note + eval_note + drop_next, prev_explanation)
+            if attempt_memory and memos:
+                (workdir / LESSONS_FILE).write_text(build_lessons(memos, best_memo(memos)))
             emit("attempt_started", attempt=n, call=call_index)
             with hide_salt_env():
                 call = agent.write_controller(workdir, PROMPT)
@@ -509,7 +519,7 @@ def solve(
                     log.exception("could not save feedback for attempt %d", n)
                     feedback_rel = None
             diff = "".join(difflib.unified_diff(
-                code.splitlines(keepends=True), new_code.splitlines(keepends=True), "previous/controller.py", "controller.py"
+                last_code.splitlines(keepends=True), new_code.splitlines(keepends=True), "previous/controller.py", "controller.py"
             ))
             attempt_score_value = attempt_score(report, heldout_eval, attempt_passed)
             # hidden-seed results must not leak beyond the existing failed/total count: no blended score then
@@ -522,6 +532,8 @@ def solve(
                     changed_lines=count_changed_lines(diff) if n > 1 else None)
             except Exception:  # an explanation bug must never abort a run
                 explanation = ""
+            base_diff = diff if last_code == code else "".join(difflib.unified_diff(
+                code.splitlines(keepends=True), new_code.splitlines(keepends=True), "previous/controller.py", "controller.py"))
             attempts.append(AttemptRecord(
                 attempt=n,
                 passed=attempt_passed,
@@ -564,8 +576,20 @@ def solve(
                     log.exception("could not write the replay bundle for attempt %d; the result gets no hash chain", n)
                     chain_ok = False  # a partial chain would look complete
             _copy_workdir(workdir, out_dir / f"attempt_{n}")
+            last_code = new_code
             code, prev_eval = new_code, eval_dir
             prev_explanation, prev_summary = explanation, attempt_summary(report.seeds, expl_score)
+            if attempt_memory:
+                rec = attempts[-1]
+                changed = sum(1 for ln in base_diff.splitlines() if ln[:1] in "+-" and not ln.startswith(("+++", "---")))
+                memos.append(AttemptMemo(
+                    attempt=n, passed=rec.passed, score=report.score, rank=rank_value(report, report.score, heldout_rate),
+                    reasons=tuple(reasons), message=redact(message, secrets), code=new_code, report=report, eval_dir=eval_dir,
+                    heldout_pass_rate=heldout_rate, lines_changed=changed, notes=attempt_notes(report)))
+                eval_notes[n] = eval_note
+                best = best_memo(memos)
+                code, report, prev_eval, eval_note = best.code, best.report, best.eval_dir, eval_notes[best.attempt]
+                fork_note_text = fork_note(best, memos[-1])
             emit("attempt_finished", attempt=n, passed=attempts[-1].passed, score=attempts[-1].score, message=redact(message, secrets))
             if attempts[-1].passed:
                 break
@@ -594,7 +618,7 @@ def solve(
         heldout_salt_fingerprint=heldout_cfg.salt_fingerprint,
         trial=trial,
         max_attempts=max_attempts,
-        provenance=collect_provenance(agent, max_attempts, reported_model),
+        provenance=collect_provenance(agent, max_attempts, reported_model, attempt_memory=attempt_memory),
         chain=None,
         task_version=task.version,
         task_hash=task_hash(task),
@@ -609,7 +633,7 @@ def solve(
     if stopped_reason == "cancelled":
         emit("cancelled", run_id=run_id, attempts_used=len(attempts))
     if results_dir is not None:
-        save_result(result, code, results_dir, secrets)
+        save_result(result, last_code, results_dir, secrets)
     emit("run_finished", run_id=run_id, solved=result.solved, attempts_used=result.attempts_used, stopped_reason=stopped_reason)
     return result
 
@@ -669,6 +693,7 @@ def find_completed_result(
     trial: int = 0,
     max_attempts: int | None = None,
     heldout: HeldoutConfig | None = None,
+    attempt_memory: bool | None = None,
 ) -> RunResult | None:
     """Return the latest complete RunResult in results_dir matching (agent, model, task, commit, trial).
 
@@ -698,6 +723,7 @@ def find_completed_result(
             and run.trial == trial
             and (max_attempts is None or run.max_attempts == max_attempts)
             and (heldout is None or _same_heldout(run, heldout))
+            and (attempt_memory is None or bool(run.provenance and run.provenance.attempt_memory) == attempt_memory)  # older results ran without memory
         ):
             matches.append(run)
     if not matches:

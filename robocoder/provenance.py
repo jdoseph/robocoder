@@ -70,6 +70,7 @@ def collect_provenance(
     reported_model: str | None = None,
     token_budget: int | None = None,
     cost_budget_usd: float | None = None,
+    attempt_memory: bool | None = None,
 ) -> Provenance:
     name = str(getattr(agent, "name", "") or "unknown")
     configured = str(getattr(agent, "model", "default") or "default")
@@ -87,4 +88,5 @@ def collect_provenance(
         max_attempts=max_attempts, token_budget=token_budget, cost_budget_usd=cost_budget_usd,
         harness_version=__version__, harness_git_sha=sha, harness_dirty=dirty, python_version=platform.python_version(),
         egress=policy_record(agent, resolve_jail_mode(str(getattr(agent, "jail", "auto") or "auto"))),
+        attempt_memory=attempt_memory,
     )

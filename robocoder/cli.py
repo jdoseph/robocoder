@@ -236,6 +236,7 @@ def _run_trial_job(job: dict) -> tuple[dict, "RunResult"]:
         jail=job["jail"],
         heldout_round=job["heldout_round"],
         trial=job["trial"],
+        attempt_memory=job.get("attempt_memory", True),
     )
     return job, result
 
@@ -330,6 +331,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                         trial=trial,
                         max_attempts=args.max_attempts,
                         heldout=heldout_cfg,
+                        attempt_memory=not args.no_attempt_memory,
                     )
                     if existing is not None:
                         print(
@@ -342,7 +344,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                         continue
                 suffix = f"_t{trial}" if trials > 1 else ""
                 jobs.append({
-                    "agent": agent_name, "model": args.model, "timeout": args.timeout, "jail": args.jail, "egress": args.egress,
+                    "agent": agent_name, "model": args.model, "timeout": args.timeout, "jail": args.jail, "egress": args.egress, "attempt_memory": not args.no_attempt_memory,
                     "task": task.name, "trial": trial, "max_attempts": args.max_attempts,
                     "heldout_round": args.heldout_round, "results_dir": str(results_dir), "registry": str(registry),
                     "out_dir": str(Path("runs") / f"{stamp}_{agent.name}_{task.name}{suffix}"),
@@ -751,6 +753,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--max-attempts", type=_positive_int, default=4)
     p_run.add_argument("--model", default="default")
     p_run.add_argument("--timeout", type=float, default=None, help="seconds per agent call (default: 600, or the agent TOML timeout)")
+    p_run.add_argument("--no-attempt-memory", action="store_true", help="ablation: start every attempt from the latest controller and write no LESSONS.md (default: fork from the best attempt + lessons)")
     p_run.add_argument("--jail", default="auto", choices=["auto", "bwrap", "none"])
     p_run.add_argument("--egress", default="allowlist", choices=["allowlist", "off"],
                        help="agent CLI network policy: allowlist (default) limits it to the agent's model API hosts "

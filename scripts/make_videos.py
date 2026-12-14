@@ -2745,6 +2745,51 @@ def workbench(work: Path) -> Frames:
     return frames
 
 
+def fork_from_best(work: Path) -> Frames:
+    """Two real cartpole attempts (better, then a regression), then the real fork note and LESSONS.md the harness builds from them."""
+    from robocoder.loop import summarize
+    from robocoder.memory import AttemptMemo, attempt_notes, best_memo, build_lessons, fork_note, rank_value
+
+    good = write_controller(work, "good", "def control(obs, t):\n    return [1000.0 if obs['pole_angle'] > 0 else -1000.0]\n")
+    bad = write_controller(work, "bad", "def control(obs, t):\n    return [-1000.0 if obs['pole_angle'] > 0 else 1000.0]\n")  # wrong sign: a regression
+    reps = [run("cartpole_balance", good, work, "a1"), run("cartpole_balance", bad, work, "a2")]
+    import difflib
+    srcs = ["", good.read_text(), bad.read_text()]
+    changed = [sum(1 for l in difflib.ndiff(srcs[i].splitlines(), srcs[i + 1].splitlines()) if l[:1] in "+-") for i in (0, 1)]
+    memos = []
+    for i, rep in enumerate(reps, 1):
+        reasons, msg = summarize(rep)
+        sc = rep.score
+        memos.append(AttemptMemo(i, rep.passed, sc, rank_value(rep, sc, None), tuple(reasons), msg, "", rep, work, None, changed[i - 1],
+                                 attempt_notes(rep)))
+    best = best_memo(memos)
+    if best.attempt != 1:
+        raise RuntimeError("fork_from_best needs attempt 1 to be the better one")
+    frames = card("Fork from best + attempt memory", [
+        "A bad attempt must not erase a good one.",
+        "",
+        "Before: the next attempt always started from the LATEST controller.",
+        "Now: it starts from the BEST attempt so far (by score),",
+        "the agent is told so, and the harness writes LESSONS.md.",
+        "",
+        "Below: two real MuJoCo attempts, then the real harness text.",
+    ], 5, ACCENT, size=17)
+    for i, rep in enumerate(reps, 1):
+        sc = "n/a" if rep.score is None else f"{rep.score:.2f}"
+        frames += clip(gif_frames(rep.seeds[0].gif), f"Attempt {i}: score {sc}, {'passed' if rep.passed else 'failed'}", GOOD if i == 1 else BAD, dup=2)
+    frames += card("FEEDBACK.md for attempt 3 starts with", [*wrap(fork_note(best, memos[-1]).strip(), 66)], 7, ACCENT, mono=True, size=13)
+    frames += card("LESSONS.md (deterministic, no model)", [l for t in build_lessons(memos, best).splitlines() for l in wrap(t, 70)][:22],
+                   9, ACCENT, mono=True, size=11)
+    frames += card("Ablation and provenance", [
+        "On by default.",
+        "robocoder run --no-attempt-memory   -> start from latest, no LESSONS.md",
+        "",
+        "The setting is recorded in Provenance.attempt_memory and in the",
+        "result digest, so on/off rows stay comparable.",
+    ], 5, GOOD, size=15)
+    return frames
+
+
 FEATURES = {
     "egress": egress,
     "spec-draft": spec_draft_video,
@@ -2786,6 +2831,7 @@ FEATURES = {
     "verify": verify_cert,
     "regrade_verify": regrade_verify,
     "attempt-explanation": attempt_explanation,
+    "fork-from-best": fork_from_best,
 }
 
 

@@ -15,7 +15,7 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 | 7 | Better feedback: event frames, plots, action diagnostics | Better agent output 7, A1, A2, A10 | open |
 | 8 | CPU-time timeouts, then parallel trials | T4, O4 | T4 DONE (`29daac4`, `b10abf8`); `--workers` exists |
 | 9 | Verify adapter agents for real | A | open: fake-CLI tests only |
-| 10 | Harness-written attempt memory, fork from best | A3, A4 | open |
+| 10 | Harness-written attempt memory, fork from best | A3, A4 | done (2026-12-15; `robocoder/memory.py`, `--no-attempt-memory` ablation, video [docs/videos/fork-from-best.mp4](videos/fork-from-best.mp4)) |
 | 11 | Harness vs model measurement (effort, scaffold ablation) | new | open |
 | 12 | Agent egress control and env allowlist | Trustworthy score 1 follow-up | env allowlist DONE (`dad8f19`); egress allowlist DONE (netns + CONNECT proxy, `tests/test_egress.py`) |
 | 13 | Goal preview and cost estimate before a run | U2, U3 | open |
@@ -233,7 +233,7 @@ Interleaved with D–J per the build order (`D+E -> A, F, G, B, H, I, J, C`).
 
 - **A1** — Time-series feedback PNG plots (error, angle, contacts, actions) in `FEEDBACK.md` — `S` · [A1](BACKLOG_RESEARCH.md#L65)
 - **A2** — Action diagnostics in feedback (clip frequency, peak action, smoothness per seed) — `S` · [A2](BACKLOG_RESEARCH.md#L66)
-- **A3** — Fork next attempt from best attempt so far (not latest) and tell the agent — `M` · [A3](BACKLOG_RESEARCH.md#L67)
+- **A3** — *DONE 2026-12-15, see Architecture: attempt memory.* Fork next attempt from best attempt so far (not latest) and tell the agent — `M` · [A3](BACKLOG_RESEARCH.md#L67)
 - **A5** — Abstraction-level tracks reporting raw 50 Hz and optional higher-level action APIs separately — `M` · [A5](BACKLOG_RESEARCH.md#L69)
 - **A10** — Event-based feedback frame selection (first contact, drop, fall, closest approach) over even spacing — `S` · [A10](BACKLOG_RESEARCH.md#L74)
 - **A11** — Prompt, tool-limit, and turn-cap parity across all agent adapters, recorded in results — `S` · [A11](BACKLOG_RESEARCH.md#L75)

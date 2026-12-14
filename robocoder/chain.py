@@ -55,6 +55,8 @@ def provenance_payload(prov: Any) -> dict | None:
     d = json.loads(json.dumps(prov.__dict__, default=str))
     if d.get("egress") is None:
         d.pop("egress", None)
+    if d.get("attempt_memory") is None:
+        d.pop("attempt_memory", None)
     return d
 
 

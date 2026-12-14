@@ -79,6 +79,7 @@ What to build next, ranked: [docs/MUST_HAVES.md](docs/MUST_HAVES.md).
 - [robocoder verify: re-derive a score certificate](docs/videos/verify.mp4)
 - [regrade keeps certificates valid: verify before/after a regrade](docs/videos/regrade_verify.mp4)
 - [Held-out seeds](docs/videos/heldout_seeds.mp4)
+- [Fork from best attempt + lessons file](docs/videos/fork-from-best.mp4)
 - [Held-out seed rotation](docs/videos/heldout-rotation.mp4)
 - [Grader audit suite](docs/videos/grader-audit.mp4)
 - [Per-trial jail](docs/videos/jail.mp4)
