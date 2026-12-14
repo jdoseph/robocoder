@@ -284,7 +284,7 @@ def solve(
 
     on_event receives structured dicts (`type`: run_started, attempt_started, agent_done, eval_done, attempt_finished,
     cancelled, run_finished); exceptions it raises are logged and ignored. cancel is a threading.Event or a callable,
-    checked before each attempt, after each agent call and after each evaluation; a cancelled run is recorded with
+    checked before each attempt, after each agent call and after each evaluation, and handed to every visible-seed episode as its estop (tasks with a safety envelope stop mid-episode); a cancelled run is recorded with
     stopped_reason='cancelled' (an attempt whose agent call finished but was not evaluated is discarded).
     Anything the agent wrote is scrubbed of the agent's `secrets` and generic API-key shapes (robocoder/redact.py)."""
     if max_consecutive_agent_errors < 1:
@@ -406,7 +406,7 @@ def solve(
             retry_note = ""
             eval_dir = workdir / "eval"
             eval_start = time.monotonic()
-            report = evaluate(task, controller, SEEDS, eval_dir, render=render)
+            report = evaluate(task, controller, SEEDS, eval_dir, render=render, estop=cancelled if cancel is not None else None)
             eval_seconds = time.monotonic() - eval_start
             scrub_tree(workdir, secrets)
             report = _redact_report(report, secrets)

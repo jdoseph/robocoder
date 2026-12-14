@@ -65,3 +65,25 @@ def test_callback_exception_isolated(tmp_path: Path) -> None:
     run = solve(get_task(TASK), ScriptedAgent(), 2, tmp_path / "r", render=False, on_event=bad)
     assert run.attempts_used == 2 and run.stopped_reason is None
     assert calls[-1] == "run_finished"
+
+
+def test_cancel_is_threaded_into_episodes_as_estop(tmp_path: Path, monkeypatch) -> None:
+    import robocoder.loop as loop
+
+    cancel = threading.Event()
+    seen: list = []
+    real = loop.evaluate
+
+    def spy(*a, **kw):
+        seen.append(kw.get("estop"))
+        return real(*a, **kw)
+
+    monkeypatch.setattr(loop, "evaluate", spy)
+    solve(get_task(TASK), ScriptedAgent(), 1, tmp_path / "r", render=False, cancel=cancel)
+    estop = seen[0]
+    assert callable(estop) and estop() is False
+    cancel.set()
+    assert estop() is True
+    seen.clear()
+    solve(get_task(TASK), ScriptedAgent(), 1, tmp_path / "r2", render=False)
+    assert seen[0] is None

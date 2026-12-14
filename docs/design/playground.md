@@ -84,7 +84,7 @@ Checked against `robocoder/sandbox.py`, `agents/base.py`, `loop.py` at d9d2732.
 
 ## Slice 4 design (serve + run flow)
 
-Status: **design only, not built.** Inputs: two critiques of the slice 4 plan (Claude: `fm2/claudeC.out`, agy: `fm3/agyC.out`, on the box, not committed). Facts below were checked against the code at 4063162.
+Status: **step 1 built (serve shell + guards, `robocoder/serve.py`); steps 2-6 not built.** Inputs: two critiques of the slice 4 plan (Claude: `fm2/claudeC.out`, agy: `fm3/agyC.out`, on the box, not committed). Facts below were checked against the code at 4063162.
 
 ### Where the critics agree
 
@@ -153,7 +153,7 @@ Status: **design only, not built.** Inputs: two critiques of the slice 4 plan (C
 
 ### Build plan
 
-1. **Server shell and guards:** `robocoder serve`, static allowlist, Host/Origin/CSRF/CSP/body cap, `/api/session`. Tests first: security and traversal suite.
+1. **Server shell and guards (DONE):** `robocoder serve`, static allowlist, Host/Origin/CSRF/CSP/body cap, `/api/session`. Tests first: security and traversal suite.
 2. **Spec preview and estimate:** `/api/spec/preview` with the initial PNG, bounded `_COMPILED`, `/api/estimate`. Tests: schema, gate, pricing cases.
 3. **Run manager and cancel:** `POST /api/runs`, snapshot, clips, cancel with token, semaphore, isolated run dir, idle TTL; stretch: `estop` plumbing in `solve()` and abortable transport.
 4. **SSE and canary audit:** `/events` with whitelist, replay, keepalive; canary suite over all sinks.

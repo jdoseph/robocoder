@@ -419,6 +419,12 @@ def cmd_leaderboard(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_serve(args: argparse.Namespace) -> int:
+    from robocoder.serve import serve
+
+    return serve(args.host, args.port, args.allow_non_loopback)
+
+
 def cmd_regrade(args: argparse.Namespace) -> int:
     from robocoder.heldout import MODE_SALTED, resolve_heldout_config
     from robocoder.regrade import regrade_results
@@ -626,6 +632,12 @@ def main(argv: list[str] | None = None) -> int:
     p_spec_check = spec_sub.add_parser("check", help="validate a spec JSON, run the zero-action gate, print its English description and hash (exit 0 ok, 2 invalid)")
     p_spec_check.add_argument("spec", help="path to a spec JSON file")
     p_spec_check.set_defaults(func=cmd_spec_check)
+
+    p_serve = sub.add_parser("serve", help="local web server for the viewer (127.0.0.1 only; Host/Origin/CSRF guarded)")
+    p_serve.add_argument("--host", default="127.0.0.1", help="bind address; only loopback unless --allow-non-loopback")
+    p_serve.add_argument("--port", type=int, default=8000, help="port (0 picks a free one)")
+    p_serve.add_argument("--allow-non-loopback", action="store_true", help="DANGEROUS: bind a non-loopback address")
+    p_serve.set_defaults(func=cmd_serve)
 
     p_ref = sub.add_parser("reference", help="run every reference controller")
     p_ref.add_argument("--task", type=_builtin_task_name)

@@ -1160,13 +1160,14 @@ def _cli(*args: str) -> tuple[str, int]:
     return (r.stdout + r.stderr).rstrip("\n"), r.returncode
 
 
-def _term_card(title: str, cmd: str, out: str, code: int, seconds: float) -> Frames:
+def _term_card(title: str, cmd: str, out: str, code: int | None, seconds: float) -> Frames:
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
     d.text((24, 14), title, fill=ACCENT, font=font(22))
     f = font(13, True)
     lines = [(cmd, ACCENT)] + [(ln[:72], FG) for ln in out.splitlines()]
-    lines.append((f"exit {code}", GOOD if code == 0 else BAD))
+    if code is not None:
+        lines.append((f"exit {code}", GOOD if code == 0 else BAD))
     y = 52
     for text, col in lines:
         d.text((24, y), text, fill=col, font=f)
@@ -1570,10 +1571,94 @@ def custom_spec_randomization(work: Path) -> Frames:
     ], 7, GOOD, mono=True, size=15)
     assert all(f.shape == (H, W, 3) and f.std() > 5 for f in frames[:: FPS // 2]), "blank frame"
     assert 10 <= len(frames) / FPS <= 40, len(frames) / FPS
+
+
+def serve_video(work: Path) -> Frames:
+    """Real `robocoder serve` subprocess, real Chrome screenshots of the viewer through it, real rejected requests."""
+    import http.client
+    import time
+
+    env = dict(os.environ, PYTHONPATH=str(ROOT))
+    proc = subprocess.Popen([sys.executable, "-m", "robocoder.cli", "serve", "--port", "0"], cwd=ROOT, env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        banner = proc.stdout.readline().strip()
+        port = int(banner.split("127.0.0.1:")[1].split("/")[0])
+        origin = f"http://127.0.0.1:{port}"
+
+        def call(method, path, headers=None, body=None, host=None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            conn.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+            conn.putheader("Host", host or f"127.0.0.1:{port}")
+            for k, v in (headers or {}).items():
+                conn.putheader(k, v)
+            conn.putheader("Content-Length", str(len(body or b"")))
+            conn.endheaders(body)
+            r = conn.getresponse()
+            data = r.read()
+            conn.close()
+            return r.status, data
+
+        csrf = json.loads(call("GET", "/api/session")[1])["csrf"]
+        good = {"Origin": origin, "Content-Type": "application/json", "X-CSRF-Token": csrf}
+        probes = [
+            ("GET /web/index.html", call("GET", "/web/index.html")[0], "viewer"),
+            ("GET Host: evil.example", call("GET", "/web/index.html", host="evil.example")[0], "DNS rebinding"),
+            ("POST Origin: evil.example", call("POST", "/api/runs", {**good, "Origin": "http://evil.example"}, b"{}")[0], "cross-origin"),
+            ("POST without CSRF token", call("POST", "/api/runs", {k: v for k, v in good.items() if k != "X-CSRF-Token"}, b"{}")[0], "CSRF"),
+            ("POST text/plain", call("POST", "/api/runs", {**good, "Content-Type": "text/plain"}, b"{}")[0], "not JSON"),
+            ("POST body 70 KiB", call("POST", "/api/runs", good, b"x" * 70000)[0], "body cap"),
+            ("GET /.robocoder/heldout_salt", call("GET", "/.robocoder/heldout_salt")[0], "not allowlisted"),
+            ("GET /web/../.git/config", call("GET", "/web/../.git/config")[0], "traversal"),
+            ("POST all guards pass", call("POST", "/api/runs", good, b"{}")[0], "run flow is step 3"),
+        ]
+        shots = work / "shots"
+        shots.mkdir()
+        r = subprocess.run(["node", "record-serve.mjs", origin, str(shots)], cwd=ROOT / "web", capture_output=True, text=True, env=dict(os.environ, PW_PORT="0"))
+        if r.returncode:
+            raise RuntimeError(r.stderr[-800:])
+        time.sleep(0.3)
+    finally:
+        proc.terminate()
+        log = proc.stderr.read()
+        proc.wait(timeout=10)
+
+    def shot(name: str, caption: str, color, seconds: float) -> Frames:
+        img = Image.new("RGB", (W, H), BG)
+        img.paste(Image.open(shots / name).convert("RGB").resize((562, 316), Image.LANCZOS), (39, 0))
+        d = ImageDraw.Draw(img)
+        d.text((12, H - 36), caption, fill=color, font=font(14))
+        return [np.asarray(img)] * round(seconds * FPS)
+
+    frames = card("robocoder serve: the viewer, locally and guarded", [
+        "One local server for the web viewer and, in the next",
+        "steps, the run API. Any web page you visit could try to",
+        "call a server on 127.0.0.1 (cross-site POST, DNS",
+        "rebinding), so every request is checked.",
+        "",
+        "Real run below: real server, real Chrome.",
+    ], 4)
+    frames += _term_card("1. Start it (loopback only)", "$ robocoder serve --port 0", banner, None, 3)
+    frames += shot("viewer_leaderboard.png", f"Viewer loaded through serve at 127.0.0.1:{port}", GOOD, 3.5)
+    frames += shot("viewer_run.png", "Same data, CSP active, zero console errors (tested)", GOOD, 3.5)
+    rows = "\n".join(f"{status}  {name:<30} {why}" for name, status, why in probes)
+    frames += _term_card("2. Guards, real responses", "code  request                        guard", rows, None, 8)
+    frames += shot("evil.png", "A page on another origin: browser blocks it", BAD, 4)
+    served = "\n".join(log.splitlines()[-9:])
+    frames += _term_card("3. Server log: method, path, status only", "(stderr of robocoder serve, last lines)", served, None, 4)
+    frames += card("What this step ships", [
+        "127.0.0.1 only; Host allowlist; Origin + JSON + CSRF",
+        "token on POST; strict CSP; 64 KiB body cap; static",
+        "allowlist (no .git, no heldout salt); 192-bit run ids;",
+        "cancel/estop threaded through solve().",
+        "",
+        "Not yet: the run flow itself (step 3).",
+    ], 4.5, GOOD)
     return frames
 
 
 FEATURES = {
+    "serve": serve_video,
     "feedback_loop": feedback_loop,
     "task_suite": task_suite,
     "sandbox": sandbox,

@@ -85,6 +85,7 @@ What to build next, ranked: [docs/MUST_HAVES.md](docs/MUST_HAVES.md).
 - [Playground shell (read-only `#/play`)](docs/videos/playground-shell.mp4)
 - [Custom tasks from the command line (`run --spec`)](docs/videos/custom-spec-cli.mp4)
 - [Custom spec domain randomization (held-out seeds)](docs/videos/custom-spec-randomization.mp4)
+- [`robocoder serve` (guarded local server for the viewer)](docs/videos/serve.mp4)
 - [Scoring fixes (clip seed, CPU-time limits, env allowlist, so101 reference)](docs/videos/scoring-fixes.mp4)
 - [Pinned environment (dependency lock)](docs/videos/pinned-env.mp4)
 - [Task ladder: three harder tasks (cartpole_swingup, block_push_wall, acrobot_swingup)](docs/videos/task-ladder.mp4)

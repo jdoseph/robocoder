@@ -192,12 +192,14 @@ def evaluate(
     out_dir: Path,
     render: bool = True,
     rand_salt: str | None = None,
+    estop: Callable[[], bool] | None = None,
 ) -> EpisodeReport:
-    """rand_salt=None: nominal physics. Otherwise every seed runs under its domain-randomized physics (held-out)."""
+    """rand_salt=None: nominal physics. Otherwise every seed runs under its domain-randomized physics (held-out).
+    estop is passed to every episode (honoured by tasks with a safety envelope)."""
     if not seeds:
         raise ValueError("seeds must not be empty")
     start = time.monotonic()
-    results = [run_episode(task, controller_path, seed, render, out_dir / f"seed_{seed}", rand_salt=rand_salt) for seed in seeds]
+    results = [run_episode(task, controller_path, seed, render, out_dir / f"seed_{seed}", estop=estop, rand_salt=rand_salt) for seed in seeds]
     passed = bool(results) and all(r.passed for r in results)
     report = EpisodeReport(
         task=task.name,
