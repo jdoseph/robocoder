@@ -2186,9 +2186,206 @@ def serve_run_flow(work: Path) -> Frames:
     return frames
 
 
+def viewer_chain_verify(work: Path) -> Frames:
+    """Real episode viewer in Chrome verifying hash chains + per-seed diagnostics, plus real MuJoCo failure clip."""
+    fx_index = ROOT / "web" / "fixtures" / "chainfx" / "index.json"
+    run_id = json.loads(fx_index.read_text())[0]["run_id"]
+    port = 4405
+    origin = f"http://localhost:{port}"
+
+    capture_js = work / "capture_viewer_chain.mjs"
+    capture_js.write_text(
+        'import { createRequire } from "node:module";\n'
+        'import { mkdirSync } from "node:fs";\n'
+        'import { join, resolve } from "node:path";\n'
+        'const [origin, outdir, runId, webDir] = process.argv.slice(2);\n'
+        'const require = createRequire(resolve(webDir, "package.json"));\n'
+        'const { chromium } = require("@playwright/test");\n'
+        'mkdirSync(outdir, { recursive: true });\n'
+        'const browser = await chromium.launch({ channel: "chrome" });\n'
+        'try {\n'
+        '  const ctx = await browser.newContext({ viewport: { width: 760, height: 380 }, deviceScaleFactor: 2 });\n'
+        '  const page = await ctx.newPage();\n'
+        '  const urlFor = (dir) => `${origin}/web/index.html?data=${encodeURIComponent(`/web/fixtures/${dir}/index.json`)}#/run/${encodeURIComponent(runId)}`;\n'
+        '\n'
+        '  // 1. Valid chain fixture (chainfx): green badge + Diagnostics panel\n'
+        '  await page.goto(urlFor("chainfx"));\n'
+        '  await page.locator(\'#chain-badge[data-status="verified"]\').waitFor();\n'
+        '  await page.locator("#diagnostics").waitFor();\n'
+        '  const badgeOk = await page.locator("#chain-badge").innerText();\n'
+        '  const diagTxt = await page.locator("#diagnostics").innerText();\n'
+        '  if (!badgeOk.includes("chain verified")) throw new Error("unexpected ok badge: " + badgeOk);\n'
+        '  if (!diagTxt.includes("First failure: step 21, t=0.42 s, pole_fell")) throw new Error("missing first failure: " + diagTxt);\n'
+        '  await page.evaluate(() => window.scrollTo(0, 0));\n'
+        '  await page.screenshot({ path: join(outdir, "chainfx_top.png") });\n'
+        '\n'
+        '  // Diagnostics panel shot (fit First failure + full Signal table + Actuator clipping cleanly)\n'
+        '  await page.setViewportSize({ width: 840, height: 420 });\n'
+        '  await page.evaluate(() => {\n'
+        '    const el = document.querySelector("#diagnostics");\n'
+        '    window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 8);\n'
+        '  });\n'
+        '  await page.screenshot({ path: join(outdir, "chainfx_diag.png") });\n'
+        '\n'
+        '  // 2. Tampered fixture (chainbad): red badge + exact problems + withheld diagnostics\n'
+        '  await page.setViewportSize({ width: 850, height: 425 });\n'
+        '  await page.goto(urlFor("chainbad"));\n'
+        '  await page.locator(\'#chain-badge[data-status="broken"]\').waitFor();\n'
+        '  await page.locator("#chain-problems").waitFor();\n'
+        '  const probs = await page.locator("#chain-problems").innerText();\n'
+        '  if (!probs.includes("attempt 2: replay file sha256 mismatch") || !probs.includes("attempt 3: controller code does not match controller_sha256")) {\n'
+        '    throw new Error("unexpected problems: " + probs);\n'
+        '  }\n'
+        '  await page.evaluate(() => window.scrollTo(0, 0));\n'
+        '  await page.screenshot({ path: join(outdir, "chainbad_top.png") });\n'
+        '\n'
+        '  await page.setViewportSize({ width: 760, height: 380 });\n'
+        '  await page.locator(\'button[data-attempt="2"]\').click();\n'
+        '  await page.locator("#diagnostics-note").waitFor();\n'
+        '  await page.evaluate(() => {\n'
+        '    const el = document.querySelector(".viewer");\n'
+        '    window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 24);\n'
+        '  });\n'
+        '  await page.screenshot({ path: join(outdir, "chainbad_att2.png") });\n'
+        '} finally {\n'
+        '  await browser.close();\n'
+        '}\n'
+    )
+
+    shots = work / "shots"
+    shots.mkdir()
+    srv = subprocess.Popen(
+        ["node", "server.mjs"],
+        cwd=ROOT / "web",
+        env=dict(os.environ, PORT=str(port)),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        banner = srv.stdout.readline().strip()
+        assert str(port) in banner, f"server failed to start on {port}: {banner} {srv.stderr.read()}"
+        res = subprocess.run(
+            ["node", str(capture_js), origin, str(shots), run_id, str(ROOT / "web")],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode:
+            raise RuntimeError(f"Playwright capture failed:\n{res.stdout}\n{res.stderr[-1200:]}")
+    finally:
+        srv.terminate()
+        try:
+            srv.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            srv.kill()
+            srv.wait(timeout=5)
+
+    # Real MuJoCo render of the exact failing cartpole_balance seed 0 zero controller (step 21, t=0.42 s)
+    task = get_task("cartpole_balance")
+    rep = run(task.name, zero_controller(work, task.action_dim), work, "vcv_zero", seeds=(0,), render=True)
+    s0 = rep.seeds[0]
+    assert not s0.passed and s0.failure_reason == "pole_fell", s0
+    mj_imgs = gif_frames(s0.gif)
+    assert len(mj_imgs) >= 10, len(mj_imgs)
+
+    def check_fit(text: str, fnt: ImageFont.ImageFont, x: int = 24) -> None:
+        bbox = ImageDraw.Draw(Image.new("RGB", (W, H), BG)).textbbox((x, 0), text, font=fnt)
+        assert bbox[2] <= W - 12, f"text overflows frame ({bbox[2]} > {W - 12}): {text!r}"
+
+    def shot_frames(name: str, caption: str, color, seconds: float) -> Frames:
+        fnt = font(18)
+        check_fit(caption, fnt, x=16)
+        bar_h = 40
+        img = Image.new("RGB", (W, H), BG)
+        raw = Image.open(shots / name).convert("RGB")
+        resized = raw.resize((W, H - bar_h), Image.LANCZOS)
+        img.paste(resized, (0, 0))
+        d = ImageDraw.Draw(img)
+        d.line([(0, H - bar_h), (W, H - bar_h)], fill=(48, 56, 70), width=1)
+        d.text((16, H - bar_h + 10), caption, fill=color, font=fnt)
+        return [np.asarray(img)] * round(seconds * FPS)
+
+    def checked_card(title: str, lines: list[str], seconds: float, color=ACCENT, size: int = 18, title_size: int = 24) -> Frames:
+        assert size >= 18 and title_size >= 18
+        check_fit(title, font(title_size), x=24)
+        fnt = font(size)
+        for ln in lines:
+            check_fit(ln, fnt, x=24)
+        return card(title, lines, seconds, color=color, size=size, title_size=title_size)
+
+    frames: Frames = checked_card(
+        "Browser chain verification & diagnostics",
+        [
+            "Anyone can check a published run in the browser.",
+            "Web Crypto SHA-256 recomputes the hash chain",
+            "and verifies every fetched replay bundle.",
+            "",
+            "Verified bundles show per-seed diagnostics:",
+            "exact failing step, time, signals, and clipping.",
+        ],
+        4.5,
+        ACCENT,
+    )
+
+    frames += shot_frames(
+        "chainfx_top.png",
+        "Intact run: green badge confirms browser SHA-256 check",
+        GOOD,
+        4.5,
+    )
+
+    frames += shot_frames(
+        "chainfx_diag.png",
+        "Diagnostics: step 21 (0.42 s), pole_fell, signals & clipping",
+        ACCENT,
+        6.0,
+    )
+
+    mj_cap1 = "MuJoCo seed 0: zero controller falls at step 21 (0.42 s)"
+    mj_cap2 = "Step 21 (t=0.42 s): pole_angle = 0.3735 rad > 0.35"
+    check_fit(mj_cap1, font(18), x=24)
+    check_fit(mj_cap2, font(18), x=24)
+    frames += clip(mj_imgs, mj_cap1, BAD, dup=1)
+    frames += clip([mj_imgs[-1]], mj_cap2, BAD, dup=15)
+
+    frames += shot_frames(
+        "chainbad_top.png",
+        "Tampered bundle & code: red badge lists exact failures",
+        BAD,
+        5.5,
+    )
+
+    frames += shot_frames(
+        "chainbad_att2.png",
+        "Attempt 2: diagnostics withheld for bad bundle hash",
+        BAD,
+        3.5,
+    )
+
+    frames += checked_card(
+        "Trustless verification, visible failures",
+        [
+            "Runs in the browser with SubtleCrypto (no server).",
+            "Catches flipped replay bytes and edited controllers.",
+            "Withholds diagnostics if a bundle hash fails.",
+            "",
+            "Verified replays surface the exact failing step",
+            "and signal bounds right inside the run viewer.",
+        ],
+        4.0,
+        GOOD,
+    )
+
+    assert all(f.shape == (H, W, 3) and f.std() > 5 for f in frames[:: FPS // 2]), "blank frame"
+    assert 10 <= len(frames) / FPS <= 40, len(frames) / FPS
+    print(f"duration {len(frames) / FPS:.1f}s")
+    return frames
+
+
 FEATURES = {
     "serve": serve_video,
     "serve-run-flow": serve_run_flow,
+    "viewer-chain-verify": viewer_chain_verify,
     "scoring-integrity": scoring_integrity,
     "feedback_loop": feedback_loop,
     "task_suite": task_suite,
