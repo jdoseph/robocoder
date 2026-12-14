@@ -193,7 +193,7 @@ def test_progress_bounds_and_empty() -> None:
 
 
 def test_progress_monotone_in_history_length() -> None:
-    full = _ramp(lambda t: math.pi - min(t, 4.0) * (math.pi / 4.0) * (1 if t < 8 else 1))
+    full = _ramp(lambda t: (math.pi - min(t, 4.0) * (math.pi / 4.0)) if t < 8 else math.pi)  # swings up, then falls back at t=8
     scores = [TASK.progress(full[: k + 1]) for k in range(0, len(full), 10)]
     assert all(b >= a - 1e-12 for a, b in zip(scores, scores[1:]))
     assert scores[-1] > 0.9
