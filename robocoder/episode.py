@@ -199,7 +199,11 @@ def evaluate(
     if not seeds:
         raise ValueError("seeds must not be empty")
     start = time.monotonic()
-    results = [run_episode(task, controller_path, seed, render, out_dir / f"seed_{seed}", estop=estop, rand_salt=rand_salt) for seed in seeds]
+    results = []
+    for seed in seeds:
+        results.append(run_episode(task, controller_path, seed, render, out_dir / f"seed_{seed}", estop=estop, rand_salt=rand_salt))
+        if estop is not None and estop():
+            break  # cancelled: do not start the remaining seeds (the caller discards this report)
     passed = bool(results) and all(r.passed for r in results)
     report = EpisodeReport(
         task=task.name,

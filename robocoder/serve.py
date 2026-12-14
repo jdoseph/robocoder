@@ -12,10 +12,12 @@ import hmac
 import json
 import secrets
 import sys
+from email import errors as _eerr
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
+_BAD_HEADER = (_eerr.MissingHeaderBodySeparatorDefect, _eerr.MalformedHeaderDefect, _eerr.FirstHeaderLineIsContinuationDefect)
 MAX_BODY = 64 * 1024
 DRAIN_LIMIT = 1024 * 1024
 STATIC_DIRS = ("web", "results", "docs")
@@ -71,11 +73,31 @@ class _Handler(BaseHTTPRequestHandler):
     sys_version = ""
     protocol_version = "HTTP/1.0"
     server: _Server
+    timeout = 10  # slowloris: a stalled socket frees its thread
+    path = ""  # defaults so log_request works when parse_request rejects a line before assigning them
+    command = "-"
+    KNOWN = ("GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS")
+
+    def parse_request(self) -> bool:
+        ok = super().parse_request()
+        if not ok:
+            return False
+        if self.request_version not in ("HTTP/1.0", "HTTP/1.1"):
+            # HTTP/0.9 would suppress every header, CSP included
+            self._fail(400)
+            return False
+        if self.headers.get_payload() or any(isinstance(d, _BAD_HEADER) for d in self.headers.defects):
+            self._fail(400)  # malformed header line: the rest could hide a second Host/Origin/Length
+            return False
+        if self.command not in self.KNOWN:
+            self._fail(403 if not self._host_ok() else 405)
+            return False
+        return True
 
     # --- logging: method, path (no query), status; nothing from headers or bodies
     def log_request(self, code="-", size="-"):
         path = _clean(self.path.split("?", 1)[0].split("#", 1)[0])
-        sys.stderr.write(f"serve {self.command} {path} {code}\n")
+        sys.stderr.write(f"serve {_clean(self.command or "-")[:16]} {path} {code}\n")
 
     def log_message(self, format, *args):  # noqa: A002
         pass
@@ -106,10 +128,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     def send_error(self, code, message=None, explain=None):
         self.close_connection = True
+        self.request_version = "HTTP/1.0"  # error replies to unparseable request lines still carry a status line
         self._json(code, {"error": REASONS.get(code, "error")})
 
     def _fail(self, status: int) -> None:
         self.close_connection = True
+        self.request_version = "HTTP/1.0"
         self._json(status, {"error": REASONS[status]})
 
     # --- guards
@@ -148,19 +172,23 @@ class _Handler(BaseHTTPRequestHandler):
             return self._fail(404)
         if self.command != "POST":
             return self._fail(405)
-        if path != "/api/runs":
-            return self._fail(404)
         if not self._origin_ok(required=True):
             return self._fail(403)
-        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-        if ctype != "application/json":
+        ctypes = self.headers.get_all("Content-Type") or []
+        if len(ctypes) != 1 or ctypes[0].split(";", 1)[0].strip().lower() != "application/json":
             return self._fail(415)
-        token = self.headers.get("X-CSRF-Token") or ""
+        tokens = self.headers.get_all("X-CSRF-Token") or []
+        token = tokens[0] if len(tokens) == 1 else ""
         if not hmac.compare_digest(token.encode("utf-8", "replace"), self.server.csrf.encode()):
             return self._fail(403)
         if self.headers.get("Transfer-Encoding") is not None:
             return self._fail(411)
-        raw_len = self.headers.get("Content-Length")
+        if path != "/api/runs":
+            return self._fail(404)
+        lens = self.headers.get_all("Content-Length") or []
+        if len(lens) > 1:
+            return self._fail(400)
+        raw_len = lens[0] if lens else None
         if raw_len is None:
             return self._fail(411)
         if not raw_len.isascii() or not raw_len.isdigit():
@@ -171,7 +199,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self.rfile.read(length)
             return self._fail(413)
         try:
-            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            body = self.rfile.read(length)
+            if len(body) != length:
+                return self._fail(400)
+            payload = json.loads(body.decode("utf-8"))
         except (ValueError, RecursionError):
             return self._fail(400)
         if not isinstance(payload, dict):
@@ -203,6 +234,8 @@ class _Handler(BaseHTTPRequestHandler):
             return None
         if not target.is_relative_to(base) or not target.is_file():
             return None
+        if any(p.startswith(".") for p in target.relative_to(base).parts):
+            return None  # a symlink must not reach a dotfile either
         return target
 
     def _static(self, raw_url: str) -> None:
@@ -216,7 +249,11 @@ class _Handler(BaseHTTPRequestHandler):
             data = target.read_bytes()
         except OSError:
             return self._fail(404)
-        self._headers(200, TYPES.get(target.suffix, "application/octet-stream"), len(data))
+        ctype = TYPES.get(target.suffix, "application/octet-stream")
+        if target.suffix in (".html", ".js") and target.parent.resolve() != (self.server.root / "web").resolve() \
+                and not target.is_relative_to((self.server.root / "web").resolve()):
+            ctype = "text/plain; charset=utf-8"  # only web/ may run script on our origin
+        self._headers(200, ctype, len(data))
         if self.command != "HEAD":
             self.wfile.write(data)
 

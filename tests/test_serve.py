@@ -316,3 +316,87 @@ def test_cli_parses_serve_and_refuses_non_loopback(capsys):
     from robocoder import cli
     assert cli.main(["serve", "--host", "0.0.0.0"]) == 2
     assert "loopback" in capsys.readouterr().err
+
+
+# --- review findings (agy neon), each reproduced by a test that failed before the fix
+
+def raw(srv, data: bytes) -> bytes:
+    import socket
+    s = socket.create_connection(("127.0.0.1", srv.server_address[1]), timeout=5)
+    s.sendall(data)
+    s.shutdown(socket.SHUT_WR)
+    out = b""
+    while chunk := s.recv(65536):
+        out += chunk
+    s.close()
+    return out
+
+
+def raw_post(srv, extra_headers: str, body: bytes = b"{}", length=None):
+    port = srv.server_address[1]
+    csrf = session(srv)
+    head = (f"POST /api/runs HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n"
+            f"X-CSRF-Token: {csrf}\r\n")
+    return raw(srv, (head + extra_headers + "\r\n").encode() + body)
+
+
+def status_of(resp: bytes) -> int:
+    return int(resp.split(b" ", 2)[1]) if resp.startswith(b"HTTP/") else 0
+
+
+def test_malformed_header_cannot_hide_a_second_host(srv):
+    resp = raw_post(srv, "Content-Type: application/json\r\nContent-Length: 2\r\nX-Bad : 1\r\nHost: evil.example\r\n")
+    assert status_of(resp) == 400
+
+
+def test_duplicate_content_length_and_type_rejected(srv):
+    r1 = raw_post(srv, "Content-Type: application/json\r\nContent-Length: 2\r\nContent-Length: 100000\r\n")
+    assert status_of(r1) == 400
+    r2 = raw_post(srv, "Content-Type: application/json\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n")
+    assert status_of(r2) in (400, 415)
+
+
+@pytest.mark.parametrize("data", [b"GARBAGE\r\n\r\n", b"POST /api/runs\r\n\r\n", b"GET /web/index.html HTTP/2.0\r\n\r\n"])
+def test_malformed_request_line_gets_a_clean_error(srv, data):
+    resp = raw(srv, data)
+    assert status_of(resp) in (400, 505)
+
+
+def test_http09_gets_no_unprotected_page(srv):
+    port = srv.server_address[1]
+    resp = raw(srv, f"GET /web/index.html\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+    assert b"viewer" not in resp and status_of(resp) == 400
+
+
+def test_unknown_method_checked_for_host_first(srv):
+    resp = raw(srv, b"\x1b[31mPWN / HTTP/1.1\r\nHost: evil.example\r\n\r\n")
+    assert status_of(resp) == 403
+
+
+def test_symlink_to_dotfile_not_served(srv, root):
+    (root / "web" / ".hidden2").write_text("DOT")
+    (root / "web" / "alias.txt").symlink_to(".hidden2")
+    status, _, data = req(srv, "GET", "/web/alias.txt")
+    assert status == 404 and b"DOT" not in data
+
+
+def test_results_and_docs_never_served_as_executable_types(srv, root):
+    (root / "results" / "evil.html").write_text("<script src=x.js></script>")
+    (root / "results" / "evil.js").write_text("alert(1)")
+    for p in ("/results/evil.html", "/results/evil.js"):
+        status, h, _ = req(srv, "GET", p)
+        assert status == 200 and h["content-type"].startswith("text/plain"), p
+    assert req(srv, "GET", "/web/app.js")[1]["content-type"].startswith("text/javascript")
+
+
+def test_short_body_is_a_400(srv):
+    port = srv.server_address[1]
+    resp = raw_post(srv, "Content-Type: application/json\r\nContent-Length: 50\r\n", body=b"{}")
+    assert status_of(resp) == 400
+
+
+def test_origin_and_csrf_checked_before_route_existence(srv):
+    port = srv.server_address[1]
+    s1, _, _ = post(srv, path="/api/nope", origin="http://evil.example")
+    s2, _, _ = post(srv, path="/api/runs", origin="http://evil.example")
+    assert s1 == s2 == 403

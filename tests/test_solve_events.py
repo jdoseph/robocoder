@@ -87,3 +87,24 @@ def test_cancel_is_threaded_into_episodes_as_estop(tmp_path: Path, monkeypatch) 
     seen.clear()
     solve(get_task(TASK), ScriptedAgent(), 1, tmp_path / "r2", render=False)
     assert seen[0] is None
+
+
+def test_cancel_before_eval_done_and_remaining_seeds_skipped(tmp_path: Path, monkeypatch) -> None:
+    import robocoder.episode as episode
+    import robocoder.loop as loop
+
+    cancel = threading.Event()
+    ran: list = []
+    real = episode.run_episode
+
+    def spy(task, path, seed, *a, **kw):
+        ran.append(seed)
+        cancel.set()  # cancel arrives during the first seed
+        return real(task, path, seed, *a, **kw)
+
+    monkeypatch.setattr(episode, "run_episode", spy)
+    events: list = []
+    run = solve(get_task(TASK), ScriptedAgent(), 1, tmp_path / "r", render=False, cancel=cancel, on_event=lambda e: events.append(e["type"]))
+    assert run.stopped_reason == "cancelled"
+    assert len(ran) == 1, ran  # seeds after the cancel are not started
+    assert "eval_done" not in events  # no spurious failed eval_done right before cancelled
