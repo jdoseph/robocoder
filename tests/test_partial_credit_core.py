@@ -178,7 +178,7 @@ def test_failed_episode_clamped_to_0_99(tmp_path: Path, raw: float, expected: fl
     [
         ("def control(obs, t):\n    raise RuntimeError('boom')\n", "controller_exception"),
         ("def control(obs, t):\n    return [float('nan')]\n", "bad_action"),
-        ("import time\ndef control(obs, t):\n    time.sleep(1.0)\n    return [0.0]\n", "step_timeout"),
+        ("def control(obs, t):\n    while True:\n        pass\n", "step_timeout"),
     ],
 )
 def test_controller_crash_nonfinite_timeout_scores_zero(

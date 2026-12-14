@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from robocoder.sandbox import ControllerFailure, ControllerProcess, isolation_mode
+from robocoder.sandbox import ControllerFailure, ControllerProcess, isolation_mode, process_tree_cpu
 
 
 def run_controller(tmp_path: Path, source: str, action_dim: int = 1, steps: int = 3) -> ControllerFailure | list[float]:
@@ -121,3 +121,156 @@ def test_relative_controller_path_resolves(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     report = evaluate(task, Path("controller.py"), seeds=[0], out_dir=tmp_path / "out", render=False)
     assert report.passed
+
+
+def test_starved_controller_is_not_a_step_timeout(tmp_path: Path) -> None:
+    # SIGSTOP the whole tree for 0.4 s (>> step_timeout): it used ~no CPU, so it was starved, not slow.
+    import os
+    import signal
+    import threading
+
+    path = tmp_path / "controller.py"
+    path.write_text("def control(obs, t):\n    return [0.5]\n")
+    with ControllerProcess(path, 1, wall_limit=20.0, step_timeout=0.1) as proc:
+        proc.reset(0)
+        pids = list(process_tree_cpu(proc._proc.pid))
+        for pid in pids:
+            os.kill(pid, signal.SIGSTOP)
+        threading.Timer(0.4, lambda: [os.kill(pid, signal.SIGCONT) for pid in pids]).start()
+        assert proc.step({}, 0.0) == [0.5]
+
+
+def test_starved_step_in_long_episode_is_not_a_step_timeout(tmp_path: Path) -> None:
+    # Regression: the per-request CPU baseline must include the python child (bwrap forks it), otherwise the
+    # controller's CUMULATIVE CPU is charged to the starved step.
+    import os
+    import signal
+    import threading
+    import time
+
+    path = tmp_path / "controller.py"
+    path.write_text(
+        "import time\n"
+        "def control(obs, t):\n"
+        "    if obs.get('burn'):\n"
+        "        x = time.process_time()\n"
+        "        while time.process_time() - x < 0.04:\n"
+        "            pass\n"
+        "    return [0.0]\n"
+    )
+    with ControllerProcess(path, 1, wall_limit=60.0, step_timeout=0.3) as proc:
+        proc.reset(0)
+        for k in range(40):  # ~1.6 s cumulative CPU over many fast steps
+            proc.step({"burn": True}, k * 0.01)
+        pids = list(process_tree_cpu(proc._proc.pid))
+        for pid in pids:
+            os.kill(pid, signal.SIGSTOP)
+        threading.Timer(0.8, lambda: [os.kill(pid, signal.SIGCONT) for pid in pids]).start()
+        assert proc.step({"burn": False}, 1.0) == [0.0]
+
+
+def test_cpu_burning_controller_times_out_promptly(tmp_path: Path) -> None:
+    import time
+
+    path = tmp_path / "controller.py"
+    path.write_text("def control(obs, t):\n    while True:\n        pass\n")
+    start = time.monotonic()
+    with pytest.raises(ControllerFailure) as info, ControllerProcess(path, 1, wall_limit=20.0, step_timeout=0.2) as proc:
+        proc.reset(0)
+        proc.step({}, 0.0)
+    assert info.value.reason == "step_timeout"
+    assert time.monotonic() - start < 2.5
+
+
+def test_sleeping_controller_times_out_at_the_wall_backstop(tmp_path: Path) -> None:
+    import time
+
+    path = tmp_path / "controller.py"
+    path.write_text("import time\ndef control(obs, t):\n    time.sleep(30)\n    return [0.0]\n")
+    with pytest.raises(ControllerFailure) as info, ControllerProcess(
+        path, 1, wall_limit=20.0, step_timeout=0.1, step_wall_backstop=0.8
+    ) as proc:
+        proc.reset(0)
+        start = time.monotonic()
+        proc.step({}, 0.0)
+    assert info.value.reason == "step_timeout"
+    assert "backstop" in info.value.message
+    assert 0.7 < time.monotonic() - start < 3
+
+
+def _sleeper(tmp_path: Path, import_sleep: float = 0.0) -> Path:
+    path = tmp_path / "controller.py"
+    path.write_text(f"import time\ntime.sleep({import_sleep})\ndef control(obs, t):\n    time.sleep(30)\n    return [0.0]\n")
+    return path
+
+
+def test_backstop_smaller_than_step_limit_is_honoured(tmp_path: Path) -> None:
+    import time
+
+    path = _sleeper(tmp_path)
+    with pytest.raises(ControllerFailure) as info, ControllerProcess(
+        path, 1, wall_limit=20.0, step_timeout=3.0, step_wall_backstop=0.4
+    ) as proc:
+        proc.reset(0)
+        start = time.monotonic()
+        proc.step({}, 0.0)
+    assert info.value.reason == "step_timeout"
+    assert time.monotonic() - start < 1.5
+
+
+def test_startup_is_not_limited_by_the_step_backstop(tmp_path: Path) -> None:
+    path = _sleeper(tmp_path, import_sleep=1.0)
+    with ControllerProcess(path, 1, wall_limit=20.0, step_timeout=0.1, step_wall_backstop=0.3) as proc:
+        proc.reset(0)
+
+
+def test_startup_that_never_replies_fails_at_start_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    import robocoder.sandbox as sb
+
+    monkeypatch.setattr(sb, "START_TIMEOUT", 1.0)
+    path = _sleeper(tmp_path, import_sleep=30.0)
+    start = time.monotonic()
+    with pytest.raises(ControllerFailure) as info, ControllerProcess(path, 1, wall_limit=20.0, step_timeout=0.1, step_wall_backstop=5.0):
+        pass
+    assert info.value.reason == "step_timeout"
+    assert 0.8 < time.monotonic() - start < 4
+
+
+def test_abort_wins_over_starved_cpu_check_and_no_duplicate_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    path = _sleeper(tmp_path)
+    calls: list[float] = []
+    t0 = [0.0]
+
+    def fake_used(self, base):  # first call: starved (0 CPU); later calls would claim the limit was exceeded
+        calls.append(time.monotonic())
+        return 0.0 if len(calls) == 1 else 999.0
+
+    monkeypatch.setattr(ControllerProcess, "_cpu_used", fake_used)
+    with pytest.raises(ControllerFailure) as info, ControllerProcess(
+        path, 1, wall_limit=20.0, step_timeout=0.2, step_wall_backstop=3.0, abort=lambda: bool(calls) and time.monotonic() > calls[0] + 0.03
+    ) as proc:
+        proc.reset(0)
+        proc.step({}, 0.0)
+    assert info.value.reason == "aborted"
+    assert len(calls) == 1
+
+
+def test_cpu_used_compares_tree_totals(monkeypatch: pytest.MonkeyPatch) -> None:
+    import robocoder.sandbox as sb
+
+    proc = ControllerProcess.__new__(ControllerProcess)
+
+    class P:
+        pid = 1
+
+    proc._proc = P()
+    proc._cpu_pids = []
+    # child 2 (0.5 s) was reaped during the step: its CPU moved into pid 1's cutime
+    monkeypatch.setattr(sb, "process_tree_cpu", lambda root: {1: 1.6})
+    assert proc._cpu_used({1: 1.0, 2: 0.5}) == pytest.approx(0.1)
+    monkeypatch.setattr(sb, "process_tree_cpu", lambda root: {1: 1.0, 3: 0.2})  # new pid counts fully
+    assert proc._cpu_used({1: 1.0}) == pytest.approx(0.2)

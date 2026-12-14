@@ -121,6 +121,38 @@ def _controller_bwrap_cmd(cwd: Path, wall_limit: float, events_fd: int, nonce: s
     ]
 
 
+_CLK_TCK = os.sysconf("SC_CLK_TCK")
+
+
+def _proc_stat(pid: int) -> tuple[int, int] | None:
+    """(ppid, cpu ticks incl. reaped children) from /proc/<pid>/stat, or None if gone/unreadable."""
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text()
+        f = raw[raw.rindex(")") + 2 :].split()
+        return int(f[1]), int(f[11]) + int(f[12]) + int(f[13]) + int(f[14])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def process_tree_cpu(root: int) -> dict[int, float] | None:
+    """CPU seconds per pid for `root` and all its descendants (scans /proc; None if /proc is unreadable)."""
+    try:
+        pids = [int(n) for n in os.listdir("/proc") if n.isdigit()]
+    except OSError:
+        return None
+    stats = {pid: st for pid in pids if (st := _proc_stat(pid)) is not None}
+    if root not in stats:
+        return None
+    tree, grew = {root}, True
+    while grew:
+        grew = False
+        for pid, (ppid, _) in stats.items():
+            if ppid in tree and pid not in tree:
+                tree.add(pid)
+                grew = True
+    return {pid: stats[pid][1] / _CLK_TCK for pid in tree}
+
+
 def _to_float(a: int | float) -> float:
     try:
         return float(a)
@@ -152,6 +184,7 @@ class ControllerProcess:
         step_timeout: float = 0.5,
         allow_nonfinite: bool = False,
         abort: Callable[[], bool] | None = None,
+        step_wall_backstop: float | None = None,
     ) -> None:
         self.controller_path = Path(controller_path).resolve()
         self.action_dim = action_dim
@@ -159,6 +192,9 @@ class ControllerProcess:
         self.step_timeout = step_timeout
         self.allow_nonfinite = allow_nonfinite  # let a safety envelope see NaN/inf instead of bad_action
         self.abort = abort  # polled while waiting on the controller; True kills the wait at once (e-stop)
+        # step/startup limits are CPU seconds of the controller tree; this wall time is only a backstop
+        self.step_wall_backstop = step_wall_backstop
+        self._cpu_pids: list[int] = []  # tree pids seen at the last scan: a cheap per-request baseline
         self._buffer = b""
         self._tmp: Path | None = None
         self._proc: subprocess.Popen | None = None
@@ -284,7 +320,12 @@ class ControllerProcess:
             events_w = -1
             self._pgid = self._proc.pid
             self._deadline = time.monotonic() + self.wall_limit
-            self._raise_if_failed(self._receive(START_TIMEOUT))
+            self._raise_if_failed(self._receive(START_TIMEOUT, wall_backstop=START_TIMEOUT))
+            # bwrap forks python into a child: record the whole tree now so every later per-request baseline
+            # includes it (otherwise its cumulative CPU is charged to the first starved step).
+            tree = process_tree_cpu(self._proc.pid)
+            if tree is not None:
+                self._cpu_pids = list(tree)
         except BaseException:
             if events_w >= 0:
                 os.close(events_w)
@@ -351,21 +392,64 @@ class ControllerProcess:
             raise self._died() from None
         return self._receive(self.step_timeout)
 
-    def _receive(self, step_limit: float) -> dict[str, Any]:
+    def _cpu_baseline(self) -> dict[int, float]:
+        base = {}
+        for pid in self._cpu_pids or [self._proc.pid]:
+            st = _proc_stat(pid)
+            if st is not None:
+                base[pid] = st[1] / _CLK_TCK
+        return base
+
+    def _cpu_used(self, base: dict[int, float]) -> float | None:
+        """CPU seconds the controller tree used since `base`; None when /proc cannot tell."""
+        now = process_tree_cpu(self._proc.pid)
+        if now is None:
+            return None
+        self._cpu_pids = list(now)
+        # Compare tree TOTALS: a child reaped during the step moves its CPU into the parent's cutime, so a
+        # per-pid diff would count it twice. New pids have no baseline and so count fully (conservative).
+        return max(0.0, sum(now.values()) - sum(base.values()))
+
+    def _receive(self, step_limit: float, wall_backstop: float | None = None) -> dict[str, Any]:
         fd = self._proc.stdout.fileno()
-        step_deadline = time.monotonic() + step_limit
+        started = time.monotonic()
+        step_deadline = started + step_limit
+        if wall_backstop is None:
+            wall_backstop = self.step_wall_backstop if self.step_wall_backstop is not None else max(10 * step_limit, 2.0)
+        backstop = started + wall_backstop
+        base = self._cpu_baseline()
+        next_cpu_check = 0.0
+        starved = False  # wall step deadline passed but the tree used less than step_limit CPU
         while b"\n" not in self._buffer:
             now = time.monotonic()
-            limit = min(step_deadline, self._deadline)
             if self.abort is not None and self.abort():
                 raise ControllerFailure("aborted", "aborted by emergency stop while waiting for the controller")
+            if now >= self._deadline:
+                message = f"episode exceeded the {self.wall_limit:g} s wall-clock limit"
+                raise ControllerFailure("wall_timeout", message, self._stderr_tail())
+            limit = min(backstop if starved else min(step_deadline, backstop), self._deadline)
+            if starved and now >= next_cpu_check:
+                next_cpu_check = now + 0.1
+                used = self._cpu_used(base)
+                if used is None or used >= step_limit:
+                    raise ControllerFailure("step_timeout", f"controller did not respond within {step_limit:g} s", self._stderr_tail())
             if now >= limit or not select.select([fd], [], [], min(limit - now, ABORT_POLL_S))[0]:
                 if now < limit:
                     continue  # a poll slice elapsed with time left: re-check abort and the deadlines
                 if time.monotonic() >= self._deadline:
                     message = f"episode exceeded the {self.wall_limit:g} s wall-clock limit"
                     raise ControllerFailure("wall_timeout", message, self._stderr_tail())
-                message = f"controller did not respond within {step_limit:g} s"
+                if not starved:
+                    used = self._cpu_used(base)
+                    if used is not None and used < step_limit and time.monotonic() < backstop:
+                        starved = True
+                        next_cpu_check = time.monotonic() + 0.1
+                        continue
+                    message = f"controller did not respond within {step_limit:g} s"
+                    if used is not None and used < step_limit:  # backstop reached before the step deadline
+                        message = f"controller did not respond within the {backstop - started:g} s wall backstop ({step_limit:g} s CPU limit)"
+                else:
+                    message = f"controller did not respond within the {backstop - started:g} s wall backstop ({step_limit:g} s CPU limit)"
                 raise ControllerFailure("step_timeout", message, self._stderr_tail())
             chunk = os.read(fd, 65536)
             if not chunk:

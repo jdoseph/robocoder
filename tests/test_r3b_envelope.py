@@ -481,3 +481,23 @@ def test_external_estop_aborts_controller_startup(tmp_path: Path) -> None:
     start = time.monotonic()
     r = run_episode(ARM, src, 0, False, tmp_path, estop=lambda: True, backend=FakeBackend(2, q0=Q0))
     assert r.failure_reason == "safety_estop" and time.monotonic() - start < 2.0
+
+
+def test_safety_watchdog_passes_tight_wall_backstop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import robocoder.episode as episode
+    from dataclasses import replace
+
+    seen: dict = {}
+    real_cp = episode.ControllerProcess
+
+    class Spy(real_cp):
+        def __init__(self, *a, **kw):
+            seen.update(kw)
+            super().__init__(*a, **kw)
+
+    monkeypatch.setattr(episode, "ControllerProcess", Spy)
+    real = task_safety_config(ARM)
+    monkeypatch.setattr(episode, "task_safety_config", lambda t: replace(real, watchdog_s=0.3))
+    run_episode(ARM, write(tmp_path, "def control(obs, t):\n    return [0.0, 0.0]\n"), 0, False, tmp_path, backend=FakeBackend(2, q0=Q0))
+    assert seen["step_timeout"] == 0.3
+    assert seen["step_wall_backstop"] == pytest.approx(1.2)

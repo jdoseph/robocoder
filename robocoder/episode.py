@@ -89,7 +89,7 @@ def run_episode(
         config = task_safety_config(task)
         if config is not None and config.uses_fk and fk is None:
             fk = ShadowKinematics(task.xml_path, config.fk_sites, config.fk_joints)
-        timeouts = {"step_timeout": config.watchdog_s} if config and config.watchdog_s else {}
+        timeouts = {"step_timeout": config.watchdog_s, "step_wall_backstop": max(4 * config.watchdog_s, 1.0)} if config and config.watchdog_s else {}
         with SigintEstop(enabled=config is not None) as sigint:
             stop = None
             if config is not None:
