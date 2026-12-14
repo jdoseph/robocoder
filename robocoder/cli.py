@@ -37,9 +37,26 @@ def parse_seeds(text: str | list[int]) -> list[int]:
 
 
 def _task_name(text: str) -> str:
-    if text not in TASKS:
-        raise argparse.ArgumentTypeError(f"unknown task {text!r}; available: {', '.join(TASKS)}")
-    return text
+    from robocoder.customtasks import CustomTaskError, is_custom_name, load_registered
+
+    if text in TASKS:
+        return text
+    if is_custom_name(text):
+        try:
+            load_registered(text)
+        except CustomTaskError as exc:
+            raise argparse.ArgumentTypeError(f"unknown task {text!r}: {exc}") from None
+        return text
+    raise argparse.ArgumentTypeError(f"unknown task {text!r}; available: {', '.join(TASKS)} (or a registered custom_<hash12>; see `robocoder run --spec`)")
+
+
+def _builtin_task_name(text: str) -> str:
+    """Like _task_name but built-in tasks only (reference controllers and audits exist only for those)."""
+    from robocoder.customtasks import is_custom_name
+
+    if is_custom_name(text):
+        raise argparse.ArgumentTypeError(f"{text!r} is a custom task; this command only supports built-in tasks: {', '.join(TASKS)}")
+    return _task_name(text)
 
 
 def _task_list(text: str) -> str:
@@ -90,8 +107,29 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_spec_task(path: str):
+    """Validate + gate + register the spec file; (task, None) or (None, error message). Never trusts spec content."""
+    from robocoder.customtasks import CustomTaskError, load_spec_file, register_spec
+
+    if not path.strip():
+        return None, "spec invalid: empty spec path"
+    try:
+        task, _ = register_spec(load_spec_file(Path(path)))
+    except (CustomTaskError, OSError) as exc:
+        return None, f"spec invalid: {exc}"
+    return task, None
+
+
 def cmd_eval(args: argparse.Namespace) -> int:
-    task = get_task(args.task)
+    from robocoder.customtasks import resolve_task
+
+    if args.spec is not None:
+        task, err = _load_spec_task(args.spec)
+        if task is None:
+            print(err, file=sys.stderr)
+            return 2
+    else:
+        task = resolve_task(args.task)
     controller = Path(args.controller)
     out_dir = Path(args.out) if args.out else Path("runs") / f"eval_{task.name}"
     report = evaluate(task, controller, parse_seeds(args.seeds), out_dir, render=not args.no_render)
@@ -100,12 +138,15 @@ def cmd_eval(args: argparse.Namespace) -> int:
 
 
 def cmd_spec_check(args: argparse.Namespace) -> int:
-    from robocoder.spec import CustomTaskSpec, SpecError, render_english, spec_hash, validate_gate
+    from robocoder.spec import render_english, spec_hash
+
+    from robocoder.customtasks import CustomTaskError, load_spec_file
 
     try:
-        spec = CustomTaskSpec.from_json(Path(args.spec).read_text(encoding="utf-8"))
-        validate_gate(spec)
-    except (SpecError, OSError, UnicodeDecodeError) as exc:
+        if not args.spec.strip():
+            raise CustomTaskError("empty spec path")
+        spec = load_spec_file(Path(args.spec))
+    except (CustomTaskError, OSError) as exc:
         print(f"spec invalid: {exc}", file=sys.stderr)
         return 2
     print(render_english(spec))
@@ -136,11 +177,12 @@ def _run_trial_job(job: dict) -> tuple[dict, "RunResult"]:
     runs/ directory, so concurrent jobs share no state (results are written atomically).
     """
     from robocoder.agents import make_agent
+    from robocoder.customtasks import resolve_task
     from robocoder.loop import solve
 
     agent = make_agent(job["agent"], job["model"], job["timeout"], jail=job["jail"])
     result = solve(
-        get_task(job["task"]),
+        resolve_task(job["task"], Path(job["registry"]) if job.get("registry") else None),
         agent,
         job["max_attempts"],
         Path(job["out_dir"]),
@@ -200,8 +242,19 @@ def cmd_run(args: argparse.Namespace) -> int:
     from robocoder.agents import make_agent
     from robocoder.loop import find_completed_result, git_commit
 
+    from robocoder.customtasks import default_registry_dir, resolve_task
+
     agent_names = [a.strip() for a in args.agent.split(",") if a.strip()]
-    task_names = list(TASKS) if args.task == "all" else [t.strip() for t in args.task.split(",") if t.strip()]
+    registry = default_registry_dir()
+    if args.spec is not None:
+        spec_task, err = _load_spec_task(args.spec)
+        if spec_task is None:
+            print(err, file=sys.stderr)
+            return 2
+        print(f"custom task {spec_task.name} registered in {registry}", flush=True)
+        task_names = [spec_task.name]
+    else:
+        task_names = list(TASKS) if args.task == "all" else [t.strip() for t in args.task.split(",") if t.strip()]
     trials = getattr(args, "trials", 1)
     workers = getattr(args, "workers", 1)
     resume = getattr(args, "resume", False)
@@ -219,7 +272,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     for agent_name in agent_names:
         agent = make_agent(agent_name, args.model, args.timeout, jail=args.jail)
         for name in task_names:
-            task = get_task(name)
+            task = resolve_task(name, registry)
             for trial in range(trials):
                 if resume:
                     existing = find_completed_result(
@@ -245,7 +298,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 jobs.append({
                     "agent": agent_name, "model": args.model, "timeout": args.timeout, "jail": args.jail,
                     "task": task.name, "trial": trial, "max_attempts": args.max_attempts,
-                    "heldout_round": args.heldout_round, "results_dir": str(results_dir),
+                    "heldout_round": args.heldout_round, "results_dir": str(results_dir), "registry": str(registry),
                     "out_dir": str(Path("runs") / f"{stamp}_{agent.name}_{task.name}{suffix}"),
                 })
     if workers <= 1 or len(jobs) <= 1:
@@ -446,7 +499,10 @@ def _infer_task(dir_name: str) -> str | None:
 
     base = re.sub(r"_t\d+$", "", dir_name)
     matches = [t for t in TASKS if base.endswith(f"_{t}") or base == t]
-    return max(matches, key=len) if matches else None
+    if matches:
+        return max(matches, key=len)
+    m = re.search(r"(?:^|_)(custom_[0-9a-f]{12})$", base)
+    return m.group(1) if m else None
 
 
 def cmd_leak_audit(args: argparse.Namespace) -> int:
@@ -492,10 +548,15 @@ def cmd_leak_audit(args: argparse.Namespace) -> int:
     if task_name is None:
         print(f"error: cannot infer the task from {path.name!r}; pass --task", file=sys.stderr)
         return 2
+    from robocoder.customtasks import CustomTaskError, resolve_task
+
     try:
-        task = get_task(task_name)
+        task = resolve_task(task_name)
     except KeyError as exc:
         print(f"error: {exc.args[0]}", file=sys.stderr)
+        return 2
+    except CustomTaskError as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 2
     cfg = resolve_heldout_config(round_id=args.heldout_round)
     seeds = heldout_seeds(task.name, config=cfg)
@@ -551,8 +612,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("list", help="list tasks").set_defaults(func=cmd_list)
 
     p_eval = sub.add_parser("eval", help="evaluate a controller on a task")
-    p_eval.add_argument("task", type=_task_name)
-    p_eval.add_argument("controller", type=_existing_file)
+    p_eval.add_argument("items", nargs="+", metavar="[TASK] CONTROLLER", help="a task name (built-in or registered custom_<hash12>) and a controller file; with --spec only the controller")
+    p_eval.add_argument("--spec", default=None, help="evaluate on a custom task spec JSON instead of a named task (registers it)")
     p_eval.add_argument("--seeds", type=parse_seeds, default=DEFAULT_SEEDS)
     p_eval.add_argument("--out")
     p_eval.add_argument("--no-render", action="store_true")
@@ -565,12 +626,14 @@ def main(argv: list[str] | None = None) -> int:
     p_spec_check.set_defaults(func=cmd_spec_check)
 
     p_ref = sub.add_parser("reference", help="run every reference controller")
-    p_ref.add_argument("--task", type=_task_name)
+    p_ref.add_argument("--task", type=_builtin_task_name)
     p_ref.set_defaults(func=cmd_reference)
 
     p_run = sub.add_parser("run", help="let a coding agent solve tasks")
     p_run.add_argument("--agent", required=True, type=_parse_agents, help="agent name or comma-separated list: claude, agy, scripted or any agents/*.toml (see `robocoder agents`)")
-    p_run.add_argument("--task", required=True, type=_task_list, help="task name, comma-separated list, or 'all'")
+    task_group = p_run.add_mutually_exclusive_group(required=True)
+    task_group.add_argument("--task", type=_task_list, help="task name (built-in or registered custom_<hash12>), comma-separated list, or 'all'")
+    task_group.add_argument("--spec", default=None, help="run a custom task from a spec JSON file (validated, gated, registered in results/custom_specs)")
     p_run.add_argument("--max-attempts", type=_positive_int, default=4)
     p_run.add_argument("--model", default="default")
     p_run.add_argument("--timeout", type=float, default=None, help="seconds per agent call (default: 600, or the agent TOML timeout)")
@@ -605,7 +668,7 @@ def main(argv: list[str] | None = None) -> int:
     p_env.set_defaults(func=cmd_env_check)
 
     p_audit = sub.add_parser("audit", help="run the committed grader-audit controllers (variants, near-misses, exploits) and check their verdicts")
-    p_audit.add_argument("--task", action="append", type=_task_name, help="limit to a task (repeatable)")
+    p_audit.add_argument("--task", action="append", type=_builtin_task_name, help="limit to a task (repeatable)")
     p_audit.add_argument("--seeds", type=parse_seeds, default=parse_seeds(DEFAULT_SEEDS))
     p_audit.add_argument("--json", action="store_true")
     p_audit.add_argument("--audit-dir", help=argparse.SUPPRESS)
@@ -635,6 +698,19 @@ def main(argv: list[str] | None = None) -> int:
     p_regrade.set_defaults(func=cmd_regrade)
 
     args = parser.parse_args(argv)
+    if args.command == "eval":
+        want = 1 if args.spec is not None else 2
+        if len(args.items) != want:
+            p_eval.error(f"eval takes {'a controller file with --spec' if args.spec is not None else 'a task and a controller file'}")
+        if args.spec is None:
+            try:
+                args.task = _task_name(args.items[0])
+            except argparse.ArgumentTypeError as exc:
+                p_eval.error(f"argument task: {exc}")
+        try:
+            args.controller = _existing_file(args.items[-1])
+        except argparse.ArgumentTypeError as exc:
+            p_eval.error(f"argument controller: {exc}")
     return args.func(args)
 
 

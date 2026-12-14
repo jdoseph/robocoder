@@ -146,7 +146,7 @@ def test_compile_identity_and_registry_untouched():
     before = list(TASKS)
     task = compile_task(s)
     h = spec_hash(s)
-    assert task.name == f"custom_{h[:12]}" and task.version == h
+    assert task.name == f"custom_{h[:12]}" and task.version == int(h[:12], 16)
     assert list(TASKS) == before and len(TASKS) == 7 and task.name not in TASKS
     assert compile_task(s).name == task.name
     from robocoder.taskversion import task_hash
@@ -165,7 +165,7 @@ def test_arm_reference_passes_and_zero_fails_through_runner(tmp_path):
     task = compile_task(s)
     ref = evaluate(task, TASKS["arm_reach"].reference_path, [0, 1, 2], tmp_path / "ref", render=False)
     assert ref.passed, [r.message for r in ref.seeds]
-    assert ref.task == task.name and ref.task_version == spec_hash(s)
+    assert ref.task == task.name and ref.task_version == int(spec_hash(s)[:12], 16)
     zero = evaluate(task, zero_ctrl(tmp_path, task.action_dim), [0, 1, 2], tmp_path / "zero", render=False)
     assert not zero.passed and all(r.failure_reason in ("timeout", "safety_floor") for r in zero.seeds)
 

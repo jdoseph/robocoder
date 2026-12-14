@@ -21,6 +21,7 @@ from robocoder.heldout import (
     resolve_heldout_config,
 )
 from robocoder.leaderboard import INDEX_NAME
+from robocoder.customtasks import find_task, registry_for_results
 from robocoder.tasks import TASKS
 from robocoder.taskversion import task_hash
 from robocoder.types import RunResult
@@ -104,7 +105,16 @@ def regrade_results(
     current_salted_cfg = resolve_heldout_config()
     public_dev_cfg = resolve_heldout_config(salt="")
     commit = loop.git_commit()
-    current_hashes = {name: task_hash(task) for name, task in TASKS.items()}
+    registry = registry_for_results(results_dir)
+    current_hashes: dict[str, str] = {name: task_hash(task) for name, task in TASKS.items()}
+
+    def _current_hash(name: str) -> str | None:
+        """Hash of a built-in, or of a custom task rebuilt from the registry (None when unregistered/tampered)."""
+        if name not in current_hashes:
+            custom = find_task(name, registry)
+            if custom is not None:
+                current_hashes[name] = task_hash(custom)
+        return current_hashes.get(name)
 
     regraded = 0
     changed = 0
@@ -115,7 +125,7 @@ def regrade_results(
 
     def _unresolved(run: RunResult, reason: str) -> None:
         # Only runs the leaderboard would flag as stale count as "stay flagged".
-        if run.task_hash and current_hashes.get(run.task) == run.task_hash:
+        if run.task_hash and _current_hash(run.task) == run.task_hash:
             nonlocal up_to_date
             up_to_date += 1
             return
@@ -146,14 +156,17 @@ def regrade_results(
             skipped += 1
             continue
 
-        task = TASKS.get(run.task)
+        task = TASKS.get(run.task) or find_task(run.task, registry)
         if task is None:
-            print(f"{p.name}  {run.task}  SKIP (unknown task)", file=stream)
+            from robocoder.customtasks import is_custom_name
+
+            reason = f"custom task spec not registered in {registry} (or tampered)" if is_custom_name(run.task) else "unknown task"
+            print(f"{p.name}  {run.task}  SKIP ({reason})", file=stream)
             skipped += 1
-            _unresolved(run, "unknown task")
+            _unresolved(run, "unknown task" if reason == "unknown task" else "unregistered custom task")
             continue
 
-        current_hash = current_hashes[run.task]
+        current_hash = _current_hash(run.task)
         if not regrade_all and run.task_hash == current_hash:
             print(f"{p.name}  {run.task}  SKIP (up to date: v{task.version})", file=stream)
             skipped += 1

@@ -74,6 +74,7 @@ Each feature has a short video in `docs/videos/`; [docs/FEATURES.md](docs/FEATUR
 - [Domain randomization on held-out seeds](docs/videos/domain-randomization.mp4)
 - [Partial credit](docs/videos/partial-credit.mp4)
 - [Playground shell (read-only `#/play`)](docs/videos/playground-shell.mp4)
+- [Custom tasks from the command line (`run --spec`)](docs/videos/custom-spec-cli.mp4)
 - [Pinned environment (dependency lock)](docs/videos/pinned-env.mp4)
 
 Design docs: [architecture](docs/ARCHITECTURE.md), [frontend](docs/FRONTEND.md), [harness roadmap](docs/HARNESS_ROADMAP.md), [competitors](docs/COMPETITORS.md), [QA](docs/QA.md), [harness landscape](docs/HARNESS_LANDSCAPE.md).
@@ -95,6 +96,9 @@ python -m venv .venv && .venv/bin/pip install -r requirements.lock && .venv/bin/
 .venv/bin/robocoder run --agent claude --task cartpole_balance,arm_reach --max-attempts 3
 .venv/bin/robocoder regrade --dry-run          # rescore saved controllers under current task rules (drop --dry-run to write)
 .venv/bin/robocoder spec check my_spec.json     # validate a custom task spec (playground slice 2), run the zero-action gate, print its English description and hash; exit 0 ok, 2 invalid
+.venv/bin/robocoder run --spec my_spec.json --agent claude --max-attempts 3   # any task: validate + gate the spec, register it as custom_<hash12> in results/custom_specs/, then solve/grade it like a built-in (also --trials/--workers/--resume)
+.venv/bin/robocoder run --agent scripted --task custom_<hash12>              # re-run an already registered custom task by name (also works in comma lists)
+.venv/bin/robocoder eval --spec my_spec.json my_controller.py                # grade a controller on a custom task (or: eval custom_<hash12> my_controller.py)
 .venv/bin/robocoder replay runs/eval_cartpole_balance   # re-simulate recorded episodes from their action logs; exit 0 only if all verified (--json, --seed N)
 .venv/bin/robocoder leak-audit runs/<run_dir>   # scan agent logs and workdirs for reads of reference controllers, task sources, held-out seeds (or pass results/<run>.json; exit 1 if flagged)
 .venv/bin/robocoder leaderboard               # rewrites LEADERBOARD.md and docs/index.html
@@ -156,3 +160,7 @@ How robocoder differs: it benchmarks whole coding-agent products (Claude Code, A
 ## License
 
 MIT.
+
+### Custom tasks ("any task") from the command line
+
+`robocoder run --spec my_spec.json` takes the same spec JSON as `robocoder spec check` (see `docs/design/playground.md`). The spec is validated by `CustomTaskSpec.from_json` and the zero-action gate (invalid: `spec invalid: ...`, exit 2), compiled to `custom_<hash12>` with a generated agent brief (observation table, action, physics, timing, start, success), and run through the normal solve loop: same grading, held-out seeds, anti-cheat, sandbox and results layout as built-in tasks. `--spec` and `--task` are mutually exclusive. The canonical spec JSON is saved as `results/custom_specs/custom_<hash12>.json` (override the directory with `ROBOCODER_CUSTOM_SPECS_DIR`) so `--task custom_<hash12>`, `eval`, `replay`, `regrade`, `leak-audit`, `--workers` processes and the leaderboard can rebuild the task later. Commit that file together with the results that reference it, otherwise those runs show up as graded under unknown task rules. The registry is verified on every load: name must match `custom_` + 12 hex digits, no symlinks (entry, registry directory or its parent), size-limited, re-parsed, the recomputed hash must equal the name, and the zero-action gate is re-run (a planted trivially-satisfied entry is rejected). `reference` and `audit` take built-in tasks only. The brief lists the rig's enforced safety envelope (`arm_reach`). Custom tasks use the rig scene without domain randomization, so held-out seeds share the visible target.

@@ -29,7 +29,7 @@ from robocoder.replay_record import (
 from robocoder.kinematics import ShadowKinematics
 from robocoder.safety import SafetyEnvelope, task_safety_config
 from robocoder.taskversion import task_hash
-from robocoder.tasks import get_task
+from robocoder.customtasks import CustomTaskError, resolve_task
 from robocoder.types import EpisodeReport, Sample
 
 CHECK_NAME = "replay_check.json"
@@ -200,10 +200,14 @@ def _replay_seed(report: EpisodeReport, report_dir: Path, seed_result, tolerance
     if not rec_obs:
         return _no_data(seed, "episode ended before step 0 (no observations recorded)", rpath, ediff)
     try:
-        task = get_task(report.task)
+        task = resolve_task(report.task)
     except KeyError:
         return SeedReplayResult(
             seed, "task_changed", differences=[f"task {report.task!r} no longer exists"], report=str(rpath), env_diff=ediff
+        )
+    except CustomTaskError as exc:
+        return SeedReplayResult(
+            seed, "task_changed", differences=[f"custom task {report.task!r} cannot be rebuilt: {exc}"], report=str(rpath), env_diff=ediff
         )
     now_hash = task_hash(task)
     if task.version != report.task_version or now_hash != report.task_hash:

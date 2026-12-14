@@ -82,6 +82,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 from robocoder.stats import pass_at_1, pass_hat_k, wilson_interval
+from robocoder.customtasks import find_task, is_custom_name, registry_for_results
 from robocoder.tasks import TASKS
 from robocoder.taskversion import task_hash
 from robocoder.types import RunResult, to_strict_json
@@ -367,8 +368,12 @@ def html_table(table: Table) -> str:
     return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
-def stale_runs_count(runs: list[RunResult]) -> int:
+def stale_runs_count(runs: list[RunResult], registry_dir: Path | None = None) -> int:
     current_hashes = {name: task_hash(task) for name, task in TASKS.items()}
+    for name in {r.task for r in runs if is_custom_name(r.task) and r.task not in current_hashes}:
+        custom = find_task(name, registry_dir)  # a registered, hash-verified custom task counts as known
+        if custom is not None:
+            current_hashes[name] = task_hash(custom)
     return sum(
         1
         for r in runs
@@ -408,7 +413,7 @@ def generate(results_dir: Path, markdown_path: Path, html_path: Path) -> list[Ru
     overall, matrix = tables(runs)
     trials = trials_table(runs)
     markdown_path.parent.mkdir(parents=True, exist_ok=True)
-    markdown_path.write_text(render_markdown(overall, matrix, stale_count=stale_runs_count(runs), trials=trials))
+    markdown_path.write_text(render_markdown(overall, matrix, stale_count=stale_runs_count(runs, registry_for_results(results_dir)), trials=trials))
     html_path.parent.mkdir(parents=True, exist_ok=True)
     html_path.write_text(render_html(overall, matrix, trials))
     results_dir.mkdir(parents=True, exist_ok=True)

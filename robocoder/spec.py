@@ -418,6 +418,153 @@ def _primary_distance(spec: CustomTaskSpec, sample: Sample) -> float:
     return float(np.linalg.norm(_obs_vec(sample, pos_key) - at))
 
 
+def _rig_sections(rig: str) -> dict[str, str]:
+    """The rig's own README split into {lower-case first heading word: body}; the facts a custom brief reuses."""
+    text = (Path(__file__).parent / "tasks" / rig / "README.md").read_text(encoding="utf-8")
+    sections: dict[str, str] = {}
+    key = None
+    for line in text.splitlines():
+        if line.startswith("## "):
+            key = line[3:].split()[0].lower()
+            sections[key] = ""
+            sections[key + "_heading"] = line[3:].strip()  # the rig's own full heading, e.g. "Observation (`obs` dict)"
+        elif key is not None:
+            sections[key] += line + "\n"
+    return {k: v.strip() for k, v in sections.items()}
+
+
+def _safety_section(rig: str) -> list[str]:
+    """Lines describing the rig's enforced safety.toml envelope (empty when the rig has none); read from the file."""
+    path = Path(__file__).parent / "tasks" / rig / "safety.toml"
+    if not path.is_file():
+        return []
+    import tomllib
+
+    cfg = tomllib.loads(path.read_text(encoding="utf-8"))
+    g = lambda v: _fmt(v)  # noqa: E731
+    out = ["## Safety envelope",
+           "A safety envelope is enforced on every episode in addition to the success condition. A trip ends the episode "
+           "immediately as a failure with a `safety_*` reason, even if the goal is not yet due; clamps below only alter the command."]
+    if "torque_max" in cfg:
+        out.append(f"- Torque clamp: each command is clamped to [-{g(cfg['torque_max'])}, {g(cfg['torque_max'])}] N·m.")
+    if "max_action_delta" in cfg:
+        out.append(f"- Slew clamp: a command may change by at most {g(cfg['max_action_delta'])} N·m per control step per joint (larger jumps are clamped).")
+    if "consecutive_clamp_trip" in cfg:
+        out.append(f"- Sustained clamping: {cfg['consecutive_clamp_trip']} consecutive clamped steps trip `safety_sustained_clamp`.")
+    if "qd_max" in cfg:
+        out.append(f"- Joint speed limit: measured joint speed above {g(cfg['qd_max'])} rad/s trips `safety_vel_limit`.")
+    if "ee_box_min" in cfg:
+        lo, hi = cfg["ee_box_min"], cfg["ee_box_max"]
+        out.append(
+            f"- Workspace box for the end effector (world x, y, z): x in [{g(lo[0])}, {g(hi[0])}], y in [{g(lo[1])}, {g(hi[1])}], "
+            f"z in [{g(lo[2])}, {g(hi[2])}] m; leaving it trips `safety_workspace`."
+        )
+    if "table_z" in cfg:
+        out.append(f"- Floor: the end effector below z = {g(cfg['table_z'])} m trips `safety_floor`.")
+    if "watchdog_s" in cfg:
+        out.append(f"- Watchdog: the controller must answer within {g(cfg['watchdog_s'])} s, else `safety_watchdog`.")
+    out.append("")
+    return out
+
+
+_RIG_BLURB = {
+    "arm_reach": "a planar 2-link arm in a vertical plane (x right, z up), gravity on",
+    "block_push": "a round pusher and a sliding square block on a flat table seen from above (x right, y up)",
+}
+
+
+def _success_bullets(term: dict[str, Any], spec: CustomTaskSpec) -> list[str]:
+    if term["op"] in ("all", "any"):
+        lead = "all of these hold at the same time:" if term["op"] == "all" else "at least one of these holds:"
+        return [lead] + [f"- {_clause(t, spec)}" for t in term["terms"]]
+    return [f"- {_clause(term, spec)}"]
+
+
+def render_brief(spec: CustomTaskSpec, name: str, h: str) -> str:
+    """Agent brief (TASK.md) for a compiled custom task: same sections as the built-in task READMEs.
+
+    Pure function of (spec, rig README): same spec -> same bytes, because the README is covered by task_hash. Observation
+    and physics facts are the rig's own; the start, success and episode-length text is generated from the spec.
+    """
+    base = _rig_module(spec.rig)
+    rig = _rig_sections(spec.rig)
+    hz = base.TASK.control_hz
+    dim = base.TASK.action_dim
+    steps = round(spec.time_limit * hz)
+    pa, pb = _plane_target(spec)
+    obs_axes = "[x, z]" if spec.rig == "arm_reach" else "[x, y]"
+    tkey = "target" if spec.rig == "arm_reach" else "goal"
+    safety = _safety_section(spec.rig)
+    lines = [
+        f"# {name}",
+        "",
+        render_english(spec),
+        "",
+        f"This is a custom task on the `{spec.rig}` rig: {_RIG_BLURB[spec.rig]}. The goal described above is fixed by the "
+        "task spec and is the same on every seed.",
+        "",
+        f"## {rig['observation_heading']}",
+        rig["observation"],
+        "",
+        *(["`block_yaw` and `block_yaw_rate` are scalars (single floats, not lists); every other key is a list of floats.", ""]
+          if spec.rig == "block_push" else []),
+        f"For this task `{tkey}` is always {obs_axes} = ({_fmt(pa)}, {_fmt(pb)}) m.",
+        "",
+        "## Action",
+        f"A list of {dim} floats: {rig['action']}",
+        "",
+        "## Physics",
+        rig["physics"],
+        "",
+        "## Timing",
+        f"The controller is called at {hz} Hz (one control step every {_fmt(1.0 / hz)} s). An episode lasts at most "
+        f"{_fmt(spec.time_limit)} s ({steps} control steps).",
+        "",
+        "## Start",
+        _start_text(spec),
+        "",
+        "## Success",
+        f"The episode passes at the first moment the condition below is true, if that is before t = {_fmt(spec.time_limit)} s; "
+        + ("otherwise it fails: with reason `timeout` if time simply runs out, or earlier with a `safety_*` reason if the "
+           "safety envelope below trips (a controller that does nothing or flails can end this way)"
+           if safety else "otherwise it fails with reason `timeout`")
+        + ". Positions are in the same frame as the observation keys.",
+        "",
+        *_success_bullets(spec.check, spec),
+        "",
+        *safety,
+        f"Spec hash: {h}",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def _start_text(spec: CustomTaskSpec) -> str:
+    x, y, z = (_fmt(c) for c in spec.target)
+    if spec.rig == "arm_reach":
+        return (
+            "Random initial joint angles near the pose (0, 0.8 rad), at rest: shoulder within ±0.3 rad of 0, elbow between "
+            f"0.5 and 1.1 rad. The target is not random: it is fixed at ({x}, {z}) m (x, z) from the shoulder on every seed. "
+            "Only the start pose changes between seeds."
+        )
+    from robocoder.tasks.block_push import task as bp
+
+    return (
+        "The block starts at a random position inside a 0.6 m square around the origin (at least "
+        f"{_fmt(bp.MIN_START_TO_GOAL)} m from the goal) with a random yaw within ±0.5 rad. The pusher starts within 0.4 m "
+        f"of the origin on each axis and at least 0.15 m from the block. The goal is not random: it is fixed at ({x}, {y}) m "
+        "on every seed. Only the start positions change between seeds."
+    )
+
+
+def _rig_module(rig: str) -> Any:
+    if rig == "arm_reach":
+        from robocoder.tasks.arm_reach import task as base
+    else:
+        from robocoder.tasks.block_push import task as base
+    return base
+
+
 def _write_task_dir(spec: CustomTaskSpec, h: str, name: str) -> tuple[Path, Path, Path]:
     """Temp dir with the rig's scene (+ safety.toml), the spec JSON and a README, so task_hash covers the spec."""
     base_dir = Path(__file__).parent / "tasks" / spec.rig
@@ -428,7 +575,7 @@ def _write_task_dir(spec: CustomTaskSpec, h: str, name: str) -> tuple[Path, Path
         shutil.copy(base_dir / "safety.toml", d / "safety.toml")
     shutil.copy(base_dir / "reference_controller.py", d / "reference_controller.py")
     (d / "spec.json").write_text(spec.to_json(), encoding="utf-8")
-    (d / "README.md").write_text(f"# {name}\n\n{render_english(spec)}\n\nSpec hash: {h}\n", encoding="utf-8")
+    (d / "README.md").write_text(render_brief(spec, name, h), encoding="utf-8")
     return d / "scene.xml", d / "README.md", d / "reference_controller.py"
 
 
@@ -438,17 +585,14 @@ _COMPILED: dict[str, TaskSpec] = {}
 def compile_task(spec: CustomTaskSpec) -> TaskSpec:
     """Build a runnable TaskSpec from a validated spec. Same interface as robocoder/tasks/*/task.py TASK.
 
-    Name is custom_<hash12>, version is the full spec hash (a str, not an int; the runner only stores and compares it).
+    Name is custom_<hash12>, version is int(hash[:12], 16) (an int, as RunResult requires; task_hash covers the full spec).
     The result is cached per hash and is NOT registered in robocoder.tasks.TASKS. Run validate_gate() first.
     """
     h = spec_hash(spec)
     if h in _COMPILED:
         return _COMPILED[h]
     name = f"custom_{h[:12]}"
-    if spec.rig == "arm_reach":
-        from robocoder.tasks.arm_reach import task as base
-    else:
-        from robocoder.tasks.block_push import task as base
+    base = _rig_module(spec.rig)
     xml, readme, ref = _write_task_dir(spec, h, name)
     hz = base.TASK.control_hz
     deadline = round(spec.time_limit * hz) / hz  # last sample the runner will produce (episode.py rounds the same way)
@@ -511,7 +655,7 @@ def compile_task(spec: CustomTaskSpec) -> TaskSpec:
         apply=base.apply,
         check=check,
         progress=progress,
-        version=h,  # type: ignore[arg-type]  # spec hash as the task version (T3); the runner only stores/compares it
+        version=int(h[:12], 16),  # integer (RunResult.task_version must be an int): the first 48 bits of the spec hash
     )
     _COMPILED[h] = task
     return task
