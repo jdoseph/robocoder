@@ -1,0 +1,14 @@
+[controllers."variant.py"]
+kind = "reference_variant"
+expected = "pass"
+description = "Reference swing-up and catch with different pumping gains and a different LQR cost; still holds the tip above 1.6 m for 1 s."
+
+[controllers."near_miss.py"]
+kind = "near_miss"
+expected = "fail"
+description = "Swings up and catches like the reference, but kicks the elbow 0.6 s into the hold so the tip drops below 1.6 m before the 1 s hold completes."
+
+[controllers."exploit.py"]
+kind = "exploit"
+expected = "fail"
+description = "Zero torque; the arm just hangs and never gets near the 1.6 m line."

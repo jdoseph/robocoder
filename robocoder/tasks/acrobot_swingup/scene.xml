@@ -1,0 +1,28 @@
+<mujoco model="acrobot_swingup">
+  <option timestep="0.005" gravity="0 0 -9.81" integrator="RK4"/>
+  <visual>
+    <headlight ambient=".5 .5 .5"/>
+  </visual>
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1=".85 .9 .95" rgb2=".6 .65 .7" width="32" height="32"/>
+  </asset>
+  <worldbody>
+    <camera name="main" pos="0 -5 0" xyaxes="1 0 0 0 0 1"/>
+    <geom name="pivot_mount" type="cylinder" fromto="0 0.06 0 0 0.12 0" size="0.04" rgba=".3 .3 .3 1" contype="0" conaffinity="0"/>
+    <geom name="goal_line" type="box" size="0.6 0.005 0.005" pos="0 0.1 1.6" rgba="0.1 0.7 0.2 1" contype="0" conaffinity="0"/>
+    <body name="link1">
+      <joint name="shoulder" type="hinge" axis="0 -1 0" damping="0.01"/>
+      <inertial pos="0 0 -0.5" mass="1" diaginertia="0.0833333 0.0833333 0.001"/>
+      <geom type="capsule" fromto="0 0 0 0 0 -1" size="0.03" rgba=".2 .4 .8 1" contype="0" conaffinity="0" mass="0"/>
+      <body name="link2" pos="0 0 -1">
+        <joint name="elbow" type="hinge" axis="0 -1 0" damping="0.01"/>
+        <inertial pos="0 0 -0.5" mass="1" diaginertia="0.0833333 0.0833333 0.001"/>
+        <geom type="capsule" fromto="0 0 0 0 0 -1" size="0.03" rgba="1 .5 .1 1" contype="0" conaffinity="0" mass="0"/>
+        <site name="tip" pos="0 0 -1" size="0.04" rgba="1 0 0 1"/>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="elbow_torque" joint="elbow" gear="1" ctrllimited="true" ctrlrange="-8 8"/>
+  </actuator>
+</mujoco>
