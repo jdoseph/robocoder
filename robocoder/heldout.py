@@ -236,6 +236,7 @@ def heldout_report(
     round_id: str | None = None,
     salt_path: Path | None = None,
     out_dir: Path | None = None,
+    estop=None,
 ) -> EpisodeReport:
     """Runs the held-out seeds under their domain-randomized physics. Renders nothing; keeps report.json + replay
     files only when out_dir is given (must be outside any agent workdir)."""
@@ -246,9 +247,9 @@ def heldout_report(
         out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         for d in (out_dir, out_dir.parent):
             os.chmod(d, 0o700)
-        return evaluate(task, controller, seeds, Path(out_dir), render=False, rand_salt=heldout_rand_salt(cfg))
+        return evaluate(task, controller, seeds, Path(out_dir), render=False, rand_salt=heldout_rand_salt(cfg), estop=estop)
     with tempfile.TemporaryDirectory(prefix="robocoder_heldout_") as tmp:
-        return evaluate(task, controller, seeds, Path(tmp), render=False, rand_salt=heldout_rand_salt(cfg))
+        return evaluate(task, controller, seeds, Path(tmp), render=False, rand_salt=heldout_rand_salt(cfg), estop=estop)
 
 
 def heldout_randomization(report: EpisodeReport) -> list[dict] | None:
@@ -274,9 +275,10 @@ def evaluate_heldout_scored(
     round_id: str | None = None,
     salt_path: Path | None = None,
     out_dir: Path | None = None,
+    estop=None,
 ) -> HeldoutEval:
     """Returns HeldoutEval(failed, total, mean_score, report) on the held-out seeds. Renders nothing; keeps output only in out_dir."""
-    report = heldout_report(task, controller, config=config, salt=salt, round_id=round_id, salt_path=salt_path, out_dir=out_dir)
+    report = heldout_report(task, controller, config=config, salt=salt, round_id=round_id, salt_path=salt_path, out_dir=out_dir, estop=estop)
     failed = sum(not s.passed for s in report.seeds)
     scores = [float(s.score) for s in report.seeds if s.score is not None and math.isfinite(s.score)]
     mean_score = (sum(scores) / len(scores)) if scores else None

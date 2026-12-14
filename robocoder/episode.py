@@ -79,6 +79,7 @@ def run_episode(
     snaps: list[Snapshot] = []
     verdict = Verdict("running", None, "", {})
     failure: ControllerFailure | None = None
+    cancelled = False
     envelope: SafetyEnvelope | None = None
     recorder = ReplayRecorder()
     static_ac = scan_file(controller_path)
@@ -119,6 +120,9 @@ def run_episode(
                             if envelope is not None:
                                 envelope.check_state(obs, t)  # a final-step trip wins over pass and timeout alike
                             break
+                        if envelope is None and estop is not None and estop():
+                            cancelled = True  # tasks without a safety envelope still honour an external stop
+                            break
                         raw = controller.step(noise(obs) if noise else obs, t)  # the verifier and envelope keep the true obs
                         commands.append([float(a) for a in raw])  # what the controller asked for, before any filtering
                         if envelope is not None:
@@ -155,16 +159,18 @@ def run_episode(
     ac = merge_results(static_ac, runtime_events).to_dict()
     anti_cheat_failed = ac["status"] == "cheat"
     tripped = envelope is not None and envelope.tripped
-    passed = failure is None and not tripped and not anti_cheat_failed and verdict.status == "passed"
+    passed = failure is None and not tripped and not cancelled and not anti_cheat_failed and verdict.status == "passed"
     if failure:
         reason, message = failure.reason, f"{failure.message} (at t={sim_time:.2f} s)"
     elif tripped:
         reason, message = envelope.trip_reason, f"{envelope.trip_message} (at t={sim_time:.2f} s)"
+    elif cancelled:
+        reason, message = "cancelled", f"stopped by an external stop (at t={sim_time:.2f} s)"
     elif anti_cheat_failed:
         reason, message = "anti_cheat", format_anti_cheat_failure(ac)
     else:
         reason, message = None if passed else verdict.reason, verdict.message
-    termination = "controller_failure" if failure else "safety_trip" if tripped else "anti_cheat" if anti_cheat_failed else "verdict"
+    termination = "controller_failure" if failure else "safety_trip" if tripped else "cancelled" if cancelled else "anti_cheat" if anti_cheat_failed else "verdict"
     replay_fields = recorder.write(out_dir, seed, verdict, termination)
     score = _seed_score(task, history, passed, failure, tripped)
     return SeedResult(
@@ -199,7 +205,7 @@ def evaluate(
     estop: Callable[[], bool] | None = None,
 ) -> EpisodeReport:
     """rand_salt=None: nominal physics. Otherwise every seed runs under its domain-randomized physics (held-out).
-    estop is passed to every episode (honoured by tasks with a safety envelope)."""
+    estop is passed to every episode (an envelope trips safety_estop; without one the episode ends as 'cancelled')."""
     if not seeds:
         raise ValueError("seeds must not be empty")
     start = time.monotonic()

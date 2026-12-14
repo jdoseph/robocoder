@@ -5,11 +5,16 @@ Guards, in order, on every request: exact Host allowlist (DNS rebinding), then f
 present; for mutating routes: exact Origin, application/json, per-process CSRF token, Content-Length cap. No CORS
 headers are ever sent. Static files come only from web/, results/ and docs/ (no dotfiles, no symlinks out, no
 backslash/NUL/".."). Errors carry fixed text and never echo request data; the access log has method, path (no query)
-and status only. The run flow itself is a stub (501) until step 3."""
+and status only. Runs: POST /api/runs (key only in the X-Api-Key header, one run at a time), GET /api/runs/<id> (snapshot),
+GET /api/runs/<id>/events (SSE with Last-Event-ID), POST /api/runs/<id>/cancel (X-Cancel-Token); see robocoder/runs.py."""
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
+import os
+import re
+import socket
 import secrets
 import sys
 from email import errors as _eerr
@@ -21,7 +26,10 @@ _BAD_HEADER = (_eerr.MissingHeaderBodySeparatorDefect, _eerr.MalformedHeaderDefe
 MAX_BODY = 64 * 1024
 DRAIN_LIMIT = 1024 * 1024
 STATIC_DIRS = ("web", "results", "docs")
-LOOPBACK = ("127.0.0.1", "localhost")
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+RUN_ID_RE = re.compile(r"^[0-9a-f]{48}$")
+KEEPALIVE_S = 15.0
+STREAM_CHUNK = 64 * 1024
 TYPES = {
     ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
     ".json": "application/json", ".mp4": "video/mp4", ".gif": "image/gif", ".png": "image/png", ".md": "text/plain; charset=utf-8",
@@ -29,7 +37,8 @@ TYPES = {
 CSP = ("default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 'self'; script-src 'self'; "
        "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 REASONS = {400: "bad request", 403: "forbidden", 404: "not found", 405: "method not allowed", 411: "length required",
-           413: "payload too large", 415: "unsupported media type", 501: "run flow not implemented"}
+           413: "payload too large", 415: "unsupported media type", 429: "another run is active", 500: "server error",
+           501: "run flow not implemented"}
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -38,29 +47,65 @@ def mint_run_id() -> str:
     return secrets.token_hex(24)
 
 
+def _host_header(host: str, port: int) -> set[str]:
+    """Host header values a browser sends for http://host:port/ (the port is omitted for 80; IPv6 literals are bracketed)."""
+    h = f"[{host}]" if ":" in host else host
+    return {f"{h}:{port}"} | ({h} if port == 80 else set())
+
+
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, addr, handler, root: Path, hosts: set[str], csrf: str):
+    def __init__(self, addr, handler, root: Path, hosts: set[str], csrf: str, family=socket.AF_INET):
+        self.address_family = family
         super().__init__(addr, handler)
         self.root = root
+        self.csrf = csrf
+        self.keepalive_s = KEEPALIVE_S
+        self.ip_literals_ok = False
+        self.manager = None
+        self.set_hosts(hosts)
+
+    def set_hosts(self, hosts: set[str]) -> None:
         self.allowed_hosts = hosts
         self.allowed_origins = {f"http://{h}" for h in hosts}
-        self.csrf = csrf
+
+    def host_ok(self, value: str) -> bool:
+        """Exact allowlist. With allow_non_loopback any IP-literal Host on our port is also fine: IP literals cannot be
+        DNS-rebound, and a wildcard bind (0.0.0.0) has no single name to list."""
+        if value in self.allowed_hosts:
+            return True
+        if not self.ip_literals_ok:
+            return False
+        h, sep, port = value.rpartition(":")
+        if not sep or port != str(self.server_address[1]):
+            return False
+        try:
+            ipaddress.ip_address(h[1:-1] if h.startswith("[") and h.endswith("]") else h)
+        except ValueError:
+            return False
+        return True
 
 
-def make_server(root: Path | None = None, host: str = "127.0.0.1", port: int = 0, allow_non_loopback: bool = False) -> _Server:
+def make_server(root: Path | None = None, host: str = "127.0.0.1", port: int = 0, allow_non_loopback: bool = False,
+                transport=None, render: bool = False) -> _Server:
+    """transport is a test seam (a Python argument on purpose: there is no CLI flag or env var for it)."""
+    from robocoder.runs import RunManager
     root = Path(root if root is not None else REPO_ROOT).resolve()
     if host not in LOOPBACK and not allow_non_loopback:
         raise ValueError(f"refusing to bind {host!r}: only loopback is allowed without allow_non_loopback")
     bind = "127.0.0.1" if host == "localhost" else host
-    server = _Server((bind, port), _Handler, root, set(), secrets.token_hex(32))
+    family = socket.AF_INET6 if ":" in bind else socket.AF_INET
+    server = _Server((bind, port), _Handler, root, set(), secrets.token_hex(32), family)
     actual = server.server_address[1]
-    hosts = {f"127.0.0.1:{actual}", f"localhost:{actual}"}
-    if host not in LOOPBACK:
-        hosts.add(f"{host}:{actual}")
-    server.allowed_hosts = hosts
-    server.allowed_origins = {f"http://{h}" for h in hosts}
+    hosts = _host_header("127.0.0.1", actual) | _host_header("localhost", actual)
+    if host == "::1":
+        hosts |= _host_header("::1", actual)
+    elif host not in LOOPBACK:
+        hosts |= _host_header(host, actual)
+        server.ip_literals_ok = True
+    server.set_hosts(hosts)
+    server.manager = RunManager(root, transport=transport, render=render)
     return server
 
 
@@ -139,7 +184,7 @@ class _Handler(BaseHTTPRequestHandler):
     # --- guards
     def _host_ok(self) -> bool:
         hosts = self.headers.get_all("Host") or []
-        return len(hosts) == 1 and hosts[0] in self.server.allowed_hosts
+        return len(hosts) == 1 and self.server.host_ok(hosts[0])
 
     def _origin_ok(self, required: bool) -> bool:
         origins = self.headers.get_all("Origin") or []
@@ -168,7 +213,13 @@ class _Handler(BaseHTTPRequestHandler):
                 from robocoder.agents.http_llm import ENDPOINTS
                 from robocoder.tasks import TASKS
                 return self._json(200, {"csrf": self.server.csrf, "tasks": sorted(TASKS), "providers": sorted(ENDPOINTS),
-                                        "active_run_id": None})
+                                        "active_run_id": self.server.manager.active_id()})
+            m = re.fullmatch(r"/api/runs/([0-9a-f]{48})(/events)?", path)
+            if m:
+                run = self.server.manager.get(m.group(1))
+                if run is None:
+                    return self._fail(404)
+                return self._events(run) if m.group(2) else self._json(200, run.snapshot())
             return self._fail(404)
         if self.command != "POST":
             return self._fail(405)
@@ -183,8 +234,11 @@ class _Handler(BaseHTTPRequestHandler):
             return self._fail(403)
         if self.headers.get("Transfer-Encoding") is not None:
             return self._fail(411)
-        if path != "/api/runs":
+        cancel = re.fullmatch(r"/api/runs/([0-9a-f]{48})/cancel", path)
+        if path != "/api/runs" and not cancel:
             return self._fail(404)
+        if "?" in self.path:
+            return self._fail(400)  # nothing may travel in a query string (a key there would land in proxies and logs)
         lens = self.headers.get_all("Content-Length") or []
         if len(lens) > 1:
             return self._fail(400)
@@ -207,7 +261,55 @@ class _Handler(BaseHTTPRequestHandler):
             return self._fail(400)
         if not isinstance(payload, dict):
             return self._fail(400)
-        self._fail(501)  # guards passed; the run manager arrives in step 3
+        if cancel:
+            return self._cancel(cancel.group(1))
+        keys = self.headers.get_all("X-Api-Key") or []
+        if len(keys) != 1:
+            return self._fail(400)
+        from robocoder.runs import RunError
+        try:
+            run = self.server.manager.start(payload, keys[0])
+        except RunError as exc:
+            return self._json(exc.status, {"error": exc.reason})
+        except Exception:
+            return self._fail(500)  # fixed text: the exception may carry the key or request data
+        self._json(202, {"run_id": run.id, "cancel_token": run.cancel_token})
+
+    def _cancel(self, run_id: str) -> None:
+        run = self.server.manager.get(run_id)
+        tokens = self.headers.get_all("X-Cancel-Token") or []
+        if run is None or len(tokens) != 1 or not self.server.manager.cancel(run, tokens[0]):
+            return self._fail(404 if run is None else 403)
+        self._headers(204, "text/plain", 0)
+
+    def _events(self, run) -> None:
+        """Server-sent events; Last-Event-ID replays what the bounded buffer still holds. Closes after run_finished."""
+        raw = self.headers.get("Last-Event-ID", "")
+        last = int(raw) if raw.isascii() and raw.isdigit() and len(raw) < 12 else 0
+        self.send_response(200)
+        for k, v in (("Content-Type", "text/event-stream"), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
+                     ("Content-Security-Policy", CSP), ("Referrer-Policy", "no-referrer"), ("Cross-Origin-Resource-Policy", "same-origin")):
+            self.send_header(k, v)
+        self.end_headers()
+        self.close_connection = True
+        try:
+            while True:
+                events, done = run.events_after(last, self.server.keepalive_s)
+                if not events:
+                    if done:
+                        return
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+                    continue
+                for eid, ev in events:
+                    last = eid
+                    self.wfile.write(f"id: {eid}\nevent: {ev['type']}\ndata: {json.dumps(ev)}\n\n".encode())
+                    if ev["type"] == "run_finished":
+                        self.wfile.flush()
+                        return
+                self.wfile.flush()
+        except OSError:
+            return  # client went away; the run keeps going (explicit cancel only)
 
     # --- static
     def _resolve(self, raw_url: str) -> Path | None:
@@ -246,16 +348,24 @@ class _Handler(BaseHTTPRequestHandler):
         if target is None:
             return self._fail(404)
         try:
-            data = target.read_bytes()
+            fh = target.open("rb")
+            size = os.fstat(fh.fileno()).st_size
         except OSError:
             return self._fail(404)
         ctype = TYPES.get(target.suffix, "application/octet-stream")
         if target.suffix in (".html", ".js") and target.parent.resolve() != (self.server.root / "web").resolve() \
                 and not target.is_relative_to((self.server.root / "web").resolve()):
             ctype = "text/plain; charset=utf-8"  # only web/ may run script on our origin
-        self._headers(200, ctype, len(data))
-        if self.command != "HEAD":
-            self.wfile.write(data)
+        with fh:
+            self._headers(200, ctype, size)
+            if self.command != "HEAD":
+                left = size  # stream in chunks; never hold a whole video in memory
+                while left > 0:
+                    chunk = fh.read(min(STREAM_CHUNK, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
 
 
 def serve(host: str = "127.0.0.1", port: int = 8000, allow_non_loopback: bool = False) -> int:
@@ -269,8 +379,9 @@ def serve(host: str = "127.0.0.1", port: int = 8000, allow_non_loopback: bool = 
         return 1
     actual = server.server_address[1]
     if host not in LOOPBACK:
-        print(f"WARNING: bound to {host}; anyone who can reach it can read results and (later) start runs", file=sys.stderr)
-    print(f"robocoder serve: http://127.0.0.1:{actual}/web/index.html (Ctrl-C to stop)", flush=True)
+        print(f"WARNING: bound to {host}; anyone who can reach it can read results and start runs with your key", file=sys.stderr)
+    shown = "[::1]" if host == "::1" else "127.0.0.1" if host in ("localhost", "0.0.0.0") else host
+    print(f"robocoder serve: http://{shown}:{actual}/web/index.html (Ctrl-C to stop)", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -130,9 +130,9 @@ def test_host_rejected_on_post_before_anything(srv):
 
 # --- mutating-route guards ------------------------------------------------
 
-def test_post_happy_path_reaches_stub(srv):
+def test_post_guards_pass_then_validation(srv):
     status, _, body = post(srv)
-    assert status == 501 and json.loads(body)["error"] == "run flow not implemented"
+    assert status == 400 and json.loads(body)["error"] == "bad request"
 
 
 @pytest.mark.parametrize("origin", [None, "http://evil.example", "null", "http://127.0.0.1", "http://localhost.evil.example", "https://127.0.0.1:1"])
@@ -142,7 +142,7 @@ def test_post_bad_origin(srv, origin):
 
 def test_post_origin_localhost_ok(srv):
     port = srv.server_address[1]
-    assert post(srv, origin=f"http://localhost:{port}", host=f"localhost:{port}")[0] == 501
+    assert post(srv, origin=f"http://localhost:{port}", host=f"localhost:{port}")[0] == 400
 
 
 @pytest.mark.parametrize("ctype", [None, "text/plain", "application/x-www-form-urlencoded", "multipart/form-data", "application/jsonx", "text/json"])
@@ -151,7 +151,7 @@ def test_post_requires_json_content_type(srv, ctype):
 
 
 def test_post_json_with_charset_ok(srv):
-    assert post(srv, ctype="application/json; charset=utf-8")[0] == 501
+    assert post(srv, ctype="application/json; charset=utf-8")[0] == 400
 
 
 @pytest.mark.parametrize("csrf", [None, "", "wrong", "x" * 64])
@@ -183,7 +183,7 @@ def test_csrf_in_query_not_accepted(srv):
 def test_body_cap(srv):
     assert post(srv, body=b'{"a":"' + b"x" * BIG + b'"}')[0] == 413
     ok = b'{"a":"' + b"x" * (BIG - 100) + b'"}'
-    assert post(srv, body=ok)[0] == 501
+    assert post(srv, body=ok)[0] == 400
 
 
 def test_declared_oversize_rejected_without_reading(srv):
@@ -205,8 +205,8 @@ def test_non_object_json_rejected(srv, body):
 def test_unknown_post_path_and_methods(srv):
     assert post(srv, path="/api/nope")[0] == 404
     assert post(srv, path="/web/index.html")[0] == 405
-    assert req(srv, "PUT", "/api/runs")[0] in (405, 501)
-    assert req(srv, "DELETE", "/api/runs")[0] in (405, 501)
+    assert req(srv, "PUT", "/api/runs")[0] in (405, 404)
+    assert req(srv, "DELETE", "/api/runs")[0] in (405, 404)
     assert req(srv, "GET", "/api/runs")[0] in (404, 405)
 
 
@@ -400,3 +400,77 @@ def test_origin_and_csrf_checked_before_route_existence(srv):
     s1, _, _ = post(srv, path="/api/nope", origin="http://evil.example")
     s2, _, _ = post(srv, path="/api/runs", origin="http://evil.example")
     assert s1 == s2 == 403
+
+
+# --- runflow lane: Host handling beyond 127.0.0.1:<port>, streaming, missing Content-Length
+
+def test_post_without_content_length_is_411(srv):
+    port = srv.server_address[1]
+    csrf = session(srv)
+    resp = raw(srv, (f"POST /api/runs HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n"
+                     f"Content-Type: application/json\r\nX-CSRF-Token: {csrf}\r\n\r\n{{}}").encode())
+    assert status_of(resp) == 411
+
+
+def test_ipv6_loopback_host(root):
+    import socket as _s
+    try:
+        server = make_server(root=root, host="::1", port=0)
+    except OSError:
+        pytest.skip("no IPv6 loopback")
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+    port = server.server_address[1]
+    try:
+        for host, want in ((f"[::1]:{port}", 200), (f"127.0.0.1:{port}", 200), ("::1", 403), (f"[::2]:{port}", 403), ("[::1]", 403)):
+            c = http.client.HTTPConnection("::1", port, timeout=5)
+            c.putrequest("GET", "/api/session", skip_host=True)
+            c.putheader("Host", host)
+            c.endheaders()
+            assert c.getresponse().status == want, host
+            c.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_non_loopback_bind_accepts_ip_literal_host_only_with_flag(root):
+    server = make_server(root=root, host="0.0.0.0", port=0, allow_non_loopback=True)
+    t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    t.start()
+    try:
+        port = server.server_address[1]
+        assert req(server, "GET", "/api/session", host=f"10.1.2.3:{port}")[0] == 200   # IP literal cannot be DNS-rebound
+        assert req(server, "GET", "/api/session", host=f"[fe80::1]:{port}")[0] == 200
+        assert req(server, "GET", "/api/session", host=f"10.1.2.3:{port + 1}")[0] == 403
+        assert req(server, "GET", "/api/session", host="evil.example:%d" % port)[0] == 403
+        assert req(server, "GET", "/api/session", host="10.1.2.3")[0] == 403
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_loopback_server_rejects_other_ip_literals(srv):
+    port = srv.server_address[1]
+    assert req(srv, "GET", "/api/session", host=f"10.1.2.3:{port}")[0] == 403
+
+
+def test_port_80_host_header_without_port():
+    from robocoder.serve import _host_header
+    assert _host_header("127.0.0.1", 80) == {"127.0.0.1:80", "127.0.0.1"}
+    assert _host_header("::1", 8000) == {"[::1]:8000"}
+
+
+def test_large_static_file_is_streamed_not_read_whole(srv, root, monkeypatch):
+    big = root / "results" / "big.mp4"
+    big.write_bytes(b"\x00" * (3 * 1024 * 1024 + 17))
+    real = Path.read_bytes
+
+    def no_read_bytes(self, *a, **k):
+        if self.name == "big.mp4":
+            raise AssertionError("whole-file read")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "read_bytes", no_read_bytes)
+    status, h, data = req(srv, "GET", "/results/big.mp4")
+    assert status == 200 and len(data) == 3 * 1024 * 1024 + 17 and h["content-length"] == str(len(data))
+    status, h, data = req(srv, "HEAD", "/results/big.mp4")
+    assert status == 200 and data == b"" and h["content-length"] == str(3 * 1024 * 1024 + 17)

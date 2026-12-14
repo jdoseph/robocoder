@@ -454,7 +454,11 @@ def solve(
                 heldout_eval = evaluate_heldout_scored(
                     task, controller, config=heldout_cfg,
                     out_dir=heldout_reports_dir() / ho_rel if ho_rel is not None else None,
+                    estop=cancelled if cancel is not None else None,
                 )
+                if cancelled():  # the held-out run was cut short: its numbers are partial, discard the attempt
+                    stopped_reason = "cancelled"
+                    break
                 heldout_report_ptr = (ho_rel / "report.json").as_posix() if ho_rel is not None else None
                 if ho_rel is not None:
                     scrub_tree(heldout_reports_dir() / ho_rel, secrets)
