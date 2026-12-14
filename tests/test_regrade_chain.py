@@ -144,3 +144,94 @@ def test_legacy_regraded_row_without_seal_is_mismatch(solved, tmp_path):
     shutil.copytree(res, dst)
     legacy = replace(run, task_hash="other", regrades=[{"previous": {"task_hash": run.task_hash}, "new": {"task_hash": "other"}}])
     assert not verify_result(legacy, dst).ok
+
+
+# --- a forger who recomputes the (public, unkeyed) seals must still be caught by the re-run -----------------------------
+def _resealed(run, **changes):
+    """Edit verdict fields and seal them as a perfectly formed regrade entry (no hash-layer problems)."""
+    from robocoder import chain as C
+
+    new = replace(run, **changes)
+    if "score" in changes and new.attempts:
+        new = replace(new, attempts=[*new.attempts[:-1], replace(new.attempts[-1], score=changes["score"])])
+    entry = {"regraded_at": "2026-12-15T00:00:00+00:00", "git_commit": "x", "previous": C.regrade_state(run),
+             "new": C.regrade_state(new), "failure_reasons": [], "message": "forged"}
+    sealed, chain = C.rechain_regrade(run, new, {k: entry[k] for k in entry})
+    sealed["previous"] = {k: v for k, v in sealed["previous"].items() if k != "attempt_score"}
+    sealed["new"] = {k: v for k, v in sealed["new"].items() if k != "attempt_score"}
+    sealed["entry_sha256"] = C.entry_seal(sealed)
+    chain["regrade_head"] = sealed["entry_sha256"]
+    return replace(new, chain=chain, regrades=[sealed])
+
+
+def test_resealed_flip_to_solved_is_mismatch(solved, tmp_path):
+    run, res = solved
+    assert not run.solved
+    dst = tmp_path / "results"
+    shutil.copytree(res, dst)
+    forged = _resealed(run, solved=True, score=1.0)
+    from robocoder import chain as C
+
+    assert C.verify_chain(forged, dst) == []  # the hash layer alone is fooled
+    rep = verify_result(forged, dst)
+    assert not rep.ok and any("regrade" in p for p in rep.problems), rep.problems
+
+
+def test_resealed_inflated_score_is_mismatch(solved, tmp_path):
+    run, res = solved
+    dst = tmp_path / "results"
+    shutil.copytree(res, dst)
+    rep = verify_result(_resealed(run, score=0.99), dst)
+    assert not rep.ok and any("score" in p for p in rep.problems), rep.problems
+
+
+def test_resealed_edit_of_earlier_attempt_is_mismatch(solved, tmp_path):
+    run, res = solved
+    assert len(run.attempts) >= 2
+    dst = tmp_path / "results"
+    shutil.copytree(res, dst)
+    from robocoder import chain as C
+
+    edited = replace(run, attempts=[replace(run.attempts[0], passed=not run.attempts[0].passed), *run.attempts[1:]])
+    edited = replace(edited, chain={**run.chain, "result_sha256": C.result_digest(edited)})  # forger re-seals the origin too
+    forged = _resealed(edited)
+    assert C.verify_chain(forged, dst) == []
+    rep = verify_result(forged, dst)
+    assert not rep.ok and any("attempt 1" in p for p in rep.problems), rep.problems
+
+
+# --- a genuinely solved row -----------------------------------------------------------------------------------------
+class _ReferenceAgent(ScriptedAgent):
+    """Scripted (so provenance reads as harness-run) but writes the task's reference controller."""
+
+    def write_controller(self, workdir, prompt):
+        from robocoder.agents.scripted import AgentCallResult
+
+        (workdir / "controller.py").write_text(get_task("cartpole_balance").reference_path.read_text())
+        return AgentCallResult(True, 0.0, workdir / "controller.py")
+
+
+@pytest.fixture(scope="module")
+def solved_ref(tmp_path_factory):
+    d = tmp_path_factory.mktemp("regrade_chain_ref")
+    run = solve(get_task("cartpole_balance"), _ReferenceAgent(), 1, d / "runs", d / "results", render=False)
+    assert run.solved
+    return run, d / "results"
+
+
+def test_solved_row_regrade_verified_and_forged_downgrade_caught(solved_ref, tmp_path, monkeypatch):
+    run, res = solved_ref
+    dst = tmp_path / "results"
+    shutil.copytree(res, dst)
+    real = taskversion.task_hash
+    fake = lambda t: real(t) + "-v2"  # noqa: E731
+    monkeypatch.setattr(R, "task_hash", fake)
+    monkeypatch.setattr(taskversion, "task_hash", fake)
+    R.regrade_results(dst, out=open("/dev/null", "w"))
+    new = load(next(p for p in dst.glob("*.json") if p.name != "index.json"))
+    assert new.solved and len(new.regrades) == 1
+    rep = verify_result(new, dst)
+    assert rep.ok, rep.problems
+    assert "held-out re-run agrees" in " ".join(rep.notes)
+    forged = _resealed(new, solved=False, score=0.2, heldout_passed=None, heldout_pass_rate=None)
+    assert not verify_result(forged, dst).ok

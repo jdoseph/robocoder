@@ -90,7 +90,7 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
             rep.problems.append("task rules changed since this row was graded (task_hash differs); re-run under the stored task is impossible")
             return
     if run.regrades:
-        _replay_regraded(run, task, rep)
+        _replay_regraded(run, task, results_dir, rep)
         return
     root = Path(results_dir).resolve()
     by_n = {a.attempt: a for a in run.attempts}
@@ -130,22 +130,59 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
     _heldout(run, task, results_dir, rep)
 
 
-def _replay_regraded(run: RunResult, task, rep: VerifyReport) -> None:
-    """The latest regrade verdict must be reproducible: visible seeds pass iff a held-out verdict exists, then held-out."""
+def _replay_regraded(run: RunResult, task, results_dir: Path, rep: VerifyReport) -> None:
+    """Regraded rows: the original bundles were made under an older task, so (a) every attempt's stored pass/fail must
+    still match its bundle report (regrades never touch earlier attempts) and (b) the last controller is re-run under the
+    current task and ``solved``, ``score`` and the held-out verdict must all equal what the re-run produces."""
+    import math
+
     from robocoder import loop
     from robocoder.episode import evaluate
+    from robocoder.heldout import evaluate_heldout_scored, resolve_heldout_config
 
+    root = Path(results_dir).resolve()
+    for a, e in zip(run.attempts, run.chain["attempts"]):
+        b = json.loads(_gunzip_capped((root / e["replay_file"]).read_bytes()))
+        if a.passed != all(s.get("passed") for s in b["report"]["seeds"]):
+            rep.problems.append(f"attempt {e['attempt']}: stored passed={a.passed} contradicts its bundle report")
     last = run.attempts[-1]
     with tempfile.TemporaryDirectory(prefix="robocoder_verify_rg_") as tmp:
         ctrl = Path(tmp) / "controller.py"
         ctrl.write_text(last.controller_code, encoding="utf-8")
         report = evaluate(task, ctrl, loop.SEEDS, Path(tmp) / "eval", render=False)
-    rep.seeds_replayed += len(report.seeds)
-    if report.passed != (run.heldout_passed is not None):
-        rep.problems.append(f"regrade: visible seeds re-run passed={report.passed} but the row records heldout_passed={run.heldout_passed}")
+        rep.seeds_replayed += len(report.seeds)
+        ho, note = None, ""
+        if report.passed:
+            cfg = resolve_heldout_config(salt="") if run.heldout_mode != "salted" else resolve_heldout_config(round_id=run.heldout_round)
+            if run.heldout_mode == "salted" and cfg.salt_fingerprint != run.heldout_salt_fingerprint:
+                note = "held-out seeds not re-run: the row's salt is not available here"
+            elif run.heldout_mode in ("salted", "public-dev"):
+                ho = evaluate_heldout_scored(task, ctrl, config=cfg)
+            else:
+                note = "held-out seeds not re-run (legacy row without a held-out mode)"
+    if ho is not None:
+        solved = ho.failed == 0
+        if run.heldout_passed is not solved:
+            rep.problems.append(f"regrade: held-out re-run passed={solved} but the row records heldout_passed={run.heldout_passed}")
+        else:
+            note = f"held-out re-run agrees ({ho.total - ho.failed}/{ho.total} seeds pass)"
+    elif report.passed:
+        solved = bool(run.solved)  # cannot be re-derived without the salt: only the visible half is checked
+        if run.heldout_passed is None:
+            rep.problems.append("regrade: visible seeds pass on re-run but the row records no held-out verdict")
+    else:
+        solved = False
+        if run.heldout_passed is not None:
+            rep.problems.append(f"regrade: visible seeds fail on re-run but the row records heldout_passed={run.heldout_passed}")
+    if bool(run.solved) != solved:
+        rep.problems.append(f"regrade: re-run solved={solved} but the row records solved={run.solved}")
+    if ho is not None or not report.passed:
+        expect = loop.attempt_score(report, ho, solved)
+        got = run.score
+        if (expect is None) != (got is None) or (expect is not None and not math.isclose(expect, got, abs_tol=1e-6)):
+            rep.problems.append(f"regrade: re-run score={expect} but the row records score={got}")
     rep.notes.append(f"regraded {len(run.regrades)}x: original bundles not replayed (graded under an older task); "
-                     "re-ran the last controller under the current task instead")
-    _heldout(run, task, Path("."), rep)
+                     "re-ran the last controller under the current task instead" + (f"; {note}" if note else ""))
 
 
 def _heldout(run: RunResult, task, results_dir: Path, rep: VerifyReport) -> None:
