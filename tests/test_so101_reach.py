@@ -23,7 +23,7 @@ def run(tmp_path: Path, source: str, seeds=(0,)):
 
 
 def test_registered_and_assets_present() -> None:
-    assert "so101_reach" in TASKS and len(TASKS) == 7
+    assert "so101_reach" in TASKS and len(TASKS) >= 7
     assert TASK.action_dim == 6
     for name in ("scene.xml", "so101.xml", "LICENSE", "NOTICE", "README.md", "safety.toml", "reference_controller.py"):
         assert (HERE / name).is_file(), name

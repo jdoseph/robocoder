@@ -102,8 +102,10 @@ def _positive_int(text: str) -> int:
 
 
 def cmd_list(args: argparse.Namespace) -> int:
-    for task in TASKS.values():
-        print(f"{task.name:<18} {task.difficulty:<12} {task.goal}")
+    from robocoder.tasks import ladder, tier_rank
+
+    for task in ladder():
+        print(f"{tier_rank(task.difficulty) + 1}  {task.name:<18} {task.difficulty:<12} {task.goal}")
     return 0
 
 

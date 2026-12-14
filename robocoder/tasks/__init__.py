@@ -17,3 +17,17 @@ def get_task(name: str) -> TaskSpec:
     if name not in TASKS:
         raise KeyError(f"unknown task {name!r}; available: {', '.join(TASKS)}")
     return TASKS[name]
+
+
+# the ladder: tiers from easiest to hardest. TaskSpec.difficulty must be one of these.
+TIERS: tuple[str, ...] = ("easy", "easy-medium", "medium", "medium-hard", "hard", "expert")
+
+
+def tier_rank(difficulty: str) -> int:
+    """0-based rank of a difficulty tier; unknown tiers sort after all known ones."""
+    return TIERS.index(difficulty) if difficulty in TIERS else len(TIERS)
+
+
+def ladder() -> list[TaskSpec]:
+    """built-in tasks sorted easiest to hardest (stable within a tier: registry order)."""
+    return sorted(TASKS.values(), key=lambda t: tier_rank(t.difficulty))

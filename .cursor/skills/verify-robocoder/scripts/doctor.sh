@@ -3,7 +3,7 @@
 . "$(dirname "$0")/env.sh"
 fail=0; ok(){ echo "OK   $*"; }; bad(){ echo "FAIL $*"; fail=1; }
 "$VENV/bin/python" -c "import mujoco;print(mujoco.__version__)" >/tmp/.vr_mj 2>&1 && ok "mujoco $(cat /tmp/.vr_mj)" || bad "venv cannot import mujoco (run scripts/setup.sh)"
-n=$("$VENV/bin/robocoder" list 2>/dev/null | wc -l); [ "$n" = 7 ] && ok "robocoder list shows 7 tasks" || bad "robocoder list shows $n tasks (want 7)"
+n=$("$VENV/bin/robocoder" list 2>/dev/null | wc -l); [ "$n" = 10 ] && ok "robocoder list shows 10 tasks" || bad "robocoder list shows $n tasks (want 10)"
 "$VENV/bin/python" - <<'PY' && ok "EGL render works" || bad "EGL render failed (MUJOCO_GL=$MUJOCO_GL)"
 import mujoco, numpy as np
 m = mujoco.MjModel.from_xml_string("<mujoco><worldbody><geom size='1'/></worldbody></mujoco>")

@@ -144,10 +144,11 @@ def zero_ctrl(tmp_path, dim):
 def test_compile_identity_and_registry_untouched():
     s = CustomTaskSpec.from_json(js(ARM))
     before = list(TASKS)
+    before_n = len(before)
     task = compile_task(s)
     h = spec_hash(s)
     assert task.name == f"custom_{h[:12]}" and task.version == int(h[:12], 16)
-    assert list(TASKS) == before and len(TASKS) == 7 and task.name not in TASKS
+    assert list(TASKS) == before and len(TASKS) == before_n and task.name not in TASKS
     assert compile_task(s).name == task.name
     from robocoder.taskversion import task_hash
     other = compile_task(CustomTaskSpec.from_json(js(ARM, tolerance=0.04)))
