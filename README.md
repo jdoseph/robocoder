@@ -29,15 +29,22 @@ Controllers may import numpy, math, and the standard library. Each seed runs in 
 
 ## Tasks
 
-| task | difficulty | goal |
-|---|---|---|
-| cartpole_balance | easy | Balance a pole upright on a moving cart for 10 s. |
-| arm_reach | easy-medium | Move a 2-link arm's tip onto a target point and hold it still. |
-| block_push | medium | Push a sliding block onto a goal spot with a planar pusher. |
-| pick_place | medium-hard | Lift a box with a gantry gripper, carry it over a wall, and set it on a pad. |
-| biped_balance | hard | Keep a planar biped standing for 8 s while it gets pushed twice. |
-| so101_reach | medium | Put an SO-101 arm's gripper tip (LeRobot joint names and normalized actions, safety envelope on) on a 3-D target. Sim only. |
-| so101_pick_place | hard | Pick a randomly placed cube with the SO-101 gripper, carry it to a randomized goal zone and release it (same LeRobot interface, safety envelope on). Sim only. |
+`robocoder list` prints the ladder: tasks sorted easiest to hardest by tier (`easy`, `easy-medium`, `medium`, `medium-hard`, `hard`, `expert`; the first column is the tier rank). Tasks in the same tier keep registry order. Every brief states exactly what the grader checks.
+
+| rank | task | tier | what the grader checks | reference pass (250 nominal / 250 held-out seeds) | claude haiku, 5 attempts |
+|---|---|---|---|---|---|
+| 1 | cartpole_balance | easy | pole within tolerance of upright for the whole 10 s | passes all seeds (30+ per set in tests) | not calibrated here (see `results/`) |
+| 2 | arm_reach | easy-medium | 2-link arm tip on the target and held still | passes all seeds (30+ per set in tests) | not calibrated here (see `results/`) |
+| 3 | block_push | medium | block within tolerance of the goal | passes all seeds (30+ per set in tests) | not run for this table |
+| 3 | so101_reach | medium | SO-101 gripper tip on a 3-D target, held still, safety envelope on (sim only) | passes all seeds (30+ per set in tests) | not run for this table |
+| 4 | pick_place | medium-hard | box lifted over a wall and set on a pad | passes all seeds (30+ per set in tests) | not run for this table |
+| 5 | biped_balance | hard | planar biped stays standing for 8 s through two pushes | passes all seeds (30+ per set in tests) | not run for this table |
+| 5 | so101_pick_place | hard | cube picked, placed in the goal zone and released (sim only) | passes all seeds (30+ per set in tests) | not run for this table |
+| 5 | cartpole_swingup | hard | cart stays on a 0.8 m rail and the pole is within 0.2 rad of upright for the last 3 s of 14 s, force limit 3 N | 250/250 / 250/250 | harness run: 0/3 solved |
+| 5 | block_push_wall | hard | block within 0.05 m of the goal on the far side of a wall, passing through a gap, within 20 s | 250/250 / 249/250 | stand-in: 2/3 pass the visible seeds, none solve the held-out check (details in docs/FEATURES.md) |
+| 6 | acrobot_swingup | expert | tip at height >= 1.6 m for 1.0 s in a row within 40 s; torque only at the elbow, limit 8 N*m | 250/250 / 250/250 | stand-in: 0/3 solved |
+
+The haiku column is a calibration with 3 trials per task, not a proof that the ladder separates agents. `cartpole_swingup` was run through `robocoder run --agent claude --model haiku --max-attempts 5 --trials 3`. The nested Claude CLI could not log in when the other two were calibrated, so those use haiku as a Claude Code subagent: it reads only the brief and may run `robocoder eval` (3 visible seeds) up to 5 times. That is not the harness loop (no held-out check during the run, no feedback file); its held-out numbers were scored afterwards. Reference counts come from the real sandbox path; the one held-out miss for `block_push_wall` is seed 1057 (block wedged on the wall corner).
 
 Every task ships a reference controller that passes all seeds, and a test that a do-nothing controller fails.
 
@@ -79,6 +86,7 @@ What to build next, ranked: [docs/MUST_HAVES.md](docs/MUST_HAVES.md).
 - [Custom tasks from the command line (`run --spec`)](docs/videos/custom-spec-cli.mp4)
 - [Scoring fixes (clip seed, CPU-time limits, env allowlist, so101 reference)](docs/videos/scoring-fixes.mp4)
 - [Pinned environment (dependency lock)](docs/videos/pinned-env.mp4)
+- [Task ladder: three harder tasks (cartpole_swingup, block_push_wall, acrobot_swingup)](docs/videos/task-ladder.mp4)
 
 Design docs: [architecture](docs/ARCHITECTURE.md), [frontend](docs/FRONTEND.md), [harness roadmap](docs/HARNESS_ROADMAP.md), [competitors](docs/COMPETITORS.md), [QA](docs/QA.md), [harness landscape](docs/HARNESS_LANDSCAPE.md).
 

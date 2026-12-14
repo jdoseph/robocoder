@@ -3,10 +3,13 @@
 
 // One-line goals, copied from each task's TaskSpec.goal in robocoder/tasks/*/task.py.
 export const TEMPLATES = [
+  ["acrobot_swingup", "Swing a two-link pendulum with a motor only at the elbow from hanging at rest up above a height line and hold it there."],
   ["arm_reach", "Move a 2-link arm's end effector onto a target point and hold it still."],
   ["biped_balance", "Keep a planar biped standing for 8 s while it is pushed twice."],
   ["block_push", "Push a sliding block across a table onto a goal location with a planar pusher."],
+  ["block_push_wall", "Push a sliding block through a gap in a wall onto a goal on the far side with a planar pusher."],
   ["cartpole_balance", "Balance a pole upright on a moving cart for 10 s."],
+  ["cartpole_swingup", "Swing a hanging pole up by pumping the cart on a short rail, then balance it upright for the final 3 s of a 14 s episode."],
   ["pick_place", "Pick up a box with a gantry gripper, carry it over a wall and set it down on a target pad."],
   ["so101_pick_place", "Pick up a cube with an SO-101 arm's gripper and place it in a goal zone, then release it (LeRobot joint interface)."],
   ["so101_reach", "Move an SO-101 arm's gripper tip onto a 3-D target point and hold it still (LeRobot joint interface)."],

@@ -1453,6 +1453,66 @@ def grader_audit(work: Path) -> Frames:
     return frames
 
 
+LADDER_ASSETS = ROOT / "scripts" / "ladder_assets"
+# real calibration numbers (haiku, 3 trials per task, 5 attempts max); stand-in = haiku as a Claude Code subagent, see README
+LADDER_CALIBRATION = {
+    "cartpole_swingup": "harness: 0/3 solved",
+    "block_push_wall": "stand-in: 2/3 visible, 0/3 held-out",
+    "acrobot_swingup": "stand-in: 0/3 solved",
+}
+
+
+def _squeeze(gif: str | None, n: int = 30) -> list[np.ndarray]:
+    """Evenly subsample a gif to at most n frames so each clip fits ~3 s at FPS."""
+    fr = gif_frames(gif)
+    if len(fr) <= n:
+        return fr
+    idx = np.linspace(0, len(fr) - 1, n).round().astype(int)
+    return [fr[i] for i in idx]
+
+
+def task_ladder(work: Path) -> Frames:
+    from robocoder.tasks import ladder, tier_rank
+
+    new = ["cartpole_swingup", "block_push_wall", "acrobot_swingup"]
+    checks = {
+        "cartpole_swingup": ["grader: cart |x| < 0.8 m the whole time,", "pole |angle| < 0.2 rad for the last 3 s of 14 s,", "force limit 3 N"],
+        "block_push_wall": ["grader: block centre within 0.05 m of the goal", "before 20 s; the goal is behind a wall", "with one gap the block must pass through"],
+        "acrobot_swingup": ["grader: tip height z >= 1.6 m for 1.0 s", "in a row before 40 s; torque only at the", "elbow, limit 8 N*m, shoulder is passive"],
+    }
+    frames = card("task ladder: harder built-in tasks", [
+        "the 7 older tasks were easy for the agents we ran,",
+        "so the leaderboard separated them poorly.",
+        "now 10 tasks in 6 tiers (robocoder list):",
+        *[f"  {tier_rank(t.difficulty) + 1} {t.name:<18} {t.difficulty}" for t in ladder()],
+    ], 5, ACCENT, mono=True, size=14)
+    for name in new:
+        task = get_task(name)
+        ref = run(name, task.reference_path, work, f"{name}_ref", seeds=(0,)).seeds[0]
+        bad_src = (LADDER_ASSETS / f"{name}_haiku_fail.py").read_text()
+        bad_ctl = write_controller(work, f"{name}_haiku_fail", bad_src)
+        bad = None
+        for seed in (0, 1, 2):
+            r = run(name, bad_ctl, work, f"{name}_bad{seed}", seeds=(seed,)).seeds[0]
+            if not r.passed:
+                bad = r
+                break
+        assert ref.passed and bad is not None, name
+        frames += card(f"{name}  [{task.difficulty}]", checks[name], 2.5, ACCENT, mono=True, size=16)
+        frames += clip(_squeeze(ref.gif), f"{name}: reference controller PASSES", GOOD)
+        frames += clip(_squeeze(bad.gif), f"{name}: a haiku controller FAILS ({bad.failure_reason})", BAD)
+    frames += card("haiku calibration (claude haiku, 5 attempts)", [
+        *[f"{n:<18} {v}" for n, v in LADDER_CALIBRATION.items()],
+        "",
+        "reference controllers pass >=99% of 250 nominal and",
+        "250 held-out seeds. 3 trials only: calibration, not proof.",
+    ], 5, GOOD, mono=True, size=14)
+    assert all(f.shape == (H, W, 3) and f.std() > 5 for f in frames[:: FPS // 2]), "blank frame"
+    assert 10 <= len(frames) / FPS <= 40, len(frames) / FPS
+    print(f"duration {len(frames) / FPS:.1f}s")
+    return frames
+
+
 FEATURES = {
     "feedback_loop": feedback_loop,
     "task_suite": task_suite,
@@ -1479,6 +1539,7 @@ FEATURES = {
     "heldout-rotation": heldout_rotation,
     "grader-audit": grader_audit,
     "leak-audit": leak_audit,
+    "task-ladder": task_ladder,
 }
 
 
