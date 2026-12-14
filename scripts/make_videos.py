@@ -1510,6 +1510,8 @@ def task_ladder(work: Path) -> Frames:
     assert all(f.shape == (H, W, 3) and f.std() > 5 for f in frames[:: FPS // 2]), "blank frame"
     assert 10 <= len(frames) / FPS <= 40, len(frames) / FPS
     print(f"duration {len(frames) / FPS:.1f}s")
+    return frames
+
 
 def custom_spec_randomization(work: Path) -> Frames:
     from robocoder.heldout import derive_heldout_seeds
