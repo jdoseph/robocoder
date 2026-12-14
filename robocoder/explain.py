@@ -85,6 +85,8 @@ def attempt_summary(seeds: Sequence[Any], score: float | None = None) -> dict[st
 def _worst_clipping(seeds: Sequence[Any]) -> float:
     worst = 0.0
     for s in seeds:
+        if s.passed:
+            continue
         clip = (s.diagnostics or {}).get("clipping")
         for c in (clip.values() if isinstance(clip, dict) else ()):
             f = c.get("fraction") if isinstance(c, dict) else None
@@ -114,7 +116,7 @@ def _delta(cur: Mapping[str, Any], prev: Mapping[str, Any] | None, changed_lines
         if isinstance(ps, (int, float)) and isinstance(cs, (int, float)) and abs(cs - ps) >= 0.02:
             out += f" Partial credit {'rose' if cs > ps else 'fell'} from {ps:.2f} to {cs:.2f}."
         elif cur["codes"] and prev["codes"] and _top(cur["codes"]) != _top(prev["codes"]):
-            out += f" The main failure changed from \"{_top(prev['codes'])}\" to \"{_top(cur['codes'])}\"."
+            out += f" The main failure changed from \"{reason_label(_top(prev['codes']))}\" to \"{reason_label(_top(cur['codes']))}\"."
         else:
             ft, pt = cur.get("mean_fail_t"), prev.get("mean_fail_t")
             if ft is not None and pt is not None and abs(ft - pt) >= 0.05:
@@ -149,21 +151,11 @@ def explain_attempt(
             others = [c for c in sorted(codes) if c != top]
             why += f" (also: {', '.join(reason_label(c) for c in others[:2])})"
         why += "."
-        if top == "timeout" and _worst_clipping(seeds) >= 0.5:
+        if top == "timeout" and _worst_clipping(seeds) > 0.5:
             why += " The actuators sat at their limit for most steps, so the controller may be saturating."
         elif cur["mean_fail_t"] is not None and top not in ("timeout", "cancelled"):
             why += f" Failures began around t={cur['mean_fail_t']:.2f} s."
     return " ".join(x for x in (why, _delta(cur, previous, changed_lines)) if x)
-
-
-def explain_agent_error(reason: str, consecutive: int | None = None) -> str:
-    """Explanation for an attempt that never reached evaluation."""
-    out = f"No evaluation this attempt: {reason_label(reason)}."
-    if reason == "agent_limit":
-        out += " The run stopped; try again after the limit resets."
-    elif consecutive:
-        out += f" That is {_plural(consecutive, 'failed call')} in a row."
-    return out
 
 
 def count_changed_lines(diff: str) -> int:
