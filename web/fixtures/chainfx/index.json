@@ -1,0 +1,229 @@
+[
+ {
+  "agent": "scripted",
+  "model": "default",
+  "task": "cartpole_balance",
+  "solved": false,
+  "attempts_used": 3,
+  "attempts": [
+   {
+    "attempt": 1,
+    "passed": false,
+    "failure_reasons": [
+     "pole_fell"
+    ],
+    "agent_seconds": 0.0,
+    "eval_seconds": 0.33,
+    "message": "seed 0: pole angle reached 0.37 rad at t=0.42 s (limit 0.35)",
+    "controller_code": "def control(obs: dict, t: float) -> list[float]:\n    return [0.0] * 1\n",
+    "diff_from_previous": "",
+    "input_tokens": null,
+    "output_tokens": null,
+    "cost_usd": null,
+    "clip": null,
+    "clip_seed": null,
+    "clip_seed_passed": null,
+    "heldout_passed": null,
+    "heldout_pass_rate": null,
+    "safety": null,
+    "replay": {
+     "status": "verified",
+     "mode": "bit-exact",
+     "seeds": 3,
+     "steps": 54,
+     "first_divergent_step": null,
+     "env_diff": {}
+    },
+    "anti_cheat": {
+     "status": "clean",
+     "findings": []
+    },
+    "heldout_randomization": null,
+    "heldout_report": null,
+    "score": 0.036,
+    "leak_audit": {
+     "status": "clean",
+     "findings": [],
+     "scanned": {
+      "agent_log": true,
+      "files": 1
+     }
+    }
+   },
+   {
+    "attempt": 2,
+    "passed": false,
+    "failure_reasons": [
+     "pole_fell"
+    ],
+    "agent_seconds": 0.0,
+    "eval_seconds": 0.35,
+    "message": "seed 0: pole angle reached 0.37 rad at t=0.42 s (limit 0.35)",
+    "controller_code": "def control(obs: dict, t: float) -> list[float]:\n    return [0.0] * 1\n",
+    "diff_from_previous": "",
+    "input_tokens": null,
+    "output_tokens": null,
+    "cost_usd": null,
+    "clip": null,
+    "clip_seed": null,
+    "clip_seed_passed": null,
+    "heldout_passed": null,
+    "heldout_pass_rate": null,
+    "safety": null,
+    "replay": {
+     "status": "verified",
+     "mode": "bit-exact",
+     "seeds": 3,
+     "steps": 54,
+     "first_divergent_step": null,
+     "env_diff": {}
+    },
+    "anti_cheat": {
+     "status": "clean",
+     "findings": []
+    },
+    "heldout_randomization": null,
+    "heldout_report": null,
+    "score": 0.036,
+    "leak_audit": {
+     "status": "clean",
+     "findings": [],
+     "scanned": {
+      "agent_log": true,
+      "files": 1
+     }
+    }
+   },
+   {
+    "attempt": 3,
+    "passed": false,
+    "failure_reasons": [
+     "pole_fell"
+    ],
+    "agent_seconds": 0.0,
+    "eval_seconds": 0.37,
+    "message": "seed 0: pole angle reached 0.37 rad at t=0.42 s (limit 0.35)",
+    "controller_code": "def control(obs: dict, t: float) -> list[float]:\n    return [0.0] * 1\n",
+    "diff_from_previous": "",
+    "input_tokens": null,
+    "output_tokens": null,
+    "cost_usd": null,
+    "clip": null,
+    "clip_seed": null,
+    "clip_seed_passed": null,
+    "heldout_passed": null,
+    "heldout_pass_rate": null,
+    "safety": null,
+    "replay": {
+     "status": "verified",
+     "mode": "bit-exact",
+     "seeds": 3,
+     "steps": 54,
+     "first_divergent_step": null,
+     "env_diff": {}
+    },
+    "anti_cheat": {
+     "status": "clean",
+     "findings": []
+    },
+    "heldout_randomization": null,
+    "heldout_report": null,
+    "score": 0.036,
+    "leak_audit": {
+     "status": "clean",
+     "findings": [],
+     "scanned": {
+      "agent_log": true,
+      "files": 1
+     }
+    }
+   }
+  ],
+  "total_wall_seconds": 1.17,
+  "started_at": "2026-12-14T20:49:47+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "ee6e59f",
+  "run_id": "1bc6e627020c42e5",
+  "heldout_passed": null,
+  "heldout_pass_rate": null,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "public-dev",
+  "heldout_round": null,
+  "heldout_salt_fingerprint": null,
+  "trial": 0,
+  "max_attempts": 3,
+  "task_version": 4,
+  "task_hash": "77c52e86e40156e72dc7f52fdb185ce7691ece170ac3b32225af982f7c0941e0",
+  "score": 0.036,
+  "regrades": [],
+  "leak_audit": {
+   "status": "clean",
+   "flagged_attempts": [],
+   "categories": [],
+   "findings": 0
+  },
+  "provenance": {
+   "model": "scripted",
+   "model_source": "harness",
+   "model_configured": "default",
+   "cli_name": "robocoder-scripted",
+   "cli_version": "0.1.0",
+   "max_attempts": 3,
+   "token_budget": null,
+   "cost_budget_usd": null,
+   "harness_version": "0.1.0",
+   "harness_git_sha": "ee6e59f526f0aad3ea123363e583453892a3fa98",
+   "harness_dirty": false,
+   "python_version": "3.13.5"
+  },
+  "chain": {
+   "version": 1,
+   "algorithm": "sha256",
+   "genesis": "0e18c535439011b516fbc011498355d4e269ddbee0c9446f6b096a3d88b35bb0",
+   "attempts": [
+    {
+     "attempt": 1,
+     "controller_sha256": "cfb243bb67bf2aecf93d2153623a6fd5fa1b3cae2324388af764c461592afde1",
+     "report_sha256": "0b5d5784b7472c0b1c8fa1cdeff000aa79e6a666e3be91c363c7ccd84fad8677",
+     "heldout_report_sha256": null,
+     "replay_file": "replays/1bc6e627020c42e5/attempt_1.json.gz",
+     "replay_sha256": "9253aefad116d161f34938094e4f5972e0193ab2fe070e66d2be273532a9d00b",
+     "truncation": "full",
+     "bytes": 4643,
+     "prev": "0e18c535439011b516fbc011498355d4e269ddbee0c9446f6b096a3d88b35bb0",
+     "hash": "064120361e77ef2a05e9a84c427e1156c2e52701943b91ba8eca0d0ad32990ea"
+    },
+    {
+     "attempt": 2,
+     "controller_sha256": "cfb243bb67bf2aecf93d2153623a6fd5fa1b3cae2324388af764c461592afde1",
+     "report_sha256": "07f8ed5aa1388ba39a588d76eee2b45dcb468fedd2b9c093df80a221ee18cb91",
+     "heldout_report_sha256": null,
+     "replay_file": "replays/1bc6e627020c42e5/attempt_2.json.gz",
+     "replay_sha256": "865308015fe539c591eb91bcc879f51e2324fbbe8ccc0dc32a830308b0fc3cff",
+     "truncation": "full",
+     "bytes": 4642,
+     "prev": "064120361e77ef2a05e9a84c427e1156c2e52701943b91ba8eca0d0ad32990ea",
+     "hash": "0c41200e21f5384c5ee76e79c949bb543b3c537469285b967804f0f79e0131ae"
+    },
+    {
+     "attempt": 3,
+     "controller_sha256": "cfb243bb67bf2aecf93d2153623a6fd5fa1b3cae2324388af764c461592afde1",
+     "report_sha256": "129cc48c262348dd67607a78ec84ca7e6d9ef8d4bf68203f7b4b48634a1738fc",
+     "heldout_report_sha256": null,
+     "replay_file": "replays/1bc6e627020c42e5/attempt_3.json.gz",
+     "replay_sha256": "01085cfcf8cfd5afc5debf72e3a94ea6d16cdd61e029606b4c72ee8a2411bcef",
+     "truncation": "full",
+     "bytes": 4643,
+     "prev": "0c41200e21f5384c5ee76e79c949bb543b3c537469285b967804f0f79e0131ae",
+     "hash": "9773d2509e70b79556201075a7454315241de69bbc9fb86991424d7cc3dc941c"
+    }
+   ],
+   "head": "9773d2509e70b79556201075a7454315241de69bbc9fb86991424d7cc3dc941c",
+   "result_sha256": "73cd4657f36c7799acc984045adca37c95902c2246295ea601c9c1c16bfccb94"
+  },
+  "fixture": true
+ }
+]

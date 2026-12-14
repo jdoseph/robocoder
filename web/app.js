@@ -443,14 +443,140 @@ function failureP(at) {
     at.message ? el("span", {}, ` ${at.message}`) : null);
 }
 
+// ---- Replay bundle hash chain, verified in the browser (mirrors robocoder/chain.py: genesis, attempt_hash, controller and
+// replay-file sha256). Not re-checked here: result_sha256 (needs Python float repr) and bundle internals; `robocoder verify` does both.
+const CHAIN_VERSION = 1;
+const sha256Hex = async (data) => {
+  const buf = await crypto.subtle.digest("SHA-256", typeof data === "string" ? new TextEncoder().encode(data) : data);
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+};
+const isHex64 = (s) => typeof s === "string" && /^[0-9a-f]{64}$/.test(s);
+
+async function gunzipJson(buf) {
+  const stream = new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return JSON.parse(await new Response(stream).text());
+}
+
+// -> {status: "none"|"verified"|"unverified"|"broken", problems: string[], bundles: {[attempt]: bundle|null}}
+async function verifyChain(run, base) {
+  const chain = run.chain;
+  const out = { status: "none", problems: [], bundles: {} };
+  if (!chain || typeof chain !== "object" || !Object.keys(chain).length) return out;
+  const bad = (m) => out.problems.push(m);
+  try {
+    const attempts = chain.attempts;
+    if (!Array.isArray(attempts) || chain.version !== CHAIN_VERSION || !attempts.every((e) => e && typeof e === "object")) {
+      bad("unsupported or malformed chain");
+    } else if (!attempts.length) {
+      bad("chain covers no attempts");
+    } else {
+      const genesis = await sha256Hex(`robocoder-chain-v${CHAIN_VERSION}|${run.run_id}|${run.task_hash ?? ""}`);
+      if (chain.genesis !== genesis) bad("genesis does not match run id / task hash");
+      if (!attempts.every((e, i) => e.attempt === i + 1)) bad("chain attempts are not numbered 1..n in order");
+      if (attempts.length !== run.attempts.length) bad(`chain has ${attempts.length} attempts but the result has ${run.attempts.length}`);
+      let prev = genesis;
+      let unavailable = 0;
+      for (let i = 0; i < attempts.length; i++) {
+        const e = attempts[i];
+        const tag = `attempt ${e.attempt}`;
+        const fields = [e.controller_sha256, e.report_sha256, e.replay_sha256];
+        if (!fields.every(isHex64) || !(e.heldout_report_sha256 === null || isHex64(e.heldout_report_sha256))) {
+          bad(`${tag}: missing or malformed hash field`);
+          break;
+        }
+        const expect = await sha256Hex(JSON.stringify([prev, e.attempt, e.controller_sha256, e.report_sha256, e.heldout_report_sha256, e.replay_sha256]));
+        if (e.prev !== prev) bad(`${tag}: prev does not link to the previous attempt`);
+        if (e.hash !== expect) bad(`${tag}: hash does not match its fields`);
+        prev = typeof e.hash === "string" ? e.hash : expect;
+        const at = run.attempts[i];
+        if (at && (await sha256Hex(at.controller_code)) !== e.controller_sha256) bad(`${tag}: controller code does not match controller_sha256`);
+        const u = base && typeof e.replay_file === "string" ? sameOriginUrl(e.replay_file, base) : null;
+        if (!u || !u.pathname.startsWith(base.pathname) || /(^|\/)\.\.?(\/|$)/.test(e.replay_file)) { bad(`${tag}: replay file path invalid`); continue; }
+        let buf = null;
+        try {
+          const res = await fetch(u);
+          if (res.ok) buf = await res.arrayBuffer();
+        } catch { /* unreachable: counted below */ }
+        if (!buf) { unavailable++; out.bundles[e.attempt] = null; continue; }
+        if ((await sha256Hex(buf)) !== e.replay_sha256) { bad(`${tag}: replay file sha256 mismatch (file was modified)`); out.bundles[e.attempt] = { tampered: true }; continue; }
+        try {
+          const b = await gunzipJson(buf);
+          if (!b || b.run_id !== run.run_id || b.attempt !== e.attempt) bad(`${tag}: bundle belongs to a different run or attempt`);
+          else if ((await sha256Hex(String(b.controller ?? ""))) !== e.controller_sha256) bad(`${tag}: bundle controller does not match controller_sha256`);
+          else out.bundles[e.attempt] = b;
+        } catch { bad(`${tag}: bundle unreadable`); out.bundles[e.attempt] = { tampered: true }; }
+      }
+      if (chain.head !== prev) bad("chain head does not equal the last attempt hash");
+      out.unavailable = unavailable;
+    }
+  } catch (err) {
+    bad(`chain could not be verified: ${err && err.message ? err.message : err}`);
+  }
+  out.status = out.problems.length ? "broken" : out.unavailable ? "unverified" : "verified";
+  return out;
+}
+
+function chainEl(v) {
+  if (!v || v.status === "none") return null;
+  const label = {
+    verified: "chain verified (hashes recomputed in browser, replay bundles checked)",
+    unverified: `chain links consistent, ${v.unavailable} replay bundle(s) unavailable: not verified`,
+    broken: "chain broken",
+  }[v.status];
+  const cls = { verified: "chain-ok", unverified: "chain-na", broken: "chain-bad" }[v.status];
+  return el("div", { id: "chain" },
+    el("p", { id: "chain-badge", class: `num chain-badge ${cls}`, "data-status": v.status }, label),
+    v.problems.length ? el("ul", { id: "chain-problems", class: "chain-problems" }, ...v.problems.map((p) => el("li", {}, p))) : null);
+}
+
+// SeedResult.diagnostics (robocoder/diagnostics.py) as stored in the bundle's report; every field is optional.
+const dnum = (v) => (typeof v === "number" && Number.isFinite(v) ? String(Number(v.toPrecision(4))) : "-");
+const isObj = (x) => x && typeof x === "object" && !Array.isArray(x);
+function diagnosticsEl(bundle) {
+  const seeds = bundle && bundle.report && Array.isArray(bundle.report.seeds) ? bundle.report.seeds.filter((s) => isObj(s) && isObj(s.diagnostics)) : [];
+  if (!seeds.length) return null;
+  const sorted = [...seeds].sort((a, b) => Number(a.passed === true) - Number(b.passed === true));
+  const block = (s) => {
+    const d = s.diagnostics;
+    const ff = isObj(d.first_failure) ? d.first_failure : null;
+    const rows = Object.entries({ ...(isObj(d.signals) ? d.signals : {}), ...(isObj(d.actions) ? d.actions : {}) }).filter(([, x]) => isObj(x));
+    const clip = isObj(d.clipping) ? Object.entries(d.clipping).filter(([, c]) => isObj(c)) : [];
+    const range = Array.isArray(d.action_range) ? ` (limits ${dnum(d.action_range[0])} to ${dnum(d.action_range[1])})` : "";
+    return el("details", { class: "diag-seed", ...(s === sorted[0] ? { open: "" } : {}) },
+      el("summary", {}, `Seed ${String(s.seed)}: ${s.passed ? "passed" : "failed"}`),
+      ff ? el("p", { class: "num fail" }, `First failure: step ${String(ff.step)}, t=${Number(ff.t).toFixed(2)} s, ${String(ff.reason ?? "failed")}. State then: ${
+        Object.entries(isObj(ff.state) ? ff.state : {}).map(([k, v]) => `${k}=${dnum(v)}`).join(", ")}`) : el("p", { class: "num muted" }, "No failure on this seed."),
+      rows.length ? el("table", { class: "diag-signals" },
+        el("thead", {}, el("tr", {}, ...["Signal", "min", "max", "final"].map((h) => el("th", {}, h)))),
+        el("tbody", {}, ...rows.map(([k, x]) => el("tr", {}, el("td", { class: "num" }, k), el("td", { class: "num" }, dnum(x.min)), el("td", { class: "num" }, dnum(x.max)), el("td", { class: "num" }, dnum(x.final)))))) : null,
+      clip.length ? el("p", { class: "num muted" }, `Actuator clipping${range}: ${clip.map(([k, c]) => `${k} ${dnum(Number(c.fraction) * 100)}% (${String(c.at_limit)}/${String(c.steps)})`).join(", ")}`) : null);
+  };
+  return el("div", { id: "diagnostics" }, el("h2", {}, "Diagnostics (visible seeds)"), ...sorted.map(block));
+}
+
 function runView(runs, id) {
   const run = runs.find((r) => r.run_id === id);
   if (!run) return [el("p", { class: "error" }, `No run ${id}`), el("p", {}, el("a", { href: "#/" }, "← Leaderboard"))];
   const detail = el("div", { id: "detail" });
+  const chainBox = el("div", { id: "chain-box" });
+  const verification = verifyChain(run, baseUrl);
+  let current = null;
+  const diagSlot = el("div", { id: "diag-slot" });
+  const showDiag = async (at) => {
+    const v = await verification;
+    if (current !== at) return;
+    const b = v.bundles[at.attempt ?? run.attempts.indexOf(at) + 1];
+    if (b && b.tampered) diagSlot.replaceChildren(el("p", { id: "diagnostics-note", class: "muted" }, "Diagnostics not shown: this attempt's replay bundle failed its sha256 check."));
+    else diagSlot.replaceChildren(...(b ? [diagnosticsEl(b)] : []).filter((n) => n != null));
+  };
+  verification.then((v) => chainBox.replaceChildren(...[chainEl(v)].filter((n) => n != null)), () => {});
   const list = el("ul", { class: "attempts" });
   const buttons = [];
   const show = (at) => {
     buttons.forEach((b, i) => b.setAttribute("aria-pressed", String(run.attempts[i] === at)));
+    current = at;
+    diagSlot.replaceChildren();
+    showDiag(at);
     const reasons = at.failure_reasons;
     const phys = physicsEl(at.heldout_randomization);
     detail.replaceChildren(
@@ -461,6 +587,7 @@ function runView(runs, id) {
       ...(at.replay ? [replayEl(at.replay)] : []),
       ...(at.anti_cheat ? [antiCheatEl(at.anti_cheat)] : []),
       ...(at.leak_audit ? [leakAuditEl(at.leak_audit)] : []),
+      diagSlot,
       el("p", { id: "heldout", class: "num" }, `Held-out: ${yesNo(at.heldout_passed)}`,
         at.heldout_pass_rate != null ? ` (${pct(at.heldout_pass_rate)})` : null),
       ...(phys ? [phys] : []),
@@ -528,6 +655,7 @@ function runView(runs, id) {
         `leak flagged in attempt${asArr(run.leak_audit.flagged_attempts).length === 1 ? "" : "s"} ${asArr(run.leak_audit.flagged_attempts).join(", ") || "-"}: ${asArr(run.leak_audit.categories).join(", ")}${asArr(run.leak_audit.flagged_agent_errors).length ? ` (also agent error call${asArr(run.leak_audit.flagged_agent_errors).length === 1 ? "" : "s"} ${asArr(run.leak_audit.flagged_agent_errors).join(", ")})` : ""}`)]
       : []),
     banner,
+    chainBox,
     ...regradeNodes,
     errSection,
     noAttempts,
