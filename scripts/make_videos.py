@@ -1921,6 +1921,96 @@ def verify_cert(work: Path) -> Frames:
     return frames
 
 
+def regrade_verify(work: Path) -> Frames:
+    """Real run + real verify before and after a regrade, then two real tamper attempts. The 'task rules changed' step is
+    simulated by patching task_hash (said so on screen); regrade/verify run in-process because a subprocess cannot see it."""
+    import io
+    import shutil
+    from dataclasses import replace
+
+    from robocoder import regrade as RG, taskversion
+    from robocoder.agents.base import AgentCallResult
+    from robocoder.loop import solve
+    from robocoder.types import RunResult
+    from robocoder.verify import verify_result
+
+    class RefAgent:
+        name, model, jail = "scripted", "reference", "auto"
+
+        def __init__(self, task):
+            self.task = task
+
+        def write_controller(self, workdir, prompt):
+            shutil.copy(self.task.reference_path, workdir / "controller.py")
+            (workdir / "agent.log").write_text("reference controller copied\n")
+            return AgentCallResult(True, 0.0, workdir / "agent.log")
+
+    def verdict(run: RunResult, res: Path) -> tuple[str, int, list[str]]:
+        r = verify_result(run, res)
+        lines = [f"{r.status}  ({r.seeds_replayed} seeds re-run)"] + [f"problem: {p}" for p in r.problems[:2]]
+        return "\n".join(wrap(ln, 70)[0] if len(ln) <= 70 else ln[:69] + "~" for ln in lines), 0 if r.ok else 2, r.notes
+
+    task = get_task("cartpole_balance")
+    res = work / "results"
+    solve(task, RefAgent(task), 1, work / "runs", res, render=False)
+    row = next(p for p in res.glob("*.json") if p.name != "index.json")
+    rep = run("cartpole_balance", task.reference_path, work, "ref")
+    frames = card("robocoder regrade keeps certificates valid", [
+        "Task rules change -> `robocoder regrade` rescores saved",
+        "controllers. That used to break the hash chain: every",
+        "regraded row read MISMATCH under `robocoder verify`.",
+        "",
+        "Now the old verdict is kept in a sealed regrades[] entry",
+        "and verify understands it. Forgeries still fail.",
+    ], 4.0)
+    frames += clip(gif_frames(rep.seeds[0].gif)[::2], "stored controller, real MuJoCo episode (cartpole_balance)", GOOD, dup=2)
+    out, code, _ = verdict(RunResult.from_json(row.read_text()), res)
+    frames += _term_card("1. verify BEFORE regrade", f"robocoder verify {row.name[:34]}", out, code, 4.0)
+    assert code == 0, out
+    real = taskversion.task_hash
+    fake = lambda t: real(t) + "-v2"  # noqa: E731
+    RG.task_hash, taskversion.task_hash = fake, fake
+    try:
+        buf = io.StringIO()
+        RG.regrade_results(res, out=buf)
+        new = RunResult.from_json(row.read_text())
+        e = new.regrades[0]
+        lines = [ln for ln in buf.getvalue().splitlines() if "Summary" in ln or "->" in ln]
+        frames += _term_card("2. task rules change (simulated: task_hash patched)", "robocoder regrade --all", "\n".join(lines), None, 4.0)
+        short = lambda h: (h or "none")[-12:]  # noqa: E731  (tail: the simulated rule change differs at the end)
+        frames += _term_card("   the sealed regrade entry (real JSON)", f"{row.name[:34]} -> regrades[0]", "\n".join([
+            f"previous.task_hash {short(e['previous']['task_hash'])}",
+            f"new.task_hash      {short(e['new']['task_hash'])}",
+            f"prev_result_sha256 {short(e['prev_result_sha256'])}",
+            f"result_sha256      {short(e['result_sha256'])}",
+            f"entry_sha256       {short(e['entry_sha256'])}",
+            f"chain.origin_result_sha256 {short(new.chain['origin_result_sha256'])}",
+        ]), None, 5.0)
+        out, code, notes = verdict(new, res)
+        frames += _term_card("3. verify AFTER regrade (in-process, same patch)", "verify_result(regraded row)", out + "\n" + "regraded 1x: re-ran last controller under new task", code, 5.0)
+        assert code == 0, out
+        out, code, _ = verdict(replace(new, score=0.5, solved=not new.solved), res)
+        frames += _term_card("4. hand-edited score, no regrade entry", "verify_result(edited row)", out, code, 5.0)
+        assert code == 2, out
+        forged_entry = {**e, "new": {**e["new"], "score": 1.0}, "message": "trust me"}
+        out, code, _ = verdict(replace(new, regrades=[forged_entry]), res)
+        frames += _term_card("5. forged regrade entry", "verify_result(forged entry)", out, code, 5.0)
+        assert code == 2, out
+    finally:
+        RG.task_hash, taskversion.task_hash = real, real
+    frames += card("Why it matters", [
+        "VERIFIED after a genuine regrade.",
+        "MISMATCH for hand edits and forged entries.",
+        "",
+        "Tamper-evident hash chain + replay that re-derives",
+        "solved / score / held-out from the stored controller,",
+        "so rescoring under new rules keeps the audit trail.",
+    ], 3.0, GOOD)
+    assert all(fr.shape == (H, W, 3) and fr.std() > 5 for fr in frames[:: FPS // 2]), "blank frame"
+    assert 10 <= len(frames) / FPS <= 40, len(frames) / FPS
+    return frames
+
+
 def serve_run_flow(work: Path) -> Frames:
     """In-process `robocoder serve` run flow: POST /api/runs, 429 concurrency guard, SSE stream, MuJoCo footage, canary audit, cancel."""
     import gzip
@@ -2417,6 +2507,7 @@ FEATURES = {
     "custom-spec-randomization": custom_spec_randomization,
     "failure-feedback": failure_feedback,
     "verify": verify_cert,
+    "regrade_verify": regrade_verify,
 }
 
 

@@ -77,6 +77,7 @@ What to build next, ranked: [docs/MUST_HAVES.md](docs/MUST_HAVES.md).
 - [Episode report](docs/videos/episode_report.mp4)
 - [Leaderboard](docs/videos/leaderboard.mp4)
 - [robocoder verify: re-derive a score certificate](docs/videos/verify.mp4)
+- [regrade keeps certificates valid: verify before/after a regrade](docs/videos/regrade_verify.mp4)
 - [Held-out seeds](docs/videos/heldout_seeds.mp4)
 - [Held-out seed rotation](docs/videos/heldout-rotation.mp4)
 - [Grader audit suite](docs/videos/grader-audit.mp4)
