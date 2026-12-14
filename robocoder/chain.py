@@ -1,0 +1,219 @@
+"""Hash-chained replay bundles: tamper-evident link from a result row to the controller, episode reports and replays.
+
+Per attempt: ``controller_sha256`` (sha256 of the controller source) -> ``report_sha256`` (canonical JSON of the
+visible-seed episode report, as stored in the bundle) and ``heldout_report_sha256`` (hash of the private held-out
+report, which is never stored) -> ``replay_sha256`` (sha256 of the bundle file bytes). ``hash`` of attempt n covers
+those plus the previous attempt's hash; ``head`` is the last attempt's hash. The genesis binds the chain to the run id
+and task hash. ``verify_chain`` recomputes everything from the result and the files under ``results/replays/``.
+
+Bundles hold visible-seed replays only. Held-out seeds are private: a bundle stores their outcomes as counts and
+sha256 digests, never seed values, actions or observations. Size caps truncate trajectory samples, never hashes.
+"""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+from pathlib import Path
+from typing import Any, Sequence
+
+from robocoder.replay_record import CHAIN_SEED, MAX_DECOMPRESSED, chain_link, load_json
+from robocoder.types import EpisodeReport, RunResult
+
+CHAIN_VERSION = 1
+BUNDLE_VERSION = 1
+REPLAYS_DIRNAME = "replays"
+BUNDLE_CAP_BYTES = 256 * 1024  # compressed size of one attempt bundle before trajectory samples are cut down
+RESULT_CAP_BYTES = 768 * 1024  # compressed size of all bundles of one result
+SAMPLE_OBS_MAX = 64  # observations kept per seed at the "sampled" level
+LEVELS = ("full", "sampled", "hashes_only")  # truncation levels, least to most truncated
+
+
+def sha256_hex(data: bytes | str) -> str:
+    return hashlib.sha256(data.encode("utf-8") if isinstance(data, str) else data).hexdigest()
+
+
+def canonical(obj: Any) -> str:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+
+
+def genesis(run_id: str, task_hash: str | None) -> str:
+    return sha256_hex(f"robocoder-chain-v{CHAIN_VERSION}|{run_id}|{task_hash or ''}")
+
+
+def attempt_hash(prev: str, attempt: int, controller_sha256: str, report_sha256: str,
+                 heldout_report_sha256: str | None, replay_sha256: str) -> str:
+    return sha256_hex(canonical([prev, attempt, controller_sha256, report_sha256, heldout_report_sha256, replay_sha256]))
+
+
+def bundle_relpath(run_id: str, attempt: int) -> str:
+    return f"{REPLAYS_DIRNAME}/{run_id}/attempt_{attempt}.json.gz"
+
+
+def public_report(report: EpisodeReport) -> dict:
+    """The visible-seed report as stored in a bundle: no local file paths (frames, gif, contact sheet, replay file)."""
+    d = json.loads(report.to_json())
+    for s in d["seeds"]:
+        s["frames"], s["gif"], s["contact_sheet"], s["replay_file"] = [], None, None, None
+    return d
+
+
+def heldout_digest(report: EpisodeReport | None) -> dict | None:
+    """Held-out outcome as hashes and counts only: no seed values, trajectories or randomization parameters."""
+    if report is None:
+        return None
+    per_seed = [sha256_hex(canonical({"passed": s.passed, "score": s.score, "failure_reason": s.failure_reason,
+                                      "trajectory_sha256": s.trajectory_sha256, "steps": s.steps})) for s in report.seeds]
+    return {"total": len(report.seeds), "failed": sum(not s.passed for s in report.seeds),
+            "outcome_sha256": per_seed, "report_sha256": sha256_hex(report.to_json())}
+
+
+def _seed_replay(report_dir: Path, seed_result: Any, level: str) -> dict | None:
+    if not seed_result.replay_file:
+        return None
+    try:
+        rec = load_json(report_dir / seed_result.replay_file)
+    except Exception:
+        return None
+    if level == "full":
+        return rec
+    keep = {k: rec.get(k) for k in ("version", "seed", "env", "termination", "verdict", "trajectory_sha256")}
+    n = len(rec.get("obs", []))
+    if level == "sampled":
+        stride = max(1, -(-n // SAMPLE_OBS_MAX))
+        idx = list(range(0, n, stride))
+        keep.update(actions=rec.get("actions", []), obs_sample={"stride": stride, "steps": idx, "obs": [rec["obs"][i] for i in idx]})
+    keep["steps_recorded"] = n
+    return keep
+
+
+def build_bundle(*, run_id: str, attempt: int, task: str, task_version: int | None, task_hash: str | None,
+                 controller_code: str, report: EpisodeReport, report_dir: Path, heldout: EpisodeReport | None,
+                 level: str = "full") -> dict:
+    pub = public_report(report)
+    seeds = {}
+    for s in report.seeds:
+        rec = _seed_replay(report_dir, s, level)
+        seeds[str(s.seed)] = {"action_log_sha256": s.action_log_sha256, "trajectory_sha256": s.trajectory_sha256,
+                              "env": s.env, "randomization": s.randomization, "replay": rec}
+    return {
+        "version": BUNDLE_VERSION, "run_id": run_id, "attempt": attempt, "task": task, "task_version": task_version,
+        "task_hash": task_hash, "truncation": level, "controller_sha256": sha256_hex(controller_code),
+        "controller": controller_code, "report": pub, "report_sha256": sha256_hex(canonical(pub)), "seeds": seeds,
+        "heldout": heldout_digest(heldout),
+    }
+
+
+def encode_bundle(bundle: dict) -> bytes:
+    # mtime=0: the same bundle always gzips to the same bytes
+    return gzip.compress(json.dumps(bundle, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8"), 6, mtime=0)
+
+
+def write_bundle(results_dir: Path, bundle_kwargs: dict, used_bytes: int = 0) -> tuple[dict, int]:
+    """Write one attempt bundle under results_dir, truncating trajectory samples to respect BUNDLE_CAP_BYTES and the
+    remaining RESULT_CAP_BYTES. Returns (chain entry without prev/hash, bytes written)."""
+    budget = min(BUNDLE_CAP_BYTES, max(0, RESULT_CAP_BYTES - used_bytes))
+    for level in LEVELS:
+        bundle = build_bundle(**bundle_kwargs, level=level)
+        blob = encode_bundle(bundle)
+        if len(blob) <= budget or level == LEVELS[-1]:
+            break
+    rel = bundle_relpath(bundle_kwargs["run_id"], bundle_kwargs["attempt"])
+    path = Path(results_dir) / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(blob)
+    ho = bundle["heldout"]
+    return {
+        "attempt": bundle_kwargs["attempt"], "controller_sha256": bundle["controller_sha256"],
+        "report_sha256": bundle["report_sha256"], "heldout_report_sha256": ho["report_sha256"] if ho else None,
+        "replay_file": rel, "replay_sha256": sha256_hex(blob), "truncation": bundle["truncation"], "bytes": len(blob),
+    }, len(blob)
+
+
+def build_chain(run_id: str, task_hash: str | None, entries: Sequence[dict]) -> dict:
+    prev, out = genesis(run_id, task_hash), []
+    for e in sorted(entries, key=lambda x: x["attempt"]):
+        h = attempt_hash(prev, e["attempt"], e["controller_sha256"], e["report_sha256"], e["heldout_report_sha256"], e["replay_sha256"])
+        out.append({**e, "prev": prev, "hash": h})
+        prev = h
+    return {"version": CHAIN_VERSION, "algorithm": "sha256", "genesis": genesis(run_id, task_hash), "attempts": out, "head": prev}
+
+
+def _fail(problems: list[str], msg: str) -> None:
+    problems.append(msg)
+
+
+def verify_chain(result: RunResult | dict, results_dir: Path) -> list[str]:
+    """Problems found (empty list = chain verified). Recomputes every hash from the result and the replay files."""
+    run = result if isinstance(result, RunResult) else RunResult.from_json(json.dumps(result))
+    chain, problems = run.chain, []
+    if not chain:
+        return ["result has no hash chain"]
+    attempts = chain.get("attempts")
+    if not isinstance(attempts, list) or chain.get("version") != CHAIN_VERSION:
+        return ["unsupported or malformed chain"]
+    if chain.get("genesis") != genesis(run.run_id, run.task_hash):
+        _fail(problems, "genesis does not match run id / task hash")
+    if [e.get("attempt") for e in attempts] != list(range(1, len(attempts) + 1)):
+        _fail(problems, "chain attempts are not numbered 1..n in order")
+    if len(attempts) != len(run.attempts):
+        _fail(problems, f"chain has {len(attempts)} attempts but the result has {len(run.attempts)}")
+    prev = genesis(run.run_id, run.task_hash)
+    root = Path(results_dir).resolve()
+    for i, e in enumerate(attempts):
+        n = e.get("attempt")
+        tag = f"attempt {n}"
+        try:
+            expect = attempt_hash(prev, n, e["controller_sha256"], e["report_sha256"], e["heldout_report_sha256"], e["replay_sha256"])
+        except KeyError as exc:
+            _fail(problems, f"{tag}: missing field {exc}")
+            break
+        if e.get("prev") != prev:
+            _fail(problems, f"{tag}: prev does not link to the previous attempt")
+        if e.get("hash") != expect:
+            _fail(problems, f"{tag}: hash does not match its fields")
+        prev = e.get("hash", expect)
+        if i < len(run.attempts) and sha256_hex(run.attempts[i].controller_code) != e["controller_sha256"]:
+            _fail(problems, f"{tag}: controller code does not match controller_sha256")
+        path = (root / str(e.get("replay_file", ""))).resolve()
+        try:
+            path.relative_to(root)
+            blob = path.read_bytes()
+        except (ValueError, OSError):
+            _fail(problems, f"{tag}: replay file missing or outside results dir")
+            continue
+        if sha256_hex(blob) != e["replay_sha256"]:
+            _fail(problems, f"{tag}: replay file sha256 mismatch (file was modified)")
+            continue
+        problems += [f"{tag}: {p}" for p in _check_bundle(blob, e, run)]
+    if chain.get("head") != (attempts[-1].get("hash") if attempts else chain.get("genesis")):
+        _fail(problems, "chain head does not equal the last attempt hash")
+    return problems
+
+
+def _check_bundle(blob: bytes, entry: dict, run: RunResult) -> list[str]:
+    try:
+        b = json.loads(gzip.decompress(blob)[:MAX_DECOMPRESSED + 1].decode("utf-8"))
+    except Exception as exc:
+        return [f"bundle unreadable: {exc}"]
+    out = []
+    if b.get("run_id") != run.run_id or b.get("attempt") != entry["attempt"]:
+        out.append("bundle belongs to a different run or attempt")
+    if sha256_hex(b.get("controller", "")) != entry["controller_sha256"] or b.get("controller_sha256") != entry["controller_sha256"]:
+        out.append("bundle controller does not match controller_sha256")
+    if sha256_hex(canonical(b.get("report"))) != entry["report_sha256"]:
+        out.append("bundle report does not match report_sha256")
+    ho = b.get("heldout")
+    if (ho["report_sha256"] if ho else None) != entry["heldout_report_sha256"]:
+        out.append("bundle held-out digest does not match heldout_report_sha256")
+    for seed, s in (b.get("seeds") or {}).items():
+        rec = s.get("replay") or {}
+        if rec.get("obs") and rec.get("actions") is not None:
+            prev = CHAIN_SEED
+            obs, acts = rec["obs"], rec["actions"]
+            for k, o in enumerate(obs):
+                prev = chain_link(prev, o, acts[k] if k < len(acts) else None)
+            if prev.hex() != s.get("trajectory_sha256"):
+                out.append(f"seed {seed}: observations/actions do not hash to trajectory_sha256")
+    return out
