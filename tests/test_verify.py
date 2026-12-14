@@ -116,3 +116,38 @@ def test_leaderboard_runs_verify_and_marks_gate(solved, tmp_path):
     generate(res, tmp_path / "L.md", tmp_path / "i.html", True, "", None, verify=True)
     md = (tmp_path / "L.md").read_text()
     assert "no published" in md or "verify" in md
+
+
+def _rechain(run):
+    from robocoder import chain as C
+
+    return replace(run, chain={**run.chain, "result_sha256": C.result_digest(run)})
+
+
+def test_rechained_row_level_verdict_edit_is_mismatch(solved, tmp_path):
+    """result_sha256 is unkeyed, so a forger can flip passed/solved/score and recompute it; verify must cross-check the bundle."""
+    run, res = clone(solved, tmp_path)
+    a = run.attempts[0]
+    assert not a.passed  # scripted agent fails attempt 1
+    forged = _rechain(replace(run, attempts=[replace(a, passed=True, score=1.0), *run.attempts[1:]], score=0.5))
+    rep = verify_result(forged, res)
+    assert not rep.ok and any("attempt 1" in p and "passed" in p for p in rep.problems)
+    solved_flip = _rechain(replace(run, solved=not run.solved))
+    assert not verify_result(solved_flip, res).ok
+    score_edit = _rechain(replace(run, score=0.123))
+    assert not verify_result(score_edit, res).ok
+
+
+def test_rechained_heldout_verdict_checked_against_bundle_even_without_salt(solved, tmp_path):
+    """A forged held-out verdict must not read VERIFIED just because the salt is unavailable here."""
+    run, res = clone(solved, tmp_path)
+    last = run.attempts[-1]
+    from robocoder import chain as C
+
+    b = json.loads(gzip.decompress((res / run.chain["attempts"][-1]["replay_file"]).read_bytes()))
+    if not b.get("heldout"):
+        pytest.skip("fixture bundle has no held-out digest")
+    flipped = not last.heldout_passed
+    forged = _rechain(replace(run, attempts=[*run.attempts[:-1], replace(last, heldout_passed=flipped)]))
+    rep = verify_result(forged, res)
+    assert not rep.ok and any("held-out" in p for p in rep.problems)

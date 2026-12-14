@@ -88,9 +88,15 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
             rep.problems.append("task rules changed since this row was graded (task_hash differs); re-run under the stored task is impossible")
             return
     root = Path(results_dir).resolve()
+    by_n = {a.attempt: a for a in run.attempts}
     for e in run.chain["attempts"]:
         tag = f"attempt {e['attempt']}"
         b = json.loads(_gunzip_capped((root / e["replay_file"]).read_bytes()))
+        rec_a = by_n.get(e["attempt"])
+        # result_sha256 is unkeyed, so row-level verdicts are only trustworthy if they agree with the verified bundle.
+        ho = b.get("heldout")
+        if rec_a is not None and ho and rec_a.heldout_passed is not None and (ho["failed"] == 0) != bool(rec_a.heldout_passed):
+            rep.problems.append(f"{tag}: row says held-out passed={rec_a.heldout_passed} but the bundle records {ho['failed']}/{ho['total']} held-out failures")
         seeds = sorted(int(s) for s in b["seeds"])
         if not seeds:
             rep.problems.append(f"{tag}: bundle holds no visible seeds")
@@ -100,6 +106,8 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
             ctrl = Path(tmp) / "controller.py"
             ctrl.write_text(b["controller"], encoding="utf-8")
             report = evaluate(task, ctrl, seeds, Path(tmp) / "eval", render=False)
+        if rec_a is not None and rec_a.passed and not all(s.passed for s in report.seeds):
+            rep.problems.append(f"{tag}: row says passed=True but the re-run fails visible seeds")
         for s in report.seeds:
             rep.seeds_replayed += 1
             stored, rec = expect.get(s.seed, {}), b["seeds"][str(s.seed)]
@@ -108,6 +116,12 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
             for key in ("trajectory_sha256", "action_log_sha256"):
                 if rec.get(key) != getattr(s, key):
                     rep.problems.append(f"{tag} seed {s.seed}: {key} differs on re-run")
+    if run.attempts:
+        last = run.attempts[-1]
+        if run.solved != last.passed:
+            rep.problems.append(f"row says solved={run.solved} but the last attempt says passed={last.passed}")
+        if run.score != last.score:
+            rep.problems.append(f"row score {run.score} differs from the last attempt score {last.score}")
     _heldout(run, task, results_dir, rep)
 
 
