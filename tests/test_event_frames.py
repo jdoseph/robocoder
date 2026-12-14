@@ -84,3 +84,14 @@ def test_real_episode_feedback(tmp_path):
     del old["seeds"][0]["events"], old["seeds"][0]["plots"]  # reports from before this feature still load
     o = EpisodeReport.from_json(json.dumps(old)).seeds[0]
     assert o.events is None and o.plots == []
+
+
+def test_cancelled_is_not_a_failure_event():
+    assert detect_events(hist([{"x": 0}, {"x": 1}]), [[0.0]], RANGE, "cancelled", True) == []
+
+
+def test_contact_already_present_at_start_is_reported():
+    h = hist([{"contact": 1.0}, {"contact": 1.0}, {"contact": 0.0}, {"contact": 0.0}])
+    ev = detect_events(h, [[0.0]] * 3, RANGE, "block_fell", True)
+    assert [e["kind"] for e in ev] == ["first_contact", "contact_lost", "fall"]
+    assert ev[0]["step"] == 0
