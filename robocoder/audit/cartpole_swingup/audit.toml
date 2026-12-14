@@ -1,0 +1,19 @@
+[controllers."variant.py"]
+kind = "reference_variant"
+expected = "pass"
+description = "Reference swing-up with different pumping and centring gains, catch threshold and LQR gains; still swings up and balances."
+
+[controllers."near_miss.py"]
+kind = "near_miss"
+expected = "fail"
+description = "Swings up and balances, then returns zero force after 10.5 s so the pole falls inside the final 3 s hold window."
+
+[controllers."near_miss_rail.py"]
+kind = "near_miss"
+expected = "fail"
+description = "Reference swing-up with the cart-centring term removed; the pumping drives the cart off the 0.8 m rail."
+
+[controllers."exploit.py"]
+kind = "exploit"
+expected = "fail"
+description = "Zero force; the pole just hangs (never upright)."
