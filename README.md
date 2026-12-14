@@ -99,6 +99,7 @@ What to build next, ranked: [docs/MUST_HAVES.md](docs/MUST_HAVES.md).
 - [Partial credit](docs/videos/partial-credit.mp4)
 - [Playground shell (read-only `#/play`)](docs/videos/playground-shell.mp4)
 - [Custom tasks from the command line (`run --spec`)](docs/videos/custom-spec-cli.mp4)
+- [Plain-English task builder (`spec draft`)](docs/videos/spec-draft.mp4)
 - [Custom spec domain randomization (held-out seeds)](docs/videos/custom-spec-randomization.mp4)
 - [`robocoder serve` (guarded local server for the viewer)](docs/videos/serve.mp4)
 - [`robocoder serve` run flow (POST /api/runs, SSE, cancel, key never persisted)](docs/videos/serve-run-flow.mp4)
@@ -130,6 +131,7 @@ python -m venv .venv && .venv/bin/pip install -r requirements.lock && .venv/bin/
 .venv/bin/robocoder run --agent claude --task cartpole_balance,arm_reach --max-attempts 3
 .venv/bin/robocoder regrade --dry-run          # rescore saved controllers under current task rules (drop --dry-run to write)
 .venv/bin/robocoder spec check my_spec.json     # validate a custom task spec (playground slice 2), run the zero-action gate, print its English description and hash; exit 0 ok, 2 invalid
+.venv/bin/robocoder spec draft "push the block 20 cm to the right within 8 seconds"   # plain-English goal -> validated spec JSON; prints the check in English from the compiled terms and asks before saving (LLM if ANTHROPIC_API_KEY/OPENAI_API_KEY is set, else keyword fallback; --offline, --yes, --out); exit 0 saved, 1 not saved, 2 failed
 .venv/bin/robocoder run --spec my_spec.json --agent claude --max-attempts 3   # any task: validate + gate the spec, register it as custom_<hash12> in results/custom_specs/, then solve/grade it like a built-in (also --trials/--workers/--resume)
 .venv/bin/robocoder run --agent scripted --task custom_<hash12>              # re-run an already registered custom task by name (also works in comma lists)
 .venv/bin/robocoder eval --spec my_spec.json my_controller.py                # grade a controller on a custom task (or: eval custom_<hash12> my_controller.py)

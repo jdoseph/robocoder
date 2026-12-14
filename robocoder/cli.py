@@ -156,6 +156,42 @@ def cmd_spec_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_spec_draft(args: argparse.Namespace) -> int:
+    from robocoder.agents.http_llm import HttpLlmAgent
+    from robocoder.specdraft import DEFAULT_MODELS, DraftError, draft, pick_provider, save_spec
+
+    completer = None
+    picked = None if args.offline else pick_provider()
+    if picked is not None:
+        provider, key = picked
+        agent = HttpLlmAgent(provider, args.model or DEFAULT_MODELS[provider], key, timeout=60.0, max_tokens=1500)
+        completer = agent.complete
+    try:
+        d = draft(args.goal, completer=completer)
+    except (DraftError, RuntimeError) as exc:
+        print(f"draft failed: {exc}", file=sys.stderr)
+        return 2
+    print(f"drafted by: {d.source}" + "".join(f"; {n}" for n in d.notes))
+    print("The task, as the compiled spec will check it:")
+    print(f"  {d.english}")
+    print(f"spec hash: {d.hash}")
+    out = Path(args.out) if args.out else Path(f"spec_{d.hash[:12]}.json")
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print("not saved: confirmation required (answer y interactively or pass --yes)", file=sys.stderr)
+            return 1
+        if input(f"Save to {out}? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("not saved")
+            return 1
+    try:
+        save_spec(d.spec, out)
+    except DraftError as exc:
+        print(f"draft failed: {exc}", file=sys.stderr)
+        return 2
+    print(f"saved {out}; next: robocoder spec check {out}")
+    return 0
+
+
 def cmd_reference(args: argparse.Namespace) -> int:
     tasks = [get_task(args.task)] if args.task else list(TASKS.values())
     all_passed = True
@@ -680,6 +716,14 @@ def main(argv: list[str] | None = None) -> int:
     p_spec_check = spec_sub.add_parser("check", help="validate a spec JSON, run the zero-action gate, print its English description and hash (exit 0 ok, 2 invalid)")
     p_spec_check.add_argument("spec", help="path to a spec JSON file")
     p_spec_check.set_defaults(func=cmd_spec_check)
+
+    p_draft = spec_sub.add_parser("draft", help="turn a plain-English goal into a validated spec JSON; shows the check in English and asks before saving (exit 0 saved, 1 not saved, 2 failed)")
+    p_draft.add_argument("goal", help="what the robot should do, in plain English")
+    p_draft.add_argument("--out", default=None, help="file to create (default spec_<hash12>.json; never overwritten)")
+    p_draft.add_argument("--yes", action="store_true", help="confirm saving without prompting")
+    p_draft.add_argument("--offline", action="store_true", help="never call an LLM; use the keyword fallback even if ANTHROPIC_API_KEY/OPENAI_API_KEY is set")
+    p_draft.add_argument("--model", default=None, help="model id for the LLM path")
+    p_draft.set_defaults(func=cmd_spec_draft)
 
     p_serve = sub.add_parser("serve", help="local web server for the viewer (127.0.0.1 only; Host/Origin/CSRF guarded)")
     p_serve.add_argument("--host", default="127.0.0.1", help="bind address; only loopback unless --allow-non-loopback")

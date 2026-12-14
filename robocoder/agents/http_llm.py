@@ -88,16 +88,16 @@ class HttpLlmAgent:
     def __repr__(self) -> str:
         return f"HttpLlmAgent(provider={self.provider!r}, model={self.model!r})"
 
-    def _request(self, user: str) -> tuple[str, dict, bytes]:
+    def _request(self, user: str, system: str = SYSTEM) -> tuple[str, dict, bytes]:
         url = ENDPOINTS[self.provider]
         if self.provider == "anthropic":
             headers = {"x-api-key": self._api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
-            body = {"model": self.model, "max_tokens": self._max_tokens, "system": SYSTEM,
+            body = {"model": self.model, "max_tokens": self._max_tokens, "system": system,
                     "messages": [{"role": "user", "content": user}]}
         else:
             headers = {"Authorization": f"Bearer {self._api_key}", "content-type": "application/json"}
             body = {"model": self.model, "max_completion_tokens": self._max_tokens,
-                    "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]}
+                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
         return url, headers, json.dumps(body).encode()
 
     def _parse(self, data: dict) -> tuple[str, int | None, int | None]:
@@ -107,6 +107,19 @@ class HttpLlmAgent:
             return text, usage.get("input_tokens"), usage.get("output_tokens")
         text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
         return text, usage.get("prompt_tokens"), usage.get("completion_tokens")
+
+    def complete(self, system: str, user: str) -> str:
+        """One plain text completion (no files). Raises RuntimeError with the key redacted on any failure."""
+        try:
+            url, headers, body = self._request(user, system)
+            check_url(url)
+            status, raw = self._transport(url, headers, body, self._timeout)
+            text = raw.decode("utf-8", errors="replace")
+            if status != 200:
+                raise RuntimeError(f"HTTP {status}: {text[:300]}")
+            return self._parse(json.loads(text))[0]
+        except Exception as exc:
+            raise RuntimeError(redact(f"{type(exc).__name__}: {exc}", self.secrets)) from None
 
     def write_controller(self, workdir: Path, prompt: str) -> AgentCallResult:
         log_path = workdir / "agent.log"
