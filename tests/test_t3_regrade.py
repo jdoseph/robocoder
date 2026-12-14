@@ -780,6 +780,23 @@ def test_regrade_zero_byte_and_whitespace_controller_falls_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    # This test is about WHICH source bytes get graded, not about how the controller performs. Grading with the
+    # real sandboxed controller made it depend on wall-clock step budgets (flaky on a loaded box), so stub the
+    # graders and record the bytes they are handed.
+    from types import SimpleNamespace
+
+    from robocoder import regrade as regrade_mod
+    from robocoder.heldout import HeldoutEval
+
+    graded: list[str] = []
+    seed = SimpleNamespace(seed=0, passed=True, failure_reason=None, message="ok", score=1.0)
+
+    def fake_evaluate(task, ctrl_path, seeds, out_dir, render=False):
+        graded.append(Path(ctrl_path).read_text())
+        return SimpleNamespace(passed=True, seeds=[seed])
+
+    monkeypatch.setattr(regrade_mod, "evaluate", fake_evaluate)
+    monkeypatch.setattr(regrade_mod, "evaluate_heldout_scored", lambda *a, **k: HeldoutEval(failed=0, total=1, mean_score=1.0))
     results_dir = tmp_path / "results"
     cp = get_task("cartpole_balance")
     ref_code = cp.reference_path.read_text()
@@ -828,6 +845,7 @@ def test_regrade_zero_byte_and_whitespace_controller_falls_back(
     assert RunResult.from_json(zero_path.read_text()).solved is True
     assert RunResult.from_json(ws_path.read_text()).solved is True
     assert RunResult.from_json(empty_path.read_text()).regrades == []
+    assert graded == [ref_code, ref_code]  # both fallbacks graded the attempt's code; the empty run was never graded
 
 
 def test_regrade_two_sequential_all_runs_append_two_entries(

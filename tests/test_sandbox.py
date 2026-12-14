@@ -158,7 +158,10 @@ def test_starved_step_in_long_episode_is_not_a_step_timeout(tmp_path: Path) -> N
         "            pass\n"
         "    return [0.0]\n"
     )
-    with ControllerProcess(path, 1, wall_limit=60.0, step_timeout=0.3) as proc:
+    # Determinism: the default wall backstop (max(10*step_timeout, 2 s)) is a wall-clock budget the SIGCONT timer
+    # races on a loaded box, and the episode wall_limit races the 40 warm-up steps. This test is about CPU
+    # accounting, so take both wall budgets out of play; only the 0.3 s CPU limit and the 0.3 s step deadline remain.
+    with ControllerProcess(path, 1, wall_limit=600.0, step_timeout=0.3, step_wall_backstop=300.0) as proc:
         proc.reset(0)
         for k in range(40):  # ~1.6 s cumulative CPU over many fast steps
             proc.step({"burn": True}, k * 0.01)
