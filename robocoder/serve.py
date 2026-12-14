@@ -72,19 +72,26 @@ class _Server(ThreadingHTTPServer):
 
     def host_ok(self, value: str) -> bool:
         """Exact allowlist. With allow_non_loopback any IP-literal Host on our port is also fine: IP literals cannot be
-        DNS-rebound, and a wildcard bind (0.0.0.0) has no single name to list."""
+        DNS-rebound, and a wildcard bind (0.0.0.0) has no single name to list. Literals are strict: IPv6 in brackets,
+        IPv4 bare, no zone ids; the port may be omitted only when we listen on 80."""
         if value in self.allowed_hosts:
             return True
         if not self.ip_literals_ok:
             return False
-        h, sep, port = value.rpartition(":")
-        if not sep or port != str(self.server_address[1]):
+        port = self.server_address[1]
+        if value.startswith("["):
+            host, _, rest = value[1:].partition("]")
+            v6 = True
+        else:
+            host, sep, rest = value.partition(":")
+            rest, v6 = (":" + rest if sep else ""), False
+        if rest not in (f":{port}", "" if port == 80 else None):
             return False
         try:
-            ipaddress.ip_address(h[1:-1] if h.startswith("[") and h.endswith("]") else h)
+            ip = ipaddress.ip_address(host)
         except ValueError:
             return False
-        return True
+        return (ip.version == 6) == v6 and "%" not in host
 
 
 def make_server(root: Path | None = None, host: str = "127.0.0.1", port: int = 0, allow_non_loopback: bool = False,
@@ -190,7 +197,10 @@ class _Handler(BaseHTTPRequestHandler):
         origins = self.headers.get_all("Origin") or []
         if not origins:
             return not required
-        return len(origins) == 1 and origins[0] in self.server.allowed_origins
+        if len(origins) != 1:
+            return False
+        return origins[0] in self.server.allowed_origins or (
+            origins[0].startswith("http://") and self.server.ip_literals_ok and self.server.host_ok(origins[0][7:]))
 
     def _dispatch(self) -> None:
         if not self._host_ok():

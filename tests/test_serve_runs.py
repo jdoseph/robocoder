@@ -287,3 +287,108 @@ def test_canary_key_never_lands_anywhere(mk, tmp_path, capfd, caplog, mode):
                 except OSError:
                     pass
     assert hits == []
+
+
+# --- agy review findings, each reproduced by a failing test first --------------------------------------------
+
+def test_run_finished_event_arrives_after_status_flip_and_semaphore_release(mk):
+    """finding 2: a client that sees run_finished and immediately starts another run must not get 429 / 'running'."""
+    srv = mk(FakeTransport())
+    for _ in range(3):
+        _, d = start_run(srv)
+        ev = sse(srv, d["run_id"])
+        assert ev[-1][1] == "run_finished"
+        snap = json.loads(req(srv, "GET", f"/api/runs/{d['run_id']}")[2])
+        assert snap["status"] != "running"
+        assert start_run(srv)[0] == 202
+        wait_done(srv, json.loads(req(srv, "GET", "/api/session")[2])["active_run_id"] or d["run_id"])
+
+
+def test_origin_allowed_for_ip_literal_on_non_loopback_bind(tmp_path):
+    """finding 3: Host passes via ip_literals_ok but Origin was still checked against the static list."""
+    (tmp_path / "web").mkdir()
+    srv = make_server(root=tmp_path, host="0.0.0.0", port=0, allow_non_loopback=True, transport=FakeTransport())
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+    try:
+        port = srv.server_address[1]
+        host = f"192.168.1.10:{port}"
+        csrf = json.loads(req(srv, "GET", "/api/session", host=host)[2])["csrf"]
+        h = {"Origin": f"http://{host}", "Content-Type": "application/json", "X-CSRF-Token": csrf, "X-Api-Key": CANARY}
+        assert req(srv, "POST", "/api/runs", h, json.dumps({**BODY, "task_id": "nope"}).encode(), host=host)[0] == 400  # past the guards
+        h["Origin"] = f"http://evil.example:{port}"
+        assert req(srv, "POST", "/api/runs", h, b"{}", host=host)[0] == 403
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.mark.parametrize("value,ok", [("192.168.1.10:%d", True), ("[2001:db8::1]:%d", True), ("::1:%d", False),
+                                      ("[127.0.0.1]:%d", False), ("[fe80::1%%x]:%d", False), ("192.168.1.10", False)])
+def test_ip_literal_host_strictness(tmp_path, value, ok):
+    (tmp_path / "web").mkdir()
+    srv = make_server(root=tmp_path, host="0.0.0.0", port=0, allow_non_loopback=True)
+    port = srv.server_address[1]
+    assert srv.host_ok(value % port if "%d" in value else value) is ok
+    srv.server_close()
+
+
+def test_ip_literal_host_without_port_ok_on_port_80(tmp_path):
+    from robocoder.serve import _Handler, _Server
+    srv = _Server(("127.0.0.1", 0), _Handler, tmp_path, set(), "c")
+    srv.ip_literals_ok = True
+    srv.server_address = ("127.0.0.1", 80)
+    assert srv.host_ok("192.168.1.10") and srv.host_ok("[2001:db8::1]") and not srv.host_ok("evil.example")
+    srv.server_close()
+
+
+@pytest.mark.parametrize("model", ["claude-test\n", "a\nb", "ok\n\n"])
+def test_model_trailing_newline_rejected(mk, model):
+    from robocoder.runs import RunError
+    srv = mk(FakeTransport())
+    with pytest.raises(RunError):
+        srv.manager.validate({**BODY, "model": model})
+
+
+def test_failed_thread_start_leaves_no_zombie_run(mk, monkeypatch):
+    import types
+    from robocoder import runs as runs_mod
+    srv = mk(FakeTransport())
+
+    class Boom:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+    shim = types.SimpleNamespace(**{n: getattr(threading, n) for n in ("Event", "Condition", "Semaphore", "Lock")}, Thread=Boom)
+    monkeypatch.setattr(runs_mod, "threading", shim)
+    status, _ = start_run(srv)
+    assert status == 500
+    monkeypatch.undo()
+    assert json.loads(req(srv, "GET", "/api/session")[2])["active_run_id"] is None
+    assert srv.manager.runs == {}
+    assert start_run(srv)[0] == 202
+
+
+def test_sse_json_is_strict_for_non_finite_numbers(mk):
+    srv = mk(FakeTransport())
+    run = None
+    from robocoder.runs import Run
+    run = Run("a" * 48, "b" * 48, Path("/nonexistent"), "cartpole_balance", "anthropic", "m", 1)
+    run.push({"type": "attempt_finished", "attempt": 1, "passed": False, "score": float("nan")})
+    run.push({"type": "run_finished", "solved": False})
+    srv.manager.runs[run.id] = run
+    ev = sse(srv, run.id)  # json.loads here accepts NaN, so check the raw frame too
+    port = srv.server_address[1]
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    c.request("GET", f"/api/runs/{run.id}/events", headers={"Host": f"127.0.0.1:{port}"})
+    raw = c.getresponse().read().decode()
+    assert "NaN" not in raw and "Infinity" not in raw and ev
+
+
+def test_run_dir_parents_are_private(mk, tmp_path):
+    srv = mk(FakeTransport())
+    _, d = start_run(srv)
+    wait_done(srv, d["run_id"])
+    base = tmp_path / ".robocoder" / "playground_runs"
+    assert (base.stat().st_mode & 0o777) == 0o700

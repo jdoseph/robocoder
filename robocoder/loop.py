@@ -456,12 +456,12 @@ def solve(
                     out_dir=heldout_reports_dir() / ho_rel if ho_rel is not None else None,
                     estop=cancelled if cancel is not None else None,
                 )
-                if cancelled():  # the held-out run was cut short: its numbers are partial, discard the attempt
-                    stopped_reason = "cancelled"
-                    break
                 heldout_report_ptr = (ho_rel / "report.json").as_posix() if ho_rel is not None else None
                 if ho_rel is not None:
                     scrub_tree(heldout_reports_dir() / ho_rel, secrets)
+                if cancelled():  # the held-out run was cut short: its numbers are partial, discard the attempt
+                    stopped_reason = "cancelled"
+                    break
                 failed, total = heldout_eval.failed, heldout_eval.total
                 heldout_rand = heldout_randomization(heldout_eval.report) if heldout_eval.report else None
                 heldout_passed, heldout_rate = failed == 0, round((total - failed) / total, 4)

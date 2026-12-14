@@ -7,6 +7,8 @@ never logged, and every event/snapshot/error that leaves the manager goes throug
 never to results/index.json."""
 from __future__ import annotations
 
+import math
+import os
 import re
 import secrets
 import threading
@@ -33,6 +35,17 @@ EVENT_FIELDS: dict[str, tuple[str, ...]] = {
 }
 
 
+def _finite(obj):
+    """Non-finite floats become None: NaN/Infinity are not JSON and would break the browser's JSON.parse."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _finite(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_finite(v) for v in obj]
+    return obj
+
+
 class RunError(Exception):
     """Carries an HTTP status and a fixed (non-echoing) reason."""
 
@@ -56,6 +69,7 @@ class Run:
         self.thread: threading.Thread | None = None
 
     def push(self, event: dict) -> None:
+        event = _finite(event)
         with self.cond:
             self.events.append((self.next_id, event))
             self.next_id += 1
@@ -120,7 +134,7 @@ class RunManager:
             raise RunError(400, "unknown task")
         if not isinstance(provider, str) or provider not in ENDPOINTS:
             raise RunError(400, "unknown provider")
-        if not isinstance(model, str) or not MODEL_RE.match(model):
+        if not isinstance(model, str) or not MODEL_RE.fullmatch(model):
             raise RunError(400, "bad model")
         if isinstance(attempts, bool) or not isinstance(attempts, int) or not 1 <= attempts <= MAX_ATTEMPTS:
             raise RunError(400, "bad max_attempts")
@@ -139,13 +153,22 @@ class RunManager:
             run_id = secrets.token_hex(24)
             run = Run(run_id, secrets.token_hex(24), self.root / ".robocoder" / "playground_runs" / run_id,
                       task_id, provider, model, attempts)
-            run.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            for d in (run.dir.parent.parent, run.dir.parent):  # .robocoder/ and playground_runs/: run ids are capabilities
+                d.mkdir(exist_ok=True, mode=0o700)
+                os.chmod(d, 0o700)
+            run.dir.mkdir(mode=0o700)
+            run.thread = threading.Thread(target=self._work, args=(run, agent), name=f"run-{run_id[:8]}", daemon=True)
             with self._lock:
                 self._expire()
                 self.runs[run_id] = run
                 self.active = run
-            run.thread = threading.Thread(target=self._work, args=(run, agent), name=f"run-{run_id[:8]}", daemon=True)
-            run.thread.start()
+            try:
+                run.thread.start()
+            except BaseException:
+                with self._lock:
+                    self.runs.pop(run_id, None)
+                    self.active = None
+                raise
         except BaseException:
             self._sem.release()
             raise
@@ -165,12 +188,16 @@ class RunManager:
             from robocoder.loop import solve
         from robocoder.tasks import TASKS
 
+        final: list[dict] = []
+
         def on_event(ev: dict) -> None:
             fields = EVENT_FIELDS.get(ev.get("type", ""))
             if fields is None:
                 return
-            out = {"type": ev["type"], **{k: ev[k] for k in fields if k in ev}}
-            run.push(redact_obj(out, key))
+            out = redact_obj({"type": ev["type"], **{k: ev[k] for k in fields if k in ev}}, key)
+            # run_finished is held back until status/semaphore have flipped: a client that reacts to it by
+            # starting another run or fetching the snapshot must not see "running" or get a 429
+            (final.append if ev["type"] == "run_finished" else run.push)(out)
 
         status, error, summary = "error", None, None
         try:
@@ -180,10 +207,12 @@ class RunManager:
             status = "cancelled" if result.stopped_reason == "cancelled" else "finished"
         except BaseException as exc:  # never echo the exception text: it may carry request data
             error = redact(type(exc).__name__, key)
-            run.push({"type": "run_finished", "solved": False, "stopped_reason": "server_error"})
+            final[:] = [{"type": "run_finished", "solved": False, "stopped_reason": "server_error"}]
         finally:
             with run.cond:  # status flips and the semaphore frees together, so "done" implies "can start another"
                 run.status, run.error, run.summary = status, error, summary
                 run.finished_at = time.monotonic()
                 self._sem.release()
                 run.cond.notify_all()
+            for ev in final:
+                run.push(ev)

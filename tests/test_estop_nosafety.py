@@ -59,3 +59,40 @@ def test_solve_cancel_during_heldout_discards_attempt(tmp_path: Path) -> None:
     res = solve(task, ScriptedAgent(), 2, tmp_path / "w", render=False, cancel=ev,
                 on_event=lambda e: ev.set() if e["type"] == "agent_done" else None)
     assert res.stopped_reason == "cancelled" and res.attempts_used == 0
+
+
+def test_cancel_during_heldout_still_scrubs_secrets(tmp_path: Path, monkeypatch) -> None:
+    """agy review: breaking out on cancel skipped scrub_tree over the held-out report dir."""
+    import threading
+    from robocoder import heldout as ho
+    from robocoder.agents.base import AgentCallResult
+    from robocoder.loop import solve
+    canary = "sk-ant-api03-CANARYCANARYCANARY0123456789abcdef"
+    monkeypatch.setenv(ho.REPORTS_ENV_VAR, str(tmp_path / "hr"))
+    ev = threading.Event()
+
+    class Agent:
+        name, model, jail = "x", "m", "none"
+        secrets = (canary,)
+
+        def write_controller(self, workdir: Path, prompt: str):
+            from tests.fake_llm import REF
+            (workdir / "controller.py").write_text(REF)
+            log = workdir / "agent.log"
+            log.write_text("ok")
+            return AgentCallResult(True, 0.0, log)
+
+    orig = ho.heldout_report
+
+    def spy(*a, **k):
+        rep = orig(*a, **k)
+        out = k.get("out_dir")
+        (Path(out) / "leak.txt").write_text(f"trace {canary}")  # a secret that reached the held-out dir
+        ev.set()  # the cancel lands during the held-out stage
+        return rep
+
+    monkeypatch.setattr(ho, "heldout_report", spy)
+    res = solve(TASKS["cartpole_balance"], Agent(), 2, tmp_path / "w", results_dir=tmp_path / "res", render=False, cancel=ev)
+    assert res.stopped_reason == "cancelled"
+    leaks = [p for p in (tmp_path / "hr").rglob("*") if p.is_file() and canary.encode() in p.read_bytes()]
+    assert leaks == []
