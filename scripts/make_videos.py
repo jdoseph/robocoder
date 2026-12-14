@@ -1658,6 +1658,50 @@ def serve_video(work: Path) -> Frames:
     return frames
 
 
+def failure_feedback(work: Path) -> Frames:
+    """A real failing cartpole attempt, then the real diagnostics text the agent now gets in FEEDBACK.md."""
+    from robocoder.diagnostics import diagnostics_markdown
+
+    ctrl = write_controller(
+        work, "bangbang", "def control(obs, t):\n    return [1000.0 if obs['pole_angle'] > 0 else -1000.0]\n"
+    )
+    rep = run("cartpole_balance", ctrl, work, "bad")
+    seed = rep.seeds[0]
+    diag = seed.diagnostics
+    if seed.passed or not diag:
+        raise RuntimeError("failure_feedback needs a failing attempt with diagnostics")
+    lines = diagnostics_markdown(diag)
+    first = lines[0]
+    sig_end = next(i for i, l in enumerate(lines) if l.startswith("Actuator clipping"))
+    signals, clipping = lines[1:sig_end], lines[sig_end]
+    frames = card("Failure feedback", [
+        "The agent now sees WHEN and HOW a controller failed,",
+        "not just a bare failure label.",
+        "",
+        "Every failed attempt's FEEDBACK.md gets:",
+        "  1. the first failure event, with state values",
+        "  2. a min / max / final signal summary",
+        "  3. an actuator clipping report",
+        "",
+        "Debug from evidence, not guesses.",
+    ], 5, ACCENT, size=17)
+    frames += clip(gif_frames(seed.gif), f"Bang-bang controller: pole falls at t={diag['first_failure']['t']:.2f} s", BAD, dup=2)
+    frames += card("1. First failure event", [*wrap(first, 70), "", "-> the exact step and sim time the run broke,",
+        "   plus the state and last command at that moment."], 6, BAD, mono=True, size=13)
+    frames += card("2. Signal summary", [*signals, "", "-> min / max / final of the graded quantities",
+        "   and of every actuator command u[j]."], 6, ACCENT, mono=True, size=13)
+    frames += card("3. Actuator clipping report", [*wrap(clipping, 70), "", "-> 100% of steps pinned at the limit:",
+        "   the controller never used the range between."], 6, BAD, mono=True, size=13)
+    frames += card("Bounded and deterministic", [
+        "At most 16 signals and 8 actuators are reported.",
+        "Same attempt -> same text (tested).",
+        "",
+        "Stored in SeedResult.diagnostics (round-trips in the report) and",
+        "shown in FEEDBACK.md for the next attempt.",
+    ], 5, GOOD, size=17)
+    return frames
+
+
 FEATURES = {
     "serve": serve_video,
     "feedback_loop": feedback_loop,
@@ -1688,6 +1732,7 @@ FEATURES = {
     "task-ladder": task_ladder,
 
     "custom-spec-randomization": custom_spec_randomization,
+    "failure-feedback": failure_feedback,
 }
 
 
