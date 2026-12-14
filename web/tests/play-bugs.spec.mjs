@@ -28,7 +28,7 @@ test("#63 switching template after opening a run shows no false 'No saved run' e
 
 for (const bad of ["#/play/x/notanumber", "#/play/a/b/c", "#/play//1"]) {
   test(`#64 malformed hash ${bad} shows a readable error, not Loading…`, async ({ page }) => {
-    await page.goto(URL + bad);
+    await page.goto(URL + bad + "#/details");
     await expect(page.locator("#app")).toContainText(/invalid|malformed/i);
     await expect(page.locator("#app")).not.toContainText("Loading");
   });

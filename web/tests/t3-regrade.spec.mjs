@@ -149,7 +149,7 @@ test("regraded run displays regrade summary line and tolerates malformed regrade
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(runs) }),
   );
 
-  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/t3-regrade.json") + "#/run/regraded-flip");
+  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/t3-regrade.json") + "#/details/run/regraded-flip");
 
   const regradeNote = page.locator("p.regrade");
   await expect(regradeNote).toBeVisible();
@@ -160,14 +160,14 @@ test("regraded run displays regrade summary line and tolerates malformed regrade
 
   // Malformed regrades (non-list and non-object entries) render without error and omit p.regrade
   for (const id of ["malformed-regrades-str", "malformed-regrades-entries"]) {
-    await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/t3-regrade.json") + `#/run/${id}`);
+    await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/t3-regrade.json") + `#/details/run/${id}`);
     await expect(page.locator("h2").first()).toContainText("on arm_reach");
     await expect(page.locator("p.regrade")).toHaveCount(0);
     await expect(page.locator("p.error")).toHaveCount(0);
   }
 
   // Legacy result with no task_version anywhere: no "v?" and no dangling "under"
-  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/t3-regrade.json") + "#/run/legacy-no-version");
+  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/t3-regrade.json") + "#/details/run/legacy-no-version");
   const legacy = page.locator("p.regrade");
   await expect(legacy).toBeVisible();
   await expect(legacy).toHaveText("regraded 2026-12-13: not solved · was solved under an unrecorded task version");

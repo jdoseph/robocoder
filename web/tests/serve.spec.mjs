@@ -34,7 +34,7 @@ test("viewer loads through robocoder serve with no console errors or CSP violati
   page.on("pageerror", (e) => problems.push(String(e)));
   // navigating away aborts an in-flight clip download (net::ERR_ABORTED); that is not a server failure
   page.on("requestfailed", (r) => { if (!(r.url().endsWith(".mp4") && /ABORTED/.test(r.failure()?.errorText ?? ""))) problems.push("failed " + r.url()); });
-  await page.goto(`${origin}/web/index.html?data=${encodeURIComponent("/web/fixtures/index.json")}`);
+  await page.goto(`${origin}/web/index.html?data=${encodeURIComponent("/web/fixtures/index.json")}` + "#/details");
   await expect(page.locator("#leaderboard tbody tr")).toHaveCount(2);
   await page.locator("#matrix a", { hasText: "✓ 2 att" }).click();
   await expect(page.locator(".attempts button")).toHaveCount(2);
@@ -55,7 +55,7 @@ test("serve sends the security headers and refuses repo files", async ({ request
 });
 
 test("mutating requests: same-origin with CSRF passes the guards (then fails validation: 400), cross-origin and tokenless are rejected", async ({ page, baseURL }) => {
-  await page.goto(`${origin}/web/index.html`);
+  await page.goto(`${origin}/web/index.html` + "#/details");
   const result = await page.evaluate(async () => {
     const { csrf } = await (await fetch("/api/session")).json();
     const post = async (headers) => (await fetch("/api/runs", { method: "POST", headers, body: "{}" })).status;

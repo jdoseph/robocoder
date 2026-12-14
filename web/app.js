@@ -257,7 +257,8 @@ function rankingView(runs) {
     note];
 }
 
-function leaderboard(runs) {
+// Per-agent numbers shared by the legacy tables and the Workbench Leaderboard (mirrors robocoder/leaderboard.py).
+function agentStats(runs) {
   const agents = [...new Set(runs.map(agentKey))].sort();
   const tasks = [...new Set(runs.map((r) => r.task))].sort();
   const rows = agents.map((a) => {
@@ -286,6 +287,7 @@ function leaderboard(runs) {
       passRate: taskRates.length ? mean(taskRates) : null,
       solved: allSolved.length,
       attempted: allComplete.length,
+      runs: rs,
       incomplete: rs.filter(isIncomplete).length,
       agentErrors: sum(rs.map((r) => (r.agent_errors || []).length)),
       meanAtt: mean(allSolved.map((r) => r.attempts_used)),
@@ -302,6 +304,13 @@ function leaderboard(runs) {
       })(),
     };
   }).sort((x, y) => ((y.passRate ?? -1) - (x.passRate ?? -1)) || cmp(x.a, y.a));
+  return rows;
+}
+
+function leaderboard(runs) {
+  const agents = [...new Set(runs.map(agentKey))].sort();
+  const tasks = [...new Set(runs.map((r) => r.task))].sort();
+  const rows = agentStats(runs);
   const head = ["Agent", "Trials solved", "Incomplete", "Agent errors", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost", "Cost / solve", "Tokens / solve", "Held-out", "Partial credit", "Leak flags"];
   const t1 = el("table", { id: "leaderboard" },
     el("thead", {}, el("tr", {}, ...head.map((h, i) => el("th", i ? { class: "num" } : {}, h)))),
@@ -328,7 +337,7 @@ function leaderboard(runs) {
       const rs = runs.filter((r) => agentKey(r) === a && r.task === t);
       if (!rs.length) return el("td", { class: "muted" }, "-");
       const { run: r, cls, text } = cellInfo(rs);
-      return el("td", {}, el("a", { href: `#/run/${encodeURIComponent(r.run_id)}`, class: cls ? `num ${cls}` : "num" }, text));
+      return el("td", {}, el("a", { href: `#/details/run/${encodeURIComponent(r.run_id)}`, class: cls ? `num ${cls}` : "num" }, text));
     })))));
   return [...gateView(runs), ...rankingView(runs), el("h2", {}, "Leaderboard"), t1, note, el("h2", {}, "Per task"), t2, ...trialsView(runs)];
 }
@@ -565,7 +574,7 @@ function diagnosticsEl(bundle) {
 
 function runView(runs, id) {
   const run = runs.find((r) => r.run_id === id);
-  if (!run) return [el("p", { class: "error" }, `No run ${id}`), el("p", {}, el("a", { href: "#/" }, "← Leaderboard"))];
+  if (!run) return [el("p", { class: "error" }, `No run ${id}`), el("p", {}, el("a", { href: "#/details" }, "← Leaderboard"))];
   const detail = el("div", { id: "detail" });
   const chainBox = el("div", { id: "chain-box" });
   const verification = verifyChain(run, baseUrl);
@@ -655,7 +664,7 @@ function runView(runs, id) {
   }
   const scoreSuffix = typeof run.score === "number" && Number.isFinite(run.score) ? ` · partial credit ${pct(run.score)}` : "";
   return [
-    el("p", {}, el("a", { href: "#/" }, "← Leaderboard")),
+    el("p", {}, el("a", { href: "#/details" }, "← Leaderboard")),
     el("h2", {}, `${agentKey(run)} on ${run.task}`),
     el("p", { class: "muted num" },
       `${statusText} · ${run.attempts_used} attempts${errSuffix} · ${fmtDur(run.total_wall_seconds)} · held-out ${yesNo(run.heldout_passed)}${scoreSuffix}`),
@@ -757,26 +766,48 @@ async function main() {
   if (dupes) {
     document.getElementById("source").append(el("span", { id: "dup-note", class: "muted" }, `${dupes} duplicate run(s) ignored`));
   }
+  let gen = 0;
+  const setNav = (name) => {
+    for (const [id, n] of [["nav-runs", "runs"], ["nav-leaderboard", "leaderboard"], ["play-link", "tasks"]]) {
+      const a = document.getElementById(id);
+      if (a) { if (n === name) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); }
+    }
+  };
+  const doc = (nodes) => app.replaceChildren(el("div", { class: "doc" }, ...nodes.filter((n) => n != null)));
   const render = () => {
+    const my = ++gen;
+    document.getElementById("runlist")?.classList.remove("open");
+    document.getElementById("drawer-toggle")?.setAttribute("aria-expanded", "false");
     if (/^#\/play(\/|$)/.test(location.hash)) {
+      setNav("tasks");
       // Lazy import: keeps app.js free of static imports (tests evaluate its source directly).
       import("./play.js").then(({ playView, parsePlayHash }) => {
+        if (my !== gen) return;
         const play = parsePlayHash(location.hash);
-        if (play && /^#\/play(\/|$)/.test(location.hash)) {
-          app.replaceChildren(...playView(runs, { el, diffView, clipEl, failureP, fmtDur, agentKey, pct }, play));
-        } else if (!play && /^#\/play(\/|$)/.test(location.hash)) {
-          app.replaceChildren(el("p", { class: "error" }, "Invalid playground link: expected #/play, #/play/<run id> or #/play/<run id>/<attempt number>."), el("p", {}, el("a", { href: "#/play" }, "Open the playground")));
-        }
+        if (play) doc(playView(runs, { el, diffView, clipEl, failureP, fmtDur, agentKey, pct }, play));
+        else doc([el("p", { class: "error" }, "Invalid playground link: expected #/play, #/play/<run id> or #/play/<run id>/<attempt number>."), el("p", {}, el("a", { href: "#/play" }, "Open the playground"))]);
       });
       return;
     }
-    const m = location.hash.match(/^#\/run\/(.+)$/);
-    let id = null;
-    if (m) {
-      try { id = decodeURIComponent(m[1]); } catch { id = m[1]; }
+    const det = location.hash.match(/^#\/details(?:\/run\/(.+))?$/);
+    if (det) {
+      setNav(null);
+      let id = null;
+      if (det[1] != null) { try { id = decodeURIComponent(det[1]); } catch { id = det[1]; } }
+      doc(id != null ? runView(runs, id) : [el("p", {}, el("a", { href: "#/leaderboard" }, "← Leaderboard")), ...leaderboard(runs)]);
+      return;
     }
-    app.replaceChildren(...(id != null ? runView(runs, id) : leaderboard(runs)).filter((n) => n != null));
+    import("./workbench.js").then(({ route }) => {
+      if (my !== gen) return;
+      route(location.hash, { runs, el, sameOriginUrl, dataUrl, baseUrl, agentKey, isIncomplete, bestRun, cellInfo, gate, wilson, pct, fmtDur, fmtNum, agentStats, diffView, REASON_LABELS, app, setNav, rerender: render });
+    }).catch((e) => app.replaceChildren(el("p", { class: "error" }, `Could not render: ${e.message}`)));
   };
+  document.getElementById("drawer-toggle")?.addEventListener("click", () => {
+    const list = document.getElementById("runlist");
+    if (!list) return;
+    const open = list.classList.toggle("open");
+    document.getElementById("drawer-toggle").setAttribute("aria-expanded", String(open));
+  });
   addEventListener("hashchange", render);
   render();
 }

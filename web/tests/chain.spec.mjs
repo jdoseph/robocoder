@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-const url = (dir, hash = "") => `/web/index.html?data=${encodeURIComponent(`/web/fixtures/${dir}/index.json`)}#/run/${hash}`;
+const url = (dir, hash = "") => `/web/index.html?data=${encodeURIComponent(`/web/fixtures/${dir}/index.json`)}#/details/run/${hash}`;
 // Fixture run ids are random per regeneration (scripts/make_chain_fixture.py): read it from the data file.
 let RUN;
 test.beforeAll(async ({ request }) => {
@@ -47,7 +47,7 @@ test("chain badge: unreachable bundles read as unverified (not verified, not bro
 });
 
 test("runs without a chain show no chain badge", async ({ page }) => {
-  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/replay.json") + "#/run/fixture-replay");
+  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/replay.json") + "#/details/run/fixture-replay");
   await expect(page.locator("#replay-badge")).toBeVisible();
   await expect(page.locator("#chain-badge")).toHaveCount(0);
 });

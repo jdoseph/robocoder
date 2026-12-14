@@ -144,6 +144,8 @@ class AttemptRecord:
     score: float | None = None  # mean partial credit over all seeds evaluated in the attempt; 1.0 iff passed; None when unscored
     leak_audit: dict[str, Any] | None = None  # robocoder.leakaudit.audit_workdir(): {status, findings, scanned}; None for old runs
     explanation: str = ""  # robocoder.explain: plain-English why it failed / what changed vs the previous attempt; "" for old runs
+    seeds: list[dict[str, Any]] | None = None  # visible seeds only: {seed, passed, failure_reason, sim_time}; viewer display, never scored; None for old runs
+    feedback: str | None = None  # feedback/<run_id>_a<n>.md relative to the results dir: the FEEDBACK text this attempt produced; None for old runs
 
 
 @dataclass(frozen=True)

@@ -8,11 +8,11 @@ test.describe("phone width", () => {
   for (const data of datasets) {
     test(`no horizontal page overflow: ${data}`, async ({ page }) => {
       const url = `/web/index.html?data=${encodeURIComponent(data)}`;
-      await page.goto(url);
+      await page.goto(url + "#/details");
       await expect(page.locator("#leaderboard tbody tr").first()).toBeVisible();
       const width = () => page.evaluate(() => document.documentElement.scrollWidth);
       expect(await width()).toBeLessThanOrEqual(376);
-      const runs = await page.$$eval("a[href^='#/run/']", (as) => [...new Set(as.map((a) => a.getAttribute("href")))]);
+      const runs = await page.$$eval("a[href^='#/details/run/']", (as) => [...new Set(as.map((a) => a.getAttribute("href")))]);
       expect(runs.length).toBeGreaterThan(0);
       for (const run of runs.slice(0, 4)) {
         await page.goto(url + run);
@@ -32,7 +32,7 @@ test.describe("phone width", () => {
 test("no console errors and no favicon 404 on load", async ({ page }) => {
   const errors = [];
   page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
-  await page.goto("/web/index.html");
+  await page.goto("/web/index.html" + "#/details");
   await expect(page.locator("#leaderboard tbody tr").first()).toBeVisible();
   await expect(page.locator("link[rel~='icon']")).toHaveCount(1);
   await page.waitForTimeout(500);

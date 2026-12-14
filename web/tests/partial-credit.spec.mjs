@@ -3,7 +3,7 @@ import { test, expect } from "@playwright/test";
 const url = "/web/index.html?data=" + encodeURIComponent("/web/fixtures/partial-credit.json");
 
 test("leaderboard shows partial credit column after Held-out with '-' when unscored", async ({ page }) => {
-  await page.goto(url);
+  await page.goto(url + "#/details");
   await expect(page.locator("#leaderboard thead th")).toHaveText([
     "Agent", "Trials solved", "Incomplete", "Agent errors", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost",
     "Cost / solve", "Tokens / solve", "Held-out", "Partial credit", "Leak flags",
@@ -27,8 +27,8 @@ test("leaderboard shows partial credit column after Held-out with '-' when unsco
   expect(byAgent.incomplete_only).toEqual({ passRate: "-", partialCredit: "-" });
 
   // Run viewer shows partial credit on header, attempt rows, and attempt detail
-  await page.goto(`${url}#/run/winner-cp-1`);
-  await expect(page.locator("#app > p.muted.num")).toContainText("partial credit 100%");
+  await page.goto(`${url}#/details/run/winner-cp-1`);
+  await expect(page.locator("#app .doc > p.muted.num")).toContainText("partial credit 100%");
   await expect(page.locator('button[data-attempt="1"]')).toContainText("35%");
   await expect(page.locator('button[data-attempt="2"]')).toContainText("100%");
   await expect(page.locator("#partial-credit")).toHaveText("Partial credit: 35%");
@@ -36,17 +36,17 @@ test("leaderboard shows partial credit column after Held-out with '-' when unsco
   await expect(page.locator("#partial-credit")).toHaveText("Partial credit: 100%");
 
   // Unscored run omits #partial-credit
-  await page.goto(`${url}#/run/unscored-1`);
+  await page.goto(`${url}#/details/run/unscored-1`);
   await expect(page.locator("#partial-credit")).toHaveCount(0);
 });
 
 test("out-of-range scores are clamped to [0, 1] by the viewer", async ({ page }) => {
   const oob = "/web/index.html?data=" + encodeURIComponent("/web/fixtures/partial-credit-oob.json");
-  await page.goto(`${oob}#/run/oob-1`);
-  await expect(page.locator("#app > p.muted.num")).toContainText("partial credit 100%");
+  await page.goto(`${oob}#/details/run/oob-1`);
+  await expect(page.locator("#app .doc > p.muted.num")).toContainText("partial credit 100%");
   await expect(page.locator('button[data-attempt="1"]')).toContainText("0%");
   await expect(page.locator('button[data-attempt="2"]')).toContainText("100%");
   await expect(page.locator("#partial-credit")).toHaveText("Partial credit: 0%");
-  await page.goto(oob);
+  await page.goto(oob + "#/details");
   await expect(page.locator("#leaderboard tbody td.partial-credit")).toHaveText(["100%"]);
 });

@@ -19,6 +19,12 @@ A static web app: HTML, CSS and plain JavaScript modules, no build step and no f
 
 Two pages: the leaderboard and the episode viewer. The viewer is the reason the app exists. A pass rate says who won. Watching what each attempt did and how the code changed says why.
 
+## Workbench shell (design B)
+
+`docs/design/workbench-B.md` is the spec. `index.html` + `app.js` + `style.css` hold the shared shell; `workbench.js` (lazy-loaded) renders the Run screen (`#/run/<id>?a=<n>&s=<seed>`) and the Leaderboard screen. `play.js` stays reachable from the nav. Fonts: Atkinson Hyperlegible Next and Mono, self-hosted under `web/fonts/` (OFL, `LICENSE-OFL.txt`), so the strict CSP holds and nothing is requested from a third party. Layout targets 1440x900 with no page scroll.
+
+Decisions for the open questions: attempt summary is diff stats only; per-seed pass/fail is saved in `index.json` (`attempts[].seeds`); the FEEDBACK text path is saved (`attempts[].feedback`) and the Read feedback button is hidden when absent; no guide overlays in v1; below 1200 px the run list is a drawer and the Leaderboard panel drops below; New run is a form calling `POST /api/runs` under `robocoder serve` (session-only key in `X-Api-Key`, SSE tiles, Stop), else a link to the Playground preview. Spec: `tests/workbench.spec.mjs` (1440x900 no scroll and zero console errors on both screens, a 1100px narrow test); `tests/test_attempt_seeds_feedback.py` covers the saved fields.
+
 ## Data
 
 The app fetches `results/index.json` (shape in ARCHITECTURE.md). Per run it has agent, model, task, solved, attempts used, wall seconds, and a list of attempts with passed flag, failure reason, failure message, clip path and controller path. The viewer fetches the clip and the controller `.py` text on demand. The diff is computed in the browser from two controller files, so the index stays small.

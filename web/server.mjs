@@ -7,7 +7,7 @@ const port = Number(process.env.PORT || 4173);
 const allowed = ["web", "results", "docs"];
 const types = {
   ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json",
-  ".mp4": "video/mp4", ".gif": "image/gif", ".png": "image/png",
+  ".mp4": "video/mp4", ".gif": "image/gif", ".png": "image/png", ".woff2": "font/woff2", ".md": "text/plain; charset=utf-8",
 };
 
 async function resolveAllowed(rawUrl) {

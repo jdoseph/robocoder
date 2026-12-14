@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 
 test("replay badge: verified (green), diverged (red) at step, no data (grey), absent when unchecked", async ({ page }) => {
-  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/replay.json") + "#/run/fixture-replay");
+  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/replay.json") + "#/details/run/fixture-replay");
   const badge = page.locator("#replay-badge");
   await expect(badge).toHaveText("replay verified (bit-exact)");
   await expect(badge).toHaveClass(/replay-ok/);

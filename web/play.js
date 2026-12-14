@@ -140,7 +140,7 @@ export function playView(runs, deps, route) {
 
   renderGoal(); renderReplay(); renderCode();
   return [
-    el("p", {}, el("a", { id: "play-back", href: "#/" }, "← Leaderboard")),
+    el("p", {}, el("a", { id: "play-back", href: "#/leaderboard" }, "← Leaderboard")),
     el("div", { id: "play" },
       el("p", { id: "play-banner", class: "play-banner" }, "Read-only preview: running agents from the browser comes in a later slice. This page only replays saved runs; nothing here executes code or writes to the server."),
       el("div", { class: "panes" }, goalPane, replayPane, codePane)),

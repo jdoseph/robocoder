@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-const url = "/web/index.html?data=" + encodeURIComponent("/web/fixtures/domrand.json") + "#/run/fixture-domrand";
+const url = "/web/index.html?data=" + encodeURIComponent("/web/fixtures/domrand.json") + "#/details/run/fixture-domrand";
 
 test("run page lists the sampled held-out physics per seed", async ({ page }) => {
   await page.goto(url);
@@ -21,7 +21,7 @@ test("attempts and legacy runs without randomization render no physics block or 
   await page.locator('button[data-attempt="1"]').click();
   await expect(page.locator("#heldout-physics")).toHaveCount(0);
   expect(await page.locator("#detail").innerText()).not.toContain("null");
-  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/index.json") + "#/run/fixture-claude-cartpole");
+  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/index.json") + "#/details/run/fixture-claude-cartpole");
   await page.locator('button[data-attempt="1"]').click();
   await expect(page.locator("#heldout-physics")).toHaveCount(0);
 });
@@ -85,12 +85,12 @@ test("tolerates malformed heldout_randomization without crashing", async ({ page
   );
 
   for (const id of ["bad-non-array", "bad-only-junk"]) {
-    await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/domrand-malformed.json") + `#/run/${id}`);
+    await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/domrand-malformed.json") + `#/details/run/${id}`);
     await expect(page.locator("#detail h2").first()).toHaveText("Passed");
     await expect(page.locator("#heldout-physics")).toHaveCount(0);
   }
 
-  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/domrand-malformed.json") + "#/run/bad-cells");
+  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/domrand-malformed.json") + "#/details/run/bad-cells");
   const box = page.locator("#heldout-physics");
   await expect(box.locator("summary")).toHaveText("Held-out physics: 1 seeds randomized");
   await box.locator("summary").click();

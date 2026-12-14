@@ -8,8 +8,21 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header><a href="#/" class="brand">robocoder</a><a id="play-link" href="#/play">Playground (read-only preview)</a><span id="source" class="muted"></span></header>
+<div id="shell">
+<header id="top">
+<a class="brand" href="#/"><span class="mark" aria-hidden="true"></span>robocoder</a>
+<button type="button" id="drawer-toggle" class="btn" aria-expanded="false" aria-controls="runlist">Runs</button>
+<nav aria-label="Main">
+<a id="nav-runs" href="#/">Runs</a>
+<a id="nav-leaderboard" href="#/leaderboard">Leaderboard</a>
+<a id="play-link" href="#/play">Tasks</a>
+</nav>
+<span class="spacer"></span>
+<span id="source" class="muted"></span>
+<a id="new-run" class="btn primary" href="#/new">New run</a>
+</header>
 <main id="app">Loading…</main>
+</div>
 <script type="module" src="app.js"></script>
 </body>
 </html>

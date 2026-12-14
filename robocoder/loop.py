@@ -473,6 +473,15 @@ def solve(
                     message = feedback_note(failed, total)
                     eval_note = message + "\n\n"
             attempt_passed = report.passed and heldout_passed is True
+            seed_rows = [{"seed": x.seed, "passed": x.passed, "failure_reason": x.failure_reason, "sim_time": float(x.sim_time)} for x in report.seeds]
+            feedback_rel = None
+            if results_dir is not None:
+                feedback_rel = f"feedback/{run_id}_a{n}.md"
+                try:
+                    atomic_write_text(results_dir / feedback_rel, redact(f"{eval_note}{report_markdown(report)}".replace(str(eval_dir), "feedback"), secrets))
+                except OSError:
+                    log.exception("could not save feedback for attempt %d", n)
+                    feedback_rel = None
             diff = "".join(difflib.unified_diff(
                 code.splitlines(keepends=True), new_code.splitlines(keepends=True), "previous/controller.py", "controller.py"
             ))
@@ -512,6 +521,8 @@ def solve(
                 score=attempt_score_value,
                 leak_audit=leak,
                 explanation=explanation,
+                seeds=seed_rows,
+                feedback=feedback_rel,
             ))
             if results_dir is not None:
                 try:

@@ -11,7 +11,8 @@ const run = (id, extra = {}) => ({
 async function open(page, runs, gateJson) {
   await page.route("**/fixtures/gate-test.json", (r) => r.fulfill({ json: runs }));
   await page.route("**/fixtures/gate.json", (r) => (gateJson ? r.fulfill({ json: gateJson }) : r.fulfill({ status: 404, body: "" })));
-  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/gate-test.json"));
+  await page.goto("about:blank"); // hash-only navigation would not reload and would keep the previous gate.json
+  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/gate-test.json") + "#/details");
 }
 
 test("preview banner lists exactly the unmet conditions", async ({ page }) => {

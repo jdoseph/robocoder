@@ -3,7 +3,7 @@ import { test, expect } from "@playwright/test";
 const url = "/web/index.html?data=" + encodeURIComponent("/web/fixtures/multi-trial.json");
 
 test("trials table shows n, pass@1 with Wilson CI and pass^k", async ({ page }) => {
-  await page.goto(url);
+  await page.goto(url + "#/details");
   await expect(page.locator("#trials thead th")).toHaveText(["Agent", "Task", "Trials", "pass@1 (95% CI)", "pass^k"]);
   const rows = page.locator("#trials tbody tr");
   await expect(rows).toHaveCount(3);
@@ -18,7 +18,7 @@ test("trials table shows n, pass@1 with Wilson CI and pass^k", async ({ page }) 
 });
 
 test("existing leaderboard ranking still uses mean solve rate", async ({ page }) => {
-  await page.goto(url);
+  await page.goto(url + "#/details");
   const rows = page.locator("#leaderboard tbody tr");
   await expect(rows.nth(0).locator("td").nth(0)).toHaveText("ace");
   await expect(rows.nth(0).locator("td").nth(4)).toHaveText("100%");

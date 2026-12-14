@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 
 test("anti-cheat badge: clean (green), suspicious (amber + findings), cheat (red + line numbers), absent on legacy", async ({ page }) => {
-  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/anticheat.json") + "#/run/fixture-anticheat");
+  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/anticheat.json") + "#/details/run/fixture-anticheat");
 
   const badge = page.locator("#anticheat-badge");
   await expect(badge).toHaveText("anti-cheat: clean");
@@ -32,7 +32,7 @@ test("anti-cheat badge: clean (green), suspicious (amber + findings), cheat (red
 });
 
 test("legacy fixture without anti_cheat renders no badge and no null text", async ({ page }) => {
-  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/index.json") + "#/run/fixture-claude-cartpole");
+  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/index.json") + "#/details/run/fixture-claude-cartpole");
   await expect(page.locator("#detail")).toBeVisible();
   await expect(page.locator("#anticheat")).toHaveCount(0);
   expect(await page.locator("#detail").innerText()).not.toContain("null");
@@ -50,7 +50,7 @@ test("unknown or missing anti-cheat status renders a neutral unknown badge, neve
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(runs) }),
   );
   for (const id of ["ac-bogus", "ac-nostatus"]) {
-    await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/ac-unknown.json") + `#/run/${id}`);
+    await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/ac-unknown.json") + `#/details/run/${id}`);
     const badge = page.locator("#anticheat-badge");
     await expect(badge).toHaveText("anti-cheat: unknown");
     await expect(badge).toHaveClass(/ac-unknown/);

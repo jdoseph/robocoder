@@ -1,0 +1,316 @@
+[
+ {
+  "fixture": true,
+  "run_id": "wb-claude-cartpole",
+  "agent": "claude",
+  "model": "sonnet",
+  "task": "cartpole_balance",
+  "task_version": 2,
+  "solved": true,
+  "attempts_used": 2,
+  "total_wall_seconds": 95.4,
+  "started_at": "2026-01-04T00:00:00Z",
+  "harness_version": "0.1.0",
+  "git_commit": null,
+  "provenance": {
+   "model": "sonnet",
+   "model_source": "reported",
+   "cli_version": "1.0",
+   "max_attempts": 5
+  },
+  "attempts": [
+   {
+    "attempt": 1,
+    "passed": false,
+    "failure_reasons": [
+     "pole_fell"
+    ],
+    "agent_seconds": 41.2,
+    "eval_seconds": 3.1,
+    "message": "seed 1: pole angle reached 0.41 rad at t=1.84 s (limit 0.35)",
+    "controller_code": "def control(obs, t):\n    return [0.0]\n",
+    "diff_from_previous": "",
+    "input_tokens": 5200,
+    "output_tokens": 800,
+    "cost_usd": 0.03,
+    "seeds": [
+     {
+      "seed": 0,
+      "passed": true,
+      "failure_reason": null,
+      "sim_time": 10.0
+     },
+     {
+      "seed": 1,
+      "passed": false,
+      "failure_reason": "pole_fell",
+      "sim_time": 1.84
+     },
+     {
+      "seed": 2,
+      "passed": true,
+      "failure_reason": null,
+      "sim_time": 10.0
+     }
+    ],
+    "score": 0.4,
+    "clip": "clips/cartpole_1.mp4",
+    "clip_seed": 1,
+    "clip_seed_passed": false,
+    "feedback": "feedback/wb1_a1.md"
+   },
+   {
+    "attempt": 2,
+    "passed": true,
+    "failure_reasons": [],
+    "agent_seconds": 41.2,
+    "eval_seconds": 3.1,
+    "message": "pole stayed within 0.35 rad for 10 s",
+    "controller_code": "def control(obs, t):\n    return [10.0 * obs['pole_angle']]\n",
+    "diff_from_previous": "--- attempt_1/controller.py\n+++ attempt_2/controller.py\n@@ -1,2 +1,2 @@\n def control(obs, t):\n-    return [0.0]\n+    return [10.0 * obs['pole_angle'] + 2.0 * obs['pole_vel']]\n",
+    "input_tokens": 5200,
+    "output_tokens": 800,
+    "cost_usd": 0.03,
+    "seeds": [
+     {
+      "seed": 0,
+      "passed": true,
+      "failure_reason": null,
+      "sim_time": 10.0
+     },
+     {
+      "seed": 1,
+      "passed": true,
+      "failure_reason": null,
+      "sim_time": 10.0
+     },
+     {
+      "seed": 2,
+      "passed": true,
+      "failure_reason": null,
+      "sim_time": 10.0
+     }
+    ],
+    "score": 1.0,
+    "clip": "clips/cartpole_2.mp4",
+    "clip_seed": 0,
+    "clip_seed_passed": true,
+    "heldout_passed": true,
+    "heldout_pass_rate": 1.0
+   }
+  ]
+ },
+ {
+  "fixture": true,
+  "run_id": "wb-claude-arm",
+  "agent": "claude",
+  "model": "sonnet",
+  "task": "arm_reach",
+  "task_version": 2,
+  "solved": false,
+  "attempts_used": 3,
+  "total_wall_seconds": 210.0,
+  "started_at": "2026-01-03T00:00:00Z",
+  "provenance": {
+   "model": "sonnet",
+   "model_source": "reported",
+   "cli_version": "1.0",
+   "max_attempts": 3
+  },
+  "attempts": [
+   {
+    "attempt": 1,
+    "passed": false,
+    "failure_reasons": [
+     "pole_fell"
+    ],
+    "agent_seconds": 41.2,
+    "eval_seconds": 3.1,
+    "message": "seed 0: end effector 0.30 m from target at t=3.20 s (limit 0.05)",
+    "controller_code": "def control(obs, t):\n    return [0.0]\n",
+    "diff_from_previous": "--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n",
+    "input_tokens": 5200,
+    "output_tokens": 800,
+    "cost_usd": 0.03,
+    "seeds": [
+     {
+      "seed": 0,
+      "passed": false,
+      "failure_reason": "pole_fell",
+      "sim_time": 1.84
+     },
+     {
+      "seed": 1,
+      "passed": true,
+      "failure_reason": null,
+      "sim_time": 10.0
+     },
+     {
+      "seed": 2,
+      "passed": true,
+      "failure_reason": null,
+      "sim_time": 10.0
+     }
+    ],
+    "score": 0.4
+   },
+   {
+    "attempt": 2,
+    "passed": false,
+    "failure_reasons": [
+     "pole_fell"
+    ],
+    "agent_seconds": 41.2,
+    "eval_seconds": 3.1,
+    "message": "seed 0: end effector 0.30 m from target at t=3.20 s (limit 0.05)",
+    "controller_code": "def control(obs, t):\n    return [0.0]\n",
+    "diff_from_previous": "--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n",
+    "input_tokens": 5200,
+    "output_tokens": 800,
+    "cost_usd": 0.03,
+    "seeds": [
+     {
+      "seed": 0,
+      "passed": false,
+      "failure_reason": "pole_fell",
+      "sim_time": 1.84
+     },
+     {
+      "seed": 1,
+      "passed": true,
+      "failure_reason": null,
+      "sim_time": 10.0
+     },
+     {
+      "seed": 2,
+      "passed": true,
+      "failure_reason": null,
+      "sim_time": 10.0
+     }
+    ],
+    "score": 0.4
+   },
+   {
+    "attempt": 3,
+    "passed": false,
+    "failure_reasons": [
+     "pole_fell"
+    ],
+    "agent_seconds": 41.2,
+    "eval_seconds": 3.1,
+    "message": "seed 0: end effector 0.30 m from target at t=3.20 s (limit 0.05)",
+    "controller_code": "def control(obs, t):\n    return [0.0]\n",
+    "diff_from_previous": "--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n",
+    "input_tokens": 5200,
+    "output_tokens": 800,
+    "cost_usd": 0.03,
+    "seeds": [
+     {
+      "seed": 0,
+      "passed": false,
+      "failure_reason": "pole_fell",
+      "sim_time": 1.84
+     },
+     {
+      "seed": 1,
+      "passed": true,
+      "failure_reason": null,
+      "sim_time": 10.0
+     },
+     {
+      "seed": 2,
+      "passed": true,
+      "failure_reason": null,
+      "sim_time": 10.0
+     }
+    ],
+    "score": 0.4
+   }
+  ]
+ },
+ {
+  "fixture": true,
+  "run_id": "wb-agy-cartpole",
+  "agent": "agy",
+  "model": "default",
+  "task": "cartpole_balance",
+  "task_version": 2,
+  "solved": false,
+  "attempts_used": 0,
+  "total_wall_seconds": 12.0,
+  "started_at": "2026-01-02T00:00:00Z",
+  "stopped_reason": "agent_limit",
+  "provenance": {
+   "model": "sonnet",
+   "model_source": "reported",
+   "cli_version": "1.0",
+   "max_attempts": 5
+  },
+  "attempts": [],
+  "agent_errors": [
+   {
+    "attempt": 1,
+    "reason": "agent_limit",
+    "message": "usage limit reached, resets at 09:00",
+    "agent_seconds": 12.0
+   }
+  ]
+ },
+ {
+  "fixture": true,
+  "run_id": "wb-agy-arm",
+  "agent": "agy",
+  "model": "default",
+  "task": "arm_reach",
+  "task_version": 1,
+  "solved": true,
+  "attempts_used": 1,
+  "total_wall_seconds": 272.0,
+  "started_at": "2026-01-01T00:00:00Z",
+  "provenance": {
+   "model": "sonnet",
+   "model_source": "reported",
+   "cli_version": "1.0",
+   "max_attempts": 5
+  },
+  "attempts": [
+   {
+    "attempt": 1,
+    "passed": true,
+    "failure_reasons": [],
+    "agent_seconds": 41.2,
+    "eval_seconds": 3.1,
+    "message": "end effector held within 0.05 m",
+    "controller_code": "def control(obs, t):\n    return [0.0]\n",
+    "diff_from_previous": "",
+    "input_tokens": 5200,
+    "output_tokens": 800,
+    "cost_usd": 0.03,
+    "seeds": [
+     {
+      "seed": 0,
+      "passed": true,
+      "failure_reason": null,
+      "sim_time": 10.0
+     },
+     {
+      "seed": 1,
+      "passed": true,
+      "failure_reason": null,
+      "sim_time": 10.0
+     },
+     {
+      "seed": 2,
+      "passed": true,
+      "failure_reason": null,
+      "sim_time": 10.0
+     }
+    ],
+    "score": 1.0,
+    "clip": "clips/arm_1.mp4",
+    "clip_seed": 0,
+    "clip_seed_passed": true
+   }
+  ]
+ }
+]

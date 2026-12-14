@@ -81,7 +81,7 @@ test("multi-trial leaderboard ranks by mean over complete trials and shows per-c
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(runs) }),
   );
 
-  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/t7-trials.json"));
+  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/t7-trials.json") + "#/details");
 
   const rows = page.locator("#leaderboard tbody tr");
   await expect(rows).toHaveCount(2);
@@ -97,5 +97,5 @@ test("multi-trial leaderboard ranks by mean over complete trials and shows per-c
   const luckyCell = page.locator("#matrix a", { hasText: "1/2 (50%, best 2 att, 10s)" });
   await expect(luckyCell).toBeVisible();
   await luckyCell.click();
-  await expect(page).toHaveURL(/#\/run\/lucky-win/);
+  await expect(page).toHaveURL(/#\/details\/run\/lucky-win/);
 });

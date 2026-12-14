@@ -72,8 +72,8 @@ test("a template with no saved runs says so; back-link returns to the leaderboar
   await page.locator('#templates li[data-task="block_push"] button').click();
   await expect(page.locator("#pane-replay")).toContainText("No saved runs for block_push");
   await page.locator("#play-back").click();
-  await expect(page).toHaveURL(/#\/$/);
-  await expect(page.locator("#leaderboard")).toBeVisible();
+  await expect(page).toHaveURL(/#\/leaderboard$/);
+  await expect(page.locator("#lb")).toBeVisible();
   await page.locator("#play-link").click();
   await expect(page).toHaveURL(/#\/play$/);
   await expect(page.locator("#play")).toBeVisible();

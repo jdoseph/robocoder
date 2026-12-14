@@ -4,12 +4,12 @@ const data = process.env.RESULTS || "/web/fixtures/index.json";
 const url = `/web/index.html?data=${encodeURIComponent(data)}`;
 
 test("leaderboard to run to attempt 2", async ({ page }) => {
-  await page.goto(url);
+  await page.goto(url + "#/details");
   await expect(page.locator("#leaderboard tbody tr")).toHaveCount(2);
   await expect(page.locator("#matrix")).toContainText("cartpole_balance");
 
   await page.locator("#matrix a", { hasText: "✓ 2 att" }).click();
-  await expect(page).toHaveURL(/#\/run\/fixture-claude-cartpole/);
+  await expect(page).toHaveURL(/#\/details\/run\/fixture-claude-cartpole/);
   await expect(page.locator(".attempts button")).toHaveCount(2);
 
   await page.locator('button[data-attempt="2"]').click();
@@ -33,11 +33,11 @@ test("fixture run pages make no failed requests", async ({ page }) => {
     failed.push(`FAILED ${req.url()}`);
   });
 
-  await page.goto(url);
+  await page.goto(url + "#/details");
   await expect(page.locator("#leaderboard tbody tr")).toHaveCount(2);
 
   for (const runId of ["fixture-claude-cartpole", "fixture-scripted-arm"]) {
-    await page.goto(`${url}#/run/${runId}`);
+    await page.goto(`${url}#/details/run/${runId}`);
     const buttons = page.locator(".attempts button");
     const count = await buttons.count();
     expect(count).toBeGreaterThan(0);

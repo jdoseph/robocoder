@@ -2685,9 +2685,70 @@ def spec_draft_video(work: Path) -> Frames:
     return frames
 
 
+def workbench(work: Path) -> Frames:
+    """Real workbench UI (Run + Leaderboard screens) captured at 1440x900 in Chrome from the workbench fixture."""
+    port = 4421
+    cap = work / "capture_workbench.mjs"
+    cap.write_text(
+        'import { createRequire } from "node:module";\n'
+        'import { mkdirSync } from "node:fs";\n'
+        'import { join, resolve } from "node:path";\n'
+        'const [origin, outdir, webDir] = process.argv.slice(2);\n'
+        'const { chromium } = createRequire(resolve(webDir, "package.json"))("@playwright/test");\n'
+        'mkdirSync(outdir, { recursive: true });\n'
+        'const b = await chromium.launch({ channel: "chrome" });\n'
+        'try {\n'
+        '  const page = await (await b.newContext({ viewport: { width: 1440, height: 900 } })).newPage();\n'
+        '  const u = (h) => `${origin}/web/index.html?data=${encodeURIComponent("/web/fixtures/workbench.json")}#${h}`;\n'
+        '  await page.goto(u("/run/wb-claude-cartpole?a=1")); await page.locator("#strip a[aria-current=step]").waitFor();\n'
+        '  await page.screenshot({ path: join(outdir, "run1.png") });\n'
+        '  await page.keyboard.press("ArrowRight"); await page.locator("#btn-code").click(); await page.locator("#panel-code").waitFor();\n'
+        '  await page.screenshot({ path: join(outdir, "run2.png") });\n'
+        '  await page.goto(u("/")); await page.locator("nav[aria-label=Main]").waitFor(); await page.waitForTimeout(400);\n'
+        '  await page.screenshot({ path: join(outdir, "board.png") });\n'
+        '} finally { await b.close(); }\n'
+    )
+    shots = work / "wbshots"
+    srv = subprocess.Popen(["node", "server.mjs"], cwd=ROOT / "web", env=dict(os.environ, PORT=str(port)),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        assert str(port) in srv.stdout.readline(), srv.stderr.read()
+        res = subprocess.run(["node", str(cap), f"http://localhost:{port}", str(shots), str(ROOT / "web")], capture_output=True, text=True)
+        if res.returncode:
+            raise RuntimeError(f"capture failed:\n{res.stdout}\n{res.stderr[-1200:]}")
+    finally:
+        srv.terminate()
+        try:
+            srv.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            srv.kill()
+
+    def shot(name: str, caption: str, color, seconds: float) -> Frames:
+        assert ImageDraw.Draw(Image.new("RGB", (W, H))).textbbox((16, 0), caption, font=font(16))[2] <= W - 12, caption
+        img = Image.new("RGB", (W, H), BG)
+        raw = Image.open(shots / name).convert("RGB")
+        h = H - 36
+        r = raw.resize((int(raw.width * h / raw.height), h), Image.LANCZOS)
+        img.paste(r, ((W - r.width) // 2, 0))
+        ImageDraw.Draw(img).text((16, H - 28), caption, fill=color, font=font(16))
+        return [np.asarray(img)] * round(seconds * FPS)
+
+    frames = card("Workbench: Run and Leaderboard", ["One shell, two screens, no page scroll.", "Real UI captured at 1440x900.",
+                  "Fonts are self-hosted; the strict CSP holds."], 4.0)
+    frames += shot("run1.png", "Run: attempt strip, simulator, failure callout", ACCENT, 6.0)
+    frames += shot("run2.png", "Next attempt and the code diff panel", ACCENT, 6.0)
+    frames += shot("board.png", "Leaderboard: gate band, agents, by-task grid", GOOD, 6.0)
+    frames += card("Why it matters", ["See why an attempt failed next to its clip.", "Start and watch a run from the page.",
+                   "Scoring and the integrity gate are unchanged."], 3.5, GOOD)
+    assert all(f.std() > 5 for f in frames[:: FPS]), "blank frame"
+    assert 10 <= len(frames) / FPS <= 40
+    return frames
+
+
 FEATURES = {
     "egress": egress,
     "spec-draft": spec_draft_video,
+    "workbench": workbench,
     "serve": serve_video,
     "serve-run-flow": serve_run_flow,
     "viewer-chain-verify": viewer_chain_verify,

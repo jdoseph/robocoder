@@ -3,7 +3,7 @@ import { test, expect } from "@playwright/test";
 const url = "/web/index.html?data=" + encodeURIComponent("/web/fixtures/cost-per-success.json");
 
 test("leaderboard shows cost / solve and tokens / solve, honest about unknowns", async ({ page }) => {
-  await page.goto(url);
+  await page.goto(url + "#/details");
   await expect(page.locator("#leaderboard thead th")).toHaveText([
     "Agent", "Trials solved", "Incomplete", "Agent errors", "Pass rate", "Mean attempts", "Median wall", "Tokens", "Cost",
     "Cost / solve", "Tokens / solve", "Held-out", "Partial credit", "Leak flags",

@@ -33,6 +33,7 @@ STREAM_CHUNK = 64 * 1024
 TYPES = {
     ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
     ".json": "application/json", ".mp4": "video/mp4", ".gif": "image/gif", ".png": "image/png", ".md": "text/plain; charset=utf-8",
+    ".woff2": "font/woff2",
 }
 CSP = ("default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 'self'; script-src 'self'; "
        "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
