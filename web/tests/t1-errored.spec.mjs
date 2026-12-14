@@ -4,8 +4,11 @@ const url = "/web/index.html?data=" + encodeURIComponent("/web/fixtures/t1-error
 
 test("leaderboard shows Incomplete / Agent errors columns and amber cell", async ({ page }) => {
   await page.goto(url);
-  const heads = await page.locator("#leaderboard thead th").allTextContents();
-  expect(heads.slice(0, 4)).toEqual(["Agent", "Trials solved", "Incomplete", "Agent errors"]);
+  // toHaveText retries until the async-rendered table exists (allTextContents raced and returned []).
+  await expect(page.locator("#leaderboard thead th").nth(3)).toHaveText("Agent errors");
+  await expect(page.locator("#leaderboard thead th").first()).toHaveText("Agent");
+  await expect(page.locator("#leaderboard thead th").nth(1)).toHaveText("Trials solved");
+  await expect(page.locator("#leaderboard thead th").nth(2)).toHaveText("Incomplete");
   const row = page.locator("#leaderboard tbody tr", { hasText: "limited" });
   await expect(row.locator("td").nth(1)).toHaveText("0 / 0");
   await expect(row.locator("td").nth(2)).toHaveText("1");
@@ -25,8 +28,7 @@ test("incomplete run detail: banner, agent errors table, no failed attempts", as
   await expect(page.locator(".incomplete-banner")).toHaveText(
     "⚠ Run incomplete (usage limit) — excluded from pass rate, not a controller failure");
   await expect(page.locator(".agent-errors h2")).toHaveText("Agent errors (2)");
-  const heads = await page.locator(".agent-errors th").allTextContents();
-  expect(heads).toEqual(["Before attempt", "Reason", "Agent time", "Message"]);
+  await expect(page.locator(".agent-errors th")).toHaveText(["Before attempt", "Reason", "Agent time", "Message"]);
   const rows = page.locator(".agent-errors tbody tr");
   await expect(rows).toHaveCount(2);
   await expect(rows.nth(0)).toContainText("agent_failed");
