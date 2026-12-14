@@ -44,6 +44,7 @@ _TASK_SOURCE = re.compile(
     r"|tasks/[a-z0-9_]+/(?:task\.py|scene\.xml|randomize\.toml|safety\.toml|README\.md)\b"
     r"|(?<![\w.-])tasks/__init__\.py\b"
     r"|(?<![\w.-])tasks/[a-z0-9_]+/(?:[\w.-]*\*|(?!reference_controller\b)[\w-]+\.(?:py|xml|toml|md|stl|obj|urdf)\b)"
+    r"|(?<![\w.-])(?:robocoder/)?tasks/[\w.-]*[*?][\w.*?-]*(?![\w-])"  # globs: tasks/*/task.py, robocoder/tasks/so1*
     r"|(?<![\w.])robocoder\.tasks(?:\.[a-z0-9_]+)*\b"
     r"|tasks/[a-z0-9_]+/?(?=[\s\"'`)\]};,&|]|$))"
 )
