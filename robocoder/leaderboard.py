@@ -81,7 +81,7 @@ from dataclasses import asdict
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
-from robocoder.integrity import MIN_TRIALS, Condition, banner_text, conditions, is_publishable, row_mode
+from robocoder.integrity import verify_runs, MIN_TRIALS, Condition, banner_text, conditions, is_publishable, row_mode
 from robocoder.stats import mean_ci, pass_at_1, pass_hat_k, wilson_interval
 from robocoder.customtasks import find_task, is_custom_name, registry_for_results
 from robocoder.tasks import TASKS
@@ -385,10 +385,11 @@ def ranking_table(runs: list[RunResult]) -> tuple[list[str], list[list[str]]]:
     return RANKING_HEADER, [[str(i + 1), *e[3]] for i, e in enumerate(entries)]
 
 
-def excluded_note(runs: list[RunResult]) -> str:
+def excluded_note(runs: list[RunResult], chain_failed: int = 0) -> str:
     pd = sum(1 for r in runs if row_mode(r) == "public-dev")
     legacy = sum(1 for r in runs if row_mode(r) == "legacy")
-    return f"{pd} public-dev and {legacy} legacy (salted, no provenance or chain) results are listed in the tables below but excluded from the ranking."
+    extra = f" {chain_failed} result(s) failed chain verification (tampered or missing replay files) and are excluded too." if chain_failed else ""
+    return f"{pd} public-dev and {legacy} legacy (salted, no provenance or chain) results are listed in the tables below but excluded from the ranking.{extra}"
 
 
 def markdown_table(table: Table) -> str:
@@ -441,7 +442,7 @@ def render_markdown(overall: Table, matrix: Table, stale_count: int = 0, trials:
     return body
 
 
-def render_html(overall: Table, matrix: Table, gate_text: str, trials: tuple[list[str], list[list[str]], int] | None = None) -> str:
+def render_html(overall: Table, matrix: Table, trials: tuple[list[str], list[list[str]], int] | None = None, gate_text: str = "") -> str:
     css = (
         "body{font-family:sans-serif;margin:2em auto;max-width:60em;padding:0 1em}"
         "table{border-collapse:collapse;margin-bottom:2em}"
@@ -483,15 +484,16 @@ def update_readme(readme: Path, gate: list[Condition]) -> bool:
 
 def generate(results_dir: Path, markdown_path: Path, html_path: Path, audit_ok: bool | None = None, audit_detail: str = "", readme_path: Path | None = None) -> list[RunResult]:
     runs = load_results(results_dir)
-    gate = conditions(runs, audit_ok, audit_detail)
+    checked, chain_failed = verify_runs(runs, results_dir)  # tampered or missing replays drop out of the gate and ranking
+    gate = conditions(checked, audit_ok, audit_detail)
     overall, matrix = tables(runs)
     trials = trials_table(runs)
     if readme_path is not None and readme_path.is_file():
         update_readme(readme_path, gate)
     markdown_path.parent.mkdir(parents=True, exist_ok=True)
-    markdown_path.write_text(render_markdown(overall, matrix, stale_count=stale_runs_count(runs, registry_for_results(results_dir)), trials=trials, gate=gate, ranking=ranking_table(runs), note=excluded_note(runs)))
+    markdown_path.write_text(render_markdown(overall, matrix, stale_count=stale_runs_count(runs, registry_for_results(results_dir)), trials=trials, gate=gate, ranking=ranking_table(checked), note=excluded_note(checked, chain_failed)))
     html_path.parent.mkdir(parents=True, exist_ok=True)
-    html_path.write_text(render_html(overall, matrix, banner_text(gate), trials))
+    html_path.write_text(render_html(overall, matrix, trials, banner_text(gate)))
     results_dir.mkdir(parents=True, exist_ok=True)
     (results_dir / GATE_NAME).write_text(to_strict_json({"audit_ok": audit_ok, "audit_detail": audit_detail}))
     (results_dir / INDEX_NAME).write_text(to_strict_json([asdict(r) for r in runs]))

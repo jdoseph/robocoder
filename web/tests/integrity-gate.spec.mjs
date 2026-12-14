@@ -53,6 +53,7 @@ test("five trials rank, public-dev rows are excluded from the ranking", async ({
 test("banner disappears only when every condition is met (never: verify is a later slice)", async ({ page }) => {
   const runs = [0, 1, 2, 3, 4].map((i) => run("s" + i));
   await open(page, runs, { audit_ok: true });
+  await expect(page.locator("#preview-banner li[data-cond='verify']")).toBeVisible(); // evaluateAll does not wait
   const unmet = await page.locator("#preview-banner li.unmet").evaluateAll((els) => els.map((e) => e.dataset.cond));
   expect(unmet).toEqual(["verify"]);
 });

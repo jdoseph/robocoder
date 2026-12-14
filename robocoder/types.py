@@ -235,7 +235,10 @@ class RunResult:
             if not isinstance(raw_prov, dict):
                 raise ValueError("RunResult provenance must be a JSON object or None")
             known = {f.name for f in fields(Provenance)}
-            raw_prov = Provenance(**{k: v for k, v in raw_prov.items() if k in known})
+            try:
+                raw_prov = Provenance(**{k: v for k, v in raw_prov.items() if k in known})
+            except TypeError as exc:
+                raise ValueError(f"RunResult provenance is incomplete: {exc}") from exc
         if d.get("chain") is not None and not isinstance(d["chain"], dict):
             raise ValueError("RunResult chain must be a JSON object or None")
         run = RunResult(

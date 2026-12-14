@@ -30,9 +30,9 @@ def _label(run: RunResult) -> str:
 
 
 def is_publishable(run: RunResult, results_dir: Path | None = None) -> bool:
-    """Salted held-out seeds + provenance recorded + hash chain present. With results_dir the chain is also verified
+    """Salted held-out seeds + complete provenance (resolved model, CLI version, attempt budget) + hash chain present. With results_dir the chain is also verified
     against the replay files there (a tampered or missing bundle makes the row unpublishable)."""
-    ok = run.heldout_mode == "salted" and run.provenance is not None and bool(run.chain)
+    ok = run.heldout_mode == "salted" and provenance_complete(run)
     if ok and results_dir is not None:
         from robocoder.chain import verify_chain
 
@@ -54,6 +54,21 @@ def provenance_complete(run: RunResult) -> bool:
     """Every row records the model (resolved), CLI version, attempt budget and a hash chain."""
     p = run.provenance
     return bool(p and run.chain and p.model_source != "unresolved" and p.cli_version and p.max_attempts is not None)
+
+
+def verify_runs(runs: Sequence[RunResult], results_dir: Path) -> tuple[list[RunResult], int]:
+    """Check every chained run against the replay files under results_dir. A run whose chain fails verification is
+    returned with chain=None (so it is neither ranking-eligible nor counted as having a chain); also returns how many failed."""
+    from dataclasses import replace
+
+    from robocoder.chain import verify_chain
+
+    out, failed = [], 0
+    for r in runs:
+        if r.chain and verify_chain(r, results_dir):
+            r, failed = replace(r, chain=None), failed + 1
+        out.append(r)
+    return out, failed
 
 
 def _complete(run: RunResult) -> bool:

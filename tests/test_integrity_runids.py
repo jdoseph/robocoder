@@ -31,7 +31,7 @@ def test_solve_uses_long_run_id_in_every_filename(tmp_path: Path):
 
 
 def test_old_8_hex_results_still_load(tmp_path: Path):
-    src = sorted(p for p in (REPO / "results").glob("*.json") if p.name != "index.json")
+    src = sorted(p for p in (REPO / "results").glob("*.json") if p.name not in ("index.json", "gate.json"))
     assert src, "repo ships legacy results"
     res = tmp_path / "results"
     res.mkdir()

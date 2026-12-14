@@ -412,7 +412,7 @@ def cmd_heldout_salt(args: argparse.Namespace) -> int:
 
 
 def cmd_heldout_init_salt(args: argparse.Namespace) -> int:
-    from robocoder.heldout import create_salt_file
+    from robocoder.heldout import DEFAULT_SALT_PATH, create_salt_file
 
     path = Path(args.path)
     if path.exists() and not args.force:
@@ -420,7 +420,10 @@ def cmd_heldout_init_salt(args: argparse.Namespace) -> int:
         return 1
     path, fp, _ = create_salt_file(path, force=args.force)
     print(f"created {path} (0600) fingerprint={fp}")
-    print("held-out mode is now salted by default; the salt is never printed or committed")
+    if path.resolve() == DEFAULT_SALT_PATH.resolve():
+        print("held-out mode is now salted by default; the salt is never printed or committed")
+    else:
+        print("not at the default location: set ROBOCODER_HELDOUT_SALT to its contents to use it; the salt is never printed or committed")
     return 0
 
 

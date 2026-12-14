@@ -139,7 +139,7 @@ def test_sampled_level_keeps_actions_and_bounded_obs(tmp_path, monkeypatch):
 
 def test_legacy_result_has_no_chain_and_is_not_publishable():
     repo = Path(__file__).resolve().parent.parent
-    old = next(p for p in (repo / "results").glob("*.json") if p.name != "index.json")
+    old = next(p for p in (repo / "results").glob("*.json") if p.name not in ("index.json", "gate.json"))
     r = RunResult.from_json(old.read_text())
     assert r.chain is None and not I.is_publishable(r)
 
@@ -148,10 +148,10 @@ def test_is_publishable_requires_salted_provenance_chain(solved):
     run, res = solved
     assert run.heldout_mode == "public-dev" and not I.is_publishable(run)
     salted = replace(run, heldout_mode="salted", heldout_round="r", heldout_salt_fingerprint="abcd1234")
-    assert I.is_publishable(salted) and I.is_publishable(salted, res) and I.ranking_eligible(salted)
+    assert I.is_publishable(salted) and I.ranking_eligible(salted)
     assert not I.is_publishable(replace(salted, provenance=None))
     assert not I.is_publishable(replace(salted, chain=None))
-    assert not I.is_publishable(replace(salted, chain={**run.chain, "head": "0" * 64}), res)
+    assert not I.is_publishable(replace(salted, chain={**run.chain, "head": "0" * 64}), res)  # fails verification
 
 
 def test_gate_conditions_and_banner(solved):

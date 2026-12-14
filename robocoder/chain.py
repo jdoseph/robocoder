@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import io
 import json
 from pathlib import Path
 from typing import Any, Sequence
@@ -45,6 +46,19 @@ def genesis(run_id: str, task_hash: str | None) -> str:
 def attempt_hash(prev: str, attempt: int, controller_sha256: str, report_sha256: str,
                  heldout_report_sha256: str | None, replay_sha256: str) -> str:
     return sha256_hex(canonical([prev, attempt, controller_sha256, report_sha256, heldout_report_sha256, replay_sha256]))
+
+
+def result_digest(run: RunResult) -> str:
+    """sha256 of the verdict-bearing fields of a result (who ran what, in which held-out mode, and what it scored), so
+    editing a pass/fail, score, agent, mode or provenance value after the fact breaks verification."""
+    prov = None if run.provenance is None else json.loads(json.dumps(run.provenance.__dict__, default=str))
+    return sha256_hex(canonical({
+        "run_id": run.run_id, "agent": run.agent, "model": run.model, "task": run.task, "task_hash": run.task_hash,
+        "trial": run.trial, "solved": run.solved, "score": run.score, "heldout_mode": run.heldout_mode,
+        "heldout_round": run.heldout_round, "heldout_salt_fingerprint": run.heldout_salt_fingerprint,
+        "heldout_passed": run.heldout_passed, "heldout_pass_rate": run.heldout_pass_rate, "provenance": prov,
+        "attempts": [[a.attempt, a.passed, a.score, a.heldout_passed, a.heldout_pass_rate] for a in run.attempts],
+    }))
 
 
 def bundle_relpath(run_id: str, attempt: int) -> str:
@@ -131,13 +145,14 @@ def write_bundle(results_dir: Path, bundle_kwargs: dict, used_bytes: int = 0) ->
     }, len(blob)
 
 
-def build_chain(run_id: str, task_hash: str | None, entries: Sequence[dict]) -> dict:
+def build_chain(run_id: str, task_hash: str | None, entries: Sequence[dict], result_sha256: str | None = None) -> dict:
     prev, out = genesis(run_id, task_hash), []
     for e in sorted(entries, key=lambda x: x["attempt"]):
         h = attempt_hash(prev, e["attempt"], e["controller_sha256"], e["report_sha256"], e["heldout_report_sha256"], e["replay_sha256"])
         out.append({**e, "prev": prev, "hash": h})
         prev = h
-    return {"version": CHAIN_VERSION, "algorithm": "sha256", "genesis": genesis(run_id, task_hash), "attempts": out, "head": prev}
+    return {"version": CHAIN_VERSION, "algorithm": "sha256", "genesis": genesis(run_id, task_hash), "attempts": out, "head": prev,
+            "result_sha256": result_sha256}
 
 
 def _fail(problems: list[str], msg: str) -> None:
@@ -146,13 +161,24 @@ def _fail(problems: list[str], msg: str) -> None:
 
 def verify_chain(result: RunResult | dict, results_dir: Path) -> list[str]:
     """Problems found (empty list = chain verified). Recomputes every hash from the result and the replay files."""
-    run = result if isinstance(result, RunResult) else RunResult.from_json(json.dumps(result))
+    try:
+        run = result if isinstance(result, RunResult) else RunResult.from_json(json.dumps(result))
+        return _verify_chain(run, results_dir)
+    except Exception as exc:  # malformed input must read as "not verified", never crash the leaderboard
+        return [f"chain could not be verified: {type(exc).__name__}: {exc}"]
+
+
+def _verify_chain(run: RunResult, results_dir: Path) -> list[str]:
     chain, problems = run.chain, []
     if not chain:
         return ["result has no hash chain"]
     attempts = chain.get("attempts")
-    if not isinstance(attempts, list) or chain.get("version") != CHAIN_VERSION:
+    if not isinstance(attempts, list) or chain.get("version") != CHAIN_VERSION or not all(isinstance(e, dict) for e in attempts):
         return ["unsupported or malformed chain"]
+    if not attempts:
+        return ["chain covers no attempts"]
+    if chain.get("result_sha256") != result_digest(run):
+        _fail(problems, "result fields (verdicts, scores, agent, mode or provenance) do not match result_sha256")
     if chain.get("genesis") != genesis(run.run_id, run.task_hash):
         _fail(problems, "genesis does not match run id / task hash")
     if [e.get("attempt") for e in attempts] != list(range(1, len(attempts) + 1)):
@@ -192,19 +218,32 @@ def verify_chain(result: RunResult | dict, results_dir: Path) -> list[str]:
     return problems
 
 
+def _gunzip_capped(blob: bytes) -> str:
+    """Decompress at most MAX_DECOMPRESSED bytes (a bomb is rejected without inflating it in memory)."""
+    with gzip.GzipFile(fileobj=io.BytesIO(blob)) as f:
+        data = f.read(MAX_DECOMPRESSED + 1)
+    if len(data) > MAX_DECOMPRESSED:
+        raise ValueError("bundle exceeds the decompressed size cap")
+    return data.decode("utf-8")
+
+
 def _check_bundle(blob: bytes, entry: dict, run: RunResult) -> list[str]:
     try:
-        b = json.loads(gzip.decompress(blob)[:MAX_DECOMPRESSED + 1].decode("utf-8"))
+        b = json.loads(_gunzip_capped(blob))
     except Exception as exc:
         return [f"bundle unreadable: {exc}"]
     out = []
     if b.get("run_id") != run.run_id or b.get("attempt") != entry["attempt"]:
         out.append("bundle belongs to a different run or attempt")
+    if not isinstance(b.get("controller"), str):
+        return out + ["bundle controller is missing"]
     if sha256_hex(b.get("controller", "")) != entry["controller_sha256"] or b.get("controller_sha256") != entry["controller_sha256"]:
         out.append("bundle controller does not match controller_sha256")
     if sha256_hex(canonical(b.get("report"))) != entry["report_sha256"]:
         out.append("bundle report does not match report_sha256")
     ho = b.get("heldout")
+    if not isinstance(ho, (dict, type(None))) or (ho is not None and "report_sha256" not in ho):
+        return out + ["bundle held-out digest is malformed"]
     if (ho["report_sha256"] if ho else None) != entry["heldout_report_sha256"]:
         out.append("bundle held-out digest does not match heldout_report_sha256")
     for seed, s in (b.get("seeds") or {}).items():

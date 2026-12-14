@@ -56,7 +56,7 @@ def _resolve_model(agent: Any, reported_model: str | None, cli: str) -> tuple[st
     cmd_model = getattr(agent, "command_model", None)
     if isinstance(cmd_model, str) and cmd_model and cmd_model != "default":
         return cmd_model, "configured"
-    env_name = _MODEL_ENV.get(cli)
+    env_name = _MODEL_ENV.get(Path(cli).name)
     if env_name and os.environ.get(env_name, "").strip():
         return os.environ[env_name].strip(), "env"
     return "default", "unresolved"

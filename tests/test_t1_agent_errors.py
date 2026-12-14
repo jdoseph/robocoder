@@ -302,7 +302,7 @@ process.stdout.write(JSON.stringify({ overall: extractRows(t1), matrix: extractR
 
 def test_from_json_backward_compatible_with_existing_results() -> None:
     results_dir = Path(__file__).resolve().parents[1] / "results"
-    files = [p for p in sorted(results_dir.glob("*.json")) if p.name != "index.json"]
+    files = [p for p in sorted(results_dir.glob("*.json")) if p.name not in ("index.json", "gate.json")]
     assert files
     for path in files:
         run = RunResult.from_json(path.read_text(encoding="utf-8"))

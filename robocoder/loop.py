@@ -36,7 +36,7 @@ from robocoder.heldout import (
     resolve_heldout_config,
 )
 from robocoder.redact import redact, redact_obj, scrub_tree
-from robocoder.chain import build_chain, write_bundle
+from robocoder.chain import build_chain, result_digest, write_bundle
 from robocoder.provenance import collect_provenance
 from robocoder.leakaudit import audit_workdir, summarize_attempts
 from robocoder.safety import aggregate_safety
@@ -536,7 +536,7 @@ def solve(
         trial=trial,
         max_attempts=max_attempts,
         provenance=collect_provenance(agent, max_attempts, reported_model),
-        chain=build_chain(run_id, task_hash(task), chain_entries) if (results_dir is not None and chain_ok and chain_entries) else None,
+        chain=None,
         task_version=task.version,
         task_hash=task_hash(task),
         score=attempts[-1].score if attempts else None,
@@ -545,6 +545,8 @@ def solve(
             error_audits,  # numbered by agent_error_<k> index, same as `robocoder leak-audit` rescans
         ) if attempts or error_audits else None,
     )
+    if results_dir is not None and chain_ok and chain_entries:
+        result = dataclasses.replace(result, chain=build_chain(run_id, task_hash(task), chain_entries, result_digest(result)))
     if stopped_reason == "cancelled":
         emit("cancelled", run_id=run_id, attempts_used=len(attempts))
     if results_dir is not None:
