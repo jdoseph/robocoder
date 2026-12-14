@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Callable, Literal, Sequence
 
@@ -156,6 +156,24 @@ class AgentErrorRecord:
 
 
 @dataclass(frozen=True)
+class Provenance:
+    """What produced a result: model, CLI, budget and harness build. Recorded on every new RunResult."""
+
+    model: str  # the model actually used if discoverable, else the configured one; "default" only if unresolved
+    model_source: str  # reported (CLI output) | configured (--model) | env (CLI env override) | harness (scripted) | unresolved
+    model_configured: str  # the label given on the command line ("default" if none)
+    cli_name: str  # agent CLI binary, or the harness name for the scripted agent
+    cli_version: str | None  # first line of `<cli> --version`; None if it could not be read
+    max_attempts: int | None
+    token_budget: int | None  # None: no token budget
+    cost_budget_usd: float | None  # None: no cost budget
+    harness_version: str
+    harness_git_sha: str | None  # full 40-hex commit of the harness checkout
+    harness_dirty: bool | None  # uncommitted changes under robocoder/ at run time; None if git was unavailable
+    python_version: str
+
+
+@dataclass(frozen=True)
 class RunResult:
     agent: str
     model: str
@@ -185,6 +203,8 @@ class RunResult:
     regrades: list[dict[str, Any]] = field(default_factory=list)
     reported_model: str | None = None  # model name the agent CLI reported; omitted from JSON when None
     leak_audit: dict[str, Any] | None = None  # leakaudit.summarize_attempts(); omitted from JSON when None (not audited)
+    provenance: Provenance | None = None  # omitted from JSON when None (results saved before provenance existed)
+    chain: dict[str, Any] | None = None  # robocoder.chain hash chain over attempts; omitted from JSON when None
 
     def to_json(self) -> str:
         d = asdict(self)
@@ -192,6 +212,9 @@ class RunResult:
             d.pop("reported_model", None)
         if d.get("leak_audit") is None:
             d.pop("leak_audit", None)
+        for key in ("provenance", "chain"):
+            if d.get(key) is None:
+                d.pop(key, None)
         return to_strict_json(d)
 
     @staticmethod
@@ -207,9 +230,18 @@ class RunResult:
         raw_regrades = d.get("regrades", [])
         if not isinstance(raw_regrades, list) or any(not isinstance(r, dict) for r in raw_regrades):
             raise ValueError("RunResult regrades must be a list of JSON objects")
+        raw_prov = d.get("provenance")
+        if raw_prov is not None:
+            if not isinstance(raw_prov, dict):
+                raise ValueError("RunResult provenance must be a JSON object or None")
+            known = {f.name for f in fields(Provenance)}
+            raw_prov = Provenance(**{k: v for k, v in raw_prov.items() if k in known})
+        if d.get("chain") is not None and not isinstance(d["chain"], dict):
+            raise ValueError("RunResult chain must be a JSON object or None")
         run = RunResult(
             **{
                 **d,
+                "provenance": raw_prov,
                 "attempts": [AttemptRecord(**a) for a in d["attempts"]],
                 "agent_errors": [AgentErrorRecord(**e) for e in raw_errors],
                 "regrades": raw_regrades,

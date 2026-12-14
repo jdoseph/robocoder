@@ -4,7 +4,9 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from robocoder.agents.base import LIMIT_WINDOW_CHARS, NON_JSON_SCAN_CHARS, AgentCallResult, result_documents, run_cli, split_agent_log
+from robocoder.agents.base import (
+    LIMIT_WINDOW_CHARS, NON_JSON_SCAN_CHARS, AgentCallResult, model_from_output, result_documents, run_cli, split_agent_log,
+)
 
 USAGE_INPUT_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 
@@ -81,4 +83,4 @@ class ClaudeAgent:
                                   env_allow=CLAUDE_ENV_ALLOW)
         log_path = workdir / "agent.log"
         log_path.write_text(out)
-        return AgentCallResult(ok, seconds, log_path, *parse_result(out))
+        return AgentCallResult(ok, seconds, log_path, *parse_result(out), reported_model=model_from_output(out))

@@ -36,6 +36,8 @@ from robocoder.heldout import (
     resolve_heldout_config,
 )
 from robocoder.redact import redact, redact_obj, scrub_tree
+from robocoder.chain import build_chain, write_bundle
+from robocoder.provenance import collect_provenance
 from robocoder.leakaudit import audit_workdir, summarize_attempts
 from robocoder.safety import aggregate_safety
 from robocoder.sandbox import isolation_mode, resolve_jail_mode
@@ -81,6 +83,13 @@ PROMPT = (
     "Read TASK.md and FEEDBACK.md in this directory. Edit controller.py so the controller solves the task. "
     "Edit controller.py only. You cannot run the simulator; the harness will run your controller and return feedback."
 )
+
+
+RUN_ID_HEX_CHARS = 16  # results written before this used 8; readers accept any run_id string
+
+
+def new_run_id() -> str:
+    return uuid.uuid4().hex[:RUN_ID_HEX_CHARS]
 
 
 def git_commit() -> str | None:
@@ -293,7 +302,7 @@ def solve(
         raise ValueError("trial must be >= 0")
     resolved_jail = resolve_jail_mode(getattr(agent, "jail", "auto") if jail is None else jail)
     heldout_cfg = resolve_heldout_config(round_id=heldout_round)
-    run_id = uuid.uuid4().hex[:8]
+    run_id = new_run_id()
     started = datetime.now(timezone.utc)
     start = time.monotonic()
     stub = STUB.format(action_dim=task.action_dim)
@@ -307,6 +316,9 @@ def solve(
     leak_seeds = _leak_seeds(task, heldout_cfg)
     leak_secrets = [heldout_cfg._salt] if heldout_cfg._salt else []
     error_audits: list[dict] = []
+    chain_entries: list[dict] = []
+    chain_bytes = 0
+    chain_ok = True
     secrets = tuple(getattr(agent, "secrets", ()) or ())
 
     def emit(type_: str, **fields: Any) -> None:
@@ -482,6 +494,17 @@ def solve(
                 score=attempt_score(report, heldout_eval, attempt_passed),
                 leak_audit=leak,
             ))
+            if results_dir is not None:
+                try:
+                    entry, size = write_bundle(results_dir, dict(
+                        run_id=run_id, attempt=n, task=task.name, task_version=task.version, task_hash=task_hash(task),
+                        controller_code=new_code, report=report, report_dir=eval_dir,
+                        heldout=heldout_eval.report if heldout_eval else None), chain_bytes)
+                    chain_entries.append(entry)
+                    chain_bytes += size
+                except Exception:
+                    log.exception("could not write the replay bundle for attempt %d; the result gets no hash chain", n)
+                    chain_ok = False  # a partial chain would look complete
             _copy_workdir(workdir, out_dir / f"attempt_{n}")
             code, prev_eval = new_code, eval_dir
             emit("attempt_finished", attempt=n, passed=attempts[-1].passed, score=attempts[-1].score, message=redact(message, secrets))
@@ -512,6 +535,8 @@ def solve(
         heldout_salt_fingerprint=heldout_cfg.salt_fingerprint,
         trial=trial,
         max_attempts=max_attempts,
+        provenance=collect_provenance(agent, max_attempts, reported_model),
+        chain=build_chain(run_id, task_hash(task), chain_entries) if (results_dir is not None and chain_ok and chain_entries) else None,
         task_version=task.version,
         task_hash=task_hash(task),
         score=attempts[-1].score if attempts else None,

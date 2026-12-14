@@ -402,3 +402,25 @@ def result_documents(stdout: str) -> list[dict] | None:
     for d in docs:
         flat += [i for i in d if isinstance(i, dict)] if isinstance(d, list) else [d] if isinstance(d, dict) else []
     return flat or None
+
+
+def model_from_output(stdout: str) -> str | None:
+    """The model a CLI reports in its JSON output: a top-level "model", else the `modelUsage` key (claude -p
+    --output-format json) that produced the most output tokens. None when stdout is not JSON or names no model."""
+    docs = result_documents(stdout.split(STDERR_MARK)[0])
+    if not docs:
+        return None
+    for doc in docs:
+        m = doc.get("model")
+        if isinstance(m, str) and m.strip():
+            return m.strip()
+    for doc in docs:
+        usage = doc.get("modelUsage")
+        if isinstance(usage, dict) and usage:
+            def out_tokens(item):
+                v = item[1].get("outputTokens") if isinstance(item[1], dict) else None
+                return v if isinstance(v, (int, float)) else 0
+            name = max(usage.items(), key=out_tokens)[0]
+            if isinstance(name, str) and name:
+                return name
+    return None
