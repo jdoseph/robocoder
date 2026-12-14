@@ -25,6 +25,19 @@ Audit bugs fixed since the ranking was written: clip shows the first failing see
 
 **Original build order (kept for the section layout below):** Open v1 items -> P0 trust and ops -> Trustworthy score 1-6 -> D+E together -> A, F, G, B, H, I, J, C -> Better agent output 7-9 -> Viral 10-13 (incl. SO-101) -> P2 Microduck.
 
+## Scoring-integrity gate
+
+Until every condition holds the leaderboard is labelled **preview** (README block, `LEADERBOARD.md`, web banner), naming the unmet ones (see [ARCHITECTURE.md](ARCHITECTURE.md#scoring-integrity)):
+
+- [x] Step limits are CPU-time based (`29daac4`).
+- [ ] Every grader audit passes (`robocoder audit`; green today, checked each time `robocoder leaderboard` runs).
+- [ ] Only salted held-out seeds are used (published results so far are public-dev; needs a salted round).
+- [ ] Every agent x task pair has k >= 5 trials, ranked by mean with 95% CIs (ranking and CI code shipped; the data is not there yet).
+- [ ] Every row records model, CLI version, budget and a hash-chained replay (recorded for new results; legacy rows lack it).
+- [ ] `robocoder verify` reproduces every published row on a clean checkout (later slice; manual procedure in [QA.md](QA.md)).
+
+Next: the `verify` command, then a k >= 5 salted round for every agent x task pair.
+
 ## Open v1 items
 
 - ~~Remaining code-review findings~~ — *DONE (`fed8645`).*

@@ -196,3 +196,17 @@ agy review of the diff; each finding reproduced with a failing test first. Fixed
 ## failure feedback (lane feedback, 2026-12-14)
 - `tests/test_failure_feedback.py`: first-failure step/time/state, signal min/max/final, clipping fractions, caps and determinism, JSON round trip incl. old reports without `diagnostics`, and an end-to-end `solve` with the scripted agent on `cartpole_balance` asserting attempt 2's FEEDBACK.md contains all three blocks.
 - Known limits: clipping compares the controller's raw command to `action_range`; the signal summary covers observation keys only (not task-internal graded quantities that are not observed); no per-phase breakdown.
+
+
+## Independent reproduction check (manual, until `robocoder verify` exists)
+
+`robocoder verify` (re-run every published row on a clean checkout and diff) is a later slice; the gate marks it unmet. Until then, to reproduce a result:
+
+1. Fresh clone: `rm -rf /tmp/repro && git clone https://github.com/jdoseph/robocoder /tmp/repro && cd /tmp/repro && git checkout <harness_git_sha from the row's provenance>`.
+2. Clean environment: `python3 -m venv /tmp/repro/.venv && /tmp/repro/.venv/bin/pip install -r requirements.lock && /tmp/repro/.venv/bin/pip install -e . && /tmp/repro/.venv/bin/robocoder env-check`.
+3. Check the chain: `.venv/bin/python -c "import json,sys; from pathlib import Path; from robocoder.chain import verify_chain; from robocoder.types import RunResult; r=RunResult.from_json(Path(sys.argv[1]).read_text()); print(verify_chain(r, Path('results')) or 'chain ok')" results/<row>.json` (an empty problem list means the controllers, reports and replay files match the recorded hashes).
+4. Replay the visible seeds: unpack `results/replays/<run_id>/attempt_<n>.json.gz`'s controller and run `robocoder eval <task> controller.py` (or `robocoder replay` on a report directory); compare pass/fail and `trajectory_sha256` per seed with the bundle. Held-out seeds need the round's salt and are checked by their digests only.
+5. Re-run the row: `robocoder run --agent scripted ...` for scripted rows; agent CLI rows depend on the model and are compared by controller, not regenerated.
+6. Diff: `diff <(jq -S 'del(.started_at,.total_wall_seconds,.run_id)' results/<row>.json) <(jq -S 'del(.started_at,.total_wall_seconds,.run_id)' /tmp/repro/results/<new row>.json)`.
+
+Results graded under public-dev seeds can be reproduced by anyone; salted rows need the salt holder.

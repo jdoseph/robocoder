@@ -1704,6 +1704,7 @@ def failure_feedback(work: Path) -> Frames:
 
 FEATURES = {
     "serve": serve_video,
+    "scoring-integrity": scoring_integrity,
     "feedback_loop": feedback_loop,
     "task_suite": task_suite,
     "sandbox": sandbox,
@@ -1734,6 +1735,104 @@ FEATURES = {
     "custom-spec-randomization": custom_spec_randomization,
     "failure-feedback": failure_feedback,
 }
+
+
+def scoring_integrity(work: Path) -> Frames:
+    """Real local runs (reference controller copied by a scripted harness agent, plus the zero-action baseline) into a
+    temp results dir with a temp salt; nothing here is committed or presented as a leaderboard result."""
+    import gzip
+    import shutil
+    from dataclasses import replace as dc_replace
+
+    from robocoder import chain as ch
+    from robocoder.agents import ScriptedAgent
+    from robocoder.audit import run_audit
+    from robocoder.integrity import banner_text, conditions
+    from robocoder.leaderboard import label, load_results, ranking_table
+    from robocoder.loop import solve
+    from robocoder.types import RunResult
+
+    class RefAgent:
+        name, model, jail = "scripted", "reference", "auto"
+
+        def __init__(self, task):
+            self.task = task
+
+        def write_controller(self, workdir, prompt):
+            from robocoder.agents.base import AgentCallResult
+
+            shutil.copy(self.task.reference_path, workdir / "controller.py")
+            (workdir / "agent.log").write_text("reference controller copied\n")
+            return AgentCallResult(True, 0.0, workdir / "agent.log")
+
+    task = get_task("arm_reach")
+    res = work / "results"
+    os.environ["ROBOCODER_HELDOUT_REPORTS_DIR"] = str(work / "private")
+    os.environ["ROBOCODER_HELDOUT_SALT"] = "video-demo-salt-not-a-real-round"
+    try:
+        for i in range(5):
+            solve(task, RefAgent(task), 2, work / "runs", res, render=False, trial=i)
+            solve(task, ScriptedAgent(), 2, work / "runs", res, render=False, trial=i)
+        os.environ.pop("ROBOCODER_HELDOUT_SALT")
+        solve(task, RefAgent(task), 2, work / "runs", res, render=False, trial=9)  # public-dev: no salt
+    finally:
+        os.environ.pop("ROBOCODER_HELDOUT_SALT", None)
+        os.environ.pop("ROBOCODER_HELDOUT_REPORTS_DIR", None)
+    runs = load_results(res)
+    rows = run_audit()
+    audit_ok = bool(rows) and all(r.ok for r in rows)
+    conds = conditions(runs, audit_ok, f"{sum(r.ok for r in rows)}/{len(rows)} audit controllers ok")
+    frames = card("Scoring integrity", [
+        "Until the gate holds, the leaderboard says 'preview'",
+        "and names what is still missing.",
+        "",
+        "Demo: real local runs on arm_reach (a scripted harness",
+        "agent, 2 attempts each, temp salt, temp results dir).",
+        "Not a leaderboard result.",
+    ], 4, ACCENT, size=17)
+    frames += card("Preview banner (computed from the data)", [
+        *[f"{'met  ' if c.met else 'UNMET'} {c.label}" for c in conds],
+        "",
+        *wrap(next((c.detail for c in conds if c.id == "salted"), ""), 60),
+        *wrap(next((c.detail for c in conds if c.id == "verify"), ""), 60),
+    ], 7, BAD, mono=True, size=12)
+    ref = next(r for r in runs if r.heldout_mode == "salted" and r.model == "reference")
+    pv = ref.provenance
+    frames += card("One result row records its provenance", [
+        f"model          {pv.model}  ({pv.model_source})",
+        f"cli            {pv.cli_name} {pv.cli_version}",
+        f"max_attempts   {pv.max_attempts}",
+        f"token budget   {pv.token_budget}   cost budget {pv.cost_budget_usd}",
+        f"harness        {str(pv.harness_git_sha)[:12]}  dirty={pv.harness_dirty}",
+        f"python         {pv.python_version}",
+        f"heldout_mode   {ref.heldout_mode}",
+        f"chain head     {ref.chain['head'][:24]}...",
+    ], 5, ACCENT, mono=True, size=14)
+    header, body = ranking_table(runs)
+    pd = next(r for r in runs if r.heldout_mode != "salted")
+    frames += card("Ranking: eligible rows only, 95% CIs", [
+        *[line for r in body for line in (f"#{r[0]} {r[1]}: pass rate {r[4]}", f"    {r[3]} trials/task, {r[6]}")],
+        "",
+        f"1 run with heldout_mode={pd.heldout_mode} is excluded.",
+        "Wilson 95% interval; fewer than 5 trials = preview.",
+    ], 6, GOOD, mono=True, size=13)
+    bundle = json.loads(gzip.decompress((res / ref.chain["attempts"][0]["replay_file"]).read_bytes()))
+    actions = bundle["seeds"]["0"]["replay"]["actions"]
+    frames += clip(_resim_frames(task, 0, actions, work, "si_clip"),
+                   "Replayed from the stored bundle: only logged actions, seed 0.", ACCENT, dup=1)
+    problems = ch.verify_chain(ref, res)
+    frames += card("verify_chain on the result", [
+        f"problems: {problems or 'none'}",
+        f"{len(ref.chain['attempts'])} attempt(s), head {ref.chain['head'][:20]}...",
+        "Visible seeds replay; held-out seeds are stored as hashes only.",
+    ], 4, GOOD, mono=True, size=14)
+    bad = work / "tampered"
+    shutil.copytree(res, bad)
+    f = bad / ref.chain["attempts"][0]["replay_file"]
+    f.write_bytes(f.read_bytes()[:-8] + b"\x00" * 8)
+    tp = ch.verify_chain(ref, bad)
+    frames += card("Flip a few bytes of the replay file", [*wrap("; ".join(tp), 62)], 5, BAD, mono=True, size=14)
+    return frames
 
 
 def main(argv: list[str] | None = None) -> None:
