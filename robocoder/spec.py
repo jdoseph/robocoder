@@ -11,14 +11,16 @@ spec.json) so task_hash covers the spec. Custom tasks never enter robocoder.task
 
 from __future__ import annotations
 
-import atexit
 import copy
 import hashlib
 import json
 import math
 import shutil
 import tempfile
+import threading
 import tomllib
+import weakref
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -646,7 +648,6 @@ def _write_task_dir(spec: CustomTaskSpec, h: str, name: str) -> tuple[Path, Path
     """Temp dir with the rig's scene (+ safety.toml), the spec JSON and a README, so task_hash covers the spec."""
     base_dir = Path(__file__).parent / "tasks" / spec.rig
     d = Path(tempfile.mkdtemp(prefix=f"robocoder_{name}_"))
-    atexit.register(shutil.rmtree, d, ignore_errors=True)
     shutil.copy(base_dir / "scene.xml", d / "scene.xml")
     if (base_dir / "safety.toml").is_file():
         shutil.copy(base_dir / "safety.toml", d / "safety.toml")
@@ -658,7 +659,9 @@ def _write_task_dir(spec: CustomTaskSpec, h: str, name: str) -> tuple[Path, Path
     return d / "scene.xml", d / "README.md", d / "reference_controller.py"
 
 
-_COMPILED: dict[str, TaskSpec] = {}
+COMPILED_CACHE_MAX = 64  # LRU bound on compiled custom tasks held in memory
+_COMPILED: "OrderedDict[str, TaskSpec]" = OrderedDict()
+_COMPILED_LOCK = threading.RLock()
 
 
 def compile_task(spec: CustomTaskSpec) -> TaskSpec:
@@ -668,8 +671,11 @@ def compile_task(spec: CustomTaskSpec) -> TaskSpec:
     The result is cached per hash and is NOT registered in robocoder.tasks.TASKS. Run validate_gate() first.
     """
     h = spec_hash(spec)
-    if h in _COMPILED:
-        return _COMPILED[h]
+    with _COMPILED_LOCK:
+        cached = _COMPILED.get(h)
+        if cached is not None:
+            _COMPILED.move_to_end(h)
+            return cached
     name = f"custom_{h[:12]}"
     base = _rig_module(spec.rig)
     xml, readme, ref = _write_task_dir(spec, h, name)
@@ -736,7 +742,17 @@ def compile_task(spec: CustomTaskSpec) -> TaskSpec:
         progress=progress,
         version=int(h[:12], 16),  # integer (RunResult.task_version must be an int): the first 48 bits of the spec hash
     )
-    _COMPILED[h] = task
+    # The temp dir lives exactly as long as this TaskSpec object: it is removed when the last reference goes away
+    # (cache eviction alone never deletes files an in-flight run may still read) or at interpreter exit.
+    weakref.finalize(task, shutil.rmtree, xml.parent, ignore_errors=True)
+    with _COMPILED_LOCK:
+        winner = _COMPILED.get(h)
+        if winner is not None:  # another thread compiled the same spec meanwhile; keep one entry
+            _COMPILED.move_to_end(h)
+            return winner
+        _COMPILED[h] = task
+        while len(_COMPILED) > max(1, COMPILED_CACHE_MAX):
+            _COMPILED.popitem(last=False)
     return task
 
 

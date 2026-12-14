@@ -56,18 +56,26 @@ def salt_fingerprint(salt: str) -> str:
     return hashlib.sha256(salt.encode("utf-8")).hexdigest()[:8]
 
 
+REPO_ROOT = Path(__file__).resolve().parent.parent  # the default salt is also looked up here, so the cwd cannot hide it
+
+
 def load_salt(salt_path: Path | None = None) -> tuple[str | None, SaltSource]:
+    """Salt from ROBOCODER_HELDOUT_SALT, else the salt file (explicit path; or ./.robocoder/heldout_salt, then the repo
+    root's). A salt file that exists but is empty or unreadable raises ValueError: never a silent public-dev fallback."""
     env_salt = os.environ.get(SALT_ENV_VAR, "").strip()
     if env_salt:
         return env_salt, "env"
-    path = DEFAULT_SALT_PATH if salt_path is None else Path(salt_path)
-    if path.is_file():
+    candidates = [Path(salt_path)] if salt_path is not None else [DEFAULT_SALT_PATH, REPO_ROOT / DEFAULT_SALT_PATH]
+    for path in candidates:
+        if not path.is_file():
+            continue
         try:
             file_salt = path.read_text(encoding="utf-8").strip()
-        except OSError:
-            file_salt = ""
-        if file_salt:
-            return file_salt, "file"
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ValueError(f"held-out salt file {path} exists but cannot be read ({exc}); fix or remove it") from exc
+        if not file_salt:
+            raise ValueError(f"held-out salt file {path} exists but is empty; fix or remove it (it would silently mean public-dev)")
+        return file_salt, "file"
     return None, "none"
 
 
