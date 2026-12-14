@@ -1918,6 +1918,8 @@ def verify_cert(work: Path) -> Frames:
     ], 5.0, GOOD)
     assert all(fr.shape == (H, W, 3) and fr.std() > 5 for fr in frames[:: FPS // 2]), "blank frame"
     assert 10 <= len(frames) / FPS <= 40, len(frames) / FPS
+    return frames
+
 
 def serve_run_flow(work: Path) -> Frames:
     """In-process `robocoder serve` run flow: POST /api/runs, 429 concurrency guard, SSE stream, MuJoCo footage, canary audit, cancel."""
