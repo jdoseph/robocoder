@@ -18,7 +18,7 @@ A round pusher moves on a flat table seen from above (x right, y up). A square b
 `block_yaw` and `block_yaw_rate` are scalars; every other value is a list of floats. The wall never moves, so `wall_upper` and `wall_lower` are constant within an episode.
 
 ## Action
-`[vx, vy]` desired pusher velocity in m/s, each clipped to [-0.5, 0.5]. A velocity servo (force limit about 30 N) tracks it, so the pusher follows the command within a few control steps.
+`[vx, vy]` desired pusher velocity in m/s, each clipped to [-0.5, 0.5]. A velocity servo (gain 30 N per m/s of velocity error, no separate force cap) tracks it, so the pusher follows the command within a few control steps.
 
 ## Physics
 Pusher: sphere of radius 0.03 m, mass 1 kg. Block: 0.08 m by 0.08 m square, mass 0.5 kg, linear damping 3 N·s/m, yaw damping 0.02 N·m·s/rad. Contact friction coefficient 0.2 for pusher-block, block-wall and pusher-wall contacts, so an off-centre push rotates the block. Control rate 50 Hz.
@@ -36,3 +36,6 @@ The gap centre `gap_y` is uniform in [-0.10, 0.10] m and the gap width is unifor
 
 ## Success
 The block centre is within 0.05 m of the goal centre at any time before t = 20 s. Block yaw does not matter. Failure: the time limit of 20 s passes without that happening (`timeout`). There are no other failure conditions and no other rules.
+
+## Held-out evaluation
+Held-out seeds randomize the pusher and block masses (±10 %), friction (±20 %), damping (±20 %), servo gain (±10 %), add sensor noise to the observation your controller receives (up to 0.001 m / rad on positions and angles, 0.01 m/s / rad/s on velocities) and delay the action by 0 or 1 control steps. The grader always uses the true, noise-free state.

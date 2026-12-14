@@ -1477,7 +1477,7 @@ def task_ladder(work: Path) -> Frames:
     new = ["cartpole_swingup", "block_push_wall", "acrobot_swingup"]
     checks = {
         "cartpole_swingup": ["grader: cart |x| < 0.8 m the whole time,", "pole |angle| < 0.2 rad for the last 3 s of 14 s,", "force limit 3 N"],
-        "block_push_wall": ["grader: block centre within 0.05 m of the goal", "before 20 s; the goal is behind a wall", "with one gap the block must pass through"],
+        "block_push_wall": ["grader: block centre within 0.05 m of the goal", "before 20 s; the goal is behind a wall", "with one gap (going around an end is legal)"],
         "acrobot_swingup": ["grader: tip height z >= 1.6 m for 1.0 s", "in a row before 40 s; torque only at the", "elbow, limit 8 N*m, shoulder is passive"],
     }
     frames = card("task ladder: harder built-in tasks", [
