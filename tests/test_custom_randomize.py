@@ -94,3 +94,17 @@ def test_heldout_evaluate_randomizes_custom_task(tmp_path):
     assert all(s.randomization["body_mass_scale"] != 1.0 for s in rep.seeds)
     vis = evaluate(t, ref, [3], tmp_path / "v", render=False)
     assert vis.seeds[0].randomization is None
+
+
+def test_ranges_finer_than_sampler_rounding_rejected():
+    # sample_params rounds to 6 dp; such a range would sample outside [lo, hi] / collapse to nominal and break replay
+    with pytest.raises(SpecError, match="decimal"):
+        mk(randomize={"ranges": {"sensor_noise_q_std": [1e-7, 2e-7]}})
+    with pytest.raises(SpecError, match="decimal"):
+        mk(randomize={"ranges": {"body_mass_scale": [1.0000006, 1.0000009]}})
+
+
+def test_explicit_nominal_entries_hash_like_omitted():
+    a = mk(randomize={"ranges": {"body_mass_scale": [0.9, 1.1]}})
+    b = mk(randomize={"ranges": {"body_mass_scale": [0.9, 1.1], "geom_friction_scale": [1.0, 1.0]}})
+    assert spec_hash(a) == spec_hash(b)

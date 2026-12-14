@@ -252,7 +252,13 @@ def _parse_randomize(raw: Any) -> dict[str, Any]:
             if lo != int(lo) or hi != int(hi):
                 raise SpecError("randomize.ranges.latency_steps must be whole control steps")
             lo, hi = int(lo), int(hi)
+        if key != "latency_steps" and (round(lo, 6) != lo or round(hi, 6) != hi):
+            raise SpecError(f"randomize.ranges.{key}: bounds may have at most 6 decimal places (the sampler rounds draws to 6)")
+        if lo == hi == (0 if key == "latency_steps" else 1.0 if key.endswith("_scale") else 0.0):
+            continue  # an explicit nominal entry equals an omitted one: keep the canonical form (and hash) unique
         out[key] = [lo, hi]
+    if not out:
+        raise SpecError("randomize.ranges are all nominal; give at least one parameter a non-trivial range")
     if all(lo == hi == (0 if k == "latency_steps" else 1.0 if k.endswith("_scale") else 0.0) for k, (lo, hi) in out.items()):
         raise SpecError("randomize.ranges are all nominal; give at least one parameter a non-trivial range")
     return {"ranges": out}

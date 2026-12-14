@@ -208,6 +208,12 @@ def register_spec(spec: CustomTaskSpec, registry_dir: Path | None = None) -> tup
             current = _read_entry(dir_fd, f"{name}.json", reg / f"{name}.json")
         except CustomTaskError:
             current = None
+            try:
+                mode = os.lstat(f"{name}.json", dir_fd=dir_fd).st_mode
+            except OSError:
+                mode = stat.S_IFREG
+            if stat.S_ISDIR(mode) or stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode):
+                raise CustomTaskError(f"{reg / (name + '.json')}: registry entry is not a regular file")
         if current != text:  # missing, or tampered/corrupt: rewrite the canonical content (the name is the hash)
             st = None
             try:

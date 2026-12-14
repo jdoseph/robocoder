@@ -97,3 +97,13 @@ def test_concurrent_registration_against_tamper(tmp_path):
     with mp.get_context("fork").Pool(4) as pool:
         pool.map(_reg, [(str(reg),)] * 12)
     assert p.read_text() == SPEC.to_json()
+
+
+def test_directory_at_entry_path_is_a_clean_error(tmp_path):
+    from robocoder.customtasks import custom_name
+
+    reg = tmp_path / "reg"
+    reg.mkdir()
+    (reg / f"{custom_name(SPEC)}.json").mkdir()
+    with pytest.raises(CustomTaskError):
+        register_spec(SPEC, reg)
