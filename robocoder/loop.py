@@ -40,7 +40,7 @@ from robocoder.leakaudit import audit_workdir, summarize_attempts
 from robocoder.safety import aggregate_safety
 from robocoder.sandbox import isolation_mode, resolve_jail_mode
 from robocoder.taskversion import task_hash
-from robocoder.types import AgentErrorRecord, AttemptRecord, EpisodeReport, RunResult, TaskSpec
+from robocoder.types import AgentErrorRecord, AttemptRecord, EpisodeReport, RunResult, SeedResult, TaskSpec
 
 log = logging.getLogger(__name__)
 SEEDS = [0, 1, 2]
@@ -115,10 +115,16 @@ def prepare_workdir(task: TaskSpec, workdir: Path, previous_code: str, previous:
     (workdir / "FEEDBACK.md").write_text(f"Result of your previous controller.\n\n{note}{text}")
 
 
-def make_clip(report: EpisodeReport, dest: Path) -> bool:
-    """Encodes the seed 0 GIF as MP4. Returns False if there is nothing to encode or encoding fails."""
-    seed0 = next((s for s in report.seeds if s.seed == 0), None)
-    if seed0 is None or not seed0.gif:
+def pick_clip_seed(report: EpisodeReport) -> SeedResult | None:
+    """The seed whose GIF becomes the clip: the first failing seed, else seed 0; falls back to the next seed with a GIF."""
+    ordered = sorted(report.seeds, key=lambda s: (s.passed, s.seed))
+    return next((s for s in ordered if s.gif), None)
+
+
+def make_clip(report: EpisodeReport, dest: Path, chosen: SeedResult | None = None) -> bool:
+    """Encodes the pick_clip_seed() GIF (or `chosen`) as MP4. Returns False if there is nothing to encode or encoding fails."""
+    chosen = chosen or pick_clip_seed(report)
+    if chosen is None:
         return False
     try:
         import imageio_ffmpeg
@@ -130,7 +136,7 @@ def make_clip(report: EpisodeReport, dest: Path) -> bool:
         return False
     dest.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
-        ffmpeg, "-y", "-loglevel", "error", "-i", seed0.gif,
+        ffmpeg, "-y", "-loglevel", "error", "-i", chosen.gif,
         "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(dest),
     ]
     try:
@@ -412,9 +418,12 @@ def solve(
                 stopped_reason = "cancelled"
                 break
             clip = None
+            clip_seed = clip_seed_passed = None
             if results_dir is not None and render:
                 rel = f"clips/{run_id}_a{n}.mp4"
-                clip = rel if make_clip(report, results_dir / rel) else None
+                chosen = pick_clip_seed(report)
+                if chosen is not None and make_clip(report, results_dir / rel, chosen):
+                    clip, clip_seed, clip_seed_passed = rel, chosen.seed, chosen.passed
 
             reasons, message = summarize(report)
             try:
@@ -458,6 +467,8 @@ def solve(
                 output_tokens=call.output_tokens,
                 cost_usd=call.cost_usd,
                 clip=clip,
+                clip_seed=clip_seed,
+                clip_seed_passed=clip_seed_passed,
                 heldout_passed=heldout_passed,
                 heldout_pass_rate=heldout_rate,
                 heldout_randomization=heldout_rand,

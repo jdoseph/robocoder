@@ -129,6 +129,8 @@ class AttemptRecord:
     output_tokens: int | None = None
     cost_usd: float | None = None
     clip: str | None = None
+    clip_seed: int | None = None  # seed whose GIF the clip shows (first failing seed, else 0); None for old runs
+    clip_seed_passed: bool | None = None  # whether that clipped seed passed; None for old runs / no clip
     heldout_passed: bool | None = None
     heldout_pass_rate: float | None = None
     safety: dict[str, Any] | None = None  # aggregate_safety() over the attempt's seeds

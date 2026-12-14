@@ -91,7 +91,7 @@ export function playView(runs, deps, route) {
           return b;
         });
         list.append(...btns);
-        kids.push(list, clipEl(run.attempts[state.at].clip));
+        kids.push(list, clipEl(run.attempts[state.at].clip, run.attempts[state.at].clip_seed, run.attempts[state.at].clip_seed_passed, run.attempts[state.at].heldout_passed));
       }
     } else if (state.task) {
       const n = runs.filter((r) => r.task === state.task).length;

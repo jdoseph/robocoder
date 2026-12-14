@@ -250,9 +250,17 @@ function diffView(text) {
   return pre;
 }
 
-function clipEl(clip) {
+// Label describes the clipped seed, not the attempt: clipSeedPassed false -> failed, true -> passed (plus a
+// held-out note when the attempt itself failed only on held-out seeds). Old runs lack clip_seed_passed: no verdict.
+function clipEl(clip, clipSeed, clipSeedPassed, heldoutPassed) {
   const u = baseUrl && sameOriginUrl(clip, baseUrl);
-  return u ? el("video", { controls: "", preload: "metadata", src: u.href }) : el("p", { class: "muted" }, "No clip");
+  if (!u) return el("p", { class: "muted" }, "No clip");
+  const video = el("video", { controls: "", preload: "metadata", src: u.href });
+  if (!Number.isInteger(clipSeed)) return video;
+  const verdict = clipSeedPassed === false ? " (failed)"
+    : clipSeedPassed === true ? (heldoutPassed === false ? " (passed; failed on held-out seeds)" : " (passed)") : "";
+  const label = el("p", { class: "muted clip-seed" }, `clip: seed ${clipSeed}${verdict}`);
+  return el("div", {}, video, label);
 }
 
 // Mirrors episode.safety_line / safety.aggregate_safety: clamp share of steps plus any typed trip code.
@@ -351,7 +359,7 @@ function runView(runs, id) {
     const reasons = at.failure_reasons;
     const phys = physicsEl(at.heldout_randomization);
     detail.replaceChildren(
-      clipEl(at.clip),
+      clipEl(at.clip, at.clip_seed, at.clip_seed_passed, at.heldout_passed),
       el("h2", {}, at.passed ? "Passed" : "Failed"),
       failureP(at),
       ...(at.safety ? [safetyEl(at.safety)] : []),

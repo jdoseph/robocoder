@@ -13,7 +13,7 @@
         "controller_code": "def control(obs, t):\n    return [0.0]\n",
         "diff_from_previous": "",
         "input_tokens": 5200, "output_tokens": 800, "cost_usd": 0.03,
-        "clip": "clips/cartpole_1.mp4"
+        "clip": "clips/cartpole_1.mp4", "clip_seed": 1, "clip_seed_passed": false
       },
       {
         "attempt": 2, "passed": true, "failure_reasons": [],
@@ -22,7 +22,7 @@
         "controller_code": "def control(obs, t):\n    return [10.0 * obs['pole_angle'] + 2.0 * obs['pole_vel']]\n",
         "diff_from_previous": "--- attempt_1/controller.py\n+++ attempt_2/controller.py\n@@ -1,2 +1,2 @@\n def control(obs, t):\n-    return [0.0]\n+    return [10.0 * obs['pole_angle'] + 2.0 * obs['pole_vel']]\n",
         "input_tokens": 7400, "output_tokens": 1100, "cost_usd": 0.05,
-        "clip": "clips/cartpole_2.mp4"
+        "clip": "clips/cartpole_2.mp4", "clip_seed": 0, "clip_seed_passed": true
       }
     ]
   },
