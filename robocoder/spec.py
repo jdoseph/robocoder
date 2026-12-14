@@ -59,13 +59,26 @@ LIMIT_MAX = 2.0
 SUBJECT_NAMES = {"ee": "end effector", "block": "block", "pusher": "pusher"}
 
 _KEYS = {"rig", "goal", "target", "tolerance", "time_limit"}
-_OPTIONAL_KEYS = {"check"}
+_OPTIONAL_KEYS = {"check", "randomize"}
 _TERM_KEYS = {
     "reached": {"op", "subject", "at", "tol"},
     "within_limit": {"op", "subject", "quantity", "max"},
     "held_for": {"op", "term", "seconds"},
     "all": {"op", "terms"},
     "any": {"op", "terms"},
+}
+
+
+# Allowed [lo, hi] envelope per randomizable parameter (names and meaning: robocoder/randomize.py). Tighter than "anything
+# positive" so a spec cannot request physics no reference could ever pass or that blows up the simulation.
+RANDOMIZE_BOUNDS: dict[str, tuple[float, float]] = {
+    "body_mass_scale": (0.5, 2.0),
+    "geom_friction_scale": (0.5, 2.0),
+    "joint_damping_scale": (0.5, 2.0),
+    "actuator_gain_scale": (0.5, 2.0),
+    "sensor_noise_q_std": (0.0, 0.01),
+    "sensor_noise_qd_std": (0.0, 0.1),
+    "latency_steps": (0, 2),
 }
 
 
@@ -211,6 +224,40 @@ def default_check(rig: str, tolerance: float) -> dict[str, Any]:
     return {"op": "reached", "subject": "block", "at": "target", "tol": tolerance}
 
 
+def _parse_randomize(raw: Any) -> dict[str, Any]:
+    """Validate a spec's ``randomize`` section: ``{"ranges": {param: [lo, hi]}}``. Same parameters and semantics as a
+    built-in randomize.toml (held-out seeds only; unlisted parameters stay nominal). Returns the canonical form."""
+    if not isinstance(raw, dict):
+        raise SpecError(f"randomize must be an object, got {type(raw).__name__}")
+    extra = sorted(set(raw) - {"ranges"})
+    if extra:
+        raise SpecError(f"randomize: unknown keys {extra}")
+    ranges = raw.get("ranges")
+    if not isinstance(ranges, dict) or not ranges:
+        raise SpecError("randomize.ranges must be a non-empty object of parameter -> [lo, hi]")
+    out: dict[str, list[float]] = {}
+    for key in sorted(ranges):
+        if key not in RANDOMIZE_BOUNDS:
+            raise SpecError(f"randomize.ranges: unknown parameter {key!r}; known: {sorted(RANDOMIZE_BOUNDS)}")
+        pair = ranges[key]
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            raise SpecError(f"randomize.ranges.{key} must be two numbers [lo, hi]")
+        lo, hi = _num(pair[0], f"randomize.ranges.{key}[0]"), _num(pair[1], f"randomize.ranges.{key}[1]")
+        if lo > hi:
+            raise SpecError(f"randomize.ranges.{key} has lo > hi")
+        bmin, bmax = RANDOMIZE_BOUNDS[key]
+        if not (bmin <= lo and hi <= bmax):
+            raise SpecError(f"randomize.ranges.{key} {[lo, hi]} out of the allowed range {[bmin, bmax]}")
+        if key == "latency_steps":
+            if lo != int(lo) or hi != int(hi):
+                raise SpecError("randomize.ranges.latency_steps must be whole control steps")
+            lo, hi = int(lo), int(hi)
+        out[key] = [lo, hi]
+    if all(lo == hi == (0 if k == "latency_steps" else 1.0 if k.endswith("_scale") else 0.0) for k, (lo, hi) in out.items()):
+        raise SpecError("randomize.ranges are all nominal; give at least one parameter a non-trivial range")
+    return {"ranges": out}
+
+
 @dataclass(frozen=True)
 class CustomTaskSpec:
     target: tuple[float, float, float]
@@ -219,6 +266,7 @@ class CustomTaskSpec:
     rig: str = "arm_reach"
     goal: str = "reach"
     check: Any = field(default=None)  # check-term dict; None means the rig default (always normalised to a dict)
+    randomize: Any = field(default=None)  # held-out domain randomization ({"ranges": ...}); None = nominal physics
 
     def __post_init__(self) -> None:
         if self.rig not in RIGS:
@@ -255,6 +303,8 @@ class CustomTaskSpec:
         if not any(n["op"] == "reached" for n in _walk(check)):
             raise SpecError("check must contain at least one reached term (a goal needs a target to reach)")
         object.__setattr__(self, "check", check)
+        if self.randomize is not None:
+            object.__setattr__(self, "randomize", _parse_randomize(self.randomize))
 
     @staticmethod
     def _check_arm_target(t: tuple[float, float, float]) -> None:
@@ -316,9 +366,16 @@ class CustomTaskSpec:
             rig=d["rig"],
             goal=d["goal"],
             check=d.get("check", None) if "check" in d else None,
+            randomize=_parse_randomize(d["randomize"]) if "randomize" in d else None,
         )
 
     def to_dict(self) -> dict[str, Any]:
+        d = self._base_dict()
+        if self.randomize is not None:  # absent when unset, so specs without it keep their original hash
+            d["randomize"] = copy.deepcopy(self.randomize)
+        return d
+
+    def _base_dict(self) -> dict[str, Any]:
         return {
             "rig": self.rig,
             "goal": self.goal,
@@ -522,6 +579,9 @@ def render_brief(spec: CustomTaskSpec, name: str, h: str) -> str:
         "",
         "## Start",
         _start_text(spec),
+        *(["", "The final held-out seeds also vary the physics (masses, friction, damping, actuator strength, sensor noise "
+           "and/or action delay) by a modest amount, so a controller that only works on the nominal model can fail them. "
+           "Prefer feedback over open-loop timing."] if spec.randomize is not None else []),
         "",
         "## Success",
         f"The episode passes at the first moment the condition below is true, if that is before t = {_fmt(spec.time_limit)} s; "
@@ -565,6 +625,17 @@ def _rig_module(rig: str) -> Any:
     return base
 
 
+def _randomize_toml(spec: CustomTaskSpec, base_dir: Path) -> str:
+    """randomize.toml for a spec: its ranges (unlisted parameters nominal) + the rig's sensor-noise observation keys."""
+    rig = tomllib.loads((base_dir / "randomize.toml").read_text(encoding="utf-8"))
+    nominal = {k: [1.0, 1.0] if k.endswith("_scale") else [0, 0] if k == "latency_steps" else [0.0, 0.0] for k in RANDOMIZE_BOUNDS}
+    ranges = {**nominal, **spec.randomize["ranges"]}
+    lines = ["enabled = true", "", "[ranges]"] + [f"{k} = {json.dumps(ranges[k])}" for k in RANDOMIZE_BOUNDS]
+    noise = rig.get("noise", {})
+    lines += ["", "[noise]", f"q_keys = {json.dumps(list(noise.get('q_keys', ())))}", f"qd_keys = {json.dumps(list(noise.get('qd_keys', ())))}"]
+    return "\n".join(lines) + "\n"
+
+
 def _write_task_dir(spec: CustomTaskSpec, h: str, name: str) -> tuple[Path, Path, Path]:
     """Temp dir with the rig's scene (+ safety.toml), the spec JSON and a README, so task_hash covers the spec."""
     base_dir = Path(__file__).parent / "tasks" / spec.rig
@@ -574,6 +645,8 @@ def _write_task_dir(spec: CustomTaskSpec, h: str, name: str) -> tuple[Path, Path
     if (base_dir / "safety.toml").is_file():
         shutil.copy(base_dir / "safety.toml", d / "safety.toml")
     shutil.copy(base_dir / "reference_controller.py", d / "reference_controller.py")
+    if spec.randomize is not None:
+        (d / "randomize.toml").write_text(_randomize_toml(spec, base_dir), encoding="utf-8")
     (d / "spec.json").write_text(spec.to_json(), encoding="utf-8")
     (d / "README.md").write_text(render_brief(spec, name, h), encoding="utf-8")
     return d / "scene.xml", d / "README.md", d / "reference_controller.py"

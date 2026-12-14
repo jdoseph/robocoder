@@ -11,7 +11,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from robocoder.tasks import TASKS, get_task
+from robocoder.customtasks import CustomTaskError, registry_for_results, resolve_task
+from robocoder.tasks import TASKS
 
 DEFAULTS = {"max_attempts": 4, "timeout": None, "trials": 1, "model": "default", "jail": "auto", "heldout_round": None}
 
@@ -44,7 +45,7 @@ def _int(path, name, v):
     return v
 
 
-def load_suite(path: Path) -> list[dict]:
+def load_suite(path: Path, results_dir: Path = Path("results")) -> list[dict]:
     """Expand a suite TOML into (agent, model, task, trial) job dicts (defaults + per-job overrides)."""
     data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     unknown = set(data) - set(DEFAULTS) - {"job"}
@@ -82,11 +83,13 @@ def load_suite(path: Path) -> list[dict]:
             raise ValueError(f"{where}: 'tasks' must be \"all\", a task name, or a list of task names")
         for name in names:
             try:
-                get_task(name)
+                resolve_task(name, registry_for_results(results_dir))
             except KeyError as exc:
                 raise ValueError(f"{where}: unknown task {name!r}") from exc
+            except CustomTaskError as exc:
+                raise ValueError(f"{where}: task {name!r}: {exc}") from exc
             for trial in range(cfg["trials"]):
-                jobs.append({"agent": entry["agent"], "task": name, "trial": trial, **cfg})
+                jobs.append({"agent": entry["agent"], "task": name, "trial": trial, "registry": str(registry_for_results(results_dir)), **cfg})
     if not jobs:
         raise ValueError(f"{path}: suite expands to zero jobs")
     return jobs
@@ -233,7 +236,7 @@ def _context(jobs: list[dict]):
 def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, results_dir: Path = Path("results")) -> int:
     from robocoder import cli, loop
 
-    jobs = load_suite(suite_path)
+    jobs = load_suite(suite_path, results_dir)
     commit, heldout_for = _context(jobs)
     sp = state_path(suite_path, results_dir)
     state = load_state(sp)

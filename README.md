@@ -84,6 +84,7 @@ What to build next, ranked: [docs/MUST_HAVES.md](docs/MUST_HAVES.md).
 - [Partial credit](docs/videos/partial-credit.mp4)
 - [Playground shell (read-only `#/play`)](docs/videos/playground-shell.mp4)
 - [Custom tasks from the command line (`run --spec`)](docs/videos/custom-spec-cli.mp4)
+- [Custom spec domain randomization (held-out seeds)](docs/videos/custom-spec-randomization.mp4)
 - [Scoring fixes (clip seed, CPU-time limits, env allowlist, so101 reference)](docs/videos/scoring-fixes.mp4)
 - [Pinned environment (dependency lock)](docs/videos/pinned-env.mp4)
 - [Task ladder: three harder tasks (cartpole_swingup, block_push_wall, acrobot_swingup)](docs/videos/task-ladder.mp4)
@@ -173,5 +174,7 @@ How robocoder differs: it benchmarks whole coding-agent products (Claude Code, A
 MIT.
 
 ### Custom tasks ("any task") from the command line
+
+A spec may carry an optional `"randomize": {"ranges": {"body_mass_scale": [0.8, 1.2], ...}}` section (same parameters as the built-in `randomize.toml`) so held-out seeds run under randomized physics; and `robocoder suite` can list `custom_<hash12>` tasks once registered.
 
 `robocoder run --spec my_spec.json` takes the same spec JSON as `robocoder spec check` (see `docs/design/playground.md`). The spec is validated by `CustomTaskSpec.from_json` and the zero-action gate (invalid: `spec invalid: ...`, exit 2), compiled to `custom_<hash12>` with a generated agent brief (observation table, action, physics, timing, start, success), and run through the normal solve loop: same grading, held-out seeds, anti-cheat, sandbox and results layout as built-in tasks. `--spec` and `--task` are mutually exclusive. The canonical spec JSON is saved as `results/custom_specs/custom_<hash12>.json` (override the directory with `ROBOCODER_CUSTOM_SPECS_DIR`) so `--task custom_<hash12>`, `eval`, `replay`, `regrade`, `leak-audit`, `--workers` processes and the leaderboard can rebuild the task later. Commit that file together with the results that reference it, otherwise those runs show up as graded under unknown task rules. The registry is verified on every load: name must match `custom_` + 12 hex digits, no symlinks (entry, registry directory or its parent), size-limited, re-parsed, the recomputed hash must equal the name, and the zero-action gate is re-run (a planted trivially-satisfied entry is rejected). `reference` and `audit` take built-in tasks only. The brief lists the rig's enforced safety envelope (`arm_reach`). Custom tasks use the rig scene without domain randomization, so held-out seeds share the visible target.

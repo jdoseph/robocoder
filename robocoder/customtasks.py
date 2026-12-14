@@ -14,8 +14,8 @@ from __future__ import annotations
 import errno
 import os
 import re
+import secrets
 import stat
-import tempfile
 from pathlib import Path
 
 from robocoder.spec import CustomTaskSpec, SpecError, compile_task, spec_hash, validate_gate
@@ -56,15 +56,19 @@ def read_spec_text(path: Path, *, limit: int = MAX_SPEC_BYTES) -> str:
             raise CustomTaskError(f"{path}: refusing to read a symlink") from None
         raise CustomTaskError(f"{path}: {exc.strerror or exc}") from None
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise CustomTaskError(f"{path}: not a regular file")
-        if st.st_size > limit:
-            raise CustomTaskError(f"{path}: spec file too large ({st.st_size} bytes, limit {limit})")
-        with os.fdopen(fd, "rb", closefd=False) as fh:
-            data = fh.read(limit + 1)
+        return _read_fd(fd, path, limit)
     finally:
         os.close(fd)
+
+
+def _read_fd(fd: int, path: Path, limit: int) -> str:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        raise CustomTaskError(f"{path}: not a regular file")
+    if st.st_size > limit:
+        raise CustomTaskError(f"{path}: spec file too large ({st.st_size} bytes, limit {limit})")
+    with os.fdopen(fd, "rb", closefd=False) as fh:
+        data = fh.read(limit + 1)
     if len(data) > limit:
         raise CustomTaskError(f"{path}: spec file too large (limit {limit} bytes)")
     try:
@@ -85,46 +89,137 @@ def load_spec_file(path: Path, *, gate: bool = True) -> CustomTaskSpec:
     return spec
 
 
-def _check_registry_dir(reg: Path) -> None:
-    """Refuse a registry directory, or its immediate parent (normally ``results``), that is a symlink.
-
-    Known limit: higher ancestors are not checked, and a path swapped between this check and the write is not defended
-    against; the registry is a local single-user directory, so this blocks accidental/planted links, not a racing local attacker.
-    """
-    for d in (reg, reg.parent):
-        if d.is_symlink():
-            raise CustomTaskError(f"{d}: registry directory (or its parent) is a symlink")
-
-
 def custom_name(spec: CustomTaskSpec) -> str:
     return f"custom_{spec_hash(spec)[:12]}"
 
 
+def _symlink_error(path: str) -> CustomTaskError:
+    return CustomTaskError(f"{path}: registry directory (or an ancestor) is a symlink")
+
+
+def _open_registry_dir(reg: Path, *, create: bool) -> int | None:
+    """Open the registry directory and return an fd, walking every component with O_NOFOLLOW from ``/`` (openat chain).
+
+    Every ancestor is checked at open time and later file operations go through the returned fd, so swapping a
+    component for a symlink after this call cannot redirect them (no check-then-use window). Symlinks owned by root
+    (e.g. /tmp -> /private/tmp, /var) are system plumbing and are followed; any other symlink is refused.
+    Returns None when the directory does not exist and ``create`` is false.
+    """
+    parts = list(Path(os.path.abspath(reg)).parts[1:])
+    flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open("/", flags)
+    walked = Path("/")
+    hops = 0
+    try:
+        while parts:
+            name = parts.pop(0)
+            if name in ("", "."):
+                continue
+            if name == "..":  # abspath collapsed these; never walk upwards
+                raise CustomTaskError(f"{reg}: path contains '..'")
+            try:
+                nxt = os.open(name, flags, dir_fd=fd)
+            except FileNotFoundError:
+                if not create:
+                    return None
+                try:
+                    os.mkdir(name, 0o755, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                nxt = os.open(name, flags, dir_fd=fd)
+            except OSError as exc:
+                st = None
+                try:
+                    st = os.lstat(name, dir_fd=fd)
+                except OSError:
+                    pass
+                if st is not None and stat.S_ISLNK(st.st_mode) and st.st_uid == 0 and hops < 8:
+                    hops += 1
+                    target = os.path.normpath(os.path.join(str(walked), os.readlink(name, dir_fd=fd)))
+                    parts = list(Path(target).parts[1:]) + parts
+                    os.close(fd)  # restart from / so every component of the resolved path is re-checked
+                    fd = os.open("/", flags)
+                    walked = Path("/")
+                    continue
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR) or (st is not None and stat.S_ISLNK(st.st_mode)):
+                    raise _symlink_error(str(walked / name)) from None
+                raise CustomTaskError(f"{walked / name}: {exc.strerror or exc}") from None
+            os.close(fd)
+            fd, walked = nxt, walked / name
+        out, fd = fd, -1
+        return out
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _read_entry(dir_fd: int, name: str, label: Path) -> str | None:
+    """Text of regular file `name` in the registry (O_NOFOLLOW, size-capped); None when absent."""
+    try:
+        fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise CustomTaskError(f"{label}: registry entry is a symlink") from None
+        raise CustomTaskError(f"{label}: {exc.strerror or exc}") from None
+    try:
+        return _read_fd(fd, label, MAX_SPEC_BYTES)
+    finally:
+        os.close(fd)
+
+
+def _write_entry(dir_fd: int, name: str, text: str) -> None:
+    """Atomic write: exclusive temp file in the registry, fsync, then rename over the target (both via the dir fd)."""
+    for _ in range(100):
+        tmp = f".custom_spec_{os.getpid()}_{secrets.token_hex(6)}.tmp"
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644, dir_fd=dir_fd)
+            break
+        except FileExistsError:
+            continue
+    else:  # pragma: no cover
+        raise CustomTaskError("could not create a temporary registry file")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except BaseException:
+        try:
+            os.unlink(tmp, dir_fd=dir_fd)
+        except OSError:
+            pass
+        raise
+
+
 def register_spec(spec: CustomTaskSpec, registry_dir: Path | None = None) -> tuple[TaskSpec, Path]:
-    """Persist the canonical spec JSON under its hash name and return (compiled task, registry file)."""
+    """Persist the canonical spec JSON under its hash name and return (compiled task, registry file).
+
+    Safe to call concurrently from many processes for the same spec: writes are temp+rename of identical content.
+    """
     reg = Path(registry_dir) if registry_dir is not None else default_registry_dir()
     name = custom_name(spec)
-    _check_registry_dir(reg)
-    reg.mkdir(parents=True, exist_ok=True)
-    target = reg / f"{name}.json"
     text = spec.to_json()
-    if target.is_symlink():
-        raise CustomTaskError(f"{target}: registry entry is a symlink")
-    current: str | None
+    dir_fd = _open_registry_dir(reg, create=True)
     try:
-        current = read_spec_text(target)
-    except CustomTaskError:
-        current = None
-    if current != text:  # missing, or tampered/corrupt: rewrite the canonical content (the name is the hash)
-        fd, tmp = tempfile.mkstemp(prefix=".custom_spec_", suffix=".tmp", dir=reg)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(text)
-            os.replace(tmp, target)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
-    return compile_task(spec), target
+            current = _read_entry(dir_fd, f"{name}.json", reg / f"{name}.json")
+        except CustomTaskError:
+            current = None
+        if current != text:  # missing, or tampered/corrupt: rewrite the canonical content (the name is the hash)
+            st = None
+            try:
+                st = os.lstat(f"{name}.json", dir_fd=dir_fd)
+            except OSError:
+                pass
+            if st is not None and stat.S_ISLNK(st.st_mode):
+                raise CustomTaskError(f"{reg / (name + '.json')}: registry entry is a symlink")
+            _write_entry(dir_fd, f"{name}.json", text)
+    finally:
+        os.close(dir_fd)
+    return compile_task(spec), reg / f"{name}.json"
 
 
 def load_registered(name: str, registry_dir: Path | None = None, *, gate: bool = True) -> TaskSpec:
@@ -133,11 +228,23 @@ def load_registered(name: str, registry_dir: Path | None = None, *, gate: bool =
     if not is_custom_name(name):
         raise CustomTaskError(f"{name!r} is not a custom task name (expected custom_ followed by 12 hex digits)")
     reg = Path(registry_dir) if registry_dir is not None else default_registry_dir()
-    _check_registry_dir(reg)
     path = reg / f"{name}.json"
-    if not path.exists() and not path.is_symlink():
-        raise CustomTaskError(f"custom task {name!r} is not registered (no {path}); run it once with `robocoder run --spec PATH`")
-    spec = load_spec_file(path, gate=gate)
+    missing = CustomTaskError(f"custom task {name!r} is not registered (no {path}); run it once with `robocoder run --spec PATH`")
+    dir_fd = _open_registry_dir(reg, create=False)
+    if dir_fd is None:
+        raise missing
+    try:
+        text = _read_entry(dir_fd, f"{name}.json", path)
+    finally:
+        os.close(dir_fd)
+    if text is None:
+        raise missing
+    try:
+        spec = CustomTaskSpec.from_json(text)
+        if gate:
+            validate_gate(spec)
+    except SpecError as exc:
+        raise CustomTaskError(str(exc)) from None
     actual = custom_name(spec)
     if actual != name:
         raise CustomTaskError(f"{path}: spec hashes to {actual}, not {name}; the registry entry was modified")

@@ -1510,6 +1510,51 @@ def task_ladder(work: Path) -> Frames:
     assert all(f.shape == (H, W, 3) and f.std() > 5 for f in frames[:: FPS // 2]), "blank frame"
     assert 10 <= len(frames) / FPS <= 40, len(frames) / FPS
     print(f"duration {len(frames) / FPS:.1f}s")
+
+def custom_spec_randomization(work: Path) -> Frames:
+    import json as _json
+
+    from robocoder.heldout import derive_heldout_seeds
+    from robocoder.spec import CustomTaskSpec, compile_task, spec_hash
+
+    raw = {
+        "rig": "arm_reach", "goal": "reach", "target": [0.4, 0.0, 0.5], "tolerance": 0.04, "time_limit": 6.0,
+        "randomize": {"ranges": {"body_mass_scale": [0.8, 1.2], "actuator_gain_scale": [0.85, 1.15],
+                                 "joint_damping_scale": [0.7, 1.3], "sensor_noise_q_std": [0.0, 0.003]}},
+    }
+    spec = CustomTaskSpec.from_json(_json.dumps(raw))
+    task = compile_task(spec)
+    ref = get_task("arm_reach").reference_path
+    salt = "custom-spec-demo"
+    seeds = derive_heldout_seeds(task.name, salt, count=3)
+    frames = card(f"Custom spec -> {task.name}", [
+        *wrap("spec.json (a JSON file, no code):", 52),
+        '  "rig": "arm_reach", "target": [0.4, 0, 0.5],',
+        '  "randomize": {"ranges": {',
+        '     "body_mass_scale":     [0.8, 1.2],',
+        '     "actuator_gain_scale": [0.85, 1.15],',
+        '     "joint_damping_scale": [0.7, 1.3],',
+        '     "sensor_noise_q_std":  [0, 0.003]}}',
+        "",
+        "Validated + bounded; the section is part of the spec hash.",
+        f"hash {spec_hash(spec)[:12]}",
+    ], 8, ACCENT, mono=True, size=14)
+    nom = evaluate(task, ref, [seeds[0]], work / "nom", render=True)
+    frames += clip(gif_frames(nom.seeds[0].gif), "Visible seed: exact nominal physics.", GOOD)
+    for i, sd in enumerate(seeds):
+        r = evaluate(task, ref, [sd], work / f"h{i}", render=True, rand_salt=salt).seeds[0]
+        p = r.randomization
+        cap = f"Held-out {i + 1}: mass x{p['body_mass_scale']:.2f} gain x{p['actuator_gain_scale']:.2f} damp x{p['joint_damping_scale']:.2f}"
+        frames += clip(gif_frames(r.gif), cap, GOOD if r.passed else BAD)
+    frames += card("Why it matters", [
+        "Same semantics as the built-in randomize.toml:",
+        "  held-out seeds only, pure function of (task, seed, salt),",
+        "  recorded in report.json, replayed bit-for-bit.",
+        "",
+        "A controller tuned to the exact simulator can no longer",
+        "ace a custom task; the brief tells the agent physics varies",
+        "but never the ranges. Registry + suite: custom_<hash12>.",
+    ], 8, GOOD, mono=True, size=14)
     return frames
 
 
@@ -1540,6 +1585,8 @@ FEATURES = {
     "grader-audit": grader_audit,
     "leak-audit": leak_audit,
     "task-ladder": task_ladder,
+
+    "custom-spec-randomization": custom_spec_randomization,
 }
 
 
