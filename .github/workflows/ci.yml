@@ -10,14 +10,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Cancel superseded runs on PRs only; every push to main must finish so
+  # main always has a real conclusion.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   python:
     name: Python tests (${{ matrix.python-version }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -57,7 +59,7 @@ jobs:
           python -m venv .venv
           .venv/bin/pip install -r requirements.lock
           .venv/bin/pip install -e . --no-deps
-          .venv/bin/pip install -c requirements.lock pytest
+          .venv/bin/pip install -c requirements.lock pytest pytest-xdist
           .venv/bin/pip check
           .venv/bin/robocoder env-check
 
@@ -76,7 +78,7 @@ jobs:
           fi
 
       - name: Run pytest
-        run: .venv/bin/pytest -q
+        run: .venv/bin/pytest -q -n 4
 
       - name: Grader audit (robocoder audit)
         run: .venv/bin/robocoder audit

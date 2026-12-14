@@ -131,12 +131,11 @@ def _pid_alive(pid: int) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    stat = Path(f"/proc/{pid}/stat")
-    if stat.exists():
-        fields = stat.read_text().rsplit(")", 1)[1].split()
-        if fields and fields[0] == "Z":
-            return False
-    return True
+    try:  # the process can exit between kill(0) and this read (exists()-then-read raced under load)
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    except FileNotFoundError:
+        return False
+    return not (fields and fields[0] == "Z")
 
 
 def _wait_gone(pid: int, timeout: float = 2.0) -> bool:

@@ -104,6 +104,9 @@ def python_bwrap_args(executable: Path) -> tuple[list[str], str]:
     return args, inner_exe
 
 
+# Floor of the default per-step wall backstop (CPU limits are the real step limit; this only catches a hang).
+WALL_BACKSTOP_FLOOR_S = 2.0
+
 def _controller_bwrap_cmd(cwd: Path, wall_limit: float, events_fd: int, nonce: str) -> list[str]:
     py_args, inner_python = python_bwrap_args(Path(sys.executable))
     return [
@@ -415,7 +418,7 @@ class ControllerProcess:
         started = time.monotonic()
         step_deadline = started + step_limit
         if wall_backstop is None:
-            wall_backstop = self.step_wall_backstop if self.step_wall_backstop is not None else max(10 * step_limit, 2.0)
+            wall_backstop = self.step_wall_backstop if self.step_wall_backstop is not None else max(10 * step_limit, WALL_BACKSTOP_FLOOR_S)
         backstop = started + wall_backstop
         base = self._cpu_baseline()
         next_cpu_check = 0.0
