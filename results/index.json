@@ -19,13 +19,17 @@
         "output_tokens": null,
         "cost_usd": null,
         "clip": "clips/033bbe3d_a1.mp4",
+        "clip_seed": null,
+        "clip_seed_passed": null,
         "heldout_passed": true,
         "heldout_pass_rate": 1.0,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
-        "score": null
+        "heldout_report": null,
+        "score": null,
+        "leak_audit": null
       }
     ],
     "total_wall_seconds": 105.09,
@@ -75,7 +79,10 @@
         "message": "all seeds passed"
       }
     ],
-    "reported_model": null
+    "reported_model": null,
+    "leak_audit": null,
+    "provenance": null,
+    "chain": null
   },
   {
     "agent": "agy",
@@ -97,13 +104,17 @@
         "output_tokens": null,
         "cost_usd": null,
         "clip": "clips/7e220524_a1.mp4",
+        "clip_seed": null,
+        "clip_seed_passed": null,
         "heldout_passed": true,
         "heldout_pass_rate": 1.0,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
-        "score": null
+        "heldout_report": null,
+        "score": null,
+        "leak_audit": null
       }
     ],
     "total_wall_seconds": 271.51,
@@ -153,7 +164,10 @@
         "message": "all seeds passed"
       }
     ],
-    "reported_model": null
+    "reported_model": null,
+    "leak_audit": null,
+    "provenance": null,
+    "chain": null
   },
   {
     "agent": "claude",
@@ -175,13 +189,17 @@
         "output_tokens": 3018,
         "cost_usd": 0.0748563,
         "clip": "clips/ac163ed3_a1.mp4",
+        "clip_seed": null,
+        "clip_seed_passed": null,
         "heldout_passed": true,
         "heldout_pass_rate": 1.0,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
-        "score": null
+        "heldout_report": null,
+        "score": null,
+        "leak_audit": null
       }
     ],
     "total_wall_seconds": 27.72,
@@ -231,7 +249,10 @@
         "message": "all seeds passed"
       }
     ],
-    "reported_model": null
+    "reported_model": null,
+    "leak_audit": null,
+    "provenance": null,
+    "chain": null
   },
   {
     "agent": "claude",
@@ -255,13 +276,17 @@
         "output_tokens": 2186,
         "cost_usd": 0.0543342,
         "clip": "clips/a012a578_a1.mp4",
+        "clip_seed": null,
+        "clip_seed_passed": null,
         "heldout_passed": null,
         "heldout_pass_rate": null,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
-        "score": null
+        "heldout_report": null,
+        "score": null,
+        "leak_audit": null
       },
       {
         "attempt": 2,
@@ -276,13 +301,17 @@
         "output_tokens": 1688,
         "cost_usd": 0.0533832,
         "clip": "clips/a012a578_a2.mp4",
+        "clip_seed": null,
+        "clip_seed_passed": null,
         "heldout_passed": true,
         "heldout_pass_rate": 1.0,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
-        "score": null
+        "heldout_report": null,
+        "score": null,
+        "leak_audit": null
       }
     ],
     "total_wall_seconds": 38.33,
@@ -332,7 +361,10 @@
         "message": "all seeds passed"
       }
     ],
-    "reported_model": null
+    "reported_model": null,
+    "leak_audit": null,
+    "provenance": null,
+    "chain": null
   },
   {
     "agent": "scripted",
@@ -356,13 +388,17 @@
         "output_tokens": null,
         "cost_usd": null,
         "clip": "clips/63fde086_a1.mp4",
+        "clip_seed": null,
+        "clip_seed_passed": null,
         "heldout_passed": null,
         "heldout_pass_rate": null,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
-        "score": null
+        "heldout_report": null,
+        "score": null,
+        "leak_audit": null
       }
     ],
     "total_wall_seconds": 1.39,
@@ -414,7 +450,10 @@
         "message": "seed 0: pole angle reached 0.37 rad at t=0.42 s (limit 0.35)"
       }
     ],
-    "reported_model": null
+    "reported_model": null,
+    "leak_audit": null,
+    "provenance": null,
+    "chain": null
   },
   {
     "agent": "scripted",
@@ -438,13 +477,17 @@
         "output_tokens": null,
         "cost_usd": null,
         "clip": "clips/70586a67_a1.mp4",
+        "clip_seed": null,
+        "clip_seed_passed": null,
         "heldout_passed": null,
         "heldout_pass_rate": null,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
-        "score": null
+        "heldout_report": null,
+        "score": null,
+        "leak_audit": null
       }
     ],
     "total_wall_seconds": 2.0,
@@ -496,7 +539,10 @@
         "message": "seed 0: end effector was 0.628 m from the target at t=5.00 s moving at 0.091 m/s (needs < 0.02 m and < 0.05 m/s for 0.5 s)"
       }
     ],
-    "reported_model": null
+    "reported_model": null,
+    "leak_audit": null,
+    "provenance": null,
+    "chain": null
   },
   {
     "agent": "scripted",
@@ -520,13 +566,17 @@
         "output_tokens": null,
         "cost_usd": null,
         "clip": "clips/45749348_a1.mp4",
+        "clip_seed": null,
+        "clip_seed_passed": null,
         "heldout_passed": null,
         "heldout_pass_rate": null,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
-        "score": null
+        "heldout_report": null,
+        "score": null,
+        "leak_audit": null
       }
     ],
     "total_wall_seconds": 3.75,
@@ -578,7 +628,10 @@
         "message": "seed 0: block was 0.389 m from the goal at t=15.00 s (closest 0.389 m, needs < 0.05 m)"
       }
     ],
-    "reported_model": null
+    "reported_model": null,
+    "leak_audit": null,
+    "provenance": null,
+    "chain": null
   },
   {
     "agent": "scripted",
@@ -602,13 +655,17 @@
         "output_tokens": null,
         "cost_usd": null,
         "clip": "clips/f8931613_a1.mp4",
+        "clip_seed": null,
+        "clip_seed_passed": null,
         "heldout_passed": null,
         "heldout_pass_rate": null,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
-        "score": null
+        "heldout_report": null,
+        "score": null,
+        "leak_audit": null
       }
     ],
     "total_wall_seconds": 2.24,
@@ -660,7 +717,10 @@
         "message": "seed 0: box was 0.890 m from the pad centre at t=20.00 s, height -0.000 m above the table, gap 0.130 m (needs < 0.03 m, resting, gap > 0.062 m for 0.5 s)"
       }
     ],
-    "reported_model": null
+    "reported_model": null,
+    "leak_audit": null,
+    "provenance": null,
+    "chain": null
   },
   {
     "agent": "scripted",
@@ -684,13 +744,17 @@
         "output_tokens": null,
         "cost_usd": null,
         "clip": "clips/40137d50_a1.mp4",
+        "clip_seed": null,
+        "clip_seed_passed": null,
         "heldout_passed": null,
         "heldout_pass_rate": null,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
-        "score": null
+        "heldout_report": null,
+        "score": null,
+        "leak_audit": null
       }
     ],
     "total_wall_seconds": 2.2,
@@ -742,7 +806,10 @@
         "message": "seed 0: torso pitch reached 0.51 rad at t=3.58 s (limit 0.5 rad)"
       }
     ],
-    "reported_model": null
+    "reported_model": null,
+    "leak_audit": null,
+    "provenance": null,
+    "chain": null
   },
   {
     "agent": "agy",
@@ -764,13 +831,17 @@
         "output_tokens": null,
         "cost_usd": null,
         "clip": "clips/41ee9505_a1.mp4",
+        "clip_seed": null,
+        "clip_seed_passed": null,
         "heldout_passed": true,
         "heldout_pass_rate": 1.0,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
-        "score": null
+        "heldout_report": null,
+        "score": null,
+        "leak_audit": null
       }
     ],
     "total_wall_seconds": 378.14,
@@ -820,6 +891,9 @@
         "message": "all seeds passed"
       }
     ],
-    "reported_model": null
+    "reported_model": null,
+    "leak_audit": null,
+    "provenance": null,
+    "chain": null
   }
 ]

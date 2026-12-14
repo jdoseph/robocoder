@@ -162,6 +162,100 @@ function trialsView(runs) {
   ];
 }
 
+// Scoring-integrity gate. Mirrors robocoder/integrity.py (conditions, is_publishable) and the ranking in
+// robocoder/leaderboard.py (ranking_table). Keep ids, rules and formulas in sync.
+const MIN_TRIALS = 5;
+let gateStatus = null; // {audit_ok, audit_detail} from gate.json next to the data file; null when absent
+const isPublishable = (r) => r.heldout_mode === "salted" && r.provenance != null && typeof r.chain === "object" && r.chain != null && Object.keys(r.chain).length > 0;
+const rowMode = (r) => (r.heldout_mode !== "salted" ? "public-dev" : isPublishable(r) ? "eligible" : "legacy");
+const provenanceComplete = (r) => Boolean(r.provenance && r.chain && Object.keys(r.chain).length && r.provenance.model_source !== "unresolved" && r.provenance.cli_version && r.provenance.max_attempts != null);
+
+function gate(runs) {
+  const out = [];
+  const audit = gateStatus ? gateStatus.audit_ok : null;
+  out.push({ id: "audit", label: "Every grader audit passes (robocoder audit)", met: audit === true,
+    detail: audit == null ? "audit status unknown: not run" : (gateStatus.audit_detail || (audit ? "all audit controllers behave as expected" : "an audit controller mismatched")) });
+  const notSalted = runs.filter((r) => r.heldout_mode !== "salted").length;
+  out.push({ id: "salted", label: "Only salted held-out seeds are used", met: runs.length > 0 && notSalted === 0,
+    detail: !runs.length ? "no results yet" : notSalted ? `${notSalted} of ${runs.length} results used public-dev seeds` : "all results used salted seeds" });
+  const pairs = new Map();
+  for (const r of runs) {
+    if (isIncomplete(r)) continue;
+    const key = JSON.stringify([agentKey(r), r.task]);
+    pairs.set(key, (pairs.get(key) || 0) + (isPublishable(r) ? 1 : 0));
+  }
+  const short = [...pairs.values()].filter((n) => n < MIN_TRIALS).length;
+  out.push({ id: "trials", label: `Every agent x task pair has k>=${MIN_TRIALS} trials`, met: pairs.size > 0 && short === 0,
+    detail: !pairs.size ? "no results yet" : short ? `${short} of ${pairs.size} agent x task pairs have fewer than ${MIN_TRIALS} ranking-eligible trials` : `all ${pairs.size} pairs have k>=${MIN_TRIALS}` });
+  const missing = runs.filter((r) => !provenanceComplete(r)).length;
+  out.push({ id: "provenance", label: "Every row records model, CLI version, budget and a hash-chained replay", met: runs.length > 0 && missing === 0,
+    detail: !runs.length ? "no results yet" : missing ? `${missing} of ${runs.length} rows lack provenance or a hash chain` : "all rows have provenance and a chain" });
+  out.push({ id: "cpu_limits", label: "Step limits are CPU-time based", met: true, detail: "shipped in 29daac4" });
+  out.push({ id: "verify", label: "robocoder verify reproduces every published row on a clean checkout", met: false,
+    detail: "not implemented yet (later slice); see docs/QA.md for the manual procedure" });
+  return out;
+}
+
+// Mirrors robocoder/stats.py mean_ci: normal-approximation 95% interval of the mean (sample sd), clamped to [0, 1].
+function meanCi(xs) {
+  if (xs.length < 2) return null;
+  const n = xs.length;
+  const m = sum(xs) / n;
+  const sd = Math.sqrt(sum(xs.map((x) => (x - m) ** 2)) / (n - 1));
+  const half = (WILSON_Z * sd) / Math.sqrt(n);
+  return [m, Math.max(0, m - half), Math.min(1, m + half)];
+}
+
+function gateView(runs) {
+  const conds = gate(runs);
+  const bad = conds.filter((c) => !c.met);
+  if (!bad.length) return [];
+  return [el("div", { id: "preview-banner", class: "preview-banner", role: "note" },
+    el("strong", {}, "PREVIEW: this leaderboard is not final. Unmet conditions:"),
+    el("ul", {}, ...conds.map((c) => el("li", { class: c.met ? "met" : "unmet", "data-cond": c.id },
+      `${c.met ? "met" : "UNMET"}: ${c.label}`, c.met ? "" : ` (${c.detail})`))))];
+}
+
+function rankingView(runs) {
+  const byAgent = new Map();
+  for (const r of runs) {
+    if (isIncomplete(r) || !isPublishable(r)) continue;
+    const a = agentKey(r);
+    if (!byAgent.has(a)) byAgent.set(a, new Map());
+    const bt = byAgent.get(a);
+    if (!bt.has(r.task)) bt.set(r.task, []);
+    bt.get(r.task).push(r);
+  }
+  const entries = [...byAgent.entries()].map(([a, bt]) => {
+    const rs = [...bt.values()].flat();
+    const n = rs.length;
+    const c = rs.filter((r) => r.solved).length;
+    const [lo, hi] = wilson(c, n);
+    const scores = rs.map((r) => r.score).filter((x) => typeof x === "number" && Number.isFinite(x));
+    const ci = meanCi(scores);
+    const mn = Math.min(...[...bt.values()].map((t) => t.length));
+    return { a, tasks: bt.size, mn, rate: c / n, lo, hi, scoreMean: scores.length ? sum(scores) / scores.length : -1,
+      scoreTxt: !scores.length ? "-" : ci ? `${pct(ci[0])} [${pct(ci[1])}, ${pct(ci[2])}]` : `${pct(scores[0])} (n=1)` };
+  }).sort((x, y) => (y.rate - x.rate) || (y.scoreMean - x.scoreMean) || cmp(x.a, y.a));
+  const pd = runs.filter((r) => rowMode(r) === "public-dev").length;
+  const legacy = runs.filter((r) => rowMode(r) === "legacy").length;
+  const note = el("p", { id: "ranking-note", class: "muted" },
+    `${pd} public-dev and ${legacy} legacy (salted, no provenance or chain) results are listed in the tables below but excluded from the ranking. Pass rate: pooled solved / complete trials with the Wilson 95% interval; mean score: normal-approximation 95% interval.`);
+  if (!entries.length) {
+    return [el("h2", {}, "Ranking (eligible results only)"),
+      el("p", { id: "ranking-empty" }, "No ranking-eligible results yet (needs salted held-out seeds, provenance and a hash chain)."), note];
+  }
+  const head = ["Rank", "Agent", "Tasks", "Min trials / task", "Pass rate (95% CI)", "Mean score (95% CI)", "Status"];
+  return [el("h2", {}, "Ranking (eligible results only)"),
+    el("table", { id: "ranking" },
+      el("thead", {}, el("tr", {}, ...head.map((h) => el("th", {}, h)))),
+      el("tbody", {}, ...entries.map((e, i) => el("tr", {},
+        el("td", { class: "num" }, String(i + 1)), el("td", {}, e.a), el("td", { class: "num" }, String(e.tasks)), el("td", { class: "num" }, String(e.mn)),
+        el("td", { class: "num ci" }, `${pct(e.rate)} [${pct(e.lo)}, ${pct(e.hi)}]`), el("td", { class: "num score-ci" }, e.scoreTxt),
+        el("td", { class: e.mn >= MIN_TRIALS ? "ranked" : "preview-status" }, e.mn >= MIN_TRIALS ? "ranked" : `preview: insufficient trials (<${MIN_TRIALS})`))))),
+    note];
+}
+
 function leaderboard(runs) {
   const agents = [...new Set(runs.map(agentKey))].sort();
   const tasks = [...new Set(runs.map((r) => r.task))].sort();
@@ -235,7 +329,7 @@ function leaderboard(runs) {
       const { run: r, cls, text } = cellInfo(rs);
       return el("td", {}, el("a", { href: `#/run/${encodeURIComponent(r.run_id)}`, class: cls ? `num ${cls}` : "num" }, text));
     })))));
-  return [el("h2", {}, "Leaderboard"), t1, note, el("h2", {}, "Per task"), t2, ...trialsView(runs)];
+  return [...gateView(runs), ...rankingView(runs), el("h2", {}, "Leaderboard"), t1, note, el("h2", {}, "Per task"), t2, ...trialsView(runs)];
 }
 
 function diffView(text) {
@@ -515,6 +609,10 @@ async function main() {
     app.replaceChildren(el("p", { class: "error" }, `Could not load results: ${e.message}`));
     return;
   }
+  try {
+    const g = await fetch(new URL("gate.json", baseUrl));
+    if (g.ok) { const j = await g.json(); if (j && typeof j === "object") gateStatus = j; }
+  } catch { /* no gate.json: the audit condition is shown as unknown (unmet) */ }
   if (runs.some((r) => r.fixture)) {
     document.getElementById("source").replaceChildren(el("span", { class: "fixture" }, "fixture data"));
   }

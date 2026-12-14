@@ -109,7 +109,8 @@ global.document = {
 global.addEventListener = () => {};
 const cut = appSrc.indexOf("function diffView(");
 const fn = new Function("runs", appSrc.slice(0, cut) + "\nreturn leaderboard(runs);");
-const [, t1, , , t2] = fn(runs);
+const tabs = fn(runs).filter((n) => n.tag === "table");
+const t1 = tabs.find((n) => n.attrs.id === "leaderboard"), t2 = tabs.find((n) => n.attrs.id === "matrix");
 const extractRows = (tbl) => tbl.children[1].children.map((tr) => tr.children.map((td) => td.text()));
 process.stdout.write(JSON.stringify({ overall: extractRows(t1), matrix: extractRows(t2) }));
 """

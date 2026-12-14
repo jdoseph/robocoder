@@ -58,3 +58,16 @@ def wilson_interval(c: int, n: int, z: float = WILSON_Z) -> tuple[float, float] 
     lo = 0.0 if c == 0 else max(0.0, center - half)
     hi = 1.0 if c == n else min(1.0, center + half)
     return lo, hi
+
+
+def mean_ci(xs: list[float], z: float = WILSON_Z) -> tuple[float, float, float] | None:
+    """(mean, lo, hi): normal-approximation 95% interval of the mean, ``mean +- z * s / sqrt(n)`` with the sample
+    standard deviation s (n - 1), clamped to [0, 1] (scores live there). None for fewer than 2 values (no spread
+    estimate). Deterministic, so web/app.js mirrors it exactly; this is not a bootstrap interval."""
+    if len(xs) < 2:
+        return None
+    n = len(xs)
+    m = sum(xs) / n
+    s = math.sqrt(sum((x - m) ** 2 for x in xs) / (n - 1))
+    half = z * s / math.sqrt(n)
+    return m, max(0.0, m - half), min(1.0, m + half)

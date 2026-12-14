@@ -1,0 +1,58 @@
+import { test, expect } from "@playwright/test";
+
+const run = (id, extra = {}) => ({
+  run_id: id, agent: "bot", model: "default", task: "cartpole_balance", solved: true, attempts_used: 1,
+  total_wall_seconds: 5, started_at: "2026-01-01T00:00:00Z", harness_version: "0.1.0", git_commit: null,
+  heldout_mode: "salted", stopped_reason: null, agent_errors: [], score: 1, attempts: [],
+  provenance: { model: "m", model_source: "reported", cli_version: "1.0", max_attempts: 3 },
+  chain: { head: "x", attempts: [{}] }, ...extra,
+});
+
+async function open(page, runs, gateJson) {
+  await page.route("**/fixtures/gate-test.json", (r) => r.fulfill({ json: runs }));
+  await page.route("**/fixtures/gate.json", (r) => (gateJson ? r.fulfill({ json: gateJson }) : r.fulfill({ status: 404, body: "" })));
+  await page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/gate-test.json"));
+}
+
+test("preview banner lists exactly the unmet conditions", async ({ page }) => {
+  await open(page, [run("a", { heldout_mode: "public-dev", provenance: null, chain: null })], { audit_ok: true, audit_detail: "21/21" });
+  const banner = page.locator("#preview-banner");
+  await expect(banner).toContainText("PREVIEW");
+  const unmet = await banner.locator("li.unmet").evaluateAll((els) => els.map((e) => e.dataset.cond));
+  expect(unmet).toEqual(["salted", "trials", "provenance", "verify"]);
+  await expect(banner.locator('li.met[data-cond="audit"]')).toHaveCount(1);
+  await expect(banner.locator('li[data-cond="cpu_limits"]')).toHaveClass(/met/);
+  await expect(page.locator("#ranking-empty")).toBeVisible();
+});
+
+test("missing gate.json shows the audit condition as unmet", async ({ page }) => {
+  await open(page, [run("a")], null);
+  await expect(page.locator('#preview-banner li[data-cond="audit"]')).toHaveClass(/unmet/);
+});
+
+test("ranking shows Wilson CI and marks fewer than 5 trials as preview", async ({ page }) => {
+  const runs = [0, 1, 2].map((i) => run("s" + i, { solved: i < 2, score: i < 2 ? 1 : 0.5 }));
+  await open(page, runs, { audit_ok: true });
+  const row = page.locator("#ranking tbody tr").first();
+  await expect(row.locator(".ci")).toHaveText("67% [21%, 94%]");
+  await expect(row.locator(".score-ci")).toContainText("[");
+  await expect(row.locator(".preview-status")).toContainText("insufficient trials");
+});
+
+test("five trials rank, public-dev rows are excluded from the ranking", async ({ page }) => {
+  const runs = [0, 1, 2, 3, 4].map((i) => run("s" + i, { solved: i === 0 ? false : true }));
+  runs.push(run("pd", { agent: "legacy", heldout_mode: "public-dev", provenance: null, chain: null }));
+  await open(page, runs, { audit_ok: true });
+  await expect(page.locator("#ranking tbody tr")).toHaveCount(1);
+  await expect(page.locator("#ranking tbody tr").first()).toContainText("ranked");
+  await expect(page.locator("#ranking tbody tr").first().locator(".ci")).toHaveText("80% [38%, 96%]");
+  await expect(page.locator("#ranking-note")).toContainText("1 public-dev");
+  await expect(page.locator("#preview-banner li[data-cond='trials']")).toHaveClass(/unmet/); // legacy pair has 0 eligible trials
+});
+
+test("banner disappears only when every condition is met (never: verify is a later slice)", async ({ page }) => {
+  const runs = [0, 1, 2, 3, 4].map((i) => run("s" + i));
+  await open(page, runs, { audit_ok: true });
+  const unmet = await page.locator("#preview-banner li.unmet").evaluateAll((els) => els.map((e) => e.dataset.cond));
+  expect(unmet).toEqual(["verify"]);
+});

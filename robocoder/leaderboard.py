@@ -81,13 +81,15 @@ from dataclasses import asdict
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
-from robocoder.stats import pass_at_1, pass_hat_k, wilson_interval
+from robocoder.integrity import MIN_TRIALS, Condition, banner_text, conditions, is_publishable, row_mode
+from robocoder.stats import mean_ci, pass_at_1, pass_hat_k, wilson_interval
 from robocoder.customtasks import find_task, is_custom_name, registry_for_results
 from robocoder.tasks import TASKS
 from robocoder.taskversion import task_hash
 from robocoder.types import RunResult, to_strict_json
 
 INDEX_NAME = "index.json"
+GATE_NAME = "gate.json"  # audit status recorded by `robocoder leaderboard`; the web banner reads it
 Table = tuple[list[str], list[list[str]]]
 
 
@@ -354,6 +356,41 @@ def trials_note(k: int) -> str:
     return f"k = {k} (the most trials in any group); pass^k is the chance all k trials solve the task, '-' when a group has fewer than k trials. CI is the Wilson 95% interval."
 
 
+RANKING_HEADER = ["rank", "agent", "tasks", "min trials / task", "pass rate (95% CI)", "mean score (95% CI)", "status"]
+
+
+def ranking_table(runs: list[RunResult]) -> tuple[list[str], list[list[str]]]:
+    """Ranking over ranking-eligible runs only (salted + provenance + chain); public-dev and legacy rows are excluded.
+
+    Pass rate = pooled solved / complete trials per agent, Wilson 95% CI. Mean score = mean over scored trials with the
+    normal-approximation CI of robocoder.stats.mean_ci. Sorted by pass rate, then mean score, then label. An agent with
+    fewer than MIN_TRIALS trials on any task is labelled preview."""
+    by_agent: dict[str, dict[str, list[RunResult]]] = defaultdict(lambda: defaultdict(list))
+    for r in runs:
+        if not is_incomplete(r) and is_publishable(r):
+            by_agent[label(r)][r.task].append(r)
+    entries = []
+    for name, by_task in by_agent.items():
+        rs = [r for t in by_task.values() for r in t]
+        n, c = len(rs), sum(1 for r in rs if r.solved)
+        lo, hi = wilson_interval(c, n)
+        scores = [r.score for r in rs if r.score is not None and math.isfinite(r.score)]
+        sci = mean_ci(scores)
+        mn = min(len(t) for t in by_task.values())
+        score_txt = "-" if not scores else (f"{fmt_pct(sci[0])} [{fmt_pct(sci[1])}, {fmt_pct(sci[2])}]" if sci else f"{fmt_pct(scores[0])} (n=1)")
+        entries.append((-c / n, -(sum(scores) / len(scores) if scores else -1), name, [
+            name, str(len(by_task)), str(mn), f"{fmt_pct(c / n)} [{fmt_pct(lo)}, {fmt_pct(hi)}]", score_txt,
+            "ranked" if mn >= MIN_TRIALS else f"preview: insufficient trials (<{MIN_TRIALS})"]))
+    entries.sort(key=lambda e: e[:3])
+    return RANKING_HEADER, [[str(i + 1), *e[3]] for i, e in enumerate(entries)]
+
+
+def excluded_note(runs: list[RunResult]) -> str:
+    pd = sum(1 for r in runs if row_mode(r) == "public-dev")
+    legacy = sum(1 for r in runs if row_mode(r) == "legacy")
+    return f"{pd} public-dev and {legacy} legacy (salted, no provenance or chain) results are listed in the tables below but excluded from the ranking."
+
+
 def markdown_table(table: Table) -> str:
     header, rows = table
     lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
@@ -384,8 +421,19 @@ def stale_runs_count(runs: list[RunResult], registry_dir: Path | None = None) ->
     )
 
 
-def render_markdown(overall: Table, matrix: Table, stale_count: int = 0, trials: tuple[list[str], list[list[str]], int] | None = None) -> str:
-    body = f"# Leaderboard\n\n## Overall\n\n{markdown_table(overall)}\n\n_{INCOMPLETE_NOTE}_\n\n## Per task\n\n{markdown_table(matrix)}\n"
+def render_markdown(overall: Table, matrix: Table, stale_count: int = 0, trials: tuple[list[str], list[list[str]], int] | None = None,
+                    gate: list[Condition] | None = None, ranking: Table | None = None, note: str = "") -> str:
+    head = ""
+    if gate is not None:
+        banner = banner_text(gate)
+        if banner:
+            head += f"> **{banner}**\n\n"
+            head += "\n".join(f"- {'met' if c.met else 'UNMET'}: {c.label}" for c in gate) + "\n\n"
+    if ranking is not None:
+        head += "## Ranking (eligible results only)\n\n"
+        head += markdown_table(ranking) + "\n" if ranking[1] else "_No ranking-eligible results yet (needs salted held-out seeds, provenance and a hash chain)._\n"
+        head += f"\n_{note} Pass rate: pooled solved / complete trials with the Wilson 95% interval; mean score: normal-approximation 95% interval._\n\n"
+    body = f"# Leaderboard\n\n{head}## Overall\n\n{markdown_table(overall)}\n\n_{INCOMPLETE_NOTE}_\n\n## Per task\n\n{markdown_table(matrix)}\n"
     if trials is not None and trials[1]:
         body += f"\n## Trials\n\n{markdown_table((trials[0], trials[1]))}\n\n_{trials_note(trials[2])}_\n"
     if stale_count > 0:
@@ -393,7 +441,7 @@ def render_markdown(overall: Table, matrix: Table, stale_count: int = 0, trials:
     return body
 
 
-def render_html(overall: Table, matrix: Table, trials: tuple[list[str], list[list[str]], int] | None = None) -> str:
+def render_html(overall: Table, matrix: Table, gate_text: str, trials: tuple[list[str], list[list[str]], int] | None = None) -> str:
     css = (
         "body{font-family:sans-serif;margin:2em auto;max-width:60em;padding:0 1em}"
         "table{border-collapse:collapse;margin-bottom:2em}"
@@ -401,21 +449,50 @@ def render_html(overall: Table, matrix: Table, trials: tuple[list[str], list[lis
     )
     return (
         f"<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>robocoder leaderboard</title>"
-        f"<style>{css}</style></head><body>\n<h1>Leaderboard</h1>\n<h2>Overall</h2>\n{html_table(overall)}\n<p>{html.escape(INCOMPLETE_NOTE)}</p>\n"
+        f"<style>{css}</style></head><body>\n<h1>Leaderboard</h1>\n"
+        + (f"<p><strong>{html.escape(gate_text)}</strong></p>\n" if gate_text else "")
+        + f"<h2>Overall</h2>\n{html_table(overall)}\n<p>{html.escape(INCOMPLETE_NOTE)}</p>\n"
         f"<h2>Per task</h2>\n{html_table(matrix)}\n"
         + (f"<h2>Trials</h2>\n{html_table((trials[0], trials[1]))}\n<p>{html.escape(trials_note(trials[2]))}</p>\n" if trials and trials[1] else "")
         + "</body></html>\n"
     )
 
 
-def generate(results_dir: Path, markdown_path: Path, html_path: Path) -> list[RunResult]:
+README_START, README_END = "<!-- gate:start (generated by `robocoder leaderboard`; do not edit) -->", "<!-- gate:end -->"
+
+
+def readme_block(gate: list[Condition]) -> str:
+    banner = banner_text(gate)
+    lines = [README_START, ""]
+    if banner:
+        lines += [f"> **{banner}**", ""] + [f"- {'met' if c.met else 'UNMET'}: {c.label} ({c.detail})" for c in gate]
+    else:
+        lines += ["> Every scoring-integrity condition holds: the leaderboard is no longer labelled preview."]
+    return "\n".join(lines + ["", README_END])
+
+
+def update_readme(readme: Path, gate: list[Condition]) -> bool:
+    """Rewrite the generated gate block between the markers; False when the README has no markers."""
+    text = readme.read_text(encoding="utf-8")
+    a, b = text.find(README_START), text.find(README_END)
+    if a < 0 or b < a:
+        return False
+    readme.write_text(text[:a] + readme_block(gate) + text[b + len(README_END):], encoding="utf-8")
+    return True
+
+
+def generate(results_dir: Path, markdown_path: Path, html_path: Path, audit_ok: bool | None = None, audit_detail: str = "", readme_path: Path | None = None) -> list[RunResult]:
     runs = load_results(results_dir)
+    gate = conditions(runs, audit_ok, audit_detail)
     overall, matrix = tables(runs)
     trials = trials_table(runs)
+    if readme_path is not None and readme_path.is_file():
+        update_readme(readme_path, gate)
     markdown_path.parent.mkdir(parents=True, exist_ok=True)
-    markdown_path.write_text(render_markdown(overall, matrix, stale_count=stale_runs_count(runs, registry_for_results(results_dir)), trials=trials))
+    markdown_path.write_text(render_markdown(overall, matrix, stale_count=stale_runs_count(runs, registry_for_results(results_dir)), trials=trials, gate=gate, ranking=ranking_table(runs), note=excluded_note(runs)))
     html_path.parent.mkdir(parents=True, exist_ok=True)
-    html_path.write_text(render_html(overall, matrix, trials))
+    html_path.write_text(render_html(overall, matrix, banner_text(gate), trials))
     results_dir.mkdir(parents=True, exist_ok=True)
+    (results_dir / GATE_NAME).write_text(to_strict_json({"audit_ok": audit_ok, "audit_detail": audit_detail}))
     (results_dir / INDEX_NAME).write_text(to_strict_json([asdict(r) for r in runs]))
     return runs

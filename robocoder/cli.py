@@ -411,10 +411,30 @@ def cmd_heldout_salt(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_heldout_init_salt(args: argparse.Namespace) -> int:
+    from robocoder.heldout import create_salt_file
+
+    path = Path(args.path)
+    if path.exists() and not args.force:
+        print(f"error: {path} already exists; refusing to overwrite (pass --force to rotate it)", file=sys.stderr)
+        return 1
+    path, fp, _ = create_salt_file(path, force=args.force)
+    print(f"created {path} (0600) fingerprint={fp}")
+    print("held-out mode is now salted by default; the salt is never printed or committed")
+    return 0
+
+
 def cmd_leaderboard(args: argparse.Namespace) -> int:
     from robocoder.leaderboard import generate
 
-    runs = generate(Path("results"), Path("LEADERBOARD.md"), Path("docs") / "index.html")
+    audit_ok, detail = None, ""
+    if not args.skip_audit:
+        from robocoder.audit import run_audit
+
+        rows = run_audit()
+        bad = sum(not r.ok for r in rows)
+        audit_ok, detail = bool(rows) and bad == 0, f"{len(rows) - bad}/{len(rows)} audit controllers ok"
+    runs = generate(Path("results"), Path("LEADERBOARD.md"), Path("docs") / "index.html", audit_ok, detail, Path("README.md"))
     print(f"wrote LEADERBOARD.md, docs/index.html and results/index.json from {len(runs)} runs")
     return 0
 
@@ -668,13 +688,22 @@ def main(argv: list[str] | None = None) -> int:
     p_agents.add_argument("--json", action="store_true", help="machine-readable output")
     p_agents.set_defaults(func=cmd_agents)
 
+    p_ho = sub.add_parser("heldout", help="held-out seed salt management")
+    ho_sub = p_ho.add_subparsers(dest="heldout_cmd", required=True)
+    p_init = ho_sub.add_parser("init-salt", help="create .robocoder/heldout_salt (32 random bytes hex, 0600); prints only the fingerprint")
+    p_init.add_argument("--force", action="store_true", help="overwrite an existing salt (rotates all held-out seeds)")
+    p_init.add_argument("--path", default=".robocoder/heldout_salt")
+    p_init.set_defaults(func=cmd_heldout_init_salt)
+
     p_salt = sub.add_parser("heldout-salt", help="create or inspect the gitignored held-out seed salt")
     p_salt.add_argument("--new", action="store_true", help="create the gitignored salt file (0600) if missing")
     p_salt.add_argument("--force", action="store_true", help="rotate/overwrite an existing salt file (requires --new)")
     p_salt.add_argument("--path", default=".robocoder/heldout_salt", help="salt file path (default: .robocoder/heldout_salt)")
     p_salt.set_defaults(func=cmd_heldout_salt)
 
-    sub.add_parser("leaderboard", help="regenerate LEADERBOARD.md and docs/index.html").set_defaults(func=cmd_leaderboard)
+    p_lb = sub.add_parser("leaderboard", help="regenerate LEADERBOARD.md and docs/index.html (runs the grader audit for the preview gate)")
+    p_lb.add_argument("--skip-audit", action="store_true", help="do not run `robocoder audit`; the gate then reports the audit as not run (unmet)")
+    p_lb.set_defaults(func=cmd_leaderboard)
 
     p_env = sub.add_parser("env-check", help="compare installed package versions against requirements.lock")
     p_env.add_argument("--lock", default=None, help="path to requirements.lock (default: requirements.lock)")
