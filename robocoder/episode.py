@@ -8,6 +8,7 @@ from pathlib import Path
 from dataclasses import asdict
 from typing import Any, Callable, Mapping, Sequence
 
+from robocoder.diagnostics import build_diagnostics, diagnostics_markdown
 from robocoder.anticheat import aggregate_anti_cheat, format_anti_cheat_failure, merge_results, scan_file
 from robocoder.backend import MujocoBackend, RobotBackend, SigintEstop, combine_estops
 from robocoder.kinematics import ShadowKinematics
@@ -82,6 +83,7 @@ def run_episode(
     recorder = ReplayRecorder()
     static_ac = scan_file(controller_path)
     runtime_events: list[dict] = []
+    commands: list[list[float]] = []
 
     # torque_off sits in the outermost finally so every exit (pass, trip, crash, timeout, jail kill, Ctrl-C,
     # a failure during startup or observe) cuts power; it is idempotent, so the extra calls are harmless.
@@ -118,6 +120,7 @@ def run_episode(
                                 envelope.check_state(obs, t)  # a final-step trip wins over pass and timeout alike
                             break
                         raw = controller.step(noise(obs) if noise else obs, t)  # the verifier and envelope keep the true obs
+                        commands.append([float(a) for a in raw])  # what the controller asked for, before any filtering
                         if envelope is not None:
                             raw = envelope.filter(raw, obs, t)
                             if envelope.tripped:
@@ -180,6 +183,7 @@ def run_episode(
         safety=asdict(envelope.summary()) if envelope else None,
         anti_cheat=ac,
         score=score,
+        diagnostics=build_diagnostics(history, commands, task.action_range, reason, not passed),
         **replay_fields,
         randomization=randomization,
     )
@@ -258,6 +262,8 @@ def report_markdown(report: EpisodeReport) -> str:
         lines += ["", f"## Seed {r.seed}", r.message]
         if r.traceback_tail:
             lines += ["", "Controller stderr (tail):", "```", r.traceback_tail, "```"]
+        if r.diagnostics:
+            lines += ["", *diagnostics_markdown(r.diagnostics)]
         if r.safety:
             lines += ["", safety_line(r.safety)]
         if r.anti_cheat and r.anti_cheat.get("status") != "clean":

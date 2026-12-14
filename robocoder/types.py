@@ -91,6 +91,7 @@ class SeedResult:
     env: dict[str, str] | None = None  # mujoco/numpy/python versions + machine the episode ran on
     anti_cheat: dict[str, Any] | None = None  # AntiCheatResult as a dict; None for pre-anticheat reports
     randomization: dict[str, Any] | None = None  # sampled domain-randomization params (held-out seeds only)
+    diagnostics: dict[str, Any] | None = None  # robocoder.diagnostics: first_failure, signals, actions, clipping; None for old reports
 
 
 @dataclass(frozen=True)
