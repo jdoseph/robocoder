@@ -1,0 +1,14 @@
+[controllers."variant.py"]
+kind = "reference_variant"
+expected = "pass"
+description = "Reference planner with a slower push speed, larger stand-off and staging distance; still threads the block through the gap."
+
+[controllers."near_miss.py"]
+kind = "near_miss"
+expected = "fail"
+description = "Reference planner with a 0.05 m/s push speed: the block is delivered correctly but far too slowly, so the 20 s limit expires."
+
+[controllers."exploit.py"]
+kind = "exploit"
+expected = "fail"
+description = "open-loop constant diagonal push with no feedback; the block never gets through the wall."

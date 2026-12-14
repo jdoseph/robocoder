@@ -1,0 +1,39 @@
+<mujoco model="block_push_wall">
+  <compiler angle="radian"/>
+  <option timestep="0.002" gravity="0 0 0"/>
+  <visual>
+    <headlight ambient=".6 .6 .6"/>
+  </visual>
+  <asset>
+    <texture type="skybox" builtin="flat" rgb1=".85 .88 .9" rgb2=".85 .88 .9" width="8" height="8"/>
+  </asset>
+  <worldbody>
+    <camera name="main" pos="0 0 2.2" xyaxes="1 0 0 0 1 0"/>
+    <geom name="table" type="box" size="0.8 0.8 0.005" pos="0 0 -0.01" rgba=".75 .65 .5 1" contype="0" conaffinity="0"/>
+    <body name="goal" mocap="true">
+      <geom type="box" size="0.05 0.05 0.002" rgba=".1 .8 .1 .5" contype="0" conaffinity="0"/>
+    </body>
+    <!-- The two wall segments are mocap bodies so reset() can move them (the gap) without changing geom sizes. -->
+    <body name="wall_upper" mocap="true">
+      <geom name="wall_upper_geom" type="box" size="0.03 0.25 0.03" friction="0.2 0.005 0.0001" contype="1" conaffinity="1" rgba=".35 .35 .4 1"/>
+    </body>
+    <body name="wall_lower" mocap="true">
+      <geom name="wall_lower_geom" type="box" size="0.03 0.25 0.03" friction="0.2 0.005 0.0001" contype="1" conaffinity="1" rgba=".35 .35 .4 1"/>
+    </body>
+    <body name="pusher">
+      <joint name="px" type="slide" axis="1 0 0"/>
+      <joint name="py" type="slide" axis="0 1 0"/>
+      <geom name="pusher_geom" type="sphere" size="0.03" mass="1" friction="0.2 0.005 0.0001" rgba=".2 .4 .8 1"/>
+    </body>
+    <body name="block">
+      <joint name="bx" type="slide" axis="1 0 0" damping="3"/>
+      <joint name="by" type="slide" axis="0 1 0" damping="3"/>
+      <joint name="byaw" type="hinge" axis="0 0 1" damping="0.02"/>
+      <geom name="block_geom" type="box" size="0.04 0.04 0.02" mass="0.5" friction="0.2 0.005 0.0001" rgba="1 .5 .1 1"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <velocity name="vx" joint="px" kv="30" ctrllimited="true" ctrlrange="-0.5 0.5"/>
+    <velocity name="vy" joint="py" kv="30" ctrllimited="true" ctrlrange="-0.5 0.5"/>
+  </actuator>
+</mujoco>
