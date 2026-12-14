@@ -1,0 +1,145 @@
+"""``robocoder verify``: re-check a result's score certificate.
+
+Three layers, all must hold for VERIFIED:
+1. chain: ``chain.verify_chain`` (result_sha256, genesis/prev/hash links, controller + report + replay-file hashes);
+2. provenance: model, CLI version and attempt budget recorded (``integrity.provenance_complete``);
+3. replay: every attempt's stored controller is re-run on its stored visible seeds under the *task as stored* and
+   its pass/fail, action-log hash and trajectory hash must equal the bundle's. Held-out seeds are private: they are
+   re-run only when the held-out salt of the row is available here, and compared by pass/fail.
+A regrade rewrites verdict fields without updating the chain, so regraded rows read MISMATCH (see NEXT.md).
+"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from robocoder.chain import _gunzip_capped, verify_chain
+from robocoder.integrity import provenance_complete
+from robocoder.types import RunResult
+
+
+@dataclass
+class VerifyReport:
+    run_id: str
+    ok: bool = False
+    problems: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    seeds_replayed: int = 0
+
+    @property
+    def status(self) -> str:
+        return "VERIFIED" if self.ok else "MISMATCH"
+
+
+def resolve_result(target: str, results_dir: Path) -> Path | None:
+    """A path to a result json, or a run id (file ``<stem>.json`` in results_dir whose run_id matches, or a stem / run_id suffix)."""
+    p = Path(target)
+    if p.is_file():
+        return p
+    for cand in sorted(results_dir.glob("*.json")):
+        if cand.stem == target:
+            return cand
+    for cand in sorted(results_dir.glob("*.json")):
+        try:
+            if json.loads(cand.read_text(encoding="utf-8")).get("run_id") == target:
+                return cand
+        except (OSError, ValueError, AttributeError):
+            continue
+    return None
+
+
+def _task_for(run: RunResult, results_dir: Path):
+    from robocoder.customtasks import find_task, registry_for_results
+    from robocoder.tasks import TASKS
+
+    return TASKS.get(run.task) or find_task(run.task, registry_for_results(results_dir))
+
+
+def verify_result(run: RunResult, results_dir: Path, *, replay: bool = True) -> VerifyReport:
+    rep = VerifyReport(run.run_id)
+    rep.problems += verify_chain(run, results_dir)
+    if not provenance_complete(run):
+        rep.problems.append("provenance incomplete (model, CLI version, attempt budget or chain missing)")
+    if rep.problems or not replay:
+        rep.ok = not rep.problems
+        return rep  # no point replaying files whose hashes already fail
+    try:
+        _replay(run, results_dir, rep)
+    except Exception as exc:  # never crash the leaderboard: unverifiable reads as MISMATCH
+        rep.problems.append(f"replay failed: {type(exc).__name__}: {exc}")
+    rep.ok = not rep.problems
+    return rep
+
+
+def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
+    from robocoder.episode import evaluate
+
+    task = _task_for(run, results_dir)
+    if task is None:
+        rep.problems.append(f"unknown or unregistered task {run.task!r}: cannot re-run")
+        return
+    if run.task_hash:
+        from robocoder.taskversion import task_hash
+
+        if task_hash(task) != run.task_hash:
+            rep.problems.append("task rules changed since this row was graded (task_hash differs); re-run under the stored task is impossible")
+            return
+    root = Path(results_dir).resolve()
+    for e in run.chain["attempts"]:
+        tag = f"attempt {e['attempt']}"
+        b = json.loads(_gunzip_capped((root / e["replay_file"]).read_bytes()))
+        seeds = sorted(int(s) for s in b["seeds"])
+        if not seeds:
+            rep.problems.append(f"{tag}: bundle holds no visible seeds")
+            continue
+        expect = {s["seed"]: s for s in b["report"]["seeds"]}
+        with tempfile.TemporaryDirectory(prefix="robocoder_verify_") as tmp:
+            ctrl = Path(tmp) / "controller.py"
+            ctrl.write_text(b["controller"], encoding="utf-8")
+            report = evaluate(task, ctrl, seeds, Path(tmp) / "eval", render=False)
+        for s in report.seeds:
+            rep.seeds_replayed += 1
+            stored, rec = expect.get(s.seed, {}), b["seeds"][str(s.seed)]
+            if bool(stored.get("passed")) != s.passed:
+                rep.problems.append(f"{tag} seed {s.seed}: stored passed={stored.get('passed')} but re-run passed={s.passed}")
+            for key in ("trajectory_sha256", "action_log_sha256"):
+                if rec.get(key) != getattr(s, key):
+                    rep.problems.append(f"{tag} seed {s.seed}: {key} differs on re-run")
+    _heldout(run, task, results_dir, rep)
+
+
+def _heldout(run: RunResult, task, results_dir: Path, rep: VerifyReport) -> None:
+    from robocoder.heldout import evaluate_heldout_scored, resolve_heldout_config
+
+    last = run.attempts[-1]
+    if run.heldout_mode != "salted" or last.heldout_passed is None:
+        rep.notes.append("held-out seeds not re-run (public-dev or no held-out verdict)")
+        return
+    cfg = resolve_heldout_config(round_id=run.heldout_round)
+    if cfg.mode != "salted" or cfg.salt_fingerprint != run.heldout_salt_fingerprint:
+        rep.notes.append("held-out seeds not re-run: the row's salt is not available here (digests checked only)")
+        return
+    with tempfile.TemporaryDirectory(prefix="robocoder_verify_ho_") as tmp:
+        ctrl = Path(tmp) / "controller.py"
+        ctrl.write_text(last.controller_code, encoding="utf-8")
+        ho = evaluate_heldout_scored(task, ctrl, config=cfg)
+    if (ho.failed == 0) != bool(last.heldout_passed):
+        rep.problems.append(f"held-out: stored passed={last.heldout_passed} but re-run failed {ho.failed}/{ho.total}")
+    else:
+        rep.notes.append(f"held-out re-run agrees ({ho.total - ho.failed}/{ho.total} seeds pass)")
+
+
+def verify_published(runs, results_dir: Path) -> tuple[bool, str]:
+    """For the integrity gate: verify every ranking-eligible row. Returns (all pass and at least one row, detail)."""
+    from robocoder.integrity import is_publishable
+
+    rows = [r for r in runs if is_publishable(r)]
+    if not rows:
+        return False, "no published (ranking-eligible) rows to verify"
+    bad = [r.run_id for r in rows if not verify_result(r, results_dir).ok]
+    if bad:
+        return False, f"{len(bad)} of {len(rows)} published rows fail verify ({', '.join(bad[:3])}{'...' if len(bad) > 3 else ''})"
+    return True, f"all {len(rows)} published rows verified"

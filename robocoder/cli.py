@@ -437,7 +437,7 @@ def cmd_leaderboard(args: argparse.Namespace) -> int:
         rows = run_audit()
         bad = sum(not r.ok for r in rows)
         audit_ok, detail = bool(rows) and bad == 0, f"{len(rows) - bad}/{len(rows)} audit controllers ok"
-    runs = generate(Path("results"), Path("LEADERBOARD.md"), Path("docs") / "index.html", audit_ok, detail, Path("README.md"))
+    runs = generate(Path("results"), Path("LEADERBOARD.md"), Path("docs") / "index.html", audit_ok, detail, Path("README.md"), verify=not args.skip_verify)
     print(f"wrote LEADERBOARD.md, docs/index.html and results/index.json from {len(runs)} runs")
     return 0
 
@@ -609,6 +609,31 @@ def cmd_leak_audit(args: argparse.Namespace) -> int:
     return 1 if summary["status"] == "flagged" else 0
 
 
+def cmd_verify(args: argparse.Namespace) -> int:
+    from robocoder.types import RunResult
+    from robocoder.verify import resolve_result, verify_result
+
+    results_dir = Path(args.results_dir)
+    path = resolve_result(args.target, results_dir)
+    if path is None:
+        print(f"MISMATCH: no result found for {args.target!r} (path or run id under {results_dir})", file=sys.stderr)
+        return 2
+    if Path(args.target).is_file() and not (results_dir / "replays").is_dir() and (path.parent / "replays").is_dir():
+        results_dir = path.parent
+    try:
+        run = RunResult.from_json(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"MISMATCH: {path}: not a readable result ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return 2
+    rep = verify_result(run, results_dir, replay=not args.no_replay)
+    print(f"{rep.status} {run.run_id} ({run.agent}, {run.task}); {rep.seeds_replayed} seeds re-run")
+    for p in rep.problems:
+        print(f"  problem: {p}")
+    for n in rep.notes:
+        print(f"  note: {n}")
+    return 0 if rep.ok else 2
+
+
 def cmd_replay(args: argparse.Namespace) -> int:
     from robocoder.replay import discover_reports, replay
 
@@ -706,7 +731,14 @@ def main(argv: list[str] | None = None) -> int:
 
     p_lb = sub.add_parser("leaderboard", help="regenerate LEADERBOARD.md and docs/index.html (runs the grader audit for the preview gate)")
     p_lb.add_argument("--skip-audit", action="store_true", help="do not run `robocoder audit`; the gate then reports the audit as not run (unmet)")
+    p_lb.add_argument("--skip-verify", action="store_true", help="do not run `robocoder verify` over the published rows; the gate then reports verify as not run (unmet)")
     p_lb.set_defaults(func=cmd_leaderboard)
+
+    p_verify = sub.add_parser("verify", help="re-check a result's hash chain, provenance and replay its stored controller on its stored seeds (exit 0 VERIFIED, 2 MISMATCH)")
+    p_verify.add_argument("target", help="a result .json or a run id / file stem under --results-dir")
+    p_verify.add_argument("--results-dir", default="results", help="results directory holding replays/ (default: results; for a path target its parent is used when it has replays/)")
+    p_verify.add_argument("--no-replay", action="store_true", help="check hashes only; do not re-run the controller")
+    p_verify.set_defaults(func=cmd_verify)
 
     p_env = sub.add_parser("env-check", help="compare installed package versions against requirements.lock")
     p_env.add_argument("--lock", default=None, help="path to requirements.lock (default: requirements.lock)")

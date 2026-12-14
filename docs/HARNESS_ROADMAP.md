@@ -34,9 +34,9 @@ Until every condition holds the leaderboard is labelled **preview** (README bloc
 - [ ] Only salted held-out seeds are used (published results so far are public-dev; needs a salted round).
 - [ ] Every agent x task pair has k >= 5 trials, ranked by mean with 95% CIs (ranking and CI code shipped; the data is not there yet).
 - [ ] Every row records model, CLI version, budget and a hash-chained replay (recorded for new results; legacy rows lack it).
-- [ ] `robocoder verify` reproduces every published row on a clean checkout (later slice; manual procedure in [QA.md](QA.md)).
+- [ ] `robocoder verify` passes for every published row (command shipped; `robocoder leaderboard` runs it and records the result in `results/gate.json`; stays unmet until a salted k >= 5 round gives published rows).
 
-Next: the `verify` command, then a k >= 5 salted round for every agent x task pair.
+Next: a k >= 5 salted round for every agent x task pair.
 
 ## Open v1 items
 

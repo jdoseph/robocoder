@@ -50,10 +50,18 @@ test("five trials rank, public-dev rows are excluded from the ranking", async ({
   await expect(page.locator("#preview-banner li[data-cond='trials']")).toHaveClass(/unmet/); // legacy pair has 0 eligible trials
 });
 
-test("banner disappears only when every condition is met (never: verify is a later slice)", async ({ page }) => {
+test("banner stays with only the verify condition unmet until gate.json records a passing robocoder verify", async ({ page }) => {
   const runs = [0, 1, 2, 3, 4].map((i) => run("s" + i));
   await open(page, runs, { audit_ok: true });
   await expect(page.locator("#preview-banner li[data-cond='verify']")).toBeVisible(); // evaluateAll does not wait
   const unmet = await page.locator("#preview-banner li.unmet").evaluateAll((els) => els.map((e) => e.dataset.cond));
   expect(unmet).toEqual(["verify"]);
+});
+
+test("verify condition is met only when gate.json says verify_ok (written by robocoder leaderboard)", async ({ page }) => {
+  const runs = [0, 1, 2, 3, 4].map((i) => run("s" + i));
+  await open(page, runs, { audit_ok: true, verify_ok: true, verify_detail: "all 5 published rows verified" });
+  await expect(page.locator("#preview-banner")).toHaveCount(0); // gate fully open: no preview banner
+  await open(page, runs, { audit_ok: true, verify_ok: false, verify_detail: "1 of 5 published rows fail verify" });
+  await expect(page.locator("#preview-banner li.unmet[data-cond='verify']")).toContainText("fail verify");
 });

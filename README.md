@@ -130,7 +130,8 @@ python -m venv .venv && .venv/bin/pip install -r requirements.lock && .venv/bin/
 .venv/bin/robocoder replay runs/eval_cartpole_balance   # re-simulate recorded episodes from their action logs; exit 0 only if all verified (--json, --seed N)
 .venv/bin/robocoder leak-audit runs/<run_dir>   # scan agent logs and workdirs for reads of reference controllers, task sources, held-out seeds (or pass results/<run>.json; exit 1 if flagged)
 .venv/bin/robocoder heldout init-salt          # create .robocoder/heldout_salt (0600, gitignored); prints only its fingerprint; refuses to overwrite without --force
-.venv/bin/robocoder leaderboard               # rewrites LEADERBOARD.md, docs/index.html, results/index.json and the gate block above (runs the grader audit; --skip-audit to skip)
+.venv/bin/robocoder verify results/<row>.json   # re-check hash chain + provenance and re-run the stored controller on its stored seeds: VERIFIED exit 0 / MISMATCH exit 2 (--no-replay, --results-dir)
+.venv/bin/robocoder leaderboard               # rewrites LEADERBOARD.md, docs/index.html, results/index.json and the gate block above (runs the grader audit and `verify` over published rows; --skip-audit / --skip-verify to skip)
 .venv/bin/pytest -q
 ```
 

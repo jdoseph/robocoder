@@ -1,0 +1,118 @@
+"""robocoder verify: chain + provenance + replay of the stored controller; gate wiring."""
+import gzip
+import json
+import shutil
+from dataclasses import replace
+
+import pytest
+
+from robocoder import integrity as I
+from robocoder.agents import ScriptedAgent
+from robocoder.cli import main
+from robocoder.leaderboard import generate
+from robocoder.loop import solve
+from robocoder.tasks import get_task
+from robocoder.types import RunResult
+from robocoder.verify import verify_published, verify_result
+
+
+@pytest.fixture(scope="module")
+def solved(tmp_path_factory):
+    d = tmp_path_factory.mktemp("verify")
+    run = solve(get_task("cartpole_balance"), ScriptedAgent(), 2, d / "runs", d / "results", render=False)
+    return run, d / "results"
+
+
+def clone(solved, tmp_path):
+    run, res = solved
+    dst = tmp_path / "results"
+    shutil.copytree(res, dst)
+    return run, dst
+
+
+def result_json(res):
+    return next(p for p in res.glob("*.json") if p.name != "index.json")
+
+
+def test_verify_passes_on_untouched_result(solved):
+    run, res = solved
+    rep = verify_result(run, res)
+    assert rep.ok, rep.problems
+    assert rep.seeds_replayed >= 3 and rep.status == "VERIFIED"
+
+
+def test_cli_exit_codes_by_path_and_run_id(solved, tmp_path, capsys):
+    run, res = clone(solved, tmp_path)
+    path = result_json(res)
+    assert main(["verify", str(path)]) == 0
+    assert "VERIFIED" in capsys.readouterr().out
+    assert main(["verify", path.stem, "--results-dir", str(res)]) == 0
+    assert main(["verify", run.run_id, "--results-dir", str(res)]) == 0
+    assert main(["verify", "nope", "--results-dir", str(res)]) == 2
+
+
+def test_cli_mismatch_when_result_edited(solved, tmp_path, capsys):
+    run, res = clone(solved, tmp_path)
+    path = result_json(res)
+    d = json.loads(path.read_text())
+    d["score"] = 0.123
+    path.write_text(json.dumps(d))
+    assert main(["verify", str(path), "--results-dir", str(res)]) == 2
+    assert "MISMATCH" in capsys.readouterr().out
+
+
+def test_tampered_replay_file_is_mismatch(solved, tmp_path):
+    run, res = clone(solved, tmp_path)
+    (res / run.chain["attempts"][0]["replay_file"]).write_bytes(gzip.compress(b"{}"))
+    rep = verify_result(run, res)
+    assert not rep.ok and any("sha256" in p for p in rep.problems)
+
+
+def test_replay_catches_rechained_fake_report(solved, tmp_path):
+    """A forger who edits a stored seed verdict AND re-chains every hash passes the chain check; the re-run catches it."""
+    from robocoder import chain as C
+
+    run, res = clone(solved, tmp_path)
+    ents = []
+    for e in run.chain["attempts"]:
+        f = res / e["replay_file"]
+        b = json.loads(gzip.decompress(f.read_bytes()))
+        b["report"]["seeds"][0]["passed"] = not b["report"]["seeds"][0]["passed"]
+        b["report_sha256"] = C.sha256_hex(C.canonical(b["report"]))
+        blob = C.encode_bundle(b)
+        f.write_bytes(blob)
+        ents.append({**{k: e[k] for k in ("attempt", "controller_sha256", "heldout_report_sha256", "replay_file", "truncation", "bytes")},
+                     "report_sha256": b["report_sha256"], "replay_sha256": C.sha256_hex(blob)})
+    forged = replace(run, chain=C.build_chain(run.run_id, run.task_hash, ents, run.chain["result_sha256"]))
+    assert C.verify_chain(forged, res) == []  # the hash chain alone is fooled
+    rep = verify_result(forged, res)
+    assert not rep.ok and any("re-run passed" in p for p in rep.problems)
+
+
+def test_regraded_row_is_mismatch(solved, tmp_path):
+    run, res = clone(solved, tmp_path)
+    flipped = replace(run, solved=not run.solved)
+    assert not verify_result(flipped, res).ok
+
+
+def test_gate_verify_condition_needs_verify_ok(solved):
+    run, _ = solved
+    by = lambda **kw: {c.id: c for c in I.conditions([run], True, **kw)}["verify"]
+    assert not by().met and "not run" in by().detail
+    assert not by(verify_ok=False, verify_detail="x").met
+    assert by(verify_ok=True).met
+
+
+def test_verify_published_requires_rows_and_all_pass(solved, tmp_path):
+    run, res = clone(solved, tmp_path)
+    ok, detail = verify_published([run], res)  # public-dev row: not published
+    assert not ok and "no published" in detail
+    salted = replace(run, heldout_mode="salted", heldout_round="r", heldout_salt_fingerprint="abcd1234")
+    assert not verify_published([salted], res)[0]  # chain digest covers heldout_mode: editing it breaks verify
+
+
+def test_leaderboard_runs_verify_and_marks_gate(solved, tmp_path):
+    run, res = clone(solved, tmp_path)
+    generate(res, tmp_path / "L.md", tmp_path / "i.html", True, "", None, verify=True)
+    md = (tmp_path / "L.md").read_text()
+    assert "no published" in md or "verify" in md

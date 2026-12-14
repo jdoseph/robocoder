@@ -482,10 +482,15 @@ def update_readme(readme: Path, gate: list[Condition]) -> bool:
     return True
 
 
-def generate(results_dir: Path, markdown_path: Path, html_path: Path, audit_ok: bool | None = None, audit_detail: str = "", readme_path: Path | None = None) -> list[RunResult]:
+def generate(results_dir: Path, markdown_path: Path, html_path: Path, audit_ok: bool | None = None, audit_detail: str = "", readme_path: Path | None = None, verify: bool = False) -> list[RunResult]:
     runs = load_results(results_dir)
     checked, chain_failed = verify_runs(runs, results_dir)  # tampered or missing replays drop out of the gate and ranking
-    gate = conditions(checked, audit_ok, audit_detail)
+    verify_ok, verify_detail = None, ""
+    if verify:  # re-run every published row (chain + replay); slow, so opt-in for library callers, default on in the CLI
+        from robocoder.verify import verify_published
+
+        verify_ok, verify_detail = verify_published(runs, results_dir)
+    gate = conditions(checked, audit_ok, audit_detail, verify_ok, verify_detail)
     overall, matrix = tables(runs)
     trials = trials_table(runs)
     if readme_path is not None and readme_path.is_file():
@@ -495,6 +500,6 @@ def generate(results_dir: Path, markdown_path: Path, html_path: Path, audit_ok: 
     html_path.parent.mkdir(parents=True, exist_ok=True)
     html_path.write_text(render_html(overall, matrix, trials, banner_text(gate)))
     results_dir.mkdir(parents=True, exist_ok=True)
-    (results_dir / GATE_NAME).write_text(to_strict_json({"audit_ok": audit_ok, "audit_detail": audit_detail}))
+    (results_dir / GATE_NAME).write_text(to_strict_json({"audit_ok": audit_ok, "audit_detail": audit_detail, "verify_ok": verify_ok, "verify_detail": verify_detail}))
     (results_dir / INDEX_NAME).write_text(to_strict_json([asdict(r) for r in runs]))
     return runs

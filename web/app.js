@@ -165,7 +165,7 @@ function trialsView(runs) {
 // Scoring-integrity gate. Mirrors robocoder/integrity.py (conditions, is_publishable) and the ranking in
 // robocoder/leaderboard.py (ranking_table). Keep ids, rules and formulas in sync.
 const MIN_TRIALS = 5;
-let gateStatus = null; // {audit_ok, audit_detail} from gate.json next to the data file; null when absent
+let gateStatus = null; // {audit_ok, audit_detail, verify_ok, verify_detail} from gate.json next to the data file; null when absent
 const isPublishable = (r) => r.heldout_mode === "salted" && r.provenance != null && typeof r.chain === "object" && r.chain != null && Object.keys(r.chain).length > 0;
 const rowMode = (r) => (r.heldout_mode !== "salted" ? "public-dev" : isPublishable(r) ? "eligible" : "legacy");
 const provenanceComplete = (r) => Boolean(r.provenance && r.chain && Object.keys(r.chain).length && r.provenance.model_source !== "unresolved" && r.provenance.cli_version && r.provenance.max_attempts != null);
@@ -191,8 +191,9 @@ function gate(runs) {
   out.push({ id: "provenance", label: "Every row records model, CLI version, budget and a hash-chained replay", met: runs.length > 0 && missing === 0,
     detail: !runs.length ? "no results yet" : missing ? `${missing} of ${runs.length} rows lack provenance or a hash chain` : "all rows have provenance and a chain" });
   out.push({ id: "cpu_limits", label: "Step limits are CPU-time based", met: true, detail: "shipped in 29daac4" });
-  out.push({ id: "verify", label: "robocoder verify reproduces every published row on a clean checkout", met: false,
-    detail: "not implemented yet (later slice); see docs/QA.md for the manual procedure" });
+  const verified = gateStatus && gateStatus.verify_ok != null ? gateStatus.verify_ok : null; // written by `robocoder leaderboard`, which runs verify
+  out.push({ id: "verify", label: "robocoder verify reproduces every published row on a clean checkout", met: verified === true,
+    detail: verified == null ? "verify not run (leaderboard --skip-verify)" : (gateStatus.verify_detail || (verified ? "every published row verified" : "a published row failed verify")) });
   return out;
 }
 

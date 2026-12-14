@@ -75,8 +75,10 @@ def _complete(run: RunResult) -> bool:
     return not (run.stopped_reason and not run.solved)
 
 
-def conditions(runs: Sequence[RunResult], audit_ok: bool | None = None, audit_detail: str = "") -> list[Condition]:
-    """The six gate conditions. audit_ok: True/False from `robocoder audit`, None when it was not run."""
+def conditions(runs: Sequence[RunResult], audit_ok: bool | None = None, audit_detail: str = "",
+               verify_ok: bool | None = None, verify_detail: str = "") -> list[Condition]:
+    """The six gate conditions. audit_ok: True/False from `robocoder audit`, None when it was not run.
+    verify_ok: result of `robocoder verify` over every published row (verify.verify_published), None when not run."""
     runs = list(runs)
     out: list[Condition] = []
     if audit_ok is None:
@@ -98,8 +100,11 @@ def conditions(runs: Sequence[RunResult], audit_ok: bool | None = None, audit_de
     out.append(Condition("provenance", "Every row records model, CLI version, budget and a hash-chained replay", bool(runs) and missing == 0,
                          "no results yet" if not runs else f"{missing} of {len(runs)} rows lack provenance or a hash chain" if missing else "all rows have provenance and a chain"))
     out.append(Condition("cpu_limits", "Step limits are CPU-time based", True, f"shipped in {CPU_LIMITS_COMMIT}"))
-    out.append(Condition("verify", "robocoder verify reproduces every published row on a clean checkout", False,
-                         "not implemented yet (later slice); see docs/QA.md for the manual procedure"))
+    vlabel = "robocoder verify reproduces every published row on a clean checkout"
+    if verify_ok is None:
+        out.append(Condition("verify", vlabel, False, "verify not run (leaderboard --skip-verify)"))
+    else:
+        out.append(Condition("verify", vlabel, verify_ok, verify_detail or ("every published row verified" if verify_ok else "a published row failed verify")))
     return out
 
 

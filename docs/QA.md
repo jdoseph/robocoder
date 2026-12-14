@@ -198,9 +198,9 @@ agy review of the diff; each finding reproduced with a failing test first. Fixed
 - Known limits: clipping compares the controller's raw command to `action_range`; the signal summary covers observation keys only (not task-internal graded quantities that are not observed); no per-phase breakdown.
 
 
-## Independent reproduction check (manual, until `robocoder verify` exists)
+## Independent reproduction check
 
-`robocoder verify` (re-run every published row on a clean checkout and diff) is a later slice; the gate marks it unmet. Until then, to reproduce a result:
+`robocoder verify <result.json|run_id>` (chain + provenance + replay of the stored controller on the stored visible seeds) automates steps 3-4 below; `robocoder leaderboard` runs it for every published row. Held-out digests need the round salt. The full manual procedure on a clean checkout:
 
 1. Fresh clone: `rm -rf /tmp/repro && git clone https://github.com/jdoseph/robocoder /tmp/repro && cd /tmp/repro && git checkout <harness_git_sha from the row's provenance>`.
 2. Clean environment: `python3 -m venv /tmp/repro/.venv && /tmp/repro/.venv/bin/pip install -r requirements.lock && /tmp/repro/.venv/bin/pip install -e . && /tmp/repro/.venv/bin/robocoder env-check`.
