@@ -100,6 +100,7 @@ What to build next, ranked: [docs/MUST_HAVES.md](docs/MUST_HAVES.md).
 - [Custom tasks from the command line (`run --spec`)](docs/videos/custom-spec-cli.mp4)
 - [Custom spec domain randomization (held-out seeds)](docs/videos/custom-spec-randomization.mp4)
 - [`robocoder serve` (guarded local server for the viewer)](docs/videos/serve.mp4)
+- [`robocoder serve` run flow (POST /api/runs, SSE, cancel, key never persisted)](docs/videos/serve-run-flow.mp4)
 - [Scoring integrity (preview gate, provenance, hash chain, CI ranking)](docs/videos/scoring-integrity.mp4)
 - [Scoring fixes (clip seed, CPU-time limits, env allowlist, so101 reference)](docs/videos/scoring-fixes.mp4)
 - [Pinned environment (dependency lock)](docs/videos/pinned-env.mp4)

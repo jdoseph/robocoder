@@ -45,10 +45,10 @@ def font(size: int, mono: bool = False) -> ImageFont.ImageFont:
     return ImageFont.load_default(size)
 
 
-def card(title: str, lines: list[str], seconds: float, color=ACCENT, mono: bool = False, size: int = 18) -> Frames:
+def card(title: str, lines: list[str], seconds: float, color=ACCENT, mono: bool = False, size: int = 18, title_size: int = 26) -> Frames:
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
-    d.text((24, 20), title, fill=color, font=font(26))
+    d.text((24, 20), title, fill=color, font=font(title_size))
     f = font(size, mono)
     y = 74
     for line in lines:
@@ -1918,11 +1918,275 @@ def verify_cert(work: Path) -> Frames:
     ], 5.0, GOOD)
     assert all(fr.shape == (H, W, 3) and fr.std() > 5 for fr in frames[:: FPS // 2]), "blank frame"
     assert 10 <= len(frames) / FPS <= 40, len(frames) / FPS
+
+def serve_run_flow(work: Path) -> Frames:
+    """In-process `robocoder serve` run flow: POST /api/runs, 429 concurrency guard, SSE stream, MuJoCo footage, canary audit, cancel."""
+    import gzip
+    import http.client
+    import threading
+    import time
+
+    from robocoder.serve import make_server
+
+    demo_key = "sk-ant-DEMO-NOT-A-REAL-KEY"
+    ref_code = (ROOT / "robocoder" / "tasks" / "cartpole_balance" / "reference_controller.py").read_text()
+    srv_root = work / "srv_root"
+    srv_root.mkdir()
+    (srv_root / "web").symlink_to(ROOT / "web")
+
+    gate = threading.Event()
+    started = threading.Event()
+    seen_keys: list[str] = []
+
+    def fake_transport(url: str, headers: dict, body: bytes, timeout: float) -> tuple[int, bytes]:
+        seen_keys.append(headers.get("x-api-key", ""))
+        started.set()
+        gate.wait(30)
+        reply = {
+            "content": [{"type": "text", "text": f"```python\n{ref_code}```"}],
+            "usage": {"input_tokens": 120, "output_tokens": 45},
+        }
+        return 200, json.dumps(reply).encode()
+
+    srv = make_server(root=srv_root, port=0, transport=fake_transport)
+    port = srv.server_address[1]
+    origin = f"http://127.0.0.1:{port}"
+    srv_thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    srv_thread.start()
+
+    def call(method: str, path: str, headers: dict[str, str] | None = None, body: bytes | None = None) -> tuple[int, bytes]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        conn.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+        conn.putheader("Host", f"127.0.0.1:{port}")
+        for k, v in (headers or {}).items():
+            conn.putheader(k, v)
+        if body is not None:
+            conn.putheader("Content-Length", str(len(body)))
+        conn.endheaders(body)
+        resp = conn.getresponse()
+        data = resp.read()
+        conn.close()
+        return resp.status, data
+
+    def read_sse(run_id: str) -> tuple[str, list[tuple[int, str, dict]]]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        conn.request("GET", f"/api/runs/{run_id}/events", headers={"Host": f"127.0.0.1:{port}"})
+        resp = conn.getresponse()
+        assert resp.status == 200 and resp.getheader("Content-Type") == "text/event-stream"
+        raw = resp.read().decode("utf-8")
+        conn.close()
+        events: list[tuple[int, str, dict]] = []
+        for block in raw.split("\n\n"):
+            kv = dict(ln.split(": ", 1) for ln in block.splitlines() if ": " in ln and not ln.startswith(":"))
+            if "id" in kv:
+                events.append((int(kv["id"]), kv["event"], json.loads(kv["data"])))
+        return raw, events
+
+    def wait_done(run_id: str, timeout: float = 60.0) -> dict:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            st, raw = call("GET", f"/api/runs/{run_id}")
+            assert st == 200
+            snap = json.loads(raw)
+            if snap["status"] != "running":
+                return snap
+            time.sleep(0.05)
+        raise RuntimeError(f"run {run_id} did not finish")
+
+    try:
+        sess_st, sess_raw = call("GET", "/api/session")
+        assert sess_st == 200
+        csrf = json.loads(sess_raw)["csrf"]
+        post_h = {"Origin": origin, "Content-Type": "application/json", "X-CSRF-Token": csrf}
+        run_body = {"task_id": "cartpole_balance", "provider": "anthropic", "model": "claude-demo-1", "max_attempts": 2}
+
+        # 1. Start run 1; hold fake transport on gate so a second POST gets 429.
+        st1, d1_raw = call("POST", "/api/runs", {**post_h, "X-Api-Key": demo_key}, json.dumps(run_body).encode())
+        assert st1 == 202, (st1, d1_raw)
+        d1 = json.loads(d1_raw)
+        run1_id = d1["run_id"]
+        assert started.wait(10), "transport did not start"
+
+        st_429, d_429_raw = call("POST", "/api/runs", {**post_h, "X-Api-Key": demo_key}, json.dumps(run_body).encode())
+        d_429 = json.loads(d_429_raw)
+        assert st_429 == 429 and d_429 == {"error": "another run is active"}, (st_429, d_429)
+        active_sess = json.loads(call("GET", "/api/session")[1])
+        assert active_sess["active_run_id"] == run1_id
+
+        # Release transport and stream real SSE frames until run_finished.
+        gate.set()
+        sse_raw, sse_events = read_sse(run1_id)
+        snap1 = wait_done(run1_id)
+        assert snap1["status"] == "finished" and snap1["summary"]["solved"] is True, snap1
+        assert seen_keys and seen_keys[0] == demo_key
+        ev_names = [e[1] for e in sse_events]
+        for want in ("run_started", "attempt_started", "agent_done", "eval_done", "attempt_finished", "run_finished"):
+            assert want in ev_names, (want, ev_names)
+
+        # 2. Real canary grep over temp root (without following web/ symlink) + captured SSE text.
+        n_files = 0
+        canary_hits = 0
+        needles = (demo_key.encode(), b"DEMO-NOT-A-REAL-KEY")
+        for dirpath, _, filenames in os.walk(srv_root, followlinks=False):
+            for fn in filenames:
+                p = Path(dirpath) / fn
+                if p.is_symlink() or not p.is_file():
+                    continue
+                n_files += 1
+                data = p.read_bytes()
+                if any(nd in data for nd in needles):
+                    canary_hits += 1
+                if p.suffix == ".gz":
+                    try:
+                        raw_gz = gzip.decompress(data)
+                        if any(nd in raw_gz for nd in needles):
+                            canary_hits += 1
+                    except OSError:
+                        pass
+        sse_hits = int(demo_key in sse_raw or "DEMO-NOT-A-REAL-KEY" in sse_raw)
+        assert canary_hits == 0 and sse_hits == 0 and n_files > 0 and len(sse_events) > 0
+
+        # 3. Cancel flow: block transport on gate, POST cancel with X-Cancel-Token, verify status == "cancelled".
+        gate.clear()
+        started.clear()
+        st2, d2_raw = call("POST", "/api/runs", {**post_h, "X-Api-Key": demo_key}, json.dumps({**run_body, "max_attempts": 5}).encode())
+        assert st2 == 202, (st2, d2_raw)
+        d2 = json.loads(d2_raw)
+        run2_id, cancel_tok = d2["run_id"], d2["cancel_token"]
+        assert started.wait(10), "second run did not start"
+
+        st_no_tok, _ = call("POST", f"/api/runs/{run2_id}/cancel", post_h, b"{}")
+        assert st_no_tok == 403
+        st_cancel, _ = call("POST", f"/api/runs/{run2_id}/cancel", {**post_h, "X-Cancel-Token": cancel_tok}, b"{}")
+        assert st_cancel == 204
+        gate.set()
+        snap2 = wait_done(run2_id)
+        assert snap2["status"] == "cancelled" and snap2["summary"]["stopped_reason"] == "cancelled", snap2
+    finally:
+        gate.set()
+        srv.shutdown()
+        srv.server_close()
+        srv_thread.join(timeout=5)
+
+    # Render the solved cartpole episode using the controller saved by run 1.
+    ctrl_files = list((srv_root / ".robocoder" / "playground_runs" / run1_id / "results" / "controllers").glob("*.py"))
+    assert ctrl_files, "expected solved controller from run 1"
+    rep = run("cartpole_balance", ctrl_files[0], work, "srf_clip", seeds=(0,), render=True)
+    assert rep.passed and rep.seeds[0].passed
+    s0 = rep.seeds[0]
+    mj_frames = _squeeze(s0.gif, 45)
+
+    # --- Assemble frames ---
+    frames = card(
+        "robocoder serve: run an agent from the browser API",
+        [
+            "POST /api/runs runs solve() live from the local web API.",
+            "",
+            "Why it matters:",
+            "  - API key only in X-Api-Key: never hits disk or logs",
+            "  - One run at a time: a second start gets HTTP 429",
+            "  - Stop button really stops the sim via solve()'s estop",
+            "",
+            "Everything below is live from an in-process server + MuJoCo.",
+        ],
+        4.5,
+        ACCENT,
+        size=17,
+        title_size=22,
+    )
+
+    start_out = "\n".join([
+        f"GET  /api/session  -> {sess_st}  csrf={csrf[:12]}...",
+        f"POST /api/runs     -> {st1}  X-Api-Key: {demo_key}",
+        f"  body:   task_id=cartpole_balance  provider=anthropic",
+        f"  run_id: {run1_id[:28]}...",
+        f"  cancel: {d1['cancel_token'][:28]}...",
+        "",
+        "# Second POST while run 1 is still active:",
+        f"POST /api/runs     -> {st_429}  {json.dumps(d_429)}",
+        f"GET  /api/session  -> active_run_id={active_sess['active_run_id'][:20]}...",
+    ])
+    frames += _term_card(
+        "1. Real run + one-at-a-time 429 guard",
+        f"in-process make_server(port=0) at {origin}",
+        start_out,
+        None,
+        5.5,
+    )
+
+    sse_lines: list[str] = []
+    for eid, ev_name, payload in sse_events:
+        body_dict = {k: v for k, v in payload.items() if k != "type"}
+        compact = json.dumps(body_dict, separators=(",", ":"))
+        prefix = f"id:{eid} {ev_name:<16} "
+        avail = 71 - len(prefix)
+        sse_lines.append(prefix + (compact if len(compact) <= avail else compact[: avail - 3] + "..."))
+    sse_lines += [
+        "",
+        f"GET /api/runs/{run1_id[:12]}... -> status={snap1['status']}  solved={snap1['summary']['solved']}",
+        "Clients can reconnect and resume via Last-Event-ID.",
+    ]
+    frames += _term_card(
+        "2. Real SSE stream (GET /api/runs/<id>/events)",
+        f"GET /api/runs/{run1_id[:16]}.../events  -> 200 text/event-stream",
+        "\n".join(sse_lines),
+        None,
+        7.0,
+    )
+
+    frames += clip(
+        mj_frames,
+        f"Solved cartpole_balance (seed 0: PASS, {s0.sim_time:.0f} s)\nController produced by the live POST /api/runs loop",
+        GOOD,
+        dup=1,
+    )
+
+    frames += card(
+        "3. Canary audit: demo key never touches disk or SSE",
+        [
+            f"Demo key sent:   {demo_key}",
+            "Provider header: x-api-key received by transport (verified)",
+            "",
+            f"Temp root walk:  {n_files} files (incl. .gz replay bundles)",
+            f"SSE text scan:   {len(sse_events)} SSE frames ({len(sse_raw)} bytes)",
+            "",
+            f"Grep result:     0 matches in {n_files} files + {len(sse_events)} SSE frames",
+            "",
+            "Session-only: key lives only on HttpLlmAgent in RAM;",
+            "events, logs, errors, and saved files are redacted.",
+        ],
+        5.5,
+        GOOD,
+        mono=True,
+        size=13,
+        title_size=21,
+    )
+
+    # 4. Cancel card with real pretty-printed snapshot JSON (fitted cleanly inside 640x360).
+    img = Image.new("RGB", (W, H), BG)
+    d = ImageDraw.Draw(img)
+    d.text((24, 14), "4. Cancel via X-Cancel-Token (real snapshot)", fill=BAD, font=font(22))
+    f_mono = font(12, True)
+    cancel_lines: list[tuple[str, tuple[int, int, int]]] = [
+        (f"POST /api/runs/{run2_id[:12]}.../cancel (no token) -> {st_no_tok}", BAD),
+        (f"POST /api/runs/{run2_id[:12]}.../cancel (token)    -> {st_cancel}", GOOD),
+        *[(ln, GOOD if '"cancelled"' in ln else FG) for ln in json.dumps(snap2, indent=2).splitlines()],
+    ]
+    y = 48
+    for text, col in cancel_lines:
+        d.text((24, y), text, fill=col, font=f_mono)
+        y += 16
+    frames += [np.asarray(img)] * round(6.5 * FPS)
+
+    assert all(f.shape == (H, W, 3) and f.std() > 5 for f in frames[:: FPS // 2]), "blank frame"
+    assert 10 <= len(frames) / FPS <= 40, len(frames) / FPS
+    print(f"duration {len(frames) / FPS:.1f}s")
     return frames
 
 
 FEATURES = {
     "serve": serve_video,
+    "serve-run-flow": serve_run_flow,
     "scoring-integrity": scoring_integrity,
     "feedback_loop": feedback_loop,
     "task_suite": task_suite,
