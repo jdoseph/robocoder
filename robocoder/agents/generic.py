@@ -11,6 +11,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from robocoder.egress import hosts_for
 from robocoder.agents.base import BUILTIN_AGENT_NAMES, STDERR_MARK, AgentCallResult, run_cli_ex
 from robocoder.agents.claude import parse_result as parse_claude_result
 
@@ -23,14 +24,16 @@ DEFAULT_TIMEOUT = 600.0
 
 _TOP_KEYS = {
     "name", "description", "docs_url", "binary", "command", "prompt_via", "model_args",
-    "default_model", "timeout", "env", "jail", "rate_limit", "output",
+    "default_model", "timeout", "env", "jail", "egress", "rate_limit", "output",
 }
 _JAIL_KEYS = {"ro_binds", "rw_binds"}
+_EGRESS_KEYS = {"hosts"}
 _RATE_KEYS = {"patterns", "exit_codes"}
 _OUTPUT_KEYS = {"usage_format", "model_regex", "model_json_path"}
 _COMMAND_PLACEHOLDERS = {"prompt", "prompt_file", "workdir", "model"}
 _MODEL_ARG_PLACEHOLDERS = {"model", "workdir"}
 _PLACEHOLDER = re.compile(r"\{(\w+)\}")
+_EGRESS_HOST = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:\d{1,5})?\Z")
 _NAME = re.compile(r"[a-z][a-z0-9_-]*\Z")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _STDERR_MARK = STDERR_MARK
@@ -60,6 +63,7 @@ class AgentConfig:
     env: tuple[str, ...] = ()
     ro_binds: tuple[str, ...] = ()
     rw_binds: tuple[str, ...] = ()
+    egress_hosts: tuple[str, ...] = ()
     limit_patterns: tuple[str, ...] = ()
     limit_exit_codes: tuple[int, ...] = ()
     usage_format: str = "none"
@@ -253,6 +257,11 @@ def parse_config(data: dict[str, Any], source: Path | None = None) -> AgentConfi
                 )
         binds[key] = paths
 
+    egress_hosts = _str_list(_sub(data, "egress", _EGRESS_KEYS), "hosts", "[egress]")
+    for h in egress_hosts:
+        if not _EGRESS_HOST.match(h):
+            raise AgentConfigError(f"[egress] hosts entry {h!r} must be a hostname with optional :port (no scheme, path or wildcard)")
+
     rate = _sub(data, "rate_limit", _RATE_KEYS)
     patterns = _str_list(rate, "patterns", "[rate_limit]")
     for pat in patterns:
@@ -273,7 +282,7 @@ def parse_config(data: dict[str, Any], source: Path | None = None) -> AgentConfi
     return AgentConfig(
         name=name, description=description, docs_url=docs_url, binary=binary, command=command,
         prompt_via=prompt_via, model_args=model_args, default_model=default_model, timeout=float(timeout),
-        env=env, ro_binds=binds["ro_binds"], rw_binds=binds["rw_binds"], limit_patterns=patterns,
+        env=env, ro_binds=binds["ro_binds"], rw_binds=binds["rw_binds"], egress_hosts=tuple(egress_hosts), limit_patterns=patterns,
         limit_exit_codes=tuple(codes), usage_format=usage_format, model_regex=model_regex,
         model_json_path=model_json_path, source=source,
     )
@@ -463,7 +472,7 @@ def parse_model(text: str, model_json_path: str = "", model_regex: str = "") -> 
 class GenericAgent:
     """Runs the CLI described by an AgentConfig in the attempt workdir, inside the same bwrap jail as claude/agy."""
 
-    def __init__(self, config: AgentConfig, model: str = "default", timeout: float | None = None, jail: str = "auto") -> None:
+    def __init__(self, config: AgentConfig, model: str = "default", timeout: float | None = None, jail: str = "auto", egress: str = "allowlist") -> None:
         self.config = config
         self.name = config.name
         self.explicit_model = None if model == "default" else model
@@ -471,6 +480,7 @@ class GenericAgent:
         self.command_model = self.explicit_model or config.default_model
         self.timeout = timeout if timeout is not None else config.timeout
         self.jail = jail
+        self.egress = egress
         self.limit_patterns = config.limit_patterns
 
     def limit_text(self, log: str) -> str:
@@ -506,7 +516,7 @@ class GenericAgent:
         run = run_cli_ex(
             cmd, workdir, self.timeout, jail=self.jail,
             ro_binds=tuple(home / p for p in cfg.ro_binds), rw_binds=tuple(home / p for p in cfg.rw_binds),
-            stdin_text=stdin_text, env_allow=cfg.env,
+            stdin_text=stdin_text, env_allow=cfg.env, egress_hosts=hosts_for(self),
         )
         out = run.output
         if run.returncode is not None and run.returncode in cfg.limit_exit_codes:

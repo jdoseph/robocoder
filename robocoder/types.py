@@ -173,6 +173,7 @@ class Provenance:
     harness_git_sha: str | None  # full 40-hex commit of the harness checkout
     harness_dirty: bool | None  # uncommitted changes under robocoder/ at run time; None if git was unavailable
     python_version: str
+    egress: dict[str, Any] | None = None  # agent network policy (robocoder.egress.policy_record); None on older results
 
 
 @dataclass(frozen=True)

@@ -38,7 +38,7 @@ def reset(seed: int) -> None:  # optional
     ...
 ```
 
-Controllers may import numpy, math, and the standard library. Each seed runs in a bubblewrap per-trial jail (`bwrap+audit_hook`, with a 1 GiB memory cap, CPU/per-step time limits, no network, and no repo/`$HOME` visibility) plus static AST and runtime anti-cheat checks (`robocoder/anticheat.py`), and agent CLIs also run inside a per-attempt bubblewrap jail (`--jail auto|bwrap|none`).
+Controllers may import numpy, math, and the standard library. Each seed runs in a bubblewrap per-trial jail (`bwrap+audit_hook`, with a 1 GiB memory cap, CPU/per-step time limits, no network, and no repo/`$HOME` visibility) plus static AST and runtime anti-cheat checks (`robocoder/anticheat.py`), and agent CLIs also run inside a per-attempt bubblewrap jail (`--jail auto|bwrap|none`) whose network is limited to the model API hosts (`--egress allowlist|off`, [video](docs/videos/egress.mp4)).
 
 ## Tasks
 

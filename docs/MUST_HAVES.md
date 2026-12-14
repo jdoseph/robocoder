@@ -64,7 +64,7 @@ The front half exists. DeepMind's [robotics-antigravity-plugin](https://github.c
 | 9 | Verify adapter agents for real; record CLI versions | S | RE-PRIORITIZE (A) |
 | 10 | Harness-written attempt memory and fork from best | S-M | RE-PRIORITIZE A3, A4 |
 | 11 | Measure harness vs model (effort and scaffold ablation) | S | NEW |
-| 12 | Agent egress control (env allowlist DONE `dad8f19`) | M | RE-PRIORITIZE (jail follow-up) |
+| 12 | Agent egress control (env allowlist DONE `dad8f19`; egress allowlist DONE) | M | DONE (host lists unverified per CLI) |
 | 13 | Goal preview and cost estimate before a run | S-M | RE-PRIORITIZE U2, U3 |
 | 14 | Task authoring checker `robocoder task check` | S | RE-PRIORITIZE D8 |
 | 15 | Hugging Face Space viewer with certificates | M | QUEUED (B) |
@@ -96,7 +96,7 @@ The front half exists. DeepMind's [robotics-antigravity-plugin](https://github.c
 
 11. **Measure harness vs model.** Report rows for the same model at different reasoning efforts and with or without a robotics plugin. *Why:* Surge found "letting Claude think harder beat all of them" and a 37-skill harness "cost 8× as much, and still performed worse" ([Surge](https://surgehq.ai/blog/benchmarking-coding-agent-harnesses)). A post on Terminal-Bench 4.0 says the same model scored differently under two harnesses ([X](https://x.com/stretchcloud/status/2122174822046187639)). This tells the user where effort is worth spending.
 
-12. **Agent egress control and env allowlist.** Restrict agent CLI network to model APIs, and pass CLI agents an allowlisted environment. *Why:* Cursor found agents retrieve answers from the web, and "agentic coding benchmarks also need controlled runtime environments" ([Cursor](https://cursor.com/blog/reward-hacking-coding-benchmarks)). **UPDATED:** the environment half is done: `dad8f19` replaced the copy of `os.environ` with `BASE_ENV_ALLOW` plus per-agent `env_allow` in `robocoder/agents/base.py` (`ROBOCODER_HELDOUT_*` is never passed). Still open: agents keep outbound network, with no domain-level egress allowlist ([ARCHITECTURE.md](ARCHITECTURE.md) lists this as not covered).
+12. **Agent egress control and env allowlist.** Restrict agent CLI network to model APIs, and pass CLI agents an allowlisted environment. *Why:* Cursor found agents retrieve answers from the web, and "agentic coding benchmarks also need controlled runtime environments" ([Cursor](https://cursor.com/blog/reward-hacking-coding-benchmarks)). **UPDATED:** the environment half is done: `dad8f19` replaced the copy of `os.environ` with `BASE_ENV_ALLOW` plus per-agent `env_allow` in `robocoder/agents/base.py` (`ROBOCODER_HELDOUT_*` is never passed). **Egress is done:** under the bwrap jail the agent runs with no network interfaces and reaches only its model API hosts through an allowlist CONNECT proxy (`--egress off` to opt out, recorded in provenance; `robocoder/egress.py`, [ARCHITECTURE.md](ARCHITECTURE.md)). Still open: verify host lists against real CLI runs.
 
 13. **Goal preview and cost estimate before a run.** Show the initial scene and the English check, and a cost range, before spending calls. Already in the slice 4 design.
 

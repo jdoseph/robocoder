@@ -17,7 +17,7 @@ Project backlog ordered to match the build sequence below. Sizes: `S` under a da
 | 9 | Verify adapter agents for real | A | open: fake-CLI tests only |
 | 10 | Harness-written attempt memory, fork from best | A3, A4 | open |
 | 11 | Harness vs model measurement (effort, scaffold ablation) | new | open |
-| 12 | Agent egress control and env allowlist | Trustworthy score 1 follow-up | env allowlist DONE (`dad8f19`); egress open |
+| 12 | Agent egress control and env allowlist | Trustworthy score 1 follow-up | env allowlist DONE (`dad8f19`); egress allowlist DONE (netns + CONNECT proxy, `tests/test_egress.py`) |
 | 13 | Goal preview and cost estimate before a run | U2, U3 | open |
 | 14-20 | `robocoder task check` (D8), HF Space (B), plugin rows (C5), shareable replays (G), human vs agent (C2), private task set (T8), SO-101 hardware path (R3, R2, 13) | as listed | open |
 
@@ -70,11 +70,11 @@ Next: a k >= 5 salted round for every agent x task pair.
 - **Leaderboard, viewer, CLI:** `leaderboard.py` writes `LEADERBOARD.md` and `results/index.json`; `web/` serves the viewer with a static allowlist (`O5`, `bbd516c`, Playwright-tested); `robocoder serve` is the guarded local server for the same viewer (slice 4 step 1; no run endpoint yet); CLI has `serve`, `list`, `eval`, `reference`, `run` (`--trials`, `--resume`), `suite` (`--status`, `--dry-run`), `heldout-salt`, `leaderboard`, `regrade`, `replay`, `env-check`, `agents`.
 - **Held-out hidden seeds:** landed ([Landscape #1](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder)).
 
-**Known gaps:** task-level failure reasons are free-form strings; `RunResult` does not yet store a top-level dependency-version block (per-seed `SeedResult.env` and `replay.json.gz` do); the bwrap jail does not yet enforce `seccomp`, `cgroups`, or domain-restricted agent egress. (Step timeouts are CPU-time based since `29daac4`; CLI agents get an environment allowlist since `dad8f19`.)
+**Known gaps:** task-level failure reasons are free-form strings; `RunResult` does not yet store a top-level dependency-version block (per-seed `SeedResult.env` and `replay.json.gz` do); the bwrap jail does not yet enforce `seccomp` or `cgroups`. (Agent egress is limited to model API hosts under `--jail bwrap`: see ARCHITECTURE.) (Step timeouts are CPU-time based since `29daac4`; CLI agents get an environment allowlist since `dad8f19`.)
 
 ## Trustworthy score
 
-1. **Per-trial jail** — `M` · *DONE (`e46954e`, video [docs/videos/jail.mp4](videos/jail.mp4)); still open: `seccomp`, `cgroups` (plus domain-restricted agent egress for hosted/untrusted mode)* · [Landscape #7](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder), [Architecture: Sandbox model](ARCHITECTURE.md#sandbox-model), [Agent file access](ARCHITECTURE.md#agent-file-access)
+1. **Per-trial jail** — `M` · *DONE (`e46954e`, video [docs/videos/jail.mp4](videos/jail.mp4)); still open: `seccomp`, `cgroups` (agent egress allowlist done: `robocoder/egress.py`)* · [Landscape #7](HARNESS_LANDSCAPE.md#2-ranked-steal-list-for-robocoder), [Architecture: Sandbox model](ARCHITECTURE.md#sandbox-model), [Agent file access](ARCHITECTURE.md#agent-file-access)
    - **What:** Enforce no network (controller) and no reads/writes outside the attempt workdir (bubblewrap) for both the agent CLI (`--jail auto|bwrap|none`) and the controller process (`bwrap+audit_hook`), recording jail mode per attempt.
    - **Why:** Both processes previously shared the host filesystem and could read repo code, `reference_controller.py`, or held-out seeds; Python audit hooks alone are a tripwire.
    - **Done:** Integration tests in `tests/test_jail.py` prove controllers fail on reference-controller/`/workspace`/`/home` reads and TCP/UDP sockets (including raw ctypes), fake agents fail on outside and sibling reads while writing `controller.py`, `claude --version` and `agy --help` start inside the jail, and `report.json` / run JSON record `isolation` and `jail`.

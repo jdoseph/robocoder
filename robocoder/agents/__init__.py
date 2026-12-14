@@ -17,17 +17,17 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def make_agent(name: str, model: str, timeout: float | None = None, jail: str = "auto") -> Agent:
+def make_agent(name: str, model: str, timeout: float | None = None, jail: str = "auto", egress: str = "allowlist") -> Agent:
     builtin_timeout = 600.0 if timeout is None else timeout
     if name == "claude":
-        return ClaudeAgent(model, builtin_timeout, jail=jail)
+        return ClaudeAgent(model, builtin_timeout, jail=jail, egress=egress)
     if name == "agy":
-        return AgyAgent(model, builtin_timeout, jail=jail)
+        return AgyAgent(model, builtin_timeout, jail=jail, egress=egress)
     if name == "scripted":
-        return ScriptedAgent(model=model, jail=jail)
+        return ScriptedAgent(model=model, jail=jail, egress=egress)
     configs, problems = load_all()
     if name in configs:
-        return GenericAgent(configs[name], model, timeout, jail=jail)
+        return GenericAgent(configs[name], model, timeout, jail=jail, egress=egress)
     invalid = [msg for _, msg in problems if f"{name}.toml" in msg]
     hint = f" (config problem: {invalid[0]})" if invalid else ""
     raise KeyError(f"unknown agent {name!r}; available: {', '.join(available_agent_names())}{hint}")

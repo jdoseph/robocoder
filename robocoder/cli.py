@@ -182,7 +182,7 @@ def _run_trial_job(job: dict) -> tuple[dict, "RunResult"]:
     from robocoder.customtasks import resolve_task
     from robocoder.loop import solve
 
-    agent = make_agent(job["agent"], job["model"], job["timeout"], jail=job["jail"])
+    agent = make_agent(job["agent"], job["model"], job["timeout"], jail=job["jail"], egress=job.get("egress", "allowlist"))
     result = solve(
         resolve_task(job["task"], Path(job["registry"]) if job.get("registry") else None),
         agent,
@@ -272,7 +272,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     all_results: list = []
     jobs: list[dict] = []
     for agent_name in agent_names:
-        agent = make_agent(agent_name, args.model, args.timeout, jail=args.jail)
+        agent = make_agent(agent_name, args.model, args.timeout, jail=args.jail, egress=args.egress)
         for name in task_names:
             task = resolve_task(name, registry)
             for trial in range(trials):
@@ -298,7 +298,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                         continue
                 suffix = f"_t{trial}" if trials > 1 else ""
                 jobs.append({
-                    "agent": agent_name, "model": args.model, "timeout": args.timeout, "jail": args.jail,
+                    "agent": agent_name, "model": args.model, "timeout": args.timeout, "jail": args.jail, "egress": args.egress,
                     "task": task.name, "trial": trial, "max_attempts": args.max_attempts,
                     "heldout_round": args.heldout_round, "results_dir": str(results_dir), "registry": str(registry),
                     "out_dir": str(Path("runs") / f"{stamp}_{agent.name}_{task.name}{suffix}"),
@@ -700,6 +700,9 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--model", default="default")
     p_run.add_argument("--timeout", type=float, default=None, help="seconds per agent call (default: 600, or the agent TOML timeout)")
     p_run.add_argument("--jail", default="auto", choices=["auto", "bwrap", "none"])
+    p_run.add_argument("--egress", default="allowlist", choices=["allowlist", "off"],
+                       help="agent CLI network policy: allowlist (default) limits it to the agent's model API hosts "
+                            "(enforced under the bwrap jail, advisory via HTTPS_PROXY otherwise); off leaves the network open")
     p_run.add_argument("--heldout-round", default=None, help="held-out seed round identifier (overrides ROBOCODER_HELDOUT_ROUND)")
     p_run.add_argument("--trials", type=_positive_int, default=1, help="number of trials per (agent, task)")
     p_run.add_argument("--workers", type=_positive_int, default=1, help="run up to N (agent, task, trial) jobs in parallel worker processes (default 1: serial)")

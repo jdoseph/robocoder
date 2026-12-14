@@ -95,7 +95,7 @@ Follow-ups: `summarize()` keeps every distinct `env_diff` value per key (`record
 
 ## Known gaps
 
-- Per-trial bubblewrap jails isolate both controllers (`bwrap+audit_hook`) and CLI agents (`--jail auto|bwrap|none`), though seccomp-bpf, cgroup v2 limits, and agent API egress filtering are not enforced. Earlier real runs in `results/` predate the jail (their logs mention no reference controller or held-out seeds).
+- Per-trial bubblewrap jails isolate both controllers (`bwrap+audit_hook`) and CLI agents (`--jail auto|bwrap|none`), though seccomp-bpf and cgroup v2 limits are not enforced (agent egress is allowlisted under bwrap, see `tests/test_egress.py`). Earlier real runs in `results/` predate the jail (their logs mention no reference controller or held-out seeds).
 - The Antigravity adapter needs `--sandbox --dangerously-skip-permissions`, because headless agy denies every unapproved tool call and ends its turn without editing.
 - Token and cost accounting exists only for Claude Code; agy's CLI doesn't report usage.
 - `task_hash` covers the files in each task's directory only. Changes to shared grading code (`episode.py`, `sandbox.py`) do not change it, so bump task versions by hand when they change. Results from before the 12:15 JST QA fix have no `max_attempts`, so `run --resume` reruns them.

@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from robocoder.egress import hosts_for
 from robocoder.agents.base import (
     LIMIT_WINDOW_CHARS, NON_JSON_SCAN_CHARS, AgentCallResult, model_from_output, result_documents, run_cli, split_agent_log,
 )
@@ -64,6 +65,7 @@ class ClaudeAgent:
     timeout: float = 600.0
     name: str = "claude"
     jail: str = "auto"
+    egress: str = "allowlist"  # or "off" (--egress off)
 
     def limit_text(self, log: str) -> str:
         return claude_limit_text(log)
@@ -80,7 +82,7 @@ class ClaudeAgent:
             cmd += ["--model", self.model]
         ro_binds, rw_binds = claude_binds()
         ok, seconds, out = run_cli(cmd, workdir, self.timeout, jail=self.jail, ro_binds=ro_binds, rw_binds=rw_binds,
-                                  env_allow=CLAUDE_ENV_ALLOW)
+                                  egress_hosts=hosts_for(self), env_allow=CLAUDE_ENV_ALLOW)
         log_path = workdir / "agent.log"
         log_path.write_text(out)
         return AgentCallResult(ok, seconds, log_path, *parse_result(out), reported_model=model_from_output(out))

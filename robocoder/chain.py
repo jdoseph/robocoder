@@ -48,10 +48,20 @@ def attempt_hash(prev: str, attempt: int, controller_sha256: str, report_sha256:
     return sha256_hex(canonical([prev, attempt, controller_sha256, report_sha256, heldout_report_sha256, replay_sha256]))
 
 
+def provenance_payload(prov: Any) -> dict | None:
+    """Provenance as hashed. `egress` is left out when None so digests of results saved before it existed still verify."""
+    if prov is None:
+        return None
+    d = json.loads(json.dumps(prov.__dict__, default=str))
+    if d.get("egress") is None:
+        d.pop("egress", None)
+    return d
+
+
 def result_digest(run: RunResult) -> str:
     """sha256 of the verdict-bearing fields of a result (who ran what, in which held-out mode, and what it scored), so
     editing a pass/fail, score, agent, mode or provenance value after the fact breaks verification."""
-    prov = None if run.provenance is None else json.loads(json.dumps(run.provenance.__dict__, default=str))
+    prov = provenance_payload(run.provenance)
     return sha256_hex(canonical({
         "run_id": run.run_id, "agent": run.agent, "model": run.model, "task": run.task, "task_hash": run.task_hash,
         "trial": run.trial, "solved": run.solved, "score": run.score, "heldout_mode": run.heldout_mode,

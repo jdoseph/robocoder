@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, Sequence
 
+from robocoder import egress
 from robocoder.sandbox import python_bwrap_args, resolve_jail_mode, system_bwrap_args
 
 _AGENT_ETC = (
@@ -162,6 +163,7 @@ def _agent_bwrap_cmd(
     workdir: Path,
     ro_binds: Sequence[Path] = (),
     rw_binds: Sequence[Path] = (),
+    egress_sock_dir: str | None = None,
 ) -> list[str]:
     workdir = Path(workdir).resolve()
     home = Path.home().resolve()
@@ -229,6 +231,11 @@ def _agent_bwrap_cmd(
                 seen_dests.add(dest)
                 args += ["--bind", dest, dest]
 
+    if egress_sock_dir is not None:
+        # no network interfaces in the jail; the only way out is the relay -> unix socket -> host allowlist proxy
+        relay_py, relay_args = egress.jail_relay_prefix(egress_sock_dir)
+        args += ["--unshare-net", *relay_args]
+        inner_cmd = [*relay_py, *inner_cmd]
     args += ["--bind", str(workdir), str(workdir), "--chdir", str(workdir), "--", *inner_cmd]
     return args
 
@@ -275,12 +282,23 @@ def run_cli_ex(
     rw_binds: Sequence[Path] = (),
     stdin_text: str | None = None,
     env_allow: Sequence[str] = (),
+    egress_hosts: Sequence[str] | None = None,
 ) -> CliRun:
     """Like run_cli, but also returns the exit code. stdin_text, if given, is written to the agent's stdin."""
     start = time.monotonic()
     workdir = Path(workdir).resolve()
     effective_jail = resolve_jail_mode(jail)
     env = filtered_env(env_allow, workdir)
+    proxy: egress.EgressProxy | None = None
+    sock_dir: str | None = None
+    if egress_hosts is not None:
+        if effective_jail == "bwrap":
+            sock_dir = egress.make_socket_dir()
+            proxy = egress.EgressProxy(egress_hosts, unix_path=os.path.join(sock_dir, "proxy.sock"))
+            env.update(egress.proxy_env(egress.RELAY_PORT))
+        else:
+            proxy = egress.EgressProxy(egress_hosts, tcp=True)
+            env.update(egress.proxy_env(proxy.tcp_port))
 
     out_f = tempfile.TemporaryFile()
     err_f = tempfile.TemporaryFile()
@@ -291,7 +309,8 @@ def run_cli_ex(
             in_f.write(stdin_text.encode())
             in_f.flush()
             in_f.seek(0)
-        spawn_cmd = _agent_bwrap_cmd(cmd, workdir, ro_binds=ro_binds, rw_binds=rw_binds) if effective_jail == "bwrap" else cmd
+        spawn_cmd = (_agent_bwrap_cmd(cmd, workdir, ro_binds=ro_binds, rw_binds=rw_binds, egress_sock_dir=sock_dir)
+                     if effective_jail == "bwrap" else cmd)
         try:
             proc = subprocess.Popen(
                 spawn_cmd,
@@ -335,6 +354,10 @@ def run_cli_ex(
         err_f.close()
         if in_f is not None:
             in_f.close()
+        if proxy is not None:
+            proxy.close()
+        if sock_dir is not None:
+            shutil.rmtree(sock_dir, ignore_errors=True)
 
 
 def run_cli(
