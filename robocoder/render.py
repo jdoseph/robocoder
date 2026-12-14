@@ -65,18 +65,32 @@ def contact_sheet(images: list[Image.Image], columns: int = 3) -> Image.Image:
     return sheet
 
 
-def render_episode(model: mujoco.MjModel, snaps: list[Snapshot], out_dir: Path) -> RenderOutput:
+def choose_frames(n: int, events: list[dict] | None) -> dict[int, str]:
+    """Frame index -> label. Event frames come first (bounded by the caller), then evenly spaced fill up to SHEET_FRAMES."""
+    chosen: dict[int, str] = {}
+    for e in events or []:
+        i = min(max(int(e["step"]), 0), n - 1)
+        chosen.setdefault(i, e["kind"])
+    for i in evenly_spaced(n, SHEET_FRAMES):
+        if len(chosen) >= min(n, SHEET_FRAMES):
+            break
+        chosen.setdefault(i, "")
+    return dict(sorted(chosen.items()))
+
+
+def render_episode(model: mujoco.MjModel, snaps: list[Snapshot], out_dir: Path, events: list[dict] | None = None) -> RenderOutput:
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
-        frame_idx = evenly_spaced(len(snaps), SHEET_FRAMES)
+        names = choose_frames(len(snaps), events)
+        frame_idx = list(names)
         gif_idx = evenly_spaced(len(snaps), GIF_FRAMES)
         images = draw_frames(model, snaps, sorted(set(frame_idx) | set(gif_idx)))
         by_index = dict(zip(sorted(set(frame_idx) | set(gif_idx)), images))
 
-        labelled = [label(by_index[i], f"t={snaps[i].t:.2f}s") for i in frame_idx]
+        labelled = [label(by_index[i], f"t={snaps[i].t:.2f}s" + (f" {names[i]}" if names[i] else "")) for i in frame_idx]
         paths = []
         for i, img in zip(frame_idx, labelled):
-            path = out_dir / f"frame_{i:04d}.png"
+            path = out_dir / (f"event_{names[i]}_{i:04d}.png" if names[i] else f"frame_{i:04d}.png")
             img.save(path)
             paths.append(str(path))
         sheet_path = out_dir / "contact_sheet.png"

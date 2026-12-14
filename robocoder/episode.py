@@ -9,6 +9,8 @@ from dataclasses import asdict
 from typing import Any, Callable, Mapping, Sequence
 
 from robocoder.diagnostics import build_diagnostics, diagnostics_markdown
+from robocoder.events import detect_events, events_markdown
+from robocoder.plots import plot_episode
 from robocoder.anticheat import aggregate_anti_cheat, format_anti_cheat_failure, merge_results, scan_file
 from robocoder.backend import MujocoBackend, RobotBackend, SigintEstop, combine_estops
 from robocoder.kinematics import ShadowKinematics
@@ -154,7 +156,6 @@ def run_episode(
         backend.torque_off()
 
     render_model = getattr(backend, "render_model", None)
-    rendered = render_episode(render_model, snaps, out_dir) if render and snaps and render_model is not None else None
     sim_time = history[-1].t if history else 0.0
     ac = merge_results(static_ac, runtime_events).to_dict()
     anti_cheat_failed = ac["status"] == "cheat"
@@ -170,6 +171,14 @@ def run_episode(
         reason, message = "anti_cheat", format_anti_cheat_failure(ac)
     else:
         reason, message = None if passed else verdict.reason, verdict.message
+    events = detect_events(history, commands, task.action_range, reason, not passed)
+    rendered = render_episode(render_model, snaps, out_dir, events) if render and snaps and render_model is not None else None
+    plots: list[str] = []
+    if render and history:
+        try:
+            plots = plot_episode(history, commands, task.action_range, events, out_dir)
+        except Exception:  # a plotting problem must never change the verdict
+            plots = []
     termination = "controller_failure" if failure else "safety_trip" if tripped else "cancelled" if cancelled else "anti_cheat" if anti_cheat_failed else "verdict"
     replay_fields = recorder.write(out_dir, seed, verdict, termination)
     score = _seed_score(task, history, passed, failure, tripped)
@@ -190,6 +199,8 @@ def run_episode(
         anti_cheat=ac,
         score=score,
         diagnostics=build_diagnostics(history, commands, task.action_range, reason, not passed),
+        events=events or None,
+        plots=plots,
         **replay_fields,
         randomization=randomization,
     )
@@ -277,6 +288,9 @@ def report_markdown(report: EpisodeReport) -> str:
             lines += ["", f"Anti-cheat: {r.anti_cheat['status']}" + (f" ({codes})" if codes else "")]
         if r.randomization:
             lines += ["", "Randomized physics: " + ", ".join(f"{k}={v}" for k, v in r.randomization.items())]
+        lines += events_markdown(r.events)
+        if r.plots:
+            lines += ["Plots (signals and actions over time; red marks = events / at the action limit): " + ", ".join(r.plots)]
         if r.contact_sheet:
             lines += ["", f"Contact sheet: {r.contact_sheet}"]
         if r.frames:

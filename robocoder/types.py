@@ -92,6 +92,8 @@ class SeedResult:
     anti_cheat: dict[str, Any] | None = None  # AntiCheatResult as a dict; None for pre-anticheat reports
     randomization: dict[str, Any] | None = None  # sampled domain-randomization params (held-out seeds only)
     diagnostics: dict[str, Any] | None = None  # robocoder.diagnostics: first_failure, signals, actions, clipping; None for old reports
+    events: list[dict[str, Any]] | None = None  # robocoder.events: first_contact/contact_lost/first_limit/fall/failure with step and t
+    plots: list[str] = field(default_factory=list)  # signals.png and actions.png paths (robocoder.plots)
 
 
 @dataclass(frozen=True)

@@ -162,7 +162,7 @@ def public_report(report: EpisodeReport) -> dict:
     """The visible-seed report as stored in a bundle: no local file paths (frames, gif, contact sheet, replay file)."""
     d = json.loads(report.to_json())
     for s in d["seeds"]:
-        s["frames"], s["gif"], s["contact_sheet"], s["replay_file"] = [], None, None, None
+        s["frames"], s["gif"], s["contact_sheet"], s["replay_file"], s["plots"] = [], None, None, None, []
     return d
 
 

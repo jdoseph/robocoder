@@ -2472,6 +2472,37 @@ def viewer_chain_verify(work: Path) -> Frames:
     return frames
 
 
+def event_frames(work: Path) -> Frames:
+    src = write_controller(work, "slam", "def control(obs, t):\n    return [1000.0]\n")
+    rep = run("cartpole_balance", src, work, "ef", render=True)
+    s = rep.seeds[0]
+    if not s.events or len(s.plots) != 2 or not s.frames:
+        raise RuntimeError("event_frames needs events, plots and frames")
+    frames = card("Event frames + plots", [
+        "Feedback frames are picked at events,",
+        "not at fixed times, and come with plots.",
+        "",
+        "Controller: always pushes at 1000 (clipped).",
+        "Task: cartpole_balance",
+    ], 3.5)
+    frames += clip(gif_frames(s.gif), "Episode as the agent would see it.", BAD, dup=2)
+    ev = [f"{e['kind']:<12} step {e['step']:>3}  t={e['t']:.2f}s" for e in s.events]
+    frames += card("Events found", ev + ["", "Each gets its own labelled frame (max 6)."], 4, BAD, mono=True)
+    for e, path in [(e, f) for f in s.frames for e in s.events if Path(f).name.startswith(f"event_{e['kind']}_")][:3]:
+        img = np.asarray(Image.open(path).convert("RGB"))
+        frames += clip([img], f"Frame at {e['kind']} (step {e['step']})", FG, dup=22)
+    for p, cap in zip(s.plots, ["signals.png: observations over time, red lines = events", "actions.png: red dots = command at the action limit"]):
+        im = Image.open(p).convert("RGB")
+        im = im.resize((int(im.width * H * 0.8 / im.height) if im.height > H * 0.8 else im.width, min(im.height, int(H * 0.8))))
+        img = Image.new("RGB", (W, H), BG)
+        img.paste(im, ((W - im.width) // 2, 8))
+        ImageDraw.Draw(img).text((24, H - 36), cap, fill=ACCENT, font=font(16))
+        frames += [np.asarray(img)] * 40
+    cl = (s.diagnostics or {}).get("clipping", {})
+    frames += card("Clipping counts", [f"{k}: {v['at_limit']}/{v['steps']} steps at limit" for k, v in cl.items()] or ["(none)"], 3, GOOD, mono=True)
+    return frames
+
+
 FEATURES = {
     "serve": serve_video,
     "serve-run-flow": serve_run_flow,
@@ -2506,6 +2537,7 @@ FEATURES = {
 
     "custom-spec-randomization": custom_spec_randomization,
     "failure-feedback": failure_feedback,
+    "event-frames": event_frames,
     "verify": verify_cert,
     "regrade_verify": regrade_verify,
 }
