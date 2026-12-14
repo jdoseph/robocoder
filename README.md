@@ -75,6 +75,7 @@ Each feature has a short video in `docs/videos/`; [docs/FEATURES.md](docs/FEATUR
 - [Partial credit](docs/videos/partial-credit.mp4)
 - [Playground shell (read-only `#/play`)](docs/videos/playground-shell.mp4)
 - [Custom tasks from the command line (`run --spec`)](docs/videos/custom-spec-cli.mp4)
+- [Scoring fixes (clip seed, CPU-time limits, env allowlist, so101 reference)](docs/videos/scoring-fixes.mp4)
 - [Pinned environment (dependency lock)](docs/videos/pinned-env.mp4)
 
 Design docs: [architecture](docs/ARCHITECTURE.md), [frontend](docs/FRONTEND.md), [harness roadmap](docs/HARNESS_ROADMAP.md), [competitors](docs/COMPETITORS.md), [QA](docs/QA.md), [harness landscape](docs/HARNESS_LANDSCAPE.md).

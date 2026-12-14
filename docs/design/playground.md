@@ -79,7 +79,7 @@ Checked against `robocoder/sandbox.py`, `agents/base.py`, `loop.py` at d9d2732.
 - **Agent env scrubbing: wrong for CLI agents.** `agents/base.py` (~L250) copies the whole `os.environ` and removes only `ROBOCODER_HELDOUT_SALT` and `ROBOCODER_HELDOUT_REPORTS_DIR`. Any provider key in the server's environment is inherited by a `claude`/`agy` subprocess. This supports `HttpLlmAgent` with per-request keys, and means exposing CLI agents in local mode (open question 3) needs an env allowlist first.
 - **Log redaction (O10): not present for keys.** The only redaction in the code is of held-out seeds in leak-audit findings (`leakaudit.py`, `loop.py`). Nothing scrubs API keys from logs or `RunResult`; the canary-key test is still to be written.
 - **`loop.solve` hooks: confirmed absent.** `solve()` has no `on_event`, cancel flag or callback; results are written at the end of each attempt. Slice 3 must add them.
-- **`make_clip` seed choice: always seed 0.** It encodes the seed 0 GIF only (returns False if none); `summarize()` may name a different failing seed. The replay panel must not assume the clip shows the failure.
+- **`make_clip` seed choice: first failing seed, else seed 0** (`pick_clip_seed`; falls back to the next seed with a GIF). The seed is recorded as `AttemptRecord.clip_seed` and the viewer labels it (`clip: seed 2 (failed)`). Old runs lack `clip_seed` and always show seed 0.
 - **Task registry:** tasks are Python packages under `robocoder/tasks/` exposing a `TaskSpec` of callables (`reset/observe/apply/check`). Slice 2 therefore compiles a spec in-process (`robocoder/spec.py`) rather than generating a package.
 
 ## Slice 4 design (serve + run flow)
@@ -141,7 +141,7 @@ Status: **design only, not built.** Inputs: two critiques of the slice 4 plan (C
 ### UX of the run pane
 
 1. **Configure:** pick a registered task or fill the spec form; masked key input (`autocomplete="off"`, Clear button). **Preview** shows the initial render, the generated English check, an "unverified" tag for custom specs and the cost range or "unknown"; **Confirm** is required before **Run**.
-2. **Live:** header shows phase (`calling model`, `evaluating`, `cancelling…`), attempt `k/N`, elapsed, tokens/cost, **Stop**. On `attempt_finished` the UI fetches the snapshot to fill the code diff, failure reason and clip (reusing `diffView`, `clipEl`, `failureP`); say "clip shows seed 0" when another seed failed.
+2. **Live:** header shows phase (`calling model`, `evaluating`, `cancelling…`), attempt `k/N`, elapsed, tokens/cost, **Stop**. On `attempt_finished` the UI fetches the snapshot to fill the code diff, failure reason and clip (reusing `diffView`, `clipEl`, `failureP`); show the `clip_seed` label.
 3. **Errors:** separate inline banners that keep the spec: 401/403 bad key, `agent_limit` quota, model timeout, server 429 "another run active", SSE drop "reconnecting…".
 4. **Reload:** `{run_id, cancel_token}` (never the key) in `sessionStorage`; reload refetches the snapshot and resumes SSE.
 
