@@ -2607,6 +2607,38 @@ def egress(work: Path) -> Frames:
         "",
         "Open: host lists unverified against real CLI runs.",
     ], 4.5, GOOD, size=15)
+def attempt_explanation(work: Path) -> Frames:
+    """Two real cartpole attempts (bang-bang fails, a PD controller passes) and the real plain-English explanation of each."""
+    from robocoder.explain import attempt_summary, explain_attempt
+
+    bad = write_controller(work, "bangbang", "def control(obs, t):\n    return [1000.0 if obs['pole_angle'] > 0 else -1000.0]\n")
+    good = write_controller(work, "pd", MARGINAL_CARTPOLE)
+    r1 = run("cartpole_balance", bad, work, "e1", seeds=(0, 1, 2))
+    r2 = run("cartpole_balance", good, work, "e2", seeds=(0, 1, 2))
+    e1 = explain_attempt(r1.seeds)
+    e2 = explain_attempt(r2.seeds, attempt_summary(r1.seeds), changed_lines=3)
+    frames = card("Plain-English explanations", [
+        "Every attempt now gets one or two sentences:",
+        "why it failed, and what changed vs the last attempt.",
+        "",
+        "Deterministic templates over typed failure codes,",
+        "seed results and diagnostics. No LLM, no free text,",
+        "so nothing secret can leak into it.",
+    ], 4, ACCENT, size=17)
+    f1 = next((x for x in r1.seeds if not x.passed and x.gif), r1.seeds[0])
+    frames += clip(gif_frames(f1.gif), "Attempt 1: a bang-bang controller", BAD, dup=2)
+    frames += card("Attempt 1 explanation", [*wrap(e1, 60), "", "Stored as AttemptRecord.explanation", "(results/index.json) and at the top of FEEDBACK.md."], 6, BAD, size=17)
+    f2 = r2.seeds[0]
+    frames += clip(gif_frames(f2.gif), "Attempt 2: a PD controller" + (" passes" if f2.passed else ""), GOOD if f2.passed else BAD, dup=2)
+    frames += card("Attempt 2 explanation", [*wrap(e2, 60), "", "The change vs the previous attempt tells a person", "(or the agent) whether it is converging."], 6, GOOD, size=17)
+    frames += card("Plain-English reason codes", [
+        "pole_fell -> the pole fell over",
+        "timeout -> ran out of time before the goal",
+        "step_timeout -> the controller took too long",
+        "safety_nonfinite -> NaN or infinite commands",
+        "",
+        "Tested across the common failure modes.",
+    ], 4, GOOD, size=17)
     return frames
 
 
@@ -2648,6 +2680,7 @@ FEATURES = {
     "event-frames": event_frames,
     "verify": verify_cert,
     "regrade_verify": regrade_verify,
+    "attempt-explanation": attempt_explanation,
 }
 
 

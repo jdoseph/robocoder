@@ -108,6 +108,7 @@ What to build next, ranked: [docs/MUST_HAVES.md](docs/MUST_HAVES.md).
 - [Task ladder: three harder tasks (cartpole_swingup, block_push_wall, acrobot_swingup)](docs/videos/task-ladder.mp4)
 - [Failure feedback (first failure, signal summary, clipping)](docs/videos/failure-feedback.mp4)
 - [Event frames and plots (frames at contact/drop/limit/fall, signal and action PNGs)](docs/videos/event-frames.mp4)
+- [Attempt explanations (plain-English why it failed / what changed)](docs/videos/attempt-explanation.mp4)
 - [Viewer chain verification and diagnostics (browser-side hash check, first-failure panel)](docs/videos/viewer-chain-verify.mp4)
 
 Design docs: [architecture](docs/ARCHITECTURE.md), [frontend](docs/FRONTEND.md), [harness roadmap](docs/HARNESS_ROADMAP.md), [competitors](docs/COMPETITORS.md), [QA](docs/QA.md), [harness landscape](docs/HARNESS_LANDSCAPE.md).

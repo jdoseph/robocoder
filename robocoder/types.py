@@ -143,6 +143,7 @@ class AttemptRecord:
     heldout_report: str | None = None  # path relative to the private held-out reports dir; no seeds
     score: float | None = None  # mean partial credit over all seeds evaluated in the attempt; 1.0 iff passed; None when unscored
     leak_audit: dict[str, Any] | None = None  # robocoder.leakaudit.audit_workdir(): {status, findings, scanned}; None for old runs
+    explanation: str = ""  # robocoder.explain: plain-English why it failed / what changed vs the previous attempt; "" for old runs
 
 
 @dataclass(frozen=True)

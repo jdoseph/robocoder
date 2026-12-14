@@ -22,6 +22,7 @@ from robocoder import __version__
 from robocoder.agents.base import Agent
 from robocoder.agents.generic import regex_problem
 from robocoder.episode import MAX_UNSOLVED_SCORE, evaluate, report_markdown
+from robocoder.explain import attempt_summary, count_changed_lines, explain_attempt
 from robocoder.heldout import (
     MODE_PUBLIC_DEV,
     HeldoutConfig,
@@ -102,7 +103,7 @@ def git_commit() -> str | None:
         return None
 
 
-def prepare_workdir(task: TaskSpec, workdir: Path, previous_code: str, previous: EpisodeReport | None, previous_eval: Path | None, note: str = "") -> None:
+def prepare_workdir(task: TaskSpec, workdir: Path, previous_code: str, previous: EpisodeReport | None, previous_eval: Path | None, note: str = "", explanation: str = "") -> None:
     workdir.mkdir(parents=True, exist_ok=True)
     low, high = task.action_range
     contract = CONTRACT.format(action_dim=task.action_dim, low=low, high=high)
@@ -121,7 +122,8 @@ def prepare_workdir(task: TaskSpec, workdir: Path, previous_code: str, previous:
 
     shutil.copytree(previous_eval, feedback, symlinks=True, ignore=_skip)
     text = report_markdown(previous).replace(str(previous_eval), "feedback")
-    (workdir / "FEEDBACK.md").write_text(f"Result of your previous controller.\n\n{note}{text}")
+    summary = f"In plain English: {explanation}\n\n" if explanation else ""
+    (workdir / "FEEDBACK.md").write_text(f"Result of your previous controller.\n\n{summary}{note}{text}")
 
 
 def pick_clip_seed(report: EpisodeReport) -> SeedResult | None:
@@ -307,6 +309,7 @@ def solve(
     start = time.monotonic()
     stub = STUB.format(action_dim=task.action_dim)
     code, report, prev_eval, eval_note, retry_note = stub, None, None, "", ""
+    prev_explanation, prev_summary = "", None
     attempts: list[AttemptRecord] = []
     agent_errors: list[AgentErrorRecord] = []
     stopped_reason: str | None = None
@@ -348,7 +351,7 @@ def solve(
             n = len(attempts) + 1
             call_index += 1
             workdir = scratch / f"call_{call_index}"
-            prepare_workdir(task, workdir, code, report, prev_eval, retry_note + eval_note)
+            prepare_workdir(task, workdir, code, report, prev_eval, retry_note + eval_note, prev_explanation)
             emit("attempt_started", attempt=n, call=call_index)
             with hide_salt_env():
                 call = agent.write_controller(workdir, PROMPT)
@@ -473,6 +476,12 @@ def solve(
             diff = "".join(difflib.unified_diff(
                 code.splitlines(keepends=True), new_code.splitlines(keepends=True), "previous/controller.py", "controller.py"
             ))
+            attempt_score_value = attempt_score(report, heldout_eval, attempt_passed)
+            explanation = explain_attempt(
+                report.seeds, prev_summary, score=attempt_score_value,
+                heldout_failed=failed if heldout_eval is not None else None,
+                heldout_total=total if heldout_eval is not None else None,
+                changed_lines=count_changed_lines(diff) if n > 1 else None)
             attempts.append(AttemptRecord(
                 attempt=n,
                 passed=attempt_passed,
@@ -495,8 +504,9 @@ def solve(
                 safety=aggregate_safety([r.safety for r in report.seeds]),
                 replay=replay_info,
                 anti_cheat=report.anti_cheat,
-                score=attempt_score(report, heldout_eval, attempt_passed),
+                score=attempt_score_value,
                 leak_audit=leak,
+                explanation=explanation,
             ))
             if results_dir is not None:
                 try:
@@ -511,6 +521,7 @@ def solve(
                     chain_ok = False  # a partial chain would look complete
             _copy_workdir(workdir, out_dir / f"attempt_{n}")
             code, prev_eval = new_code, eval_dir
+            prev_explanation, prev_summary = explanation, attempt_summary(report.seeds, attempt_score_value)
             emit("attempt_finished", attempt=n, passed=attempts[-1].passed, score=attempts[-1].score, message=redact(message, secrets))
             if attempts[-1].passed:
                 break
