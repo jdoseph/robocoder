@@ -228,3 +228,13 @@ agy (gemini-4-neon-high) review of the run flow, 11 findings. Reproduced by a fa
 
 - Playwright `tests/chain.spec.mjs` (10 tests) and `tests/test_web_chain_fixture.py` (Python `verify_chain` agrees with the fixtures). An agy review found 5 candidates; 3 reproduced and were fixed test-first (#91 encoded-slash `replay_file` traversal, #92 malformed chain read as "no chain", #93 reordered attempts verified). Not reproducible through the viewer (input cleaning in `clean()` prevents it): null/non-object attempt entries and non-string `controller_code`; the bundle-without-`controller` case got a defensive `typeof` check without a test.
 - Not checked in the browser: `result_sha256`; use `robocoder verify`.
+
+
+## QA pass 2026-12-15 (lane qareview): CI green + adversarial review of everything since 5269295
+
+- CI: the run on 404ff6b failed one Playwright test, `t1-errored.spec.mjs` "leaderboard shows Incomplete / Agent errors columns and amber cell". Cause: it read `allTextContents()` of `#leaderboard thead th` before the async-rendered table existed (got `[]`). It now uses auto-retrying `toHaveText`; 55 Playwright tests passed twice in a row locally (port 4416, `ROBOCODER_PYTHON` set to the venv python).
+- Reviews of the diff since 5269295, split into serve/runs, verify/scoring/spec and tasks/loop. agy neon was skipped: every call returned `RESOURCE_EXHAUSTED` (quota, resets in about 120 h). Three fresh-context Claude reviewers ran instead.
+- Real, reproduced, fixed test-first: #94 `verify` never cross-checked a row's `passed`/`solved`/`score`/held-out verdict against the replay bundle, so a forger who recomputed the unkeyed `result_sha256` got VERIFIED (`tests/test_verify.py::test_rechained_row_level_verdict_edit_is_mismatch`).
+- Real, reproduced, open (filed): #95 SSE `run_finished` gap (strict xfail `tests/test_qa_sse_gap.py`, runflow lane owns the code), #97 spec gate accepts randomize ranges the reference cannot pass, #96 acrobot 30 s wall limit (reviewer repro, no test), #98 `harness_dirty` ignored for eligibility (code reading), #99 HEAD on `/events` streams a body and expired run dirs are never deleted.
+- Not found: no held-out leak, CSRF/Origin/path-traversal hole, or flaky reference controller in the new tasks (570 corner-case reference runs, 0 failures, per the tasks reviewer).
+- Known weak tests: `test_leaderboard_runs_verify_and_marks_gate` (`"no published" in md or "verify" in md` cannot fail) and `test_ranges_become_a_randomize_config`; `tests/test_ladder.py` hardcodes the last/second ladder task names. The held-out branch of the #94 test skips on the public-dev fixture.
