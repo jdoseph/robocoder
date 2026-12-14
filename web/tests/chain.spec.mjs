@@ -72,3 +72,39 @@ test("diagnostics panel is withheld when the bundle failed its sha256 check", as
   await expect(page.locator("#diagnostics")).toHaveCount(0);
   await expect(page.locator("#diagnostics-note")).toContainText("not shown");
 });
+
+// agy review findings, reproduced first.
+test("replay_file must be exactly replays/<run>/attempt_<n>.json.gz: percent-encoded traversal is never fetched", async ({ page }) => {
+  const fetched = [];
+  page.on("request", (r) => fetched.push(r.url()));
+  await page.route("**/fixtures/chainfx/index.json", async (route) => {
+    const runs = await (await route.fetch()).json();
+    runs[0].chain.attempts[0].replay_file = "replays/..%2f..%2fchainbad/index.json";
+    await route.fulfill({ json: runs });
+  });
+  await page.goto(url("chainfx", RUN));
+  await expect(page.locator("#chain-badge")).toHaveAttribute("data-status", "broken");
+  await expect(page.locator("#chain-problems")).toContainText("attempt 1: replay file path invalid");
+  expect(fetched.filter((u) => u.includes("chainbad"))).toEqual([]);
+});
+
+test("a non-object chain value reads as broken, not as 'no chain'", async ({ page }) => {
+  await page.route("**/fixtures/chainfx/index.json", async (route) => {
+    const runs = await (await route.fetch()).json();
+    runs[0].chain = "corrupted";
+    await route.fulfill({ json: runs });
+  });
+  await page.goto(url("chainfx", RUN));
+  await expect(page.locator("#chain-badge")).toHaveAttribute("data-status", "broken");
+});
+
+test("attempt numbers must line up with the chain: reordered attempts are broken and never show another attempt's diagnostics", async ({ page }) => {
+  await page.route("**/fixtures/chainfx/index.json", async (route) => {
+    const runs = await (await route.fetch()).json();
+    runs[0].attempts.reverse();
+    await route.fulfill({ json: runs });
+  });
+  await page.goto(url("chainfx", RUN));
+  await expect(page.locator("#chain-badge")).toHaveAttribute("data-status", "broken");
+  await expect(page.locator("#chain-problems")).toContainText("does not match chain attempt");
+});

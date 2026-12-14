@@ -458,14 +458,19 @@ async function gunzipJson(buf) {
 }
 
 // -> {status: "none"|"verified"|"unverified"|"broken", problems: string[], bundles: {[attempt]: bundle|null}}
+const isObjLike = (x) => x && typeof x === "object" && !Array.isArray(x);
+const REPLAY_FILE_RE = /^replays\/[0-9A-Za-z_-]+\/attempt_[0-9]+\.json\.gz$/; // chain.bundle_relpath: nothing else is ever fetched
+
 async function verifyChain(run, base) {
   const chain = run.chain;
   const out = { status: "none", problems: [], bundles: {} };
-  if (!chain || typeof chain !== "object" || !Object.keys(chain).length) return out;
+  if (chain == null || (isObjLike(chain) && !Object.keys(chain).length)) return out;
   const bad = (m) => out.problems.push(m);
   try {
     const attempts = chain.attempts;
-    if (!Array.isArray(attempts) || chain.version !== CHAIN_VERSION || !attempts.every((e) => e && typeof e === "object")) {
+    if (!isObjLike(chain)) {
+      bad("unsupported or malformed chain");
+    } else if (!Array.isArray(attempts) || chain.version !== CHAIN_VERSION || !attempts.every((e) => e && typeof e === "object")) {
       bad("unsupported or malformed chain");
     } else if (!attempts.length) {
       bad("chain covers no attempts");
@@ -489,22 +494,23 @@ async function verifyChain(run, base) {
         if (e.hash !== expect) bad(`${tag}: hash does not match its fields`);
         prev = typeof e.hash === "string" ? e.hash : expect;
         const at = run.attempts[i];
+        if (at && at.attempt != null && at.attempt !== e.attempt) bad(`${tag}: result attempt ${at.attempt} does not match chain attempt ${e.attempt}`);
         if (at && (await sha256Hex(at.controller_code)) !== e.controller_sha256) bad(`${tag}: controller code does not match controller_sha256`);
-        const u = base && typeof e.replay_file === "string" ? sameOriginUrl(e.replay_file, base) : null;
-        if (!u || !u.pathname.startsWith(base.pathname) || /(^|\/)\.\.?(\/|$)/.test(e.replay_file)) { bad(`${tag}: replay file path invalid`); continue; }
+        const u = base && typeof e.replay_file === "string" && REPLAY_FILE_RE.test(e.replay_file) ? sameOriginUrl(e.replay_file, base) : null;
+        if (!u || !u.pathname.startsWith(base.pathname)) { bad(`${tag}: replay file path invalid`); continue; }
         let buf = null;
         try {
           const res = await fetch(u);
           if (res.ok) buf = await res.arrayBuffer();
         } catch { /* unreachable: counted below */ }
-        if (!buf) { unavailable++; out.bundles[e.attempt] = null; continue; }
-        if ((await sha256Hex(buf)) !== e.replay_sha256) { bad(`${tag}: replay file sha256 mismatch (file was modified)`); out.bundles[e.attempt] = { tampered: true }; continue; }
+        if (!buf) { unavailable++; out.bundles[i + 1] = null; continue; }
+        if ((await sha256Hex(buf)) !== e.replay_sha256) { bad(`${tag}: replay file sha256 mismatch (file was modified)`); out.bundles[i + 1] = { tampered: true }; continue; }
         try {
           const b = await gunzipJson(buf);
           if (!b || b.run_id !== run.run_id || b.attempt !== e.attempt) bad(`${tag}: bundle belongs to a different run or attempt`);
-          else if ((await sha256Hex(String(b.controller ?? ""))) !== e.controller_sha256) bad(`${tag}: bundle controller does not match controller_sha256`);
-          else out.bundles[e.attempt] = b;
-        } catch { bad(`${tag}: bundle unreadable`); out.bundles[e.attempt] = { tampered: true }; }
+          else if (typeof b.controller !== "string" || (await sha256Hex(b.controller)) !== e.controller_sha256) bad(`${tag}: bundle controller does not match controller_sha256`);
+          else out.bundles[i + 1] = b;
+        } catch { bad(`${tag}: bundle unreadable`); out.bundles[i + 1] = { tampered: true }; }
       }
       if (chain.head !== prev) bad("chain head does not equal the last attempt hash");
       out.unavailable = unavailable;
@@ -565,7 +571,7 @@ function runView(runs, id) {
   const showDiag = async (at) => {
     const v = await verification;
     if (current !== at) return;
-    const b = v.bundles[at.attempt ?? run.attempts.indexOf(at) + 1];
+    const b = v.bundles[run.attempts.indexOf(at) + 1]; // by position, as verifyChain pairs them
     if (b && b.tampered) diagSlot.replaceChildren(el("p", { id: "diagnostics-note", class: "muted" }, "Diagnostics not shown: this attempt's replay bundle failed its sha256 check."));
     else diagSlot.replaceChildren(...(b ? [diagnosticsEl(b)] : []).filter((n) => n != null));
   };
