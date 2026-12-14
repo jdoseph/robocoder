@@ -1699,6 +1699,8 @@ def failure_feedback(work: Path) -> Frames:
         "Stored in SeedResult.diagnostics (round-trips in the report) and",
         "shown in FEEDBACK.md for the next attempt.",
     ], 5, GOOD, size=17)
+    return frames
+
 
 def scoring_integrity(work: Path) -> Frames:
     """Real local runs (reference controller copied by a scripted harness agent, plus the zero-action baseline) into a
