@@ -26,3 +26,5 @@ The sample at t = 40 s itself still counts. If no such hold is completed by then
 
 ## Held-out evaluation
 Held-out seeds randomize link masses (±5 %), friction (±20 %), joint damping (±20 %), motor gain (±5 %), add sensor noise to the observation your controller receives (standard deviation up to 0.001 rad / 0.001 m on `q` and `tip`, and up to 0.01 rad/s / 0.01 m/s on `qd` and `tip_vel`), and delay the action by 0 or 1 control steps. The grader always uses the true, noise-free state.
+
+Wall-clock budget: each episode has a real-time limit of max(30 s, 1.5 x the task time limit), i.e. 60 s here (2000 steps), so a controller may average roughly 30 ms of wall time per 20 ms control step.
