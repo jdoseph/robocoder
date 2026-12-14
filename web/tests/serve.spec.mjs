@@ -54,7 +54,7 @@ test("serve sends the security headers and refuses repo files", async ({ request
   }
 });
 
-test("mutating requests: same-origin with CSRF passes the guards, cross-origin and tokenless are rejected", async ({ page, baseURL }) => {
+test("mutating requests: same-origin with CSRF passes the guards (then fails validation: 400), cross-origin and tokenless are rejected", async ({ page, baseURL }) => {
   await page.goto(`${origin}/web/index.html`);
   const result = await page.evaluate(async () => {
     const { csrf } = await (await fetch("/api/session")).json();
@@ -65,7 +65,7 @@ test("mutating requests: same-origin with CSRF passes the guards, cross-origin a
       ok: await post({ "Content-Type": "application/json", "X-CSRF-Token": csrf }),
     };
   });
-  expect(result).toEqual({ noToken: 403, badType: 415, ok: 501 });
+  expect(result).toEqual({ noToken: 403, badType: 415, ok: 400 });
 
   // A page on a different origin (the static dev server) cannot drive or read the API.
   const evil = await page.context().newPage();
