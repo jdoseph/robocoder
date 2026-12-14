@@ -50,4 +50,4 @@ The gripper tip must stay within 0.02 m of the target and move slower than 0.05 
 
 ## Known limitations
 - Decision on `obs["ee_jac"]`: deferred. A real SO-101 never emits a MuJoCo Jacobian, and with it the task reduces to a short damped-least-squares snippet; removing it needs the kinematic chain documented here plus a reference doing FK/IK in numpy, which is not done yet.
-- Joint speed (`qd_max`) is checked at the 50 Hz control rate, not on every 5 ms physics substep.
+- The reference controller (greedy DLS) fails on roughly 0.5% of seeds; joint speed (`qd_max`) is checked at the 50 Hz control rate, not on every 5 ms physics substep.
