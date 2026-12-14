@@ -2642,8 +2642,49 @@ def attempt_explanation(work: Path) -> Frames:
     return frames
 
 
+def spec_draft_video(work: Path) -> Frames:
+    """Real `robocoder spec draft` / `spec check` CLI output (offline fallback), then real MuJoCo footage of the drafted task."""
+    from robocoder.spec import CustomTaskSpec, compile_task
+
+    goal = "push the block 20 cm to the right within 8 seconds"
+    out_path = work / "drafted.json"
+    out, code = _cli("spec", "draft", "--offline", "--yes", "--out", str(out_path), goal)
+    assert code == 0, out
+    out = out.replace(str(out_path), "drafted.json")
+    chk, ccode = _cli("spec", "check", str(out_path))
+    assert ccode == 0, chk
+    nosave, ncode = _cli("spec", "draft", "--offline", "--out", str(work / "never.json"), goal)
+    assert ncode == 1 and not (work / "never.json").exists(), nosave
+    frames = card("Plain-English task builder", [
+        "Type a goal. Get a validated spec, not code.",
+        "",
+        "The LLM (or keyword fallback) only proposes JSON.",
+        "The same validator + zero-action gate must accept it.",
+        "You confirm the English rendered from the COMPILED",
+        "spec, not the model's own description.",
+    ], 5, ACCENT, size=17)
+    frames += _term_card("1. robocoder spec draft", "spec draft --offline --yes <goal>", "\n".join(wrap(out, 70)), code, 7)
+    frames += _term_card("2. robocoder spec check", "spec check drafted.json", "\n".join(wrap(chk, 70)[:16]), ccode, 6)
+    frames += _term_card("3. No TTY, no --yes: nothing saved", "spec draft --offline <goal>", "\n".join(wrap(nosave, 70)[:10]), ncode, 5)
+    spec = CustomTaskSpec.from_json(out_path.read_text())
+    task = compile_task(spec)
+    rep = evaluate(task, get_task("block_push").reference_path, [0], work / "ep", render=True).seeds[0]
+    frames += clip(gif_frames(rep.gif), f"Real MuJoCo: drafted push task, built-in reference ({'PASS' if rep.passed else 'FAIL'})", GOOD if rep.passed else BAD)
+    frames += card("Why it matters", [
+        "Anyone can state a goal in words and get a task",
+        "the harness can grade like a built-in.",
+        "",
+        "Safe by construction: JSON only, bounded, gated,",
+        "explicitly confirmed, exclusive file create.",
+    ], 5, GOOD, size=17)
+    assert all(f.shape == (H, W, 3) and f.std() > 5 for f in frames[:: FPS // 2]), "blank frame"
+    assert 10 <= len(frames) / FPS <= 40, len(frames) / FPS
+    return frames
+
+
 FEATURES = {
     "egress": egress,
+    "spec-draft": spec_draft_video,
     "serve": serve_video,
     "serve-run-flow": serve_run_flow,
     "viewer-chain-verify": viewer_chain_verify,

@@ -164,7 +164,11 @@ def cmd_spec_draft(args: argparse.Namespace) -> int:
     picked = None if args.offline else pick_provider()
     if picked is not None:
         provider, key = picked
-        agent = HttpLlmAgent(provider, args.model or DEFAULT_MODELS[provider], key, timeout=60.0, max_tokens=1500)
+        try:
+            agent = HttpLlmAgent(provider, args.model or DEFAULT_MODELS[provider], key, timeout=60.0, max_tokens=1500)
+        except ValueError:
+            print("draft failed: the API key in the environment is not usable (bad characters)", file=sys.stderr)
+            return 2
         completer = agent.complete
     try:
         d = draft(args.goal, completer=completer)
@@ -180,7 +184,11 @@ def cmd_spec_draft(args: argparse.Namespace) -> int:
         if not sys.stdin.isatty():
             print("not saved: confirmation required (answer y interactively or pass --yes)", file=sys.stderr)
             return 1
-        if input(f"Save to {out}? [y/N] ").strip().lower() not in ("y", "yes"):
+        try:
+            answer = input(f"Save to {out}? [y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
             print("not saved")
             return 1
     try:

@@ -142,3 +142,62 @@ def test_save_spec_roundtrip(tmp_path):
     d = draft("reach")
     save_spec(d.spec, tmp_path / "s.json")
     assert json.loads((tmp_path / "s.json").read_text())["rig"] == "arm_reach"
+
+
+# ---- review findings (reproduced) ---------------------------------------------------------------------------------
+
+def test_unhashable_subject_is_spec_error_not_typeerror():
+    from robocoder.spec import CustomTaskSpec, SpecError
+    for subj in (["ee"], {"a": 1}):
+        raw = dict(GOOD, check={"op": "reached", "subject": subj, "at": "target", "tol": 0.03})
+        with pytest.raises(SpecError):
+            CustomTaskSpec.from_json(json.dumps(raw))
+
+
+def test_llm_unhashable_subject_is_repaired_not_crash():
+    bad = dict(GOOD, check={"op": "reached", "subject": ["ee"], "at": "target", "tol": 0.03})
+    replies = iter([json.dumps(bad), json.dumps(GOOD)])
+    d = draft("reach", completer=lambda s, u: next(replies))
+    assert d.source == "llm" and "llm attempts: 2" in d.notes
+
+
+def test_arm_point_with_nonzero_y_is_refused_not_dropped():
+    with pytest.raises(DraftError):
+        draft("move the arm to (0.5, 0.2, 0.3)", completer=None)
+
+
+def test_llm_randomize_is_disclosed_in_notes():
+    raw = dict(GOOD, randomize={"ranges": {"body_mass_scale": [0.8, 1.2]}})
+    d = draft("reach", completer=lambda s, u: json.dumps(raw))
+    assert any("randomiz" in n and "body_mass_scale" in n for n in d.notes)
+
+
+def test_save_write_failure_leaves_no_file(tmp_path, monkeypatch):
+    from robocoder.spec import CustomTaskSpec
+    spec = CustomTaskSpec.from_json(json.dumps(GOOD))
+    real = spec.to_json
+    monkeypatch.setattr(type(spec), "to_json", lambda self: (_ for _ in ()).throw(OSError(28, "No space left")))
+    out = tmp_path / "s.json"
+    with pytest.raises(DraftError):
+        save_spec(spec, out)
+    assert not out.exists()
+
+
+def test_cli_bad_key_chars_exit_2_no_traceback(monkeypatch, tmp_path, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ab cd")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert cli.main(["spec", "draft", "--yes", "reach the target"]) == 2
+    assert "draft failed" in capsys.readouterr().err
+
+
+def test_cli_eof_at_prompt_is_not_saved(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    for v in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    def eof(*_):
+        raise EOFError
+    monkeypatch.setattr("builtins.input", eof)
+    assert cli.main(["spec", "draft", "reach the target"]) == 1
+    assert not list(tmp_path.glob("spec_*.json"))

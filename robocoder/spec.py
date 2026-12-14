@@ -160,7 +160,7 @@ def _parse_term(raw: Any, rig: str, path: str, depth: int, counter: list[int]) -
         raise SpecError(f"{path}: missing keys {missing}")
     subjects = RIGS[rig]["subjects"]
     if op in ("reached", "within_limit"):
-        if raw["subject"] not in subjects:
+        if not isinstance(raw["subject"], str) or raw["subject"] not in subjects:
             raise SpecError(f"{path}: subject must be one of {list(subjects)} for rig {rig}, got {raw['subject']!r}")
     if op == "reached":
         at = raw["at"]

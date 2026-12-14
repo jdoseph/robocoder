@@ -73,7 +73,11 @@ def draft_with_llm(goal: str, complete: Completer, repairs: int = MAX_REPAIRS) -
         prompt = user if not err else f"{user}\n\nYour previous JSON was rejected: {err}\nReply with a corrected JSON object only."
         reply = complete(SYSTEM, prompt)
         try:
-            return Draft(_validated(_extract_json(reply)), "llm", [f"llm attempts: {attempt + 1}"])
+            spec = _validated(_extract_json(reply))
+            notes = [f"llm attempts: {attempt + 1}"]
+            if spec.randomize:
+                notes.append("also randomizes held-out physics: " + ", ".join(sorted(spec.randomize["ranges"])))
+            return Draft(spec, "llm", notes)
         except SpecError as exc:
             err = str(exc)[:300]
     raise DraftError(f"the model's spec was rejected after {repairs + 1} attempts: {err}")
@@ -122,6 +126,8 @@ def draft_with_keywords(goal: str) -> Draft:
     m = _POINT.search(goal)
     if m:
         a, b, c = float(m.group(1)), float(m.group(2)), m.group(3)
+        if not push and c is not None and b != 0.0:
+            raise DraftError("arm_reach targets lie in the y=0 plane; give (x, z) or (x, 0, z), not a nonzero y")
         target = (a, b, float(c) if c is not None else 0.0) if push else (a, 0.0, float(c) if c is not None else b)
         notes.append("target from the explicit point in the text")
         candidates = [target]
@@ -173,10 +179,10 @@ def save_spec(spec: CustomTaskSpec, path: Path) -> None:
         fd = os.open(path, flags, 0o644)
     except OSError as exc:
         raise DraftError(f"cannot create {path}: {exc.strerror or exc}") from None
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(spec.to_json() + "\n")
     try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(spec.to_json() + "\n")
         load_spec_file(path)
-    except CustomTaskError as exc:  # should be impossible; do not leave a bad file behind
-        path.unlink(missing_ok=True)
-        raise DraftError(f"saved spec failed spec check: {exc}") from None
+    except (OSError, CustomTaskError) as exc:  # do not leave a partial or bad file behind
+        Path(path).unlink(missing_ok=True)
+        raise DraftError(f"could not save {path}: {exc}") from None
