@@ -16,6 +16,7 @@ import gzip
 import hashlib
 import io
 import json
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -69,7 +70,12 @@ def result_digest(run: RunResult) -> str:
         "trial": run.trial, "solved": run.solved, "score": run.score, "heldout_mode": run.heldout_mode,
         "heldout_round": run.heldout_round, "heldout_salt_fingerprint": run.heldout_salt_fingerprint,
         "heldout_passed": run.heldout_passed, "heldout_pass_rate": run.heldout_pass_rate, "provenance": prov,
-        "attempts": [[a.attempt, a.passed, a.score, a.heldout_passed, a.heldout_pass_rate] for a in run.attempts],
+        "attempts": [[a.attempt, a.passed, a.score, a.heldout_passed, a.heldout_pass_rate, a.cost_usd, a.input_tokens,
+                      a.output_tokens, a.leak_audit, a.failure_reasons] for a in run.attempts],
+        # fields the leaderboard ranks on or audits: cost/tokens/time, attempt count, why it stopped, isolation, leaks
+        "attempts_used": run.attempts_used, "max_attempts": run.max_attempts, "total_wall_seconds": run.total_wall_seconds,
+        "stopped_reason": run.stopped_reason, "jail": run.jail, "isolation": run.isolation, "leak_audit": run.leak_audit,
+        "agent_errors": [asdict(e) for e in run.agent_errors],
     }))
 
 

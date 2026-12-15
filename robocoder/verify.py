@@ -102,9 +102,15 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
         ho = b.get("heldout")
         if rec_a is not None and ho and rec_a.heldout_passed is not None and (ho["failed"] == 0) != bool(rec_a.heldout_passed):
             rep.problems.append(f"{tag}: row says held-out passed={rec_a.heldout_passed} but the bundle records {ho['failed']}/{ho['total']} held-out failures")
+        from robocoder import loop
+
         seeds = sorted(int(s) for s in b["seeds"])
-        if not seeds:
-            rep.problems.append(f"{tag}: bundle holds no visible seeds")
+        if seeds != sorted(loop.SEEDS):
+            # the official visible set, not whatever the bundle lists: a re-chained subset must not verify
+            rep.problems.append(f"{tag}: bundle visible seeds {seeds} are not the official seeds {sorted(loop.SEEDS)}")
+            continue
+        if sorted(int(s["seed"]) for s in b["report"]["seeds"]) != seeds:
+            rep.problems.append(f"{tag}: bundle report seeds differ from its recorded seeds")
             continue
         expect = {s["seed"]: s for s in b["report"]["seeds"]}
         with tempfile.TemporaryDirectory(prefix="robocoder_verify_") as tmp:
@@ -121,6 +127,8 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
             for key in ("trajectory_sha256", "action_log_sha256"):
                 if rec.get(key) != getattr(s, key):
                     rep.problems.append(f"{tag} seed {s.seed}: {key} differs on re-run")
+    if run.attempts_used != len(run.attempts):
+        rep.problems.append(f"row says attempts_used={run.attempts_used} but records {len(run.attempts)} attempts")
     if run.attempts:
         last = run.attempts[-1]
         if run.solved != last.passed:
@@ -145,6 +153,8 @@ def _replay_regraded(run: RunResult, task, results_dir: Path, rep: VerifyReport)
         b = json.loads(_gunzip_capped((root / e["replay_file"]).read_bytes()))
         if a.passed != all(s.get("passed") for s in b["report"]["seeds"]):
             rep.problems.append(f"attempt {e['attempt']}: stored passed={a.passed} contradicts its bundle report")
+    if run.attempts_used != len(run.attempts):
+        rep.problems.append(f"row says attempts_used={run.attempts_used} but records {len(run.attempts)} attempts")
     last = run.attempts[-1]
     with tempfile.TemporaryDirectory(prefix="robocoder_verify_rg_") as tmp:
         ctrl = Path(tmp) / "controller.py"
@@ -176,6 +186,8 @@ def _replay_regraded(run: RunResult, task, results_dir: Path, rep: VerifyReport)
             rep.problems.append(f"regrade: visible seeds fail on re-run but the row records heldout_passed={run.heldout_passed}")
     if bool(run.solved) != solved:
         rep.problems.append(f"regrade: re-run solved={solved} but the row records solved={run.solved}")
+    if solved and run.score is not None and not math.isclose(run.score, 1.0, abs_tol=1e-6):
+        rep.problems.append(f"regrade: a solved row must score 1.0 but records score={run.score}")  # no salt needed
     if ho is not None or not report.passed:
         expect = loop.attempt_score(report, ho, solved)
         got = run.score

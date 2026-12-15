@@ -27,8 +27,6 @@ def test_baseline_verifies(solved):
     assert verify_result(run, res).ok
 
 
-@pytest.mark.xfail(strict=True, reason="#101 QA sweep: verdict-adjacent row fields (cost, tokens, wall time, leak audit, "
-                   "agent errors, attempts_used) are outside result_sha256, so verify accepts a forged row")
 @pytest.mark.parametrize("field,value", [
     ("total_wall_seconds", 0.001),
     ("attempts_used", 1),
@@ -41,7 +39,6 @@ def test_forged_row_field_is_mismatch(solved, field, value):
     assert not _forge_ok(run, res, **{field: value}), f"verify accepts a forged {field}"
 
 
-@pytest.mark.xfail(strict=True, reason="#101 QA sweep: attempt cost/token/leak fields are outside the chain digest")
 @pytest.mark.parametrize("field,value", [("cost_usd", 0.0001), ("input_tokens", 1), ("output_tokens", 1)])
 def test_forged_attempt_cost_is_mismatch(solved, field, value):
     run, res = solved
@@ -117,7 +114,6 @@ def test_scrub_tree_gzip_bomb_with_secret(tmp_path):
 
 
 # ---- verify trusts the bundle's seed list ------------------------------------------------------------------------
-@pytest.mark.xfail(strict=True, reason="#105 QA sweep: non-regraded replay re-runs whatever seeds the bundle lists, not loop.SEEDS")
 def test_verify_rejects_bundle_with_fewer_than_the_official_seeds(solved, tmp_path):
     import gzip
     import json
