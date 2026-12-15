@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
 from robocoder import __version__
-from robocoder.agents.base import Agent
+from robocoder.agents.base import Agent, agent_failure_summary
 from robocoder.agents.generic import regex_problem
 from robocoder.episode import MAX_UNSOLVED_SCORE, evaluate, report_markdown
 from robocoder.explain import attempt_summary, count_changed_lines, explain_attempt
@@ -407,7 +407,8 @@ def solve(
                 if limit_match is not None:
                     error = ("agent_limit", f"agent stopped due to usage/rate limit ({limit_match})")
                 else:
-                    error = ("agent_failed", "agent call failed")
+                    detail = agent_failure_summary(log_text)
+                    error = ("agent_failed", "agent call failed" + (f": {detail}" if detail else ""))
             else:
                 try:
                     if not _safe_file(controller, workdir):

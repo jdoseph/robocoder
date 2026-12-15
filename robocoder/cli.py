@@ -258,6 +258,9 @@ def _print_result(job: dict, result: "RunResult", trials: int) -> None:
         f"heldout={result.heldout_pass_rate} mode={result.heldout_mode} wall={result.total_wall_seconds:.0f}s{extra}{where}",
         flush=True,
     )
+    if result.agent_errors and not result.solved:
+        last = result.agent_errors[-1].message.strip().replace("\n", "\n    ")
+        print(f"    last agent error (attempt {result.agent_errors[-1].attempt}): {last}", flush=True)
 
 
 def _summary_line(results: list) -> str:

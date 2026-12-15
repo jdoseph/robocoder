@@ -452,3 +452,25 @@ def model_from_output(stdout: str) -> str | None:
             if isinstance(name, str) and name:
                 return name
     return None
+
+
+FAILURE_SUMMARY_CHARS = 500
+
+
+def agent_failure_summary(log: str, limit: int = FAILURE_SUMMARY_CHARS) -> str:
+    """One short, human-readable reason a CLI call failed, taken from an (already redacted) agent.log.
+
+    Preference: stderr tail, else an is_error JSON result, else the tail of non-JSON stdout. "" when the log says nothing."""
+    stdout, stderr, _, timed_out = split_agent_log(log)
+    text = stderr.strip()
+    if not text:
+        docs = result_documents(stdout)
+        if docs is None:
+            text = stdout.strip()
+        else:
+            text = "\n".join(str(d.get("result") or d.get("error") or "") for d in docs if d.get("is_error") or d.get("error")).strip()
+    if len(text) > limit:
+        text = "..." + text[-limit:]
+    if timed_out:
+        text = (text + "\n" if text else "") + "(call timed out)"
+    return text
