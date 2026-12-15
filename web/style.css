@@ -283,3 +283,4 @@ img, video { max-width:100% }
   #gate { grid-template-columns:1fr } #gate .meter { grid-column:1; grid-row:auto }
   .doc { padding:16px 12px; overflow-x:auto }
 }
+#result #explanation { color:var(--ink-2); font-size:15px }

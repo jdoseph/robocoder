@@ -36,6 +36,7 @@ function onLiveEvent(type, d) {
     r.attempts_used = d.attempts_used ?? r.attempts.length;
     live.stopping = false;
     liveEnd();
+    forgetToken();
   }
   notify();
 }
@@ -52,11 +53,19 @@ async function startLive(csrf, form, key) {
     throw new Error(res.status === 429 ? "Another run is active. Wait for it to finish or stop it first."
       : `The server refused the run (${j && typeof j.error === "string" ? j.error : res.status}). Check the task, provider and model, then try again.`);
   }
+  attach({ id: j.run_id, task: form.task_id, agent: form.provider, model: form.model, max: form.max_attempts }, csrf, j.cancel_token);
+}
+
+// Follow a server-side run: a fresh start, or one found again after a reload (the event buffer replays from the first event).
+// The cancel token (not the API key) is kept in sessionStorage so Stop still works after a reload of this tab.
+const TOKEN_KEY = "robocoder.live";
+function attach(meta, csrf, cancelToken) {
   liveEnd();
-  live.run = { id: j.run_id, task: form.task_id, agent: form.provider, model: form.model, max: form.max_attempts, attempts: [], phase: "writing", status: "running", csrf };
-  live.cancelToken = j.cancel_token;
+  live.run = { ...meta, attempts: [], phase: "writing", status: "running", csrf };
+  live.cancelToken = cancelToken;
   live.stopping = false;
-  const es = new EventSource(`/api/runs/${j.run_id}/events`);
+  try { if (cancelToken) sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ id: meta.id, token: cancelToken })); } catch { /* storage blocked: Stop is unavailable after a reload */ }
+  const es = new EventSource(`/api/runs/${meta.id}/events`);
   live.es = es;
   for (const t of ["run_started", "attempt_started", "agent_done", "eval_done", "attempt_finished", "cancelled", "run_finished"]) {
     es.addEventListener(t, (ev) => { try { onLiveEvent(t, JSON.parse(ev.data)); } catch { /* malformed event: ignored */ } });
@@ -73,6 +82,28 @@ async function sessionInfo() {
   } catch {
     return null;
   }
+}
+
+const forgetToken = () => { try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ } };
+function savedToken(id) {
+  try { const t = JSON.parse(sessionStorage.getItem(TOKEN_KEY) || "null"); return t && t.id === id && typeof t.token === "string" ? t.token : null; } catch { return null; }
+}
+const hasSavedRun = () => { try { return sessionStorage.getItem(TOKEN_KEY) != null; } catch { return false; } };
+let probed = false;
+// After a reload the module state is gone: ask the server whether a run is still active and follow it again.
+async function reattachActive(ctx) {
+  const sess = await sessionInfo();
+  const id = sess && typeof sess.active_run_id === "string" && /^[0-9a-f]{48}$/.test(sess.active_run_id) ? sess.active_run_id : null;
+  if (!id || live.run) { if (!id) forgetToken(); return; }
+  let snap = null;
+  try {
+    const res = await fetch(`/api/runs/${id}`);
+    snap = res.ok ? await res.json() : null;
+  } catch { /* the run vanished */ }
+  if (!snap || snap.status !== "running" || live.run) return;
+  const token = savedToken(id);
+  attach({ id, task: String(snap.task ?? ""), agent: String(snap.provider ?? ""), model: String(snap.model ?? ""), max: Number.isInteger(snap.max_attempts) ? snap.max_attempts : 1 }, sess.csrf, token);
+  ctx.rerender();
 }
 
 // ---- helpers
@@ -485,6 +516,7 @@ let routeSeq = 0;
 export function route(hash, ctx) {
   const r = parseHash(hash);
   const seq = ++routeSeq;
+  if (!probed) { probed = true; if (hasSavedRun()) reattachActive(ctx); }
   if (keyHandler) { removeEventListener("keydown", keyHandler); keyHandler = null; }
   live.listeners.clear();
   if (r.name === "leaderboard") return leaderboardScreen(ctx, r.params);
