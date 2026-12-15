@@ -77,7 +77,6 @@ def test_swapped_controllers_file_cannot_make_regraded_row_verify(solved, tmp_pa
 SECRET = "hunter2-supersecret-value"
 
 
-@pytest.mark.xfail(strict=True, reason="#103 QA sweep: redact_obj rewrites values only, so a secret used as a JSON key survives scrub_tree")
 def test_scrub_tree_redacts_secret_json_keys(tmp_path):
     import json
 
@@ -88,7 +87,6 @@ def test_scrub_tree_redacts_secret_json_keys(tmp_path):
     assert SECRET not in (tmp_path / "out.json").read_text()
 
 
-@pytest.mark.xfail(strict=True, reason="#104 QA sweep: an oversized file is neither redacted nor reported as dropped")
 def test_scrub_tree_oversized_file_is_not_left_with_secret(tmp_path):
     from robocoder import redact
 
@@ -99,7 +97,6 @@ def test_scrub_tree_oversized_file_is_not_left_with_secret(tmp_path):
     assert not big.exists() or dropped, "file kept with its secret and not reported"
 
 
-@pytest.mark.xfail(strict=True, reason="#104 QA sweep: a small .gz inflating past the cap keeps its secret and is not reported")
 def test_scrub_tree_gzip_bomb_with_secret(tmp_path):
     import gzip
 

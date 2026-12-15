@@ -164,15 +164,22 @@ def test_observe_is_consistent_with_current_qpos() -> None:
 def test_task_hash_changes_with_mesh_and_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import robocoder.taskversion as tv
 
-    base = task_hash(TASK)
-    stl = HERE / "assets" / "sts3215_03a_v1.stl"
+    import dataclasses
+    import shutil
+
+    # Work on a private copy: mutating the real asset races with other xdist workers loading the mesh
+    # ("stl_decoder: ... wrong size", seen once on CI py3.12).
+    copy = tmp_path / "so101_reach"
+    shutil.copytree(HERE, copy, ignore=shutil.ignore_patterns("__pycache__"))
+    task = dataclasses.replace(TASK, xml_path=copy / "scene.xml", reference_path=copy / "reference_controller.py")
+    base = task_hash(task)
+    assert base == task_hash(TASK)  # the copy hashes identically (hash uses relative names only)
+    stl = copy / "assets" / "sts3215_03a_v1.stl"
     orig = stl.read_bytes()
-    try:
-        stl.write_bytes(orig + b"x")
-        assert task_hash(TASK) != base
-    finally:
-        stl.write_bytes(orig)
-    assert task_hash(TASK) == base
+    stl.write_bytes(orig + b"x")
+    assert task_hash(task) != base
+    stl.write_bytes(orig)
+    assert task_hash(task) == base
 
 
 def test_reference_passes_known_bad_seeds(tmp_path: Path) -> None:
