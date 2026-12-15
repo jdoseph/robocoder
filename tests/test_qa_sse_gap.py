@@ -28,10 +28,27 @@ def test_sse_after_status_flip_has_run_finished(mk, monkeypatch):
 
 
 def test_head_events_has_no_body(mk):
+    """http.client hides HEAD bodies, so read the raw socket: nothing may follow the header block."""
+    import socket
     srv = mk(FakeTransport())
     _, d = start_run(srv)
-    status, _, data = req(srv, "HEAD", f"/api/runs/{d['run_id']}/events")
-    assert status == 200 and data == b""
+    port = srv.server_address[1]
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as c:
+        c.sendall(f"HEAD /api/runs/{d['run_id']}/events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+        buf = b""
+        while True:
+            try:
+                chunk = c.recv(4096)
+            except socket.timeout:
+                break
+            if not chunk:
+                break
+            buf += chunk
+            if b"\r\n\r\n" in buf:
+                c.settimeout(0.5)  # wait briefly for a body that must not come
+    head, _, body = buf.partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.0 200") or head.startswith(b"HTTP/1.1 200")
+    assert body == b""
 
 
 def test_expired_run_dir_is_deleted(tmp_path):
