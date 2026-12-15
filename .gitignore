@@ -10,3 +10,6 @@ results/suites/locks/*.lock
 results/suites/*.lock
 build/
 web/node_modules
+results/round-*.log
+results/round-*.lock
+results/round-*.suite.toml

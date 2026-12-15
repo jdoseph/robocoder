@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Run one leaderboard round: robocoder suite for one agent over many tasks x k trials,
+# then regenerate the leaderboard and `robocoder verify` every published row.
+# Resume-safe (re-run the same command after a crash), one job at a time, niced, logged.
+# See docs/ROUND.md. Never run two rounds at once (flock).
+#
+# Env (all optional):
+#   ROUND_AGENT=claude  ROUND_MODEL=default  ROUND_TASKS=all (or "a,b,c")
+#   ROUND_TRIALS=5 (>=5 for a non-preview ranking)  ROUND_ATTEMPTS=4  ROUND_TIMEOUT=  (sec per agent call)
+#   ROUND_ID=<YYYY-MM-DD>  (held-out round id + log name; pass the same value to resume on a later day)
+#   ROUND_DIR=<repo root>  (working dir holding results/, .robocoder/, LEADERBOARD.md; tests use a temp dir)
+#   ROUND_PYTHON=python    (interpreter that can import robocoder)
+#   ROUND_SKIP_AUDIT=1     (skip the grader audit in the leaderboard step)
+set -uo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROUND_DIR="${ROUND_DIR:-$REPO}"
+AGENT="${ROUND_AGENT:-claude}"
+MODEL="${ROUND_MODEL:-default}"
+TASKS="${ROUND_TASKS:-all}"
+TRIALS="${ROUND_TRIALS:-5}"
+ATTEMPTS="${ROUND_ATTEMPTS:-4}"
+ROUND_ID="${ROUND_ID:-$(date +%F)}"
+PY="${ROUND_PYTHON:-python}"
+
+die() { echo "run_round: $*" >&2; exit 64; }
+[[ "$TRIALS" =~ ^[0-9]+$ && "$TRIALS" -ge 1 ]] || die "ROUND_TRIALS must be a positive integer"
+[[ "$ATTEMPTS" =~ ^[0-9]+$ && "$ATTEMPTS" -ge 1 ]] || die "ROUND_ATTEMPTS must be a positive integer"
+[[ "$ROUND_ID" =~ ^[A-Za-z0-9._-]+$ ]] || die "ROUND_ID may only contain letters, digits, . _ -"
+[[ "$AGENT" =~ ^[A-Za-z0-9._-]+$ ]] || die "ROUND_AGENT may only contain letters, digits, . _ -"
+[[ "$MODEL" =~ ^[A-Za-z0-9._:/-]+$ ]] || die "ROUND_MODEL has unsupported characters"
+[[ "$TASKS" =~ ^[A-Za-z0-9_,]+$ ]] || die "ROUND_TASKS must be 'all' or comma-separated task names"
+[[ -z "${ROUND_TIMEOUT:-}" || "$ROUND_TIMEOUT" =~ ^[0-9]+$ ]] || die "ROUND_TIMEOUT must be integer seconds"
+
+mkdir -p "$ROUND_DIR/results" "$ROUND_DIR/.robocoder" || die "cannot create $ROUND_DIR"
+cd "$ROUND_DIR" || exit 1
+export PYTHONPATH="$REPO${PYTHONPATH:+:$PYTHONPATH}"
+export ROBOCODER_HELDOUT_ROUND="$ROUND_ID"
+
+LOG="results/round-$ROUND_ID.log"
+exec 9>"results/round-$ROUND_ID.lock"
+flock -n 9 || die "another round with id $ROUND_ID is already running (lock results/round-$ROUND_ID.lock)"
+exec > >(tee -a "$LOG") 2>&1
+
+rc=0
+echo "=== round $ROUND_ID start $(date -Is) ==="
+echo "agent=$AGENT model=$MODEL tasks=$TASKS trials=$TRIALS max_attempts=$ATTEMPTS timeout=${ROUND_TIMEOUT:-default}"
+echo "harness git: $(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)$(git -C "$REPO" status --porcelain -- robocoder pyproject.toml 2>/dev/null | grep -q . && echo ' (dirty)')"
+echo "python: $($PY --version 2>&1)"
+if [[ "$AGENT" == "claude" || "$AGENT" == "agy" ]]; then
+  echo "cli version: $($AGENT --version 2>&1 | head -1)"
+else
+  echo "cli version: n/a ($AGENT)"
+fi
+[[ "$TRIALS" -ge 5 ]] || echo "WARNING: trials=$TRIALS < 5: the ranking stays labelled preview"
+
+# held-out salt: create only if missing (gitignored, never printed beyond its fingerprint)
+if [[ -z "${ROBOCODER_HELDOUT_SALT:-}" && ! -s .robocoder/heldout_salt ]]; then
+  $PY -m robocoder.cli heldout-salt --new || die "could not create held-out salt"
+fi
+git -C "$REPO" check-ignore -q .robocoder/heldout_salt 2>/dev/null || echo "NOTE: .robocoder/heldout_salt is not gitignored here; do not commit it"
+
+# suite file (rewritten identically each run so the suite state keeps matching: resume)
+SUITE="results/round-$ROUND_ID.suite.toml"
+if [[ "$TASKS" == "all" ]]; then TASKLIST='"all"'; else
+  TASKLIST="[$(echo "$TASKS" | sed 's/[^,][^,]*/"&"/g')]"; fi
+{
+  echo "max_attempts = $ATTEMPTS"
+  echo "trials = $TRIALS"
+  echo "model = \"$MODEL\""
+  echo "heldout_round = \"$ROUND_ID\""
+  [[ -n "${ROUND_TIMEOUT:-}" ]] && echo "timeout = $ROUND_TIMEOUT"
+  echo
+  echo "[[job]]"
+  echo "agent = \"$AGENT\""
+  echo "tasks = $TASKLIST"
+} > "$SUITE"
+
+echo "--- suite (resume-safe; jobs run one at a time under nice -n 10) ---"
+nice -n 10 $PY -m robocoder.cli suite "$SUITE"
+suite_rc=$?
+echo "suite exit code: $suite_rc (0 all solved, 1 some graded unsolved: normal, 2 incomplete jobs, other: error)"
+if [[ $suite_rc -eq 2 ]]; then
+  echo "INCOMPLETE jobs (agent error or usage limit): re-run the same command to retry only those"; rc=3
+elif [[ $suite_rc -gt 2 ]]; then rc=$suite_rc; fi
+
+echo "--- leaderboard ---"
+lb_args=()
+[[ -n "${ROUND_SKIP_AUDIT:-}" ]] && lb_args+=(--skip-audit)
+nice -n 10 $PY -m robocoder.cli leaderboard "${lb_args[@]}" || { echo "leaderboard failed"; rc=1; }
+
+echo "--- verify every row ---"
+n=0; bad=0
+for f in results/*.json; do
+  b="$(basename "$f")"
+  [[ "$b" == index.json || "$b" == gate.json ]] && continue
+  n=$((n + 1))
+  if nice -n 10 $PY -m robocoder.cli verify "$f" --results-dir results; then :; else bad=$((bad + 1)); echo "VERIFY FAILED: $b"; fi
+done
+echo "verified rows: $((n - bad))/$n"
+if [[ $n -eq 0 ]]; then echo "no result rows found"; rc=1; fi
+[[ $bad -eq 0 ]] || rc=2
+
+echo "=== round $ROUND_ID end $(date -Is) exit=$rc ==="
+exit $rc
