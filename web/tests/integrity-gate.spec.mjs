@@ -80,3 +80,12 @@ test("provenance needs a clean harness and a full 40-hex sha (mirrors integrity.
   await expect(page.locator("#preview-banner li[data-cond='provenance']")).toHaveClass(/unmet/);
   await expect(page.locator("#preview-banner li[data-cond='provenance']")).toContainText("5");
 });
+
+test("a salted row with a dirty harness is not ranked (isPublishable mirrors integrity.is_publishable)", async ({ page }) => {
+  const runs = [0, 1, 2, 3, 4].map((i) => run("c" + i, { agent: "clean" }));
+  runs.push(...[0, 1, 2, 3, 4].map((i) => run("d" + i, { agent: "dirty", provenance: { model: "m", model_source: "reported", cli_version: "1.0", max_attempts: 3, harness_dirty: true, harness_git_sha: "a".repeat(40) } })));
+  await open(page, runs, { audit_ok: true });
+  await expect(page.locator("#ranking tbody tr")).toHaveCount(1);
+  await expect(page.locator("#ranking tbody tr").first()).toContainText("clean");
+  await expect(page.locator("#preview-banner li[data-cond='provenance']")).toContainText("5 of 10");
+});

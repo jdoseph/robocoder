@@ -86,3 +86,19 @@ test("reloading during a live run re-attaches to it and Stop still works", async
     await expect(page.locator("#runcard .line")).toContainText("was stopped", { timeout: 90000 });
   } finally { proc.kill(); }
 });
+
+test("a reload in a tab that did not start the run does not claim it (no Stop token)", async ({ page, context }) => {
+  const { proc, origin } = await start("slow");
+  try {
+    await page.goto(newRun(origin));
+    await fill(page, 5);
+    await page.locator("#nr-start").click();
+    await expect(page.locator("#btn-stop")).toBeVisible();
+    const other = await context.newPage(); // new tab: no sessionStorage from the first one
+    await other.goto(`${origin}/web/index.html?data=${encodeURIComponent("/web/fixtures/workbench.json")}#/`);
+    await expect(other.locator("#runcard")).toBeVisible();
+    await expect(other.locator("#live")).toHaveCount(0);
+    await page.locator("#btn-stop").click();
+    await expect(page.locator("#runcard .line")).toContainText("was stopped", { timeout: 90000 });
+  } finally { proc.kill(); }
+});

@@ -100,8 +100,9 @@ async function reattachActive(ctx) {
     const res = await fetch(`/api/runs/${id}`);
     snap = res.ok ? await res.json() : null;
   } catch { /* the run vanished */ }
-  if (!snap || snap.status !== "running" || live.run) return;
+  if (!snap || snap.status !== "running" || live.run) { if (!live.run) forgetToken(); return; }
   const token = savedToken(id);
+  if (!token) { forgetToken(); return; } // another client's run (or the token is gone): we could not Stop it, so do not pretend to own it
   attach({ id, task: String(snap.task ?? ""), agent: String(snap.provider ?? ""), model: String(snap.model ?? ""), max: Number.isInteger(snap.max_attempts) ? snap.max_attempts : 1 }, sess.csrf, token);
   ctx.rerender();
 }
@@ -501,7 +502,7 @@ async function newRunScreen(ctx, params, stale) {
     try {
       await startLive(sess.csrf, { task_id: f.task.value, provider: f.provider.value, model: f.model.value, max_attempts: Number(f.attempts.value) }, f.key.value);
       f.key.value = "";
-      location.hash = "#/run/live";
+      if (!stale()) location.hash = "#/run/live"; // the user may have navigated away while the POST was in flight
     } catch (ex) {
       err.textContent = ex.message;
       err.hidden = false;

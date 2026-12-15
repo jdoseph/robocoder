@@ -1,7 +1,7 @@
 """Test-only: `robocoder serve` with a scripted LLM transport, so Playwright can drive POST /api/runs, SSE and Stop.
 
 Usage: python scripted_serve.py <mode>   (mode: solve = bad controller then the reference one; slow = never solves)
-Prints the served URL on one line. Each fake provider call takes DELAY seconds and wakes early on exit.
+Prints the served URL on one line. Each fake provider call takes DELAY seconds.
 """
 import sys
 import threading
