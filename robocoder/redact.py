@@ -83,6 +83,13 @@ def _replace_file(p: Path, data: bytes, mode: int) -> None:
         raise
 
 
+def _no_dupes(pairs):
+    d = dict(pairs)
+    if len(d) != len(pairs):  # json.loads would silently drop the earlier value's bytes from view
+        raise ValueError("duplicate JSON keys")
+    return d
+
+
 def _gzip_too_big(data: bytes) -> bool:
     """True when a gzip stream inflates past MAX_SCRUB_BYTES (a bomb); unreadable gzip is False (byte-level path)."""
     try:
@@ -92,13 +99,14 @@ def _gzip_too_big(data: bytes) -> bool:
         return False
 
 
-def _drop(p: Path, dropped: list | None) -> None:
+def _drop(p: Path, dropped: list | None) -> bool:
     try:
         p.unlink()
-        if dropped is not None:
-            dropped.append(p)
     except OSError:
-        pass
+        return False
+    if dropped is not None:
+        dropped.append(p)
+    return True
 
 
 def _scrub_gzip(data: bytes, secrets: tuple) -> bytes | None:
@@ -107,10 +115,10 @@ def _scrub_gzip(data: bytes, secrets: tuple) -> bytes | None:
     try:
         with gzip.GzipFile(fileobj=io.BytesIO(data)) as f:
             raw = f.read(MAX_SCRUB_BYTES + 1)
-        if len(raw) > MAX_SCRUB_BYTES:
+        if len(raw) > MAX_SCRUB_BYTES or raw[:2] == b"\x1f\x8b":  # too big, or nested gzip we do not unwrap
             return None
         try:
-            obj = json.loads(raw.decode("utf-8"))
+            obj = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_dupes)
             new_obj = redact_obj(obj, secrets, keys=True)
             same = new_obj == obj
             out = b"" if same else json.dumps(new_obj).encode("utf-8")
@@ -138,17 +146,20 @@ def scrub_tree(root: Path, secrets: Iterable[str] = (), dropped: list | None = N
             else:
                 data = p.read_bytes()
         except OSError:
-            continue
-        if data is None or (p.suffix == ".gz" and _gzip_too_big(data)):
-            _drop(p, dropped)  # cannot prove it clean: remove it and report
-            changed += 1
+            data = None  # unreadable: cannot be scrubbed, so it must not survive
+        is_gz = data is not None and (p.suffix == ".gz" or data[:2] == b"\x1f\x8b")
+        if data is None or (is_gz and _gzip_too_big(data)):
+            changed += _drop(p, dropped)  # cannot prove it clean: remove it and report
             continue
         new = None
-        if p.suffix == ".gz":  # never byte-replace inside a compressed stream (a 1-char secret would corrupt it)
+        if is_gz:  # never byte-replace inside a compressed stream (a 1-char secret would corrupt it)
             new = _scrub_gzip(data, secrets)
+            if new is None:  # corrupt / trailing garbage / nested: not inspectable, so not provably clean
+                changed += _drop(p, dropped)
+                continue
         elif p.suffix == ".json":
             try:
-                new = json.dumps(redact_obj(json.loads(data.decode("utf-8")), secrets, keys=True), indent=2 if b"\n" in data.strip() else None).encode("utf-8")
+                new = json.dumps(redact_obj(json.loads(data.decode("utf-8"), object_pairs_hook=_no_dupes), secrets, keys=True), indent=2 if b"\n" in data.strip() else None).encode("utf-8")
                 if json.loads(new) == json.loads(data):
                     new = data
             except (ValueError, RecursionError):

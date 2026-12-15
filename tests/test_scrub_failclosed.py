@@ -46,3 +46,56 @@ def test_small_files_untouched(tmp_path):
     (tmp_path / "b.gz").write_bytes(gzip.compress(b"fine"))
     dropped: list = []
     assert scrub_tree(tmp_path, [SECRET], dropped) == 0 and dropped == []
+
+
+def test_key_collision_really_collides():
+    out = redact.redact_obj({SECRET: 1, "[REDACTED]": 2}, [SECRET], keys=True)
+    assert sorted(out.values()) == [1, 2] and SECRET not in "".join(out)
+
+
+def test_unicode_escaped_key(tmp_path):
+    (tmp_path / "e.json").write_text('{"\\u0068unter2-supersecret-value": 1}')
+    scrub_tree(tmp_path, [SECRET])
+    assert "supersecret" not in (tmp_path / "e.json").read_text()
+
+
+def test_duplicate_keys_do_not_hide_secret(tmp_path):
+    (tmp_path / "d.json").write_text('{"x": "%s", "x": "ok"}' % SECRET)
+    (tmp_path / "d.json.gz").write_bytes(gzip.compress(('{"x": "%s", "x": "ok"}' % SECRET).encode()))
+    scrub_tree(tmp_path, [SECRET])
+    assert SECRET not in (tmp_path / "d.json").read_text()
+    assert SECRET.encode() not in gzip.decompress((tmp_path / "d.json.gz").read_bytes())
+
+
+def test_corrupt_or_disguised_gzip_dropped(tmp_path):
+    a, b = tmp_path / "trail.gz", tmp_path / "disguised.log"
+    a.write_bytes(gzip.compress(SECRET.encode()) + b"garbage!!")
+    b.write_bytes(gzip.compress(SECRET.encode()))
+    dropped: list = []
+    scrub_tree(tmp_path, [SECRET], dropped)
+    assert not a.exists() and a in dropped
+    assert not b.exists() or SECRET.encode() not in gzip.decompress(b.read_bytes())
+
+
+def test_unremovable_oversized_not_reported_as_dropped(tmp_path):
+    import os
+    import pytest
+    if os.geteuid() == 0:
+        pytest.skip("root ignores dir perms")
+    sub = tmp_path / "s"
+    sub.mkdir()
+    (sub / "big.log").write_bytes(b"A" * (redact.MAX_SCRUB_BYTES + 10))
+    sub.chmod(0o555)
+    try:
+        dropped: list = []
+        assert scrub_tree(tmp_path, [SECRET], dropped) == 0 and dropped == []
+    finally:
+        sub.chmod(0o755)
+
+
+def test_nested_gzip_dropped(tmp_path):
+    p = tmp_path / "n.json.gz"
+    p.write_bytes(gzip.compress(gzip.compress(json.dumps({"k": SECRET}).encode())))
+    dropped: list = []
+    scrub_tree(tmp_path, [SECRET], dropped)
+    assert not p.exists() and dropped == [p]
