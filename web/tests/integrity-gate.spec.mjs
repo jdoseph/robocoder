@@ -4,7 +4,7 @@ const run = (id, extra = {}) => ({
   run_id: id, agent: "bot", model: "default", task: "cartpole_balance", solved: true, attempts_used: 1,
   total_wall_seconds: 5, started_at: "2026-01-01T00:00:00Z", harness_version: "0.1.0", git_commit: null,
   heldout_mode: "salted", stopped_reason: null, agent_errors: [], score: 1, attempts: [],
-  provenance: { model: "m", model_source: "reported", cli_version: "1.0", max_attempts: 3 },
+  provenance: { model: "m", model_source: "reported", cli_version: "1.0", max_attempts: 3, harness_dirty: false, harness_git_sha: "a".repeat(40) },
   chain: { head: "x", attempts: [{}] }, ...extra,
 });
 
@@ -65,4 +65,18 @@ test("verify condition is met only when gate.json says verify_ok (written by rob
   await expect(page.locator("#preview-banner")).toHaveCount(0); // gate fully open: no preview banner
   await open(page, runs, { audit_ok: true, verify_ok: false, verify_detail: "1 of 5 published rows fail verify" });
   await expect(page.locator("#preview-banner li.unmet[data-cond='verify']")).toContainText("fail verify");
+});
+
+test("provenance needs a clean harness and a full 40-hex sha (mirrors integrity.py, #98)", async ({ page }) => {
+  const prov = (x) => ({ model: "m", model_source: "reported", cli_version: "1.0", max_attempts: 3, ...x });
+  const bad = [
+    { harness_dirty: true, harness_git_sha: "a".repeat(40) },
+    { harness_git_sha: "a".repeat(40) },
+    { harness_dirty: false, harness_git_sha: "abc123" },
+    { harness_dirty: false, harness_git_sha: "A".repeat(40) },
+    { harness_dirty: false },
+  ];
+  await open(page, bad.map((b, i) => run("p" + i, { provenance: prov(b) })), { audit_ok: true });
+  await expect(page.locator("#preview-banner li[data-cond='provenance']")).toHaveClass(/unmet/);
+  await expect(page.locator("#preview-banner li[data-cond='provenance']")).toContainText("5");
 });

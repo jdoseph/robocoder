@@ -168,7 +168,7 @@ const MIN_TRIALS = 5;
 let gateStatus = null; // {audit_ok, audit_detail, verify_ok, verify_detail} from gate.json next to the data file; null when absent
 const isPublishable = (r) => r.heldout_mode === "salted" && r.provenance != null && typeof r.chain === "object" && r.chain != null && Object.keys(r.chain).length > 0;
 const rowMode = (r) => (r.heldout_mode !== "salted" ? "public-dev" : isPublishable(r) ? "eligible" : "legacy");
-const provenanceComplete = (r) => Boolean(r.provenance && r.chain && Object.keys(r.chain).length && r.provenance.model_source !== "unresolved" && r.provenance.cli_version && r.provenance.max_attempts != null);
+const provenanceComplete = (r) => Boolean(r.provenance && r.chain && Object.keys(r.chain).length && r.provenance.model_source !== "unresolved" && r.provenance.cli_version && r.provenance.max_attempts != null && r.provenance.harness_dirty === false && /^[0-9a-f]{40}$/.test(String(r.provenance.harness_git_sha ?? "")));
 
 function gate(runs) {
   const out = [];
