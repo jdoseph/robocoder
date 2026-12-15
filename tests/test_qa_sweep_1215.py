@@ -190,3 +190,11 @@ def test_regraded_path_rejects_subset_seed_bundle_note():
     from robocoder import verify
     import inspect
     assert "loop.SEEDS" in inspect.getsource(verify._replay_regraded)
+
+
+def test_nan_cost_does_not_crash_digest(solved):
+    from robocoder import chain
+
+    run, _ = solved
+    r = replace(run, attempts=[replace(a, cost_usd=float("nan")) for a in run.attempts])
+    assert chain.result_digest(r) == chain.result_digest(replace(run, attempts=[replace(a, cost_usd=None) for a in run.attempts]))

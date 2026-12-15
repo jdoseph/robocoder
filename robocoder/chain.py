@@ -65,7 +65,9 @@ def result_digest(run: RunResult) -> str:
     """sha256 of the verdict-bearing fields of a result (who ran what, in which held-out mode, and what it scored), so
     editing a pass/fail, score, agent, mode or provenance value after the fact breaks verification."""
     prov = provenance_payload(run.provenance)
-    return sha256_hex(canonical({
+    from robocoder.types import _sanitize_json  # NaN/inf cost reads as null, exactly as the saved JSON does
+
+    return sha256_hex(canonical(_sanitize_json({
         "run_id": run.run_id, "agent": run.agent, "model": run.model, "task": run.task, "task_hash": run.task_hash,
         "trial": run.trial, "solved": run.solved, "score": run.score, "heldout_mode": run.heldout_mode,
         "heldout_round": run.heldout_round, "heldout_salt_fingerprint": run.heldout_salt_fingerprint,
@@ -76,7 +78,7 @@ def result_digest(run: RunResult) -> str:
         "attempts_used": run.attempts_used, "max_attempts": run.max_attempts, "total_wall_seconds": run.total_wall_seconds,
         "stopped_reason": run.stopped_reason, "jail": run.jail, "isolation": run.isolation, "leak_audit": run.leak_audit,
         "agent_errors": [asdict(e) for e in run.agent_errors],
-    }))
+    })))
 
 
 # --- regrade history -------------------------------------------------------------------------------------------------
