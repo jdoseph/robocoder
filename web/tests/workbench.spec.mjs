@@ -15,6 +15,15 @@ const noScroll = async (page) => {
   expect(o.w).toBeLessThanOrEqual(o.iw);
 };
 
+test("arrow keys do not leak from the Run screen into the Playground", async ({ page }) => {
+  await page.goto(url("/run/wb-claude-cartpole?a=1"));
+  await page.locator("#strip a[aria-current=step]").waitFor();
+  await page.goto(url("/play"));
+  await page.waitForSelector("#app .doc");
+  await page.keyboard.press("ArrowRight");
+  await expect(page).toHaveURL(/#\/play/);
+});
+
 test.describe("1440x900", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 

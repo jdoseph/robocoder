@@ -326,6 +326,7 @@ function runScreen(ctx, id, params) {
   ctx.app.replaceChildren(list, el("section", { id: "runcard", class: "card", "aria-label": "Run" }, ...children), sim);
   // Left and right arrows move between attempts (one handler at a time, removed when another screen renders)
   keyHandler = (e) => {
+    if (/^#\/(play|details|leaderboard|new)(\/|\?|$)/.test(location.hash)) return; // screens that return before route() leave this attached
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
     const i = attemptNos.indexOf(sel);
     const next = e.key === "ArrowLeft" ? attemptNos[i - 1] : e.key === "ArrowRight" ? attemptNos[i + 1] : null;
