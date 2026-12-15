@@ -136,6 +136,7 @@ class AttemptRecord:
     clip_seed_passed: bool | None = None  # whether that clipped seed passed; None for old runs / no clip
     heldout_passed: bool | None = None
     heldout_pass_rate: float | None = None
+    heldout_total: int | None = None  # number of held-out seeds evaluated (a count, never which seeds); None for old runs / no held-out
     safety: dict[str, Any] | None = None  # aggregate_safety() over the attempt's seeds
     replay: dict[str, Any] | None = None  # replay.summarize(): {status, mode, steps, ...}; None if not checked
     anti_cheat: dict[str, Any] | None = None  # AntiCheatResult as a dict; None for old runs

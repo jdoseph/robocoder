@@ -504,7 +504,7 @@ def solve(
             if results_dir is not None:
                 feedback_rel = f"feedback/{run_id}_a{n}.md"
                 try:
-                    atomic_write_text(results_dir / feedback_rel, redact(f"{eval_note}{drop_next}{report_markdown(report)}".replace(str(eval_dir), "feedback"), secrets))
+                    atomic_write_text(results_dir / feedback_rel, redact(f"{eval_note}{drop_next}{report_markdown(report)}".replace(str(eval_dir), "feedback"), [*secrets, *leak_secrets]))
                 except OSError:
                     log.exception("could not save feedback for attempt %d", n)
                     feedback_rel = None
@@ -539,6 +539,7 @@ def solve(
                 clip_seed_passed=clip_seed_passed,
                 heldout_passed=heldout_passed,
                 heldout_pass_rate=heldout_rate,
+                heldout_total=total if heldout_eval is not None else None,
                 heldout_randomization=heldout_rand,
                 heldout_report=heldout_report_ptr,
                 safety=aggregate_safety([r.safety for r in report.seeds]),

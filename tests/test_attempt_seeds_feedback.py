@@ -33,3 +33,26 @@ def test_old_results_without_new_fields_still_load(tmp_path: Path) -> None:
         a.pop("seeds"); a.pop("feedback")
     old = RunResult.from_json(json.dumps(d))
     assert old.attempts[0].seeds is None and old.attempts[0].feedback is None
+
+
+def test_feedback_file_redacts_the_heldout_salt(tmp_path: Path, monkeypatch) -> None:
+    """The saved FEEDBACK text goes through the same redaction as the rest, including the held-out salt (leak_secrets)."""
+    import robocoder.loop as loop
+    salt = "feedback-salt-0123456789-abcdef-XYZ"
+    monkeypatch.setenv("ROBOCODER_HELDOUT_SALT", salt)
+    real = loop.report_markdown
+    monkeypatch.setattr(loop, "report_markdown", lambda r: real(r) + f"\nleaked: {salt}\n")
+    results = tmp_path / "results"
+    run = solve(get_task("cartpole_balance"), FakeAgent("cartpole_balance", solve_on=2), 3, tmp_path / "runs", results, render=False)
+    for a in run.attempts:
+        assert a.feedback and salt not in (results / a.feedback).read_text()
+
+
+def test_attempt_records_heldout_total(tmp_path: Path) -> None:
+    """The viewer shows 'N of M held-out seeds', so the count must be saved (additive field, absent in old results)."""
+    run = solve(get_task("cartpole_balance"), FakeAgent("cartpole_balance", solve_on=1), 1, tmp_path / "runs", None, render=False)
+    a = run.attempts[0]
+    assert a.heldout_passed is True and isinstance(a.heldout_total, int) and a.heldout_total > 0
+    d = json.loads(run.to_json())
+    d["attempts"][0].pop("heldout_total")
+    assert RunResult.from_json(json.dumps(d)).attempts[0].heldout_total is None
