@@ -235,3 +235,27 @@ def test_solved_row_regrade_verified_and_forged_downgrade_caught(solved_ref, tmp
     assert "held-out re-run agrees" in " ".join(rep.notes)
     forged = _resealed(new, solved=False, score=0.2, heldout_passed=None, heldout_pass_rate=None)
     assert not verify_result(forged, dst).ok
+
+
+def _rechain(run):
+    from robocoder import chain as C
+
+    return replace(run, chain={**run.chain, "result_sha256": C.result_digest(run)})
+
+
+def test_regraded_row_score_must_equal_last_attempt_score(regraded):
+    _, res, path = regraded
+    new = load(path)
+    # keep regrades/chain consistent by rechaining only the current digest is not enough for sealed entries, so the
+    # sealed-entry check or the score check must reject it; either way it must not verify
+    forged = _rechain(replace(new, score=0.4321))
+    rep = verify_result(forged, res)
+    assert not rep.ok
+
+
+def test_regraded_solved_row_must_score_one(regraded):
+    _, res, path = regraded
+    new = load(path)
+    forged = _rechain(replace(new, solved=True, score=0.5, attempts=[*new.attempts[:-1], replace(new.attempts[-1], score=0.5)]))
+    rep = verify_result(forged, res)
+    assert not rep.ok

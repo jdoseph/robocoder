@@ -76,6 +76,18 @@ def verify_result(run: RunResult, results_dir: Path, *, replay: bool = True) -> 
     return rep
 
 
+def _check_score_consistency(run: RunResult, rep: VerifyReport) -> None:
+    """Both replay paths: a solved row scores exactly 1.0 and the row score is the last attempt's score."""
+    import math
+
+    if run.solved and (run.score is None or not math.isclose(run.score, 1.0, abs_tol=1e-6)):
+        rep.problems.append(f"a solved row must score 1.0 but records score={run.score}")
+    if run.attempts:
+        got, want = run.score, run.attempts[-1].score
+        if (got is None) != (want is None) or (got is not None and not math.isclose(got, want, abs_tol=1e-9)):
+            rep.problems.append(f"row score {got} differs from the last attempt score {want}")
+
+
 def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
     from robocoder.episode import evaluate
 
@@ -89,6 +101,7 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
         if task_hash(task) != run.task_hash:
             rep.problems.append("task rules changed since this row was graded (task_hash differs); re-run under the stored task is impossible")
             return
+    _check_score_consistency(run, rep)
     if run.regrades:
         _replay_regraded(run, task, results_dir, rep)
         return
@@ -133,8 +146,6 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
         last = run.attempts[-1]
         if run.solved != last.passed:
             rep.problems.append(f"row says solved={run.solved} but the last attempt says passed={last.passed}")
-        if run.score != last.score:
-            rep.problems.append(f"row score {run.score} differs from the last attempt score {last.score}")
     _heldout(run, task, results_dir, rep)
 
 
@@ -188,8 +199,6 @@ def _replay_regraded(run: RunResult, task, results_dir: Path, rep: VerifyReport)
             rep.problems.append(f"regrade: visible seeds fail on re-run but the row records heldout_passed={run.heldout_passed}")
     if bool(run.solved) != solved:
         rep.problems.append(f"regrade: re-run solved={solved} but the row records solved={run.solved}")
-    if solved and run.score is not None and not math.isclose(run.score, 1.0, abs_tol=1e-6):
-        rep.problems.append(f"regrade: a solved row must score 1.0 but records score={run.score}")  # no salt needed
     if ho is not None or not report.passed:
         expect = loop.attempt_score(report, ho, solved)
         got = run.score

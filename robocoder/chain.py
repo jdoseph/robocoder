@@ -24,6 +24,7 @@ from robocoder.replay_record import CHAIN_SEED, MAX_DECOMPRESSED, chain_link, lo
 from robocoder.types import EpisodeReport, RunResult
 
 CHAIN_VERSION = 1
+DIGEST_VERSION = 2  # 2: result_digest also binds task_version, started_at, git_commit, reported_model
 BUNDLE_VERSION = 1
 REPLAYS_DIRNAME = "replays"
 BUNDLE_CAP_BYTES = 256 * 1024  # compressed size of one attempt bundle before trajectory samples are cut down
@@ -69,7 +70,8 @@ def result_digest(run: RunResult) -> str:
 
     return sha256_hex(canonical(_sanitize_json({
         "run_id": run.run_id, "agent": run.agent, "model": run.model, "task": run.task, "task_hash": run.task_hash,
-        "trial": run.trial, "solved": run.solved, "score": run.score, "heldout_mode": run.heldout_mode,
+        "trial": run.trial, "task_version": run.task_version, "started_at": run.started_at,
+        "git_commit": run.git_commit, "reported_model": run.reported_model, "solved": run.solved, "score": run.score, "heldout_mode": run.heldout_mode,
         "heldout_round": run.heldout_round, "heldout_salt_fingerprint": run.heldout_salt_fingerprint,
         "heldout_passed": run.heldout_passed, "heldout_pass_rate": run.heldout_pass_rate, "provenance": prov,
         "attempts": [[a.attempt, a.passed, a.score, a.heldout_passed, a.heldout_pass_rate, a.cost_usd, a.input_tokens,
@@ -264,7 +266,7 @@ def build_chain(run_id: str, task_hash: str | None, entries: Sequence[dict], res
         h = attempt_hash(prev, e["attempt"], e["controller_sha256"], e["report_sha256"], e["heldout_report_sha256"], e["replay_sha256"])
         out.append({**e, "prev": prev, "hash": h})
         prev = h
-    return {"version": CHAIN_VERSION, "algorithm": "sha256", "genesis": genesis(run_id, task_hash), "attempts": out, "head": prev,
+    return {"version": CHAIN_VERSION, "algorithm": "sha256", "digest_version": DIGEST_VERSION, "genesis": genesis(run_id, task_hash), "attempts": out, "head": prev,
             "result_sha256": result_sha256}
 
 
@@ -290,6 +292,9 @@ def _verify_chain(run: RunResult, results_dir: Path) -> list[str]:
         return ["unsupported or malformed chain"]
     if not attempts:
         return ["chain covers no attempts"]
+    if chain.get("digest_version") != DIGEST_VERSION:
+        return ["result was sealed with an older digest format that did not bind task_version, started_at, git_commit "
+                "and reported_model: it cannot be verified, re-run it with the current robocoder"]
     if chain.get("result_sha256") != result_digest(run):
         _fail(problems, "result fields (verdicts, scores, agent, mode or provenance) do not match result_sha256")
     problems += _check_regrades(run)

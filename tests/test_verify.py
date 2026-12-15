@@ -151,3 +151,34 @@ def test_rechained_heldout_verdict_checked_against_bundle_even_without_salt(solv
     forged = _rechain(replace(run, attempts=[*run.attempts[:-1], replace(last, heldout_passed=flipped)]))
     rep = verify_result(forged, res)
     assert not rep.ok and any("held-out" in p for p in rep.problems)
+
+
+# --- hardening: digest binds task_version/started_at/git_commit/reported_model; solved => score 1.0 --------------------
+@pytest.mark.parametrize("field,value", [("task_version", 99), ("started_at", "2020-01-01T00:00:00Z"),
+                                         ("git_commit", "0" * 40), ("reported_model", "forged-model")])
+def test_digest_binds_formerly_unbound_fields(solved, tmp_path, field, value):
+    run, res = clone(solved, tmp_path)
+    assert getattr(run, field) != value
+    rep = verify_result(replace(run, **{field: value}), res, replay=False)
+    assert not rep.ok and any("result_sha256" in p for p in rep.problems)
+
+
+def test_legacy_digest_result_fails_with_rerun_message(solved, tmp_path):
+    run, res = clone(solved, tmp_path)
+    legacy_chain = {k: v for k, v in run.chain.items() if k != "digest_version"}
+    rep = verify_result(replace(run, chain=legacy_chain), res)
+    assert not rep.ok and any("re-run" in p and "older digest" in p for p in rep.problems)
+
+
+def test_rechained_solved_with_low_score_is_mismatch(solved, tmp_path):
+    run, res = clone(solved, tmp_path)
+    forged = _rechain(replace(run, solved=True, score=0.5, attempts=[*run.attempts[:-1], replace(run.attempts[-1], score=0.5)]))
+    rep = verify_result(forged, res)
+    assert not rep.ok and any("must score 1.0" in p for p in rep.problems)
+
+
+def test_rechained_score_differing_from_last_attempt_is_mismatch(solved, tmp_path):
+    run, res = clone(solved, tmp_path)
+    forged = _rechain(replace(run, score=0.987))
+    rep = verify_result(forged, res)
+    assert not rep.ok and any("last attempt score" in p for p in rep.problems)
