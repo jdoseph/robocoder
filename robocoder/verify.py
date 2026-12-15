@@ -65,12 +65,13 @@ def verify_result(run: RunResult, results_dir: Path, *, replay: bool = True) -> 
     rep.problems += verify_chain(run, results_dir)
     if not provenance_complete(run):
         rep.problems.append("provenance incomplete (model, CLI version, attempt budget or chain missing)")
-    if not rep.problems:
+    broken = bool(rep.problems)
+    if not broken:
         _check_score_consistency(run, rep)  # chain-independent, so it also runs under --no-replay
-    if rep.problems or not replay:
+    if broken or not replay:
         rep.ok = not rep.problems
         return rep  # no point replaying files whose hashes already fail
-    try:
+    try:  # a score-consistency problem does not stop the replay: its own findings are reported too
         _replay(run, results_dir, rep)
     except Exception as exc:  # never crash the leaderboard: unverifiable reads as MISMATCH
         rep.problems.append(f"replay failed: {type(exc).__name__}: {exc}")
