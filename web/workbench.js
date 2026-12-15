@@ -415,8 +415,8 @@ function leaderboardScreen(ctx, params) {
     return tr;
   };
   blocks.push(el("section", {}, el("h2", {}, "Agents"),
-    el("table", { class: "tbl", id: "agents" }, el("thead", {}, el("tr", {}, ...heads.map((h, i) => el("th", { scope: "col", ...(i >= numericFrom ? { class: "r" } : {}) }, h)))),
-      el("tbody", {}, ...stats.map(rowEl)))));
+    el("div", { class: "scroller" }, el("table", { class: "tbl", id: "agents" }, el("thead", {}, el("tr", {}, ...heads.map((h, i) => el("th", { scope: "col", ...(i >= numericFrom ? { class: "r" } : {}) }, h)))),
+      el("tbody", {}, ...stats.map(rowEl))))));
 
   // By task
   const tasks = [...new Set(runs.map((r) => r.task))].sort();
