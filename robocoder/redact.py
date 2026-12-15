@@ -38,15 +38,25 @@ def redact(text: str, secrets: Iterable[str] = ()) -> str:
     return _KEY_SHAPES.sub(REDACTED, text)
 
 
-def redact_obj(obj, secrets: Iterable[str] = ()):
-    """Redact every string value inside a JSON-like structure; structure is never altered."""
+def redact_obj(obj, secrets: Iterable[str] = (), keys: bool = False):
+    """Redact every string value inside a JSON-like structure; structure is never altered unless keys=True, which also
+    redacts dict keys (colliding keys get a #N suffix so no value is lost). scrub_tree uses keys=True."""
     secrets = tuple(secrets)
     if isinstance(obj, str):
         return redact(obj, secrets)
     if isinstance(obj, list):
-        return [redact_obj(x, secrets) for x in obj]
+        return [redact_obj(x, secrets, keys) for x in obj]
     if isinstance(obj, dict):
-        return {k: redact_obj(v, secrets) for k, v in obj.items()}
+        out: dict = {}
+        for k, v in obj.items():
+            nk = redact(k, secrets) if keys and isinstance(k, str) else k
+            if nk in out:  # redaction made two keys collide: keep both values, never drop data silently
+                i = 2
+                while f"{nk}#{i}" in out or f"{nk}#{i}" in obj:
+                    i += 1
+                nk = f"{nk}#{i}"
+            out[nk] = redact_obj(v, secrets, keys)
+        return out
     return obj
 
 
@@ -73,6 +83,24 @@ def _replace_file(p: Path, data: bytes, mode: int) -> None:
         raise
 
 
+def _gzip_too_big(data: bytes) -> bool:
+    """True when a gzip stream inflates past MAX_SCRUB_BYTES (a bomb); unreadable gzip is False (byte-level path)."""
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as f:
+            return len(f.read(MAX_SCRUB_BYTES + 1)) > MAX_SCRUB_BYTES
+    except (OSError, EOFError):
+        return False
+
+
+def _drop(p: Path, dropped: list | None) -> None:
+    try:
+        p.unlink()
+        if dropped is not None:
+            dropped.append(p)
+    except OSError:
+        pass
+
+
 def _scrub_gzip(data: bytes, secrets: tuple) -> bytes | None:
     """Scrub a gzip file's decompressed content (structurally if it is JSON); the original bytes when nothing
     changes, else recompressed. None when it is not readable gzip (caller falls back to the byte-level scrub)."""
@@ -83,8 +111,9 @@ def _scrub_gzip(data: bytes, secrets: tuple) -> bytes | None:
             return None
         try:
             obj = json.loads(raw.decode("utf-8"))
-            same = redact_obj(obj, secrets) == obj
-            out = b"" if same else json.dumps(redact_obj(obj, secrets)).encode("utf-8")
+            new_obj = redact_obj(obj, secrets, keys=True)
+            same = new_obj == obj
+            out = b"" if same else json.dumps(new_obj).encode("utf-8")
         except (ValueError, RecursionError):
             out = redact_bytes(raw, secrets)
             same = out == raw
@@ -94,7 +123,7 @@ def _scrub_gzip(data: bytes, secrets: tuple) -> bytes | None:
 
 
 def scrub_tree(root: Path, secrets: Iterable[str] = (), dropped: list | None = None) -> int:
-    """Redact in place every regular file under root, whatever its encoding or mode (oversized files are left alone).
+    """Redact in place every regular file under root, whatever its encoding or mode (files that cannot be inspected within MAX_SCRUB_BYTES, incl. gzip bombs, are dropped: fail closed).
     Symlinks are never followed or rewritten (callers copying the tree must not dereference them). A file that cannot be
     rewritten in place is replaced via a temp file in the same directory (mode kept); only if that also fails is it
     unlinked, and its path appended to `dropped` when given. Returns files changed."""
@@ -102,17 +131,24 @@ def scrub_tree(root: Path, secrets: Iterable[str] = (), dropped: list | None = N
     changed = 0
     for p in list(root.rglob("*")):
         try:
-            if p.is_symlink() or not p.is_file() or p.stat().st_size > MAX_SCRUB_BYTES:
+            if p.is_symlink() or not p.is_file():
                 continue
-            data = p.read_bytes()
+            if p.stat().st_size > MAX_SCRUB_BYTES:
+                data = None
+            else:
+                data = p.read_bytes()
         except OSError:
+            continue
+        if data is None or (p.suffix == ".gz" and _gzip_too_big(data)):
+            _drop(p, dropped)  # cannot prove it clean: remove it and report
+            changed += 1
             continue
         new = None
         if p.suffix == ".gz":  # never byte-replace inside a compressed stream (a 1-char secret would corrupt it)
             new = _scrub_gzip(data, secrets)
         elif p.suffix == ".json":
             try:
-                new = json.dumps(redact_obj(json.loads(data.decode("utf-8")), secrets), indent=2 if b"\n" in data.strip() else None).encode("utf-8")
+                new = json.dumps(redact_obj(json.loads(data.decode("utf-8")), secrets, keys=True), indent=2 if b"\n" in data.strip() else None).encode("utf-8")
                 if json.loads(new) == json.loads(data):
                     new = data
             except (ValueError, RecursionError):
