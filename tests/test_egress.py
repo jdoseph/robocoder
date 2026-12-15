@@ -193,3 +193,185 @@ def test_setup_failure_cleans_socket_dir_and_returns_error(tmp_path, monkeypatch
     with pytest.raises(OSError):
         run_cli_ex(["/bin/true"], tmp_path, 20, jail="bwrap", egress_hosts=["a.example:443"])
     assert created and not Path(created[0]).exists()
+
+
+# ------------------------------------------------------------------ hardening (egresshard lane)
+
+TOML_NO_HOSTS = 'name = "nohosts"\ndescription = "d"\ndocs_url = "https://x"\ncommand = ["{py}", "-c", "print(1)", "{{prompt}}"]\nprompt_via = "arg"\n'
+
+
+def _toml_agent(tmp_path, extra="", egress="allowlist"):
+    from robocoder.agents import generic
+    src = tmp_path / "a.toml"
+    src.write_text(TOML_NO_HOSTS.format(py=sys.executable) + extra)
+    return generic.GenericAgent(generic.load_config_file(src), jail="none", egress=egress)
+
+
+def test_toml_agent_without_hosts_fails_closed_under_allowlist(tmp_path):
+    agent = _toml_agent(tmp_path)
+    assert egress.hosts_for(agent) == ()  # empty allowlist: nothing may be tunnelled, never None (= open)
+    rec = egress.policy_record(agent, "bwrap")
+    assert rec["mode"] == "allowlist" and rec["hosts"] == [] and "no egress hosts" in rec["reason"]
+    assert egress.hosts_for(_toml_agent(tmp_path, egress="off")) is None  # explicit opt-out still works
+
+
+def test_empty_allowlist_proxy_denies_everything(echo):
+    proxy = egress.EgressProxy([], tcp=True)
+    try:
+        assert _connect_via(("127.0.0.1", proxy.tcp_port), f"127.0.0.1:{echo.port}").startswith(b"HTTP/1.1 403")
+    finally:
+        proxy.close()
+
+
+def test_generic_agent_wires_hosts_into_run_cli_ex(tmp_path, monkeypatch):
+    from robocoder.agents import generic
+    seen = []
+    monkeypatch.setattr(generic, "run_cli_ex", lambda *a, **kw: seen.append(kw) or (_ for _ in ()).throw(RuntimeError("stop")))
+    for extra, egr, want in [('[egress]\nhosts = ["api.example.test", "x.test:8443"]\n', "allowlist", ("api.example.test", "x.test:8443")),
+                             ("", "allowlist", ()), ('[egress]\nhosts = ["api.example.test"]\n', "off", None)]:
+        agent = _toml_agent(tmp_path, extra, egr)
+        with pytest.raises(RuntimeError):
+            agent.write_controller(tmp_path, "hi")
+        assert seen[-1]["egress_hosts"] == want
+
+
+@pytest.mark.parametrize("name,module", [("claude", "claude"), ("agy", "agy")])
+def test_builtin_agents_wire_hosts_into_run_cli(tmp_path, monkeypatch, name, module):
+    import importlib
+    mod = importlib.import_module(f"robocoder.agents.{module}")
+    seen = []
+    monkeypatch.setattr(mod, "run_cli", lambda *a, **kw: seen.append(kw) or (_ for _ in ()).throw(RuntimeError("stop")))
+    for egr, want in [("allowlist", egress.DEFAULT_HOSTS[name]), ("off", None)]:
+        with pytest.raises(RuntimeError):
+            make_agent(name, "default", egress=egr).write_controller(tmp_path, "hi")
+        assert seen[-1]["egress_hosts"] == want
+
+
+@pytest.mark.parametrize("argv,want", [([], "allowlist"), (["--egress", "off"], "off"), (["--egress", "allowlist"], "allowlist")])
+def test_cli_run_plumbs_egress_flag_to_make_agent(tmp_path, monkeypatch, argv, want):
+    from robocoder import cli
+    import robocoder.agents as agents_pkg
+    seen = {}
+
+    def spy(name, model, timeout=None, jail="auto", egress="allowlist"):
+        seen["egress"] = egress
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(agents_pkg, "make_agent", spy)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(RuntimeError):
+        cli.main(["run", "--agent", "scripted", "--task", "arm_reach", *argv])
+    assert seen["egress"] == want
+
+
+def test_cli_rejects_bad_egress_value(tmp_path, monkeypatch):
+    from robocoder import cli
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["run", "--agent", "scripted", "--task", "arm_reach", "--egress", "open"])
+    assert e.value.code == 2
+
+
+def test_tunnel_idle_timeout_closes_silent_tunnel():
+    quiet = socket.socket()
+    quiet.bind(("127.0.0.1", 0))
+    quiet.listen(1)
+    proxy = egress.EgressProxy([f"127.0.0.1:{quiet.getsockname()[1]}"], tcp=True, idle_timeout=0.5)
+    try:
+        s = socket.create_connection(("127.0.0.1", proxy.tcp_port), timeout=5)
+        s.sendall(f"CONNECT 127.0.0.1:{quiet.getsockname()[1]} HTTP/1.1\r\n\r\n".encode())
+        assert b" 200 " in s.recv(1024)
+        s.settimeout(5)
+        assert s.recv(16) == b""  # proxy hung up after ~0.5 s of silence instead of holding the tunnel forever
+        s.close()
+    finally:
+        proxy.close()
+        quiet.close()
+
+
+def test_concurrent_tunnel_cap_rejects_with_503():
+    quiet = socket.socket()
+    quiet.bind(("127.0.0.1", 0))
+    quiet.listen(8)
+    port = quiet.getsockname()[1]
+
+    def hold():  # accepts, stays silent, closes when the client side half-closes
+        while True:
+            try:
+                c, _ = quiet.accept()
+            except OSError:
+                return
+            threading.Thread(target=lambda c=c: (c.recv(1) , c.close()), daemon=True).start()
+
+    threading.Thread(target=hold, daemon=True).start()
+    proxy = egress.EgressProxy([f"127.0.0.1:{port}"], tcp=True, max_tunnels=2, idle_timeout=30)
+    held = []
+    try:
+        for _ in range(2):
+            s = socket.create_connection(("127.0.0.1", proxy.tcp_port), timeout=5)
+            s.sendall(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
+            assert b" 200 " in s.recv(1024)
+            held.append(s)
+        assert _connect_via(("127.0.0.1", proxy.tcp_port), f"127.0.0.1:{port}").startswith(b"HTTP/1.1 503")
+        held.pop().close()  # a slot frees up once a tunnel closes
+        import time
+        for _ in range(50):
+            if proxy.active_tunnels < 2:
+                break
+            time.sleep(0.1)
+        assert b" 200 " in _connect_via(("127.0.0.1", proxy.tcp_port), f"127.0.0.1:{port}").split(b"\r\n")[0] + b" "
+    finally:
+        for s in held:
+            s.close()
+        proxy.close()
+        quiet.close()
+
+
+def test_tunnel_byte_cap_cuts_off_transfer():
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+
+    def flood():
+        c, _ = srv.accept()
+        try:
+            while True:
+                c.sendall(b"x" * 65536)
+        except OSError:
+            pass
+
+    threading.Thread(target=flood, daemon=True).start()
+    proxy = egress.EgressProxy([f"127.0.0.1:{port}"], tcp=True, max_bytes=200_000)
+    try:
+        s = socket.create_connection(("127.0.0.1", proxy.tcp_port), timeout=10)
+        s.sendall(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
+        got = 0
+        while True:
+            d = s.recv(65536)
+            if not d:
+                break
+            got += len(d)
+        assert 200_000 <= got < 1_000_000
+        s.close()
+    finally:
+        proxy.close()
+        srv.close()
+
+
+@pytest.mark.parametrize("var", ["HTTPS_PROXY", "http_proxy", "ALL_PROXY"])
+def test_user_proxy_variable_is_refused_not_overwritten(tmp_path, monkeypatch, var):
+    monkeypatch.setenv(var, "http://corp-proxy.example:8080")
+    script = tmp_path / "never.py"
+    script.write_text(f"open({str(tmp_path / 'ran')!r}, 'w').write('x')")
+    run = run_cli_ex([sys.executable, str(script)], tmp_path, 30, jail="none", egress_hosts=["api.example.test"])
+    assert not run.ok and var in run.output and "--egress off" in run.output
+    assert not (tmp_path / "ran").exists()
+
+
+def test_user_proxy_variable_is_kept_when_egress_off(tmp_path, monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://corp-proxy.example:8080")
+    script = tmp_path / "show.py"
+    script.write_text("import os;print(os.environ.get('HTTPS_PROXY'))")
+    run = run_cli_ex([sys.executable, str(script)], tmp_path, 30, jail="none", egress_hosts=None)
+    assert run.ok and run.output.strip() == "http://corp-proxy.example:8080"

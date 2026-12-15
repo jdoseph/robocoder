@@ -296,6 +296,11 @@ def run_cli_ex(
     in_f = None
     try:
         if egress_hosts is not None:
+            clash = sorted(k for k, v in env.items() if k in egress.PROXY_VARS and v)
+            if clash:
+                return CliRun(False, time.monotonic() - start,
+                              f"egress refused: {', '.join(clash)} is set in the environment and robocoder would have to overwrite it "
+                              "to enforce the agent's egress allowlist. Unset it, or run with --egress off to keep your proxy.")
             if effective_jail == "bwrap":
                 sock_dir = egress.make_socket_dir()
                 proxy = egress.EgressProxy(egress_hosts, unix_path=os.path.join(sock_dir, "proxy.sock"))

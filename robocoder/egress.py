@@ -22,6 +22,9 @@ RELAY_PORT = 3128
 JAIL_SOCKET_DIR = "/run/robocoder-egress"
 JAIL_RELAY_PATH = "/robocoder/egress.py"
 _MAX_HEADER = 16384
+IDLE_TIMEOUT = 300.0  # seconds a tunnel may stay silent in both directions before the proxy drops it
+MAX_TUNNELS = 32  # concurrent tunnels per proxy (one proxy per agent call); more get 503
+MAX_TUNNEL_BYTES = 2 * 1024**3  # bytes relayed per tunnel (both directions) before it is cut
 
 # Model API hosts per built-in adapter. TOML agents declare `[egress] hosts = [...]`.
 # TODO: verify against a real run of each CLI (auth/telemetry hosts differ by login method).
@@ -42,7 +45,12 @@ def normalize_entry(entry: str) -> tuple[str, int]:
 class EgressProxy:
     """Allowlist CONNECT proxy. `unix_path` serves the jail relay; `tcp=True` serves host loopback (advisory mode)."""
 
-    def __init__(self, hosts: Sequence[str], unix_path: str | None = None, tcp: bool = False) -> None:
+    def __init__(self, hosts: Sequence[str], unix_path: str | None = None, tcp: bool = False, *,
+                 idle_timeout: float = IDLE_TIMEOUT, max_tunnels: int = MAX_TUNNELS, max_bytes: int = MAX_TUNNEL_BYTES) -> None:
+        self.idle_timeout = idle_timeout
+        self.max_tunnels = max_tunnels
+        self.max_bytes = max_bytes
+        self.active_tunnels = 0
         self.allowed = {normalize_entry(h) for h in hosts if h.strip()}
         self.denied: list[str] = []
         self.allowed_hits: list[str] = []
@@ -102,17 +110,30 @@ class EgressProxy:
                     self.denied.append(f"{key[0]}:{key[1]}")
                 self._reply(conn, "403 Forbidden (host not in agent egress allowlist)")
                 return
-            try:
-                up = socket.create_connection(key, timeout=15)
-            except OSError:
-                self._reply(conn, "502 Bad Gateway")
-                return
             with self._lock:
-                self.allowed_hits.append(f"{key[0]}:{key[1]}")
-            conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
-            if rest:
-                up.sendall(rest)
-            _pipe(conn, up)
+                if self.active_tunnels >= self.max_tunnels:
+                    full = True
+                else:
+                    full = False
+                    self.active_tunnels += 1
+            if full:
+                self._reply(conn, "503 Service Unavailable (too many concurrent tunnels)")
+                return
+            try:
+                try:
+                    up = socket.create_connection(key, timeout=15)
+                except OSError:
+                    self._reply(conn, "502 Bad Gateway")
+                    return
+                with self._lock:
+                    self.allowed_hits.append(f"{key[0]}:{key[1]}")
+                conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                if rest:
+                    up.sendall(rest)
+                _pipe(conn, up, idle=self.idle_timeout, max_bytes=self.max_bytes)
+            finally:
+                with self._lock:
+                    self.active_tunnels -= 1
         except OSError:
             pass
         finally:
@@ -127,31 +148,39 @@ class EgressProxy:
         conn.sendall(b"HTTP/1.1 " + body + b"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 
 
-def _pipe(a: socket.socket, b: socket.socket) -> None:
-    """Copies both directions until either side closes."""
-    a.settimeout(None)
-    b.settimeout(None)
+def _pipe(a: socket.socket, b: socket.socket, idle: float | None = None, max_bytes: int | None = None) -> None:
+    """Copies both directions until both sides close, `idle` seconds pass with no data either way, or max_bytes are relayed."""
+    import select
 
-    def pump(src: socket.socket, dst: socket.socket) -> None:
-        try:
-            while True:
+    open_src = {a: b, b: a}  # readable socket -> its destination
+    moved = 0
+    try:
+        while open_src:
+            ready, _, _ = select.select(list(open_src), [], [], idle)
+            if not ready:
+                break  # idle timeout
+            for src in ready:
                 data = src.recv(65536)
+                dst = open_src[src]
                 if not data:
-                    break
+                    del open_src[src]
+                    try:
+                        dst.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+                    continue
                 dst.sendall(data)
-        except OSError:
-            pass
-        finally:
+                moved += len(data)
+            if max_bytes is not None and moved >= max_bytes:
+                break
+    except OSError:
+        pass
+    finally:
+        for s in (a, b):
             try:
-                dst.shutdown(socket.SHUT_WR)
+                s.close()
             except OSError:
                 pass
-
-    t = threading.Thread(target=pump, args=(b, a), daemon=True)
-    t.start()
-    pump(a, b)
-    t.join(timeout=5)
-    b.close()
 
 
 def make_socket_dir() -> str:
@@ -162,14 +191,14 @@ def make_socket_dir() -> str:
 
 
 def hosts_for(agent: Any) -> tuple[str, ...] | None:
-    """Allowlist for an agent, or None when egress is not restricted (opted out, scripted, or no hosts declared)."""
+    """Allowlist for an agent, or None when egress is not restricted (--egress off). No declared hosts gives () = deny all."""
     if getattr(agent, "egress", "allowlist") == "off":
         return None
     name = getattr(agent, "name", "")
     cfg = getattr(agent, "config", None)
     if cfg is not None:
-        return tuple(getattr(cfg, "egress_hosts", ()) or ()) or None
-    return DEFAULT_HOSTS.get(name)
+        return tuple(getattr(cfg, "egress_hosts", ()) or ())  # () = nothing allowed: fail closed, never open
+    return DEFAULT_HOSTS.get(name, ())
 
 
 def policy_record(agent: Any, effective_jail: str) -> dict[str, Any]:
@@ -178,10 +207,14 @@ def policy_record(agent: Any, effective_jail: str) -> dict[str, Any]:
         return {"mode": "none", "reason": "scripted agent makes no network calls"}
     if getattr(agent, "egress", "allowlist") == "off":
         return {"mode": "off", "reason": "--egress off"}
-    hosts = hosts_for(agent)
-    if hosts is None:
-        return {"mode": "unrestricted", "reason": "agent declares no egress hosts"}
-    return {"mode": "allowlist", "enforcement": "netns" if effective_jail == "bwrap" else "env-only", "hosts": sorted(hosts)}
+    hosts = hosts_for(agent) or ()
+    rec: dict[str, Any] = {"mode": "allowlist", "enforcement": "netns" if effective_jail == "bwrap" else "env-only", "hosts": sorted(hosts)}
+    if not hosts:
+        rec["reason"] = "agent declares no egress hosts: all network access denied (add [egress] hosts or use --egress off)"
+    return rec
+
+
+PROXY_VARS = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy")
 
 
 def proxy_env(port: int) -> dict[str, str]:
