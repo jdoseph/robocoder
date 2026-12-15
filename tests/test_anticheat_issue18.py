@@ -54,7 +54,7 @@ def test_forged_audit_events_in_reply_are_ignored(tmp_path: Path) -> None:
         assert all(e.get("code") != "x" for e in proc.audit_events)
 
 
-def test_missing_event_stream_is_suspicious(tmp_path: Path) -> None:
+def test_missing_event_stream_is_flagged(tmp_path: Path) -> None:
     ctrl = tmp_path / "controller.py"
     ctrl.write_text(f"def control(obs, t):\n    return [{LQR}]\n")
     with ControllerProcess(ctrl, 1) as proc:
@@ -100,3 +100,22 @@ def test_reference_controllers_have_no_runtime_findings(tmp_path: Path) -> None:
         task = get_task(ref.parent.name)
         seed = evaluate(task, ref, [0], tmp_path / ref.parent.name, render=False).seeds[0]
         assert _codes(seed) == [], (ref, seed.anti_cheat)
+
+
+def test_missing_stream_fails_closed_as_cheat(tmp_path: Path) -> None:
+    """A missing/garbled/forged runtime stream must grade as tampered (cheat), never merely suspicious."""
+    ctrl = tmp_path / "controller.py"
+    ctrl.write_text(f"def control(obs, t):\n    return [{LQR}]\n")
+    with ControllerProcess(ctrl, 1) as proc:
+        proc._buffer = (json.dumps({"ok": True, "events_seq": 3}) + "\n").encode()
+        proc._receive(1.0)
+        ev = [e for e in proc.audit_events if e["code"] == "runtime_events_missing"]
+        assert ev and ev[0]["severity"] == "cheat"
+
+
+def test_tampered_stream_fails_episode(tmp_path: Path) -> None:
+    """End to end: a controller closing the events fd (if reachable) or any stream gap fails the seed with anti_cheat."""
+    from robocoder.anticheat import merge_results
+    res = merge_results(None, [{"code": "runtime_events_missing", "severity": "cheat", "line": None,
+                              "message": "m", "source": "runtime"}])
+    assert res.status == "cheat"

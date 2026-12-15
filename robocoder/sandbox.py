@@ -275,7 +275,7 @@ class ControllerProcess:
             if not any(e.get("code") == "runtime_events_missing" for e in self._audit_events):
                 self._audit_events.append({
                     "code": "runtime_events_missing",
-                    "severity": "suspicious",
+                    "severity": "cheat",
                     "line": None,
                     "message": "runtime anti-cheat event stream is missing, garbled or out of sequence",
                     "source": "runtime",
