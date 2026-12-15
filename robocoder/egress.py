@@ -15,6 +15,7 @@ import socketserver
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -22,6 +23,7 @@ RELAY_PORT = 3128
 JAIL_SOCKET_DIR = "/run/robocoder-egress"
 JAIL_RELAY_PATH = "/robocoder/egress.py"
 _MAX_HEADER = 16384
+HEADER_DEADLINE = 30.0  # total seconds to receive the CONNECT request head
 IDLE_TIMEOUT = 300.0  # seconds a tunnel may stay silent in both directions before the proxy drops it
 MAX_TUNNELS = 32  # concurrent tunnels per proxy (one proxy per agent call); more get 503
 MAX_TUNNEL_BYTES = 2 * 1024**3  # bytes relayed per tunnel (both directions) before it is cut
@@ -89,7 +91,10 @@ class EgressProxy:
         try:
             conn.settimeout(30)
             buf = b""
+            deadline = time.monotonic() + HEADER_DEADLINE
             while b"\r\n\r\n" not in buf and len(buf) < _MAX_HEADER:
+                if time.monotonic() > deadline:
+                    return  # slow-loris: the whole request line must arrive within HEADER_DEADLINE
                 chunk = conn.recv(4096)
                 if not chunk:
                     return
@@ -127,9 +132,13 @@ class EgressProxy:
                     return
                 with self._lock:
                     self.allowed_hits.append(f"{key[0]}:{key[1]}")
-                conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
-                if rest:
-                    up.sendall(rest)
+                try:
+                    conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                    if rest:
+                        up.sendall(rest)
+                except OSError:
+                    up.close()
+                    raise
                 _pipe(conn, up, idle=self.idle_timeout, max_bytes=self.max_bytes)
             finally:
                 with self._lock:
@@ -149,38 +158,45 @@ class EgressProxy:
 
 
 def _pipe(a: socket.socket, b: socket.socket, idle: float | None = None, max_bytes: int | None = None) -> None:
-    """Copies both directions until both sides close, `idle` seconds pass with no data either way, or max_bytes are relayed."""
-    import select
+    """Copies both directions until both sides close, `idle` seconds pass with no data either way, or max_bytes are relayed.
 
-    open_src = {a: b, b: a}  # readable socket -> its destination
-    moved = 0
-    try:
-        while open_src:
-            ready, _, _ = select.select(list(open_src), [], [], idle)
-            if not ready:
-                break  # idle timeout
-            for src in ready:
-                data = src.recv(65536)
-                dst = open_src[src]
+    Two pump threads (no select(): it breaks on fds >= 1024, and one blocked sendall must not stall the other direction)."""
+    state = {"last": time.monotonic(), "moved": 0, "stop": False}
+    tick = 1.0 if idle is None else max(0.05, min(1.0, idle / 4))
+
+    def pump(src: socket.socket, dst: socket.socket) -> None:
+        src.settimeout(tick)
+        try:
+            while not state["stop"]:
+                try:
+                    data = src.recv(65536)
+                except socket.timeout:
+                    if idle is not None and time.monotonic() - state["last"] > idle:
+                        state["stop"] = True
+                    continue
                 if not data:
-                    del open_src[src]
                     try:
                         dst.shutdown(socket.SHUT_WR)
                     except OSError:
                         pass
-                    continue
+                    return
+                state["last"] = time.monotonic()
                 dst.sendall(data)
-                moved += len(data)
-            if max_bytes is not None and moved >= max_bytes:
-                break
-    except OSError:
-        pass
-    finally:
-        for s in (a, b):
-            try:
-                s.close()
-            except OSError:
-                pass
+                state["moved"] += len(data)
+                if max_bytes is not None and state["moved"] >= max_bytes:
+                    state["stop"] = True
+        except OSError:
+            state["stop"] = True
+
+    t = threading.Thread(target=pump, args=(b, a), daemon=True)
+    t.start()
+    pump(a, b)
+    t.join()
+    for s in (a, b):
+        try:
+            s.close()
+        except OSError:
+            pass
 
 
 def make_socket_dir() -> str:
@@ -245,6 +261,7 @@ def run_relay(sock_path: str, cmd: list[str]) -> None:
         try:
             u.connect(sock_path)
         except OSError:
+            u.close()
             c.close()
             return
         _pipe(c, u)

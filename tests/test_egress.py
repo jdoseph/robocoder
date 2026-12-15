@@ -15,6 +15,13 @@ from robocoder.provenance import collect_provenance
 from robocoder.sandbox import bwrap_available
 
 
+@pytest.fixture(autouse=True)
+def _no_ambient_proxy(monkeypatch):
+    """run_cli_ex refuses to overwrite a user proxy variable, so these tests must not inherit one."""
+    for var in egress.PROXY_VARS:
+        monkeypatch.delenv(var, raising=False)
+
+
 class EchoServer:
     """Local TCP server that replies b'PONG' to anything, standing in for a model API host."""
 
@@ -375,3 +382,42 @@ def test_user_proxy_variable_is_kept_when_egress_off(tmp_path, monkeypatch):
     script.write_text("import os;print(os.environ.get('HTTPS_PROXY'))")
     run = run_cli_ex([sys.executable, str(script)], tmp_path, 30, jail="none", egress_hosts=None)
     assert run.ok and run.output.strip() == "http://corp-proxy.example:8080"
+
+
+def test_tunnel_works_with_high_fd_numbers(echo):
+    """select() raises ValueError for fds >= 1024; the pump must not use it."""
+    import resource
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard < 1300:
+        pytest.skip("hard fd limit too low")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, 1300), hard))
+    pad = [open("/dev/null") for _ in range(1100)]
+    proxy = egress.EgressProxy([f"127.0.0.1:{echo.port}"], tcp=True)
+    try:
+        assert b"PONG" in _connect_via(("127.0.0.1", proxy.tcp_port), f"127.0.0.1:{echo.port}")
+    finally:
+        proxy.close()
+        for f in pad:
+            f.close()
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+def test_slow_loris_request_head_is_dropped(monkeypatch):
+    import time
+    monkeypatch.setattr(egress, "HEADER_DEADLINE", 0.6)
+    proxy = egress.EgressProxy(["a.example:443"], tcp=True)
+    try:
+        s = socket.create_connection(("127.0.0.1", proxy.tcp_port), timeout=5)
+        closed = False
+        for ch in b"CONNECT a.exampl":
+            try:
+                s.sendall(bytes([ch]))
+            except OSError:
+                closed = True
+                break
+            time.sleep(0.2)
+        s.settimeout(3)
+        assert closed or s.recv(16) == b""
+        s.close()
+    finally:
+        proxy.close()
