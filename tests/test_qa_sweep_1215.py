@@ -144,3 +144,22 @@ def test_verify_rejects_bundle_with_fewer_than_the_official_seeds(solved, tmp_pa
     rep = verify_result(forged, dst)
     assert loop.SEEDS == [0, 1, 2]
     assert not rep.ok, f"verified with {rep.seeds_replayed} replayed seeds"
+
+
+def test_recomputed_digest_does_not_hide_attempts_used_mismatch(solved):
+    """A forger who re-seals result_sha256 is still caught by the cross-check attempts_used == len(attempts)."""
+    from robocoder import chain
+
+    run, res = solved
+    forged = replace(run, attempts_used=1)
+    forged = replace(forged, chain={**forged.chain, "result_sha256": chain.result_digest(forged)})
+    rep = verify_result(forged, res)
+    assert not rep.ok and any("attempts_used" in p for p in rep.problems)
+
+
+def test_forged_agent_error_cost_is_mismatch(solved):
+    from robocoder.types import AgentErrorRecord
+
+    run, res = solved
+    forged = replace(run, agent_errors=[AgentErrorRecord(attempt=1, reason="x", message="", agent_seconds=0.0, cost_usd=0.0)])
+    assert not verify_result(forged, res).ok
