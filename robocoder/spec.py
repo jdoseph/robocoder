@@ -796,12 +796,18 @@ def validate_gate(spec: CustomTaskSpec) -> None:
         _check_randomization_passable(spec)
 
 
+_RAND_OK: set[str] = set()
+
+
 def _check_randomization_passable(spec: CustomTaskSpec) -> None:
     """The requested physics must not break the rig's own reference: every gate seed the reference passes on nominal
     physics must also pass under the spec's randomization (held-out salt ""). Seeds the reference fails nominally
     (a goal it cannot meet) are ignored, so only the randomize ranges can cause a rejection."""
     from robocoder.episode import evaluate
 
+    key = spec_hash(spec)
+    if key in _RAND_OK:  # registry entries are re-gated on every load: do not rerun 10 episodes per load
+        return
     task = compile_task(spec)
     with tempfile.TemporaryDirectory(prefix="robocoder_gate_") as tmp:
         out = Path(tmp)
@@ -811,3 +817,4 @@ def _check_randomization_passable(spec: CustomTaskSpec) -> None:
     if bad:
         raise SpecError(f"randomize.ranges: the rig's reference controller fails seed(s) {bad} under these ranges "
                         "(it passes them on nominal physics); narrow latency_steps/actuator_gain_scale/etc.")
+    _RAND_OK.add(key)

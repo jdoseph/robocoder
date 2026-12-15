@@ -7,7 +7,7 @@ def test_wall_limit_covers_every_task_at_the_control_period(monkeypatch):
     monkeypatch.setattr(episode, "WALL_LIMIT_S", 30.0)  # conftest raises it for load; test the real value
     for t in TASKS.values():
         steps = t.time_limit * t.control_hz
-        assert episode.wall_limit_for(t) / steps >= 0.75 / t.control_hz, t.id  # >= 15 ms of a 20 ms period
+        assert episode.wall_limit_for(t) / steps >= 1.25 / t.control_hz, t.id  # >= 25 ms of a 20 ms period (old acrobot: 15 ms)
 
 
 def test_acrobot_is_not_capped_at_30s(monkeypatch):
