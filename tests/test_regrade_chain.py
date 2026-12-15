@@ -259,3 +259,15 @@ def test_regraded_solved_row_must_score_one(regraded):
     forged = _rechain(replace(new, solved=True, score=0.5, attempts=[*new.attempts[:-1], replace(new.attempts[-1], score=0.5)]))
     rep = verify_result(forged, res)
     assert not rep.ok and any("must score 1.0" in p or "regrade" in p for p in rep.problems), rep.problems
+
+
+def test_score_consistency_check_catches_regraded_forgery_directly(regraded):
+    """The sealed-entry checks also fire on these forgeries, so pin the new check itself on the regraded row."""
+    from robocoder.verify import VerifyReport, _check_score_consistency
+
+    new = load(regraded[2])
+    for forged, text in ((replace(new, score=0.4321), "last attempt score"),
+                         (replace(new, solved=True, score=0.5, attempts=[*new.attempts[:-1], replace(new.attempts[-1], score=0.5)]), "must score 1.0")):
+        rep = VerifyReport(forged.run_id)
+        _check_score_consistency(forged, rep)
+        assert any(text in p for p in rep.problems), rep.problems

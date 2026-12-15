@@ -65,6 +65,8 @@ def verify_result(run: RunResult, results_dir: Path, *, replay: bool = True) -> 
     rep.problems += verify_chain(run, results_dir)
     if not provenance_complete(run):
         rep.problems.append("provenance incomplete (model, CLI version, attempt budget or chain missing)")
+    if not rep.problems:
+        _check_score_consistency(run, rep)  # chain-independent, so it also runs under --no-replay
     if rep.problems or not replay:
         rep.ok = not rep.problems
         return rep  # no point replaying files whose hashes already fail
@@ -77,7 +79,7 @@ def verify_result(run: RunResult, results_dir: Path, *, replay: bool = True) -> 
 
 
 def _check_score_consistency(run: RunResult, rep: VerifyReport) -> None:
-    """Both replay paths: a solved row scores exactly 1.0 and the row score is the last attempt's score."""
+    """All paths (replay, regraded replay, --no-replay): a solved row scores exactly 1.0 and the row score is the last attempt's score."""
     import math
 
     if run.solved and (run.score is None or not math.isclose(run.score, 1.0, abs_tol=1e-6)):
@@ -101,7 +103,6 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
         if task_hash(task) != run.task_hash:
             rep.problems.append("task rules changed since this row was graded (task_hash differs); re-run under the stored task is impossible")
             return
-    _check_score_consistency(run, rep)
     if run.regrades:
         _replay_regraded(run, task, results_dir, rep)
         return

@@ -182,3 +182,10 @@ def test_rechained_score_differing_from_last_attempt_is_mismatch(solved, tmp_pat
     forged = _rechain(replace(run, score=0.987))
     rep = verify_result(forged, res)
     assert not rep.ok and any("last attempt score" in p for p in rep.problems)
+
+
+def test_no_replay_still_rejects_solved_with_low_score(solved, tmp_path):
+    run, res = clone(solved, tmp_path)
+    forged = _rechain(replace(run, solved=True, score=0.5, attempts=[*run.attempts[:-1], replace(run.attempts[-1], score=0.5)]))
+    rep = verify_result(forged, res, replay=False)
+    assert not rep.ok and any("must score 1.0" in p for p in rep.problems)
