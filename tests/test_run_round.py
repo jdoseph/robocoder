@@ -128,7 +128,21 @@ def test_exit_3_when_suite_reports_incomplete_jobs(tmp_path, monkeypatch):
 def test_exit_3_beats_verify_failure_only_by_size(tmp_path, monkeypatch):
     # both 3 and 2 apply: the larger code wins
     _run_env(monkeypatch, FAKE_SUITE_RC="2", FAKE_SUITE_OUT="Summary: 3 jobs, 1 incomplete\\n", FAKE_BAD_ROW="a.json")
-    assert _fake_run(tmp_path).returncode == 3
+    p = _fake_run(tmp_path)
+    assert p.returncode == 3 and "VERIFY FAILED: a.json" in p.stdout
+
+
+def test_exit_4_when_suite_crashes_after_skipped_lines(tmp_path, monkeypatch):
+    _run_env(monkeypatch, FAKE_SUITE_RC="1", FAKE_SUITE_OUT="job a SKIPPED (complete)\\nTraceback (most recent call last): boom\\n")
+    assert _fake_run(tmp_path).returncode == 4
+
+
+def test_exit_5_leaderboard_failure_and_6_no_rows(tmp_path, monkeypatch):
+    _run_env(monkeypatch, FAKE_LB_RC="1", FAKE_SUITE_OUT="Summary: 1 solved, 0 unsolved, 0 incomplete\\n")
+    assert _fake_run(tmp_path).returncode == 5
+    empty = tmp_path.parent / (tmp_path.name + "x")
+    empty.mkdir()
+    assert _fake_run(empty, rows=()).returncode == 6
 
 
 def test_exit_4_when_suite_crashes_without_summary(tmp_path, monkeypatch):

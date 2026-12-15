@@ -47,10 +47,10 @@ exec > >(tee -a "$LOG" 9>&-) 2>&1
 rc=0
 echo "=== round $ROUND_ID start $(date -Is) ==="
 echo "agent=$AGENT model=$MODEL tasks=$TASKS trials=$TRIALS max_attempts=$ATTEMPTS timeout=${ROUND_TIMEOUT:-default}"
-echo "harness git: $(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)$(git -C "$REPO" status --porcelain -- robocoder pyproject.toml 2>/dev/null | grep -q . && echo ' (dirty)')"
-echo "python: $($PY --version 2>&1)"
+echo "harness git: $(git -C "$REPO" rev-parse HEAD 2>/dev/null 9>&- || echo unknown)$(git -C "$REPO" status --porcelain -- robocoder pyproject.toml 2>/dev/null 9>&- | grep -q . && echo ' (dirty)')"
+echo "python: $($PY --version 2>&1 9>&-)"
 if [[ "$AGENT" == "claude" || "$AGENT" == "agy" ]]; then
-  echo "cli version: $($AGENT --version 2>&1 | head -1)"
+  echo "cli version: $($AGENT --version 2>&1 9>&- | head -1)"
 else
   echo "cli version: n/a ($AGENT)"
 fi
@@ -62,7 +62,7 @@ if [[ -z "${ROBOCODER_HELDOUT_SALT:-}" && ! -s .robocoder/heldout_salt ]]; then
 else
   echo "held-out salt: existing (env or .robocoder/heldout_salt)"
 fi
-git -C "$ROUND_DIR" check-ignore -q .robocoder/heldout_salt 2>/dev/null || echo "NOTE: .robocoder/heldout_salt is not gitignored here; do not commit it"
+git -C "$ROUND_DIR" check-ignore -q .robocoder/heldout_salt 2>/dev/null 9>&- || echo "NOTE: .robocoder/heldout_salt is not gitignored here; do not commit it"
 
 # suite file (rewritten identically each run so the suite state keeps matching: resume)
 SUITE="results/round-$ROUND_ID.suite.toml"
@@ -88,7 +88,7 @@ nice -n 10 $PY -m robocoder.cli suite "$SUITE" 9>&- 2>&1 | tee "$suite_out" 9>&-
 suite_rc=${PIPESTATUS[0]}
 echo "suite exit code: $suite_rc (0 all solved, 1 some graded unsolved: normal, 2 incomplete jobs)"
 incomplete="$(sed -n 's/^Summary:.* \([0-9][0-9]*\) incomplete.*/\1/p' "$suite_out" | tail -1)"
-if ! grep -qE '^Summary:| SKIPPED ' "$suite_out" && [[ $suite_rc -ne 0 ]]; then
+if [[ $suite_rc -ne 0 ]] && { ! grep -qE '^Summary:| SKIPPED ' "$suite_out" || { ! grep -q '^Summary:' "$suite_out" && grep -q '^Traceback' "$suite_out"; }; }; then
   echo "suite produced no summary: it crashed or ran nothing"; rc=4
 elif [[ "${incomplete:-0}" -gt 0 || $suite_rc -gt 2 ]]; then
   echo "INCOMPLETE jobs (agent error or usage limit): re-run the same command to retry only those"; rc=3
