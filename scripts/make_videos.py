@@ -2607,6 +2607,9 @@ def egress(work: Path) -> Frames:
         "",
         "Open: host lists unverified against real CLI runs.",
     ], 4.5, GOOD, size=15)
+    return frames
+
+
 def attempt_explanation(work: Path) -> Frames:
     """Two real cartpole attempts (bang-bang fails, a PD controller passes) and the real plain-English explanation of each."""
     from robocoder.explain import attempt_summary, explain_attempt
