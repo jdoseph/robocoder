@@ -13,6 +13,15 @@ from robocoder.loop import atomic_write_text, find_completed_result, save_result
 from robocoder.types import AttemptRecord, RunResult
 
 
+def _prov(attempt_memory: bool | None):
+    if attempt_memory is None:
+        return None
+    from robocoder.provenance import collect_provenance
+    from robocoder.agents import make_agent
+
+    return collect_provenance(make_agent("scripted", "m1", 10), 1, None, attempt_memory=attempt_memory)
+
+
 def _make_result(
     *,
     agent: str = "scripted",
@@ -25,6 +34,7 @@ def _make_result(
     stopped_reason: str | None = None,
     trial: int = 0,
     max_attempts: int | None = 1,
+    attempt_memory: bool | None = None,
 ) -> RunResult:
     attempts = [
         AttemptRecord(
@@ -52,6 +62,7 @@ def _make_result(
         stopped_reason=stopped_reason,
         trial=trial,
         max_attempts=max_attempts,
+        provenance=_prov(attempt_memory),
     )
 
 
@@ -167,6 +178,7 @@ def test_resume_matches_agent_model_commit_and_trial_index(
             git_commit="commitA",
             run_id="done0000",
             trial=0,
+            attempt_memory=True,  # a default run (memory on); results without the flag count as memory-off
         ),
         "",
         results_dir,

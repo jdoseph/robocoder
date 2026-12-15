@@ -1,7 +1,9 @@
 """Harness-side attempt memory (roadmap A3/A4): pick the best attempt to fork from and write a deterministic lessons file.
 
 Both are derived only from what the agent has already been shown (visible-seed reports, attempt messages); no held-out
-seed, salt or trajectory reaches LESSONS.md. No model is involved, so the same attempts always give the same text.
+seed, salt or trajectory reaches LESSONS.md. Held-out does influence which attempt is "best" (visible-passing attempts
+rank by held-out pass rate) and the aggregate "failed X of N held-out" message is repeated per attempt; scores shown are
+visible-only. No model is involved, so the same attempts always give the same text.
 """
 
 from __future__ import annotations

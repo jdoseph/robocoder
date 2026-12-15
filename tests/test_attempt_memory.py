@@ -180,3 +180,15 @@ def test_cli_flag_reaches_solve(monkeypatch, tmp_path):
         except SystemExit:
             pass
         assert seen["attempt_memory"] is want
+
+
+def test_suite_resume_does_not_reuse_memory_off_result(monkeypatch, tmp_path):
+    import types
+    from robocoder import agents, loop, suite
+
+    seen = {}
+    monkeypatch.setattr(agents, "make_agent", lambda *a, **k: types.SimpleNamespace(name="a", model="m"))
+    monkeypatch.setattr(loop, "find_completed_result", lambda *a, **k: seen.update(k))
+    job = {"agent": "a", "model": "m", "timeout": 1, "jail": None, "task": "cartpole", "trial": 0, "max_attempts": 1}
+    suite._find(job, tmp_path, "c", types.SimpleNamespace(round_id=None))
+    assert seen["attempt_memory"] is True

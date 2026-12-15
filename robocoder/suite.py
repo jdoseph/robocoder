@@ -214,6 +214,7 @@ def _find(job: dict, results_dir: Path, commit, heldout_cfg):
     existing = find_completed_result(
         results_dir, agent=agent.name, model=agent.model, task=job["task"], commit=commit,
         trial=job["trial"], max_attempts=job["max_attempts"], heldout=heldout_cfg,
+        attempt_memory=True,  # suites run with attempt memory on; never reuse a --no-attempt-memory result
     )
     return key, existing
 
