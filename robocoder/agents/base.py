@@ -370,10 +370,11 @@ def run_cli(
     rw_binds: Sequence[Path] = (),
     stdin_text: str | None = None,
     env_allow: Sequence[str] = (),
+    egress_hosts: Sequence[str] | None = None,
 ) -> tuple[bool, float, str]:
     """Runs a CLI agent in workdir. Returns (ok, seconds, stdout plus stderr text)."""
     run = run_cli_ex(cmd, workdir, timeout, jail=jail, ro_binds=ro_binds, rw_binds=rw_binds, stdin_text=stdin_text,
-                     env_allow=env_allow)
+                     env_allow=env_allow, egress_hosts=egress_hosts)
     return run.ok, run.seconds, run.output
 
 
