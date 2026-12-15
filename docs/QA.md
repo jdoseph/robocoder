@@ -247,3 +247,9 @@ agy (gemini-4-neon-high) review of the run flow, 11 findings. Reproduced by a fa
 
 ## 2026-12-15 evframes lane (event frames + plots)
 - `tests/test_event_frames.py`: event detection (contact, drop, limit, fall, non-fall failure, anti-cheat skipped), bounds, `choose_frames`, bounded PNG plots, and an end-to-end `cartpole_balance` run checking events, plots, clipping, FEEDBACK.md text and old-report loading.
+
+## 2026-12-15 gradeholes lane (re-verification of #77, #27, #15, #1)
+- All four issues were already fixed on main (#77 ff2bd1c, #15 0337aa0, #27 508ad72/b47a3f9, #1 bbd516c plus the allowlist in `robocoder/serve.py`); the issues were still open. Re-verified, no code change needed:
+  - `robocoder audit --task block_push_wall --seeds 705,3358`: variant pass, near_miss fail (0/2), exploit fail, 0 mismatch.
+  - `pytest -n 2 tests/test_replay_randomization_validation.py tests/test_replay_randomized.py tests/test_serve.py tests/test_grader_audit.py tests/test_audit_suite.py`: 239 passed.
+  - `node web/server.mjs` on port 4433: `/.git/config`, `/.venv/pyvenv.cfg`, `/robocoder/...reference_controller.py`, `/robocoder/audit/...near_miss.py`, `/web/../.git/config`, `/web/%2e%2e/.git/config` all 404; `/web/index.html` 200. `robocoder serve` static allowlist covered by `tests/test_serve.py` traversal matrix.
