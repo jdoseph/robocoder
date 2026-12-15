@@ -57,7 +57,8 @@
     "clip": "clips/cartpole_1.mp4",
     "clip_seed": 1,
     "clip_seed_passed": false,
-    "feedback": "feedback/wb1_a1.md"
+    "feedback": "feedback/wb1_a1.md",
+    "explanation": "The pole fell over on seeds 3 and 4 because the cart pushed too hard. 1 of 3 seeds passed."
    },
    {
     "attempt": 2,
@@ -96,7 +97,9 @@
     "clip_seed": 0,
     "clip_seed_passed": true,
     "heldout_passed": true,
-    "heldout_pass_rate": 1.0
+    "heldout_pass_rate": 1.0,
+    "explanation": "Changed 4 lines to push less. All 3 seeds passed now.",
+    "heldout_total": 10
    }
   ]
  },

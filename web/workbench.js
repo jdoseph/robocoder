@@ -158,7 +158,7 @@ function runScreen(ctx, id, params) {
   const list = el("nav", { id: "runlist", "aria-label": "Runs" },
     el("ul", {}, ...items.map((v) => el("li", {}, el("a", { href: runHref(v.id), ...(v === cur ? { "aria-current": "true" } : {}) },
       mark(v), el("span", { class: "task" }, v.task), el("span", { class: "sub" }, `${label(v)}, ${stateText(v)}`))))),
-    el("a", { class: "all", href: "#/details" }, "All runs"));
+    el("a", { class: "all", href: "#/leaderboard" }, "All runs"));
 
   // selected attempt
   const attemptNos = cur.attempts.map((a) => a.attempt);
@@ -193,6 +193,7 @@ function runScreen(ctx, id, params) {
     const k = seeds.length, p = seeds.filter((s) => s.passed).length;
     const heading = at.state === "pass" ? (k ? `Attempt ${at.attempt} passed all ${k} seeds` : `Attempt ${at.attempt} passed`) : k ? `Attempt ${at.attempt} passed ${p} of ${k} seeds` : `Attempt ${at.attempt} failed`;
     result.append(el("h2", {}, heading));
+    if (typeof at.explanation === "string" && at.explanation.trim()) result.append(el("p", { id: "explanation" }, at.explanation));
     const sum = diffStats(at);
     if (sum) result.append(el("p", { class: "mono summary" }, sum));
     if (at.state === "fail") {
@@ -200,7 +201,8 @@ function runScreen(ctx, id, params) {
       if (at.error) result.append(el("div", { class: "callout", role: "alert" }, el("strong", {}, "The agent hit an error"), el("code", {}, String(at.error))));
       else result.append(el("div", { class: "callout" }, el("strong", {}, head), el("code", {}, fail.rest || (at.failure_reasons || []).join(", ") || "No details were recorded.")));
     } else if (at.heldout_passed === true) {
-      result.append(el("p", { class: "heldout-line" }, `Passed held-out seeds${Number.isFinite(at.heldout_pass_rate) ? ` (${ctx.pct(at.heldout_pass_rate)})` : ""}`));
+      result.append(el("p", { class: "heldout-line" }, Number.isInteger(at.heldout_total) && at.heldout_total > 0 && Number.isFinite(at.heldout_pass_rate)
+        ? `Passed ${Math.round(at.heldout_pass_rate * at.heldout_total)} of ${at.heldout_total} held-out seeds` : "Passed held-out seeds"));
     }
   }
   if (cur.status === "error" && cur.saved) {
@@ -286,10 +288,12 @@ function runScreen(ctx, id, params) {
   const fbUrl = at && typeof at.feedback === "string" && FEEDBACK_RE.test(at.feedback) && baseUrl ? sameOriginUrl(at.feedback, baseUrl) : null;
   if (fbUrl) {
     const b = el("button", { type: "button", class: "btn", id: "btn-feedback" }, "Read feedback");
+    let fbSeq = 0; // only the newest request may write into the panel
     b.addEventListener("click", () => open(fbP, b, () => {
+      const mine = ++fbSeq;
       fbP.body.replaceChildren(el("p", { class: "muted" }, "Loading…"));
-      fetch(fbUrl).then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status))))).then((t) => fbP.body.replaceChildren(el("pre", {}, t)),
-        () => fbP.body.replaceChildren(el("p", { class: "error" }, "Could not load the feedback file. Check that results/ is served next to the data file.")));
+      fetch(fbUrl).then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status))))).then((t) => { if (mine === fbSeq) fbP.body.replaceChildren(el("pre", {}, t)); },
+        () => { if (mine === fbSeq) fbP.body.replaceChildren(el("p", { class: "error" }, "Could not load the feedback file. Check that results/ is served next to the data file.")); });
     }));
     actions.append(b);
   }
@@ -430,10 +434,11 @@ function leaderboardScreen(ctx, params) {
 }
 
 // ---- New run
-async function newRunScreen(ctx, params) {
+async function newRunScreen(ctx, params, stale) {
   const { el } = ctx;
   ctx.setNav(null);
   const sess = await sessionInfo();
+  if (stale()) return; // the user already moved on while the session request was in flight
   if (!sess) {
     ctx.app.replaceChildren(el("section", { class: "card", id: "newrun" }, el("div", { id: "newrun-static" }, el("h1", {}, "Start a run"),
       el("p", { class: "notice" }, "Starting a run needs ", el("code", {}, "robocoder serve"), ". This page is read-only."),
@@ -476,11 +481,13 @@ async function newRunScreen(ctx, params) {
 }
 
 let keyHandler = null;
+let routeSeq = 0;
 export function route(hash, ctx) {
   const r = parseHash(hash);
+  const seq = ++routeSeq;
   if (keyHandler) { removeEventListener("keydown", keyHandler); keyHandler = null; }
   live.listeners.clear();
   if (r.name === "leaderboard") return leaderboardScreen(ctx, r.params);
-  if (r.name === "new") return newRunScreen(ctx, r.params);
+  if (r.name === "new") return newRunScreen(ctx, r.params, () => seq !== routeSeq);
   return runScreen(ctx, r.name === "run" ? r.id : null, r.params);
 }
