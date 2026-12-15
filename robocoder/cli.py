@@ -412,7 +412,7 @@ def cmd_suite(args: argparse.Namespace) -> int:
     from robocoder.suite import run_suite
 
     try:
-        return run_suite(Path(args.suite), status=args.status, dry_run=args.dry_run)
+        return run_suite(Path(args.suite), status=args.status, dry_run=args.dry_run, attempt_memory=not args.no_attempt_memory)
     except (OSError, ValueError) as exc:
         print(f"robocoder suite: {exc}", file=sys.stderr)
         return 2
@@ -768,6 +768,7 @@ def main(argv: list[str] | None = None) -> int:
     p_suite.add_argument("suite", help="suite TOML (see suites/example.toml)")
     p_suite.add_argument("--status", action="store_true", help="print the job table from state + results; run nothing")
     p_suite.add_argument("--dry-run", action="store_true", help="list what would run or skip; run nothing")
+    p_suite.add_argument("--no-attempt-memory", action="store_true", help="ablation: run every job without fork-from-best/LESSONS.md; resume only reuses results from the same arm")
     p_suite.set_defaults(func=cmd_suite)
 
     p_agents = sub.add_parser("agents", help="list built-in and agents/*.toml adapters and whether their binary is on PATH")

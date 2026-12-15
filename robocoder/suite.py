@@ -205,7 +205,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _find(job: dict, results_dir: Path, commit, heldout_cfg):
+def _find(job: dict, results_dir: Path, commit, heldout_cfg, attempt_memory: bool = True):
     from robocoder.agents import make_agent
     from robocoder.loop import find_completed_result
 
@@ -214,7 +214,7 @@ def _find(job: dict, results_dir: Path, commit, heldout_cfg):
     existing = find_completed_result(
         results_dir, agent=agent.name, model=agent.model, task=job["task"], commit=commit,
         trial=job["trial"], max_attempts=job["max_attempts"], heldout=heldout_cfg,
-        attempt_memory=True,  # suites run with attempt memory on; never reuse a --no-attempt-memory result
+        attempt_memory=attempt_memory,  # resume only reuses results from the same ablation arm
     )
     return key, existing
 
@@ -234,7 +234,7 @@ def _context(jobs: list[dict]):
     return git_commit(), cfg
 
 
-def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, results_dir: Path = Path("results")) -> int:
+def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, results_dir: Path = Path("results"), attempt_memory: bool = True) -> int:
     from robocoder import cli, loop
 
     jobs = load_suite(suite_path, results_dir)
@@ -248,7 +248,7 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
         if dup_key in seen:
             continue
         try:
-            key, existing = _find(job, results_dir, commit, heldout_for(job["heldout_round"]))
+            key, existing = _find(job, results_dir, commit, heldout_for(job["heldout_round"]), attempt_memory)
         except Exception as exc:  # unknown agent etc.: the job fails, the suite carries on
             key, existing = dup_key, None
             state["jobs"][key] = {**_rec_of(state["jobs"], key, job), "status": "error", "error": f"{type(exc).__name__}: {exc}"}
@@ -287,7 +287,7 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
                 # One live runner per job: wait for another process running it, then reuse its result.
                 stack.enter_context(_flock(job_lock_path(results_dir, key)))
                 try:
-                    _, existing = _find(job, results_dir, commit, heldout_for(job["heldout_round"]))
+                    _, existing = _find(job, results_dir, commit, heldout_for(job["heldout_round"]), attempt_memory)
                 except Exception as exc:  # unknown agent etc.: the job fails, the suite carries on
                     msg = f"{type(exc).__name__}: {exc}"
                     print(f"{job['task']:<18} ERROR      {msg}", flush=True)
@@ -315,7 +315,7 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
             rec = _update_rec(sp, key, job, state["jobs"].get(key, {}), _start)
             try:
                 run_job = {
-                    **job, "results_dir": str(results_dir),
+                    **job, "results_dir": str(results_dir), "attempt_memory": attempt_memory,
                     "out_dir": str(Path("runs") / f"{stamp}_{os.getpid()}_{uuid.uuid4().hex[:6]}_{job['agent']}_{job['model']}_{job['task']}_t{job['trial']}"),
                 }
                 _, result = cli._run_trial_job(run_job)

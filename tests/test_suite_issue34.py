@@ -70,3 +70,24 @@ def test_explicit_round_without_salt_is_public_and_legacy_record_reused(env):
     run_suite(Path("t.toml"))
     jobs = json.loads(sp.read_text())["jobs"]
     assert any(k.endswith("/public") and v["attempts"] == 4 for k, v in jobs.items()), jobs
+
+
+def test_suite_no_attempt_memory_arm_runs_and_resumes_separately(env, monkeypatch):
+    seen = []
+    real = cli._run_trial_job
+    monkeypatch.setattr(cli, "_run_trial_job", lambda job: (seen.append(job["attempt_memory"]), real(job))[1])
+    assert run_suite(Path("s.toml"), attempt_memory=False) in (0, 1)
+    assert seen == [False]
+    run_suite(Path("s.toml"), attempt_memory=False)   # same arm: resumed, not rerun
+    assert seen == [False]
+    run_suite(Path("s.toml"))                         # other arm: must run again
+    assert seen == [False, True]
+
+
+def test_suite_cli_flag_reaches_run_suite(monkeypatch):
+    got = {}
+    monkeypatch.setattr("robocoder.suite.run_suite", lambda p, **kw: got.update(kw) or 0)
+    assert cli.main(["suite", "x.toml", "--no-attempt-memory"]) == 0
+    assert got["attempt_memory"] is False
+    cli.main(["suite", "x.toml"])
+    assert got["attempt_memory"] is True

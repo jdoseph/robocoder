@@ -120,9 +120,21 @@ def test_rank_and_best_tie_goes_to_latest():
     assert "No attempts" in build_lessons([], None)
 
 
-def test_lessons_has_no_heldout_or_salt_marker(tmp_path):
-    agent, _ = _run(tmp_path, [OK, CRASH, CRASH], 3)
-    assert "heldout" not in agent.seen[2]["lessons"].lower().replace("heldout_failed", "")
+def test_lessons_never_contain_heldout_salt_or_outcomes(tmp_path, monkeypatch):
+    """Behavioural: with a real salt set, neither the salt nor held-out internals reach LESSONS.md."""
+    from robocoder.heldout import overfit_arm_reach_source
+    salt = "SALT-d3adb33f-unique"
+    monkeypatch.setenv("ROBOCODER_HELDOUT_SALT", salt)
+    task = get_task("arm_reach")
+    agent = Recorder([overfit_arm_reach_source(task), OK, CRASH])
+    run = solve(task, agent, 3, tmp_path / "o", render=False)
+    assert run.attempts[0].heldout_passed is False  # a held-out failure exists to leak
+    for les in (agent.seen[1]["lessons"], agent.seen[2]["lessons"]):
+        assert les and "attempt" in les.lower()
+        assert salt not in les
+        low = les.lower()
+        assert "held_out" not in low and "salt" not in low.replace("heldout_failed", "")
+        assert "heldout_passed" not in low  # internal field names never leak
 
 
 def test_lessons_show_visible_score_only_not_heldout_blend(tmp_path):
