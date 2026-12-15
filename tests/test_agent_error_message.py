@@ -55,3 +55,10 @@ def test_cli_prints_last_agent_error(capsys) -> None:
                                                        agent_seconds=0.1)])
     _print_result({"task": "t", "trial": 0}, run, 1)
     assert "Not logged in" in capsys.readouterr().out
+
+
+def test_summary_strips_terminal_control_bytes() -> None:
+    log = "o" + STDERR_MARK + "\n\x1b]0;pwned\x07boom\r\x1b[2K done\x00\n"
+    s = agent_failure_summary(log)
+    assert "boom" in s and "done" in s
+    assert not any(ord(c) < 32 and c not in "\n\t" for c in s) and "\x7f" not in s

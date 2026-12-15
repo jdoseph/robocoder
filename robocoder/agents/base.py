@@ -455,6 +455,7 @@ def model_from_output(stdout: str) -> str | None:
 
 
 FAILURE_SUMMARY_CHARS = 500
+_CONTROL_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 def agent_failure_summary(log: str, limit: int = FAILURE_SUMMARY_CHARS) -> str:
@@ -469,6 +470,7 @@ def agent_failure_summary(log: str, limit: int = FAILURE_SUMMARY_CHARS) -> str:
             text = stdout.strip()
         else:
             text = "\n".join(str(d.get("result") or d.get("error") or "") for d in docs if d.get("is_error") or d.get("error")).strip()
+    text = _CONTROL_RE.sub("", text)  # no terminal escapes / control bytes in records, FEEDBACK.md or CLI output
     if len(text) > limit:
         text = "..." + text[-limit:]
     if timed_out:
