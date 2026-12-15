@@ -767,3 +767,13 @@ def test_missing_binary_is_a_failed_call_not_a_crash(tmp_path: Path, jail: str) 
 
     run = run_cli_ex(["definitely-not-installed-cli-xyz", "x"], tmp_path, 5, jail=jail)
     assert run.ok is False and "not found" in run.output
+
+
+def test_non_executable_file_is_a_failed_call_not_a_crash(tmp_path: Path) -> None:
+    from robocoder.agents.base import run_cli_ex
+
+    f = tmp_path / "notexec"
+    f.write_text("x")
+    f.chmod(0o644)
+    run = run_cli_ex([str(f)], tmp_path, 5, jail="none")
+    assert run.ok is False

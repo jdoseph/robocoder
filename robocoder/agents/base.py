@@ -320,8 +320,8 @@ def run_cli_ex(
                 stderr=err_f,
                 start_new_session=True,
             )
-        except FileNotFoundError as exc:
-            return CliRun(False, time.monotonic() - start, f"agent command not found: {exc}")
+        except OSError as exc:
+            return CliRun(False, time.monotonic() - start, f"agent command not found or not runnable: {exc}")
 
         def collect() -> tuple[str, str]:
             out_f.seek(0)
