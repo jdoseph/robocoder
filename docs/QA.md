@@ -146,6 +146,7 @@ Follow-ups: `summarize()` keeps every distinct `env_diff` value per key (`record
 ## Security review fixes (sec2)
 
 - #53 `redact`/`redact_bytes` also redact JSON-escaped forms of explicit secrets (`tests/test_issue53.py`).
+- #54/#55 follow-up: `solve` now passes `dropped` to `scrub_tree` and reports dropped files (count + relative paths) in `AttemptRecord.scrub_dropped` and FEEDBACK.md (`tests/test_loop.py`). Symlinks are skipped, not dropped, so are not listed.
 - #54 `scrub_tree` replaces unwritable files via a same-dir temp file (mode kept) before unlinking; optional `dropped` list (`tests/test_issue54.py`).
 - #55 `_copy_workdir` keeps in-tree symlinks as relative links and drops escaping ones (`tests/test_issue55.py`).
 - #56 `check_url` rejects `@` in netloc and an empty port; #57 bool token counts rejected and `HTTPError` closed (`tests/test_http_llm_agent.py`).

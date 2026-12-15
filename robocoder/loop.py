@@ -16,7 +16,7 @@ import uuid
 import warnings
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 from robocoder import __version__
 from robocoder.agents.base import Agent
@@ -101,6 +101,26 @@ def git_commit() -> str | None:
         return out.stdout.strip() or None
     except (OSError, subprocess.CalledProcessError):
         return None
+
+
+def _rel_paths(paths: list[Path], root: Path, secrets: Iterable[str] = ()) -> list[str]:
+    """Paths relative to root (never contents), redacted, newlines escaped, sorted and de-duplicated; bare name as fallback."""
+    out = set()
+    for p in paths:
+        try:
+            rel = Path(p).relative_to(root).as_posix()
+        except ValueError:
+            rel = Path(p).name
+        out.add(redact(rel, tuple(secrets)).replace("\r", "\\r").replace("\n", "\\n"))
+    return sorted(out)
+
+
+def drop_note(rel: list[str], limit: int = 20) -> str:
+    """FEEDBACK.md paragraph telling the agent which files the harness removed while redacting (count + paths only)."""
+    if not rel:
+        return ""
+    shown = ", ".join(rel[:limit]) + (f", ... (+{len(rel) - limit} more)" if len(rel) > limit else "")
+    return f"Note: {len(rel)} file(s) in your workdir could not be redacted and were removed: {shown}\n\n"
 
 
 def prepare_workdir(task: TaskSpec, workdir: Path, previous_code: str, previous: EpisodeReport | None, previous_eval: Path | None, note: str = "", explanation: str = "") -> None:
@@ -308,7 +328,7 @@ def solve(
     started = datetime.now(timezone.utc)
     start = time.monotonic()
     stub = STUB.format(action_dim=task.action_dim)
-    code, report, prev_eval, eval_note, retry_note = stub, None, None, "", ""
+    code, report, prev_eval, eval_note, retry_note, drop_next = stub, None, None, "", "", ""
     prev_explanation, prev_summary = "", None
     attempts: list[AttemptRecord] = []
     agent_errors: list[AgentErrorRecord] = []
@@ -351,11 +371,13 @@ def solve(
             n = len(attempts) + 1
             call_index += 1
             workdir = scratch / f"call_{call_index}"
-            prepare_workdir(task, workdir, code, report, prev_eval, retry_note + eval_note, prev_explanation)
+            prepare_workdir(task, workdir, code, report, prev_eval, retry_note + eval_note + drop_next, prev_explanation)
             emit("attempt_started", attempt=n, call=call_index)
             with hide_salt_env():
                 call = agent.write_controller(workdir, PROMPT)
-            scrub_tree(workdir, secrets)
+            drop_next = ""  # the note was written into this workdir's FEEDBACK.md; the next one only reports this attempt's drops
+            dropped: list[Path] = []
+            scrub_tree(workdir, secrets, dropped)
             emit("agent_done", attempt=n, ok=call.ok, seconds=round(call.seconds, 2),
                  input_tokens=call.input_tokens, output_tokens=call.output_tokens, cost_usd=call.cost_usd)
             if cancelled():
@@ -401,6 +423,7 @@ def solve(
                     output_tokens=call.output_tokens,
                     cost_usd=call.cost_usd,
                     leak_audit=leak,
+                    scrub_dropped=_rel_paths(dropped, workdir, secrets) or None,
                 ))
                 error_audits.append(leak)
                 _copy_workdir(workdir, out_dir / f"agent_error_{len(agent_errors)}")
@@ -414,6 +437,7 @@ def solve(
                     emit("attempt_finished", attempt=n, passed=False, error=reason, message=message)
                     break
                 retry_note = message + "\n\n"
+                drop_next = drop_note(_rel_paths(dropped, workdir, secrets))
                 emit("attempt_finished", attempt=n, passed=False, error=reason, message=message)
                 continue
 
@@ -423,7 +447,7 @@ def solve(
             eval_start = time.monotonic()
             report = evaluate(task, controller, SEEDS, eval_dir, render=render, estop=cancelled if cancel is not None else None)
             eval_seconds = time.monotonic() - eval_start
-            scrub_tree(workdir, secrets)
+            scrub_tree(workdir, secrets, dropped)
             report = _redact_report(report, secrets)
             if cancelled():
                 stopped_reason = "cancelled"
@@ -472,13 +496,15 @@ def solve(
                     reasons = ["heldout_failed"]
                     message = feedback_note(failed, total)
                     eval_note = message + "\n\n"
+            dropped_rel = _rel_paths(dropped, workdir, secrets)
+            drop_next = drop_note(dropped_rel)
             attempt_passed = report.passed and heldout_passed is True
             seed_rows = [{"seed": x.seed, "passed": x.passed, "failure_reason": x.failure_reason, "sim_time": float(x.sim_time)} for x in report.seeds]
             feedback_rel = None
             if results_dir is not None:
                 feedback_rel = f"feedback/{run_id}_a{n}.md"
                 try:
-                    atomic_write_text(results_dir / feedback_rel, redact(f"{eval_note}{report_markdown(report)}".replace(str(eval_dir), "feedback"), secrets))
+                    atomic_write_text(results_dir / feedback_rel, redact(f"{eval_note}{drop_next}{report_markdown(report)}".replace(str(eval_dir), "feedback"), secrets))
                 except OSError:
                     log.exception("could not save feedback for attempt %d", n)
                     feedback_rel = None
@@ -523,6 +549,7 @@ def solve(
                 explanation=explanation,
                 seeds=seed_rows,
                 feedback=feedback_rel,
+                scrub_dropped=dropped_rel or None,
             ))
             if results_dir is not None:
                 try:

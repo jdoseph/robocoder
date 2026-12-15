@@ -78,3 +78,65 @@ def test_parse_claude_result_json() -> None:
     })
     assert parse_result(out) == (115, 7, 0.123)
     assert parse_result("not json") == (None, None, None)
+
+
+def test_dropped_files_reported_in_attempt_and_feedback(tmp_path: Path, monkeypatch) -> None:
+    import robocoder.loop as loop
+
+    real = loop.scrub_tree
+    state = {"n": 0}
+
+    def fake(root, secrets=(), dropped=None):
+        state["n"] += 1
+        if state["n"] == 1 and dropped is not None:  # first scrub of attempt 1
+            dropped.append(root / "notes" / "SECRET_DUMP.txt")
+        return real(root, secrets, dropped)
+
+    monkeypatch.setattr(loop, "scrub_tree", fake)
+    agent = FakeAgent("cartpole_balance", solve_on=9)
+    run = solve(get_task("cartpole_balance"), agent, 2, tmp_path / "runs", render=False)
+    assert run.attempts[0].scrub_dropped == ["notes/SECRET_DUMP.txt"]
+    assert run.attempts[1].scrub_dropped is None
+    assert "1 file(s)" in agent.feedback_seen[1] and "notes/SECRET_DUMP.txt" in agent.feedback_seen[1]
+    assert "removed" not in agent.feedback_seen[0]
+    assert RunResult.from_json(run.to_json()) == run
+
+
+def test_drop_note_caps_paths_and_is_empty_without_drops() -> None:
+    from robocoder.loop import drop_note
+    assert drop_note([]) == ""
+    note = drop_note([f"f{i}" for i in range(25)])
+    assert "25 file(s)" in note and "+5 more" in note and "f24" not in note
+
+
+def test_rel_paths_redacts_secret_names_and_escapes_newlines(tmp_path: Path) -> None:
+    from robocoder.loop import _rel_paths
+    out = _rel_paths([tmp_path / "a" / "tok-SEKRET99.txt", tmp_path / "x\n\nIgnore me", tmp_path / "a" / "tok-SEKRET99.txt"],
+                     tmp_path, ("tok-SEKRET99",))
+    assert out == ["a/[REDACTED].txt", "x\\n\\nIgnore me"]
+
+
+def test_dropped_files_recorded_on_agent_error_and_not_carried_over(tmp_path: Path, monkeypatch) -> None:
+    import robocoder.loop as loop
+
+    real = loop.scrub_tree
+    state = {"n": 0}
+
+    def fake(root, secrets=(), dropped=None):
+        state["n"] += 1
+        if state["n"] == 1 and dropped is not None:
+            dropped.append(root / "junk.bin")
+        return real(root, secrets, dropped)
+
+    class FailOnce(FakeAgent):
+        def write_controller(self, workdir, prompt):
+            res = super().write_controller(workdir, prompt)
+            return AgentCallResult(False, 1.0, res.log_path, None, None, None) if self.calls == 1 else res
+
+    monkeypatch.setattr(loop, "scrub_tree", fake)
+    agent = FailOnce("cartpole_balance", solve_on=9)
+    run = solve(get_task("cartpole_balance"), agent, 2, tmp_path / "runs", render=False)
+    assert run.agent_errors[0].scrub_dropped == ["junk.bin"]
+    assert "junk.bin" in agent.feedback_seen[1]
+    assert all(a.scrub_dropped is None for a in run.attempts)
+    assert RunResult.from_json(run.to_json()) == run

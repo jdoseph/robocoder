@@ -146,6 +146,7 @@ class AttemptRecord:
     explanation: str = ""  # robocoder.explain: plain-English why it failed / what changed vs the previous attempt; "" for old runs
     seeds: list[dict[str, Any]] | None = None  # visible seeds only: {seed, passed, failure_reason, sim_time}; viewer display, never scored; None for old runs
     feedback: str | None = None  # feedback/<run_id>_a<n>.md relative to the results dir: the FEEDBACK text this attempt produced; None for old runs
+    scrub_dropped: list[str] | None = None  # workdir-relative paths removed because they could not be redacted; None if none
 
 
 @dataclass(frozen=True)
@@ -158,6 +159,7 @@ class AgentErrorRecord:
     output_tokens: int | None = None
     cost_usd: float | None = None
     leak_audit: dict[str, Any] | None = None  # same shape as AttemptRecord.leak_audit; None for old runs
+    scrub_dropped: list[str] | None = None  # as AttemptRecord.scrub_dropped
 
 
 @dataclass(frozen=True)
