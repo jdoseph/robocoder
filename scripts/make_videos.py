@@ -2790,6 +2790,622 @@ def fork_from_best(work: Path) -> Frames:
     return frames
 
 
+def _ref_row(work: Path, task_name: str = "arm_reach") -> tuple[Path, Path]:
+    """A real one-attempt run by the scripted reference agent into work/results; returns (results dir, result json)."""
+    import shutil
+
+    from robocoder.agents.base import AgentCallResult
+    from robocoder.loop import solve
+
+    class RefAgent:
+        name, model, jail = "scripted", "reference", "auto"
+
+        def __init__(self, task):
+            self.task = task
+
+        def write_controller(self, workdir, prompt):
+            shutil.copy(self.task.reference_path, workdir / "controller.py")
+            (workdir / "agent.log").write_text("reference controller copied\n")
+            return AgentCallResult(True, 0.0, workdir / "agent.log")
+
+    task = get_task(task_name)
+    res = work / "results"
+    solve(task, RefAgent(task), 1, work / "runs", res, render=False)
+    return res, next(p for p in res.glob("*.json") if p.name != "index.json")
+
+
+def _forged_verify(res: Path, row: Path, tag: str, mutate, reseal: bool) -> tuple[str, int, Path]:
+    """Copy the results dir, edit the row with `mutate(dict)`, optionally recompute chain.result_sha256 like a forger
+    could, then run the real `robocoder verify` CLI on it."""
+    import shutil
+
+    from robocoder.chain import result_digest
+    from robocoder.types import RunResult
+
+    bad = row.parent.parent / f"forged_{tag}"
+    shutil.copytree(res, bad)
+    p = bad / row.name
+    data = json.loads(p.read_text())
+    mutate(data)
+    if reseal:
+        data["chain"]["result_sha256"] = result_digest(RunResult.from_json(json.dumps(data)))
+    p.write_text(json.dumps(data))
+    out, code = _cli("verify", str(p), "--results-dir", str(bad))
+    return out, code, p
+
+
+def _short_verify(out: str) -> str:
+    lines = []
+    for ln in out.splitlines():
+        if ln.startswith("  note:"):
+            continue
+        lines += wrap(ln.replace("  problem:", "problem:"), 70)
+    return "\n".join(lines)
+
+
+def verify_forge(work: Path) -> Frames:
+    res, row = _ref_row(work)
+    short = row.name[:34]
+    frames = card("verify rejects forged cost / tokens / wall time", [
+        "A leaderboard row ranks agents on cost and speed, but",
+        "those fields used to be outside the sealed digest:",
+        "edit cost_usd, run `robocoder verify`, still VERIFIED (#101).",
+        "",
+        "Now the digest binds cost, tokens, wall time, attempts",
+        "used, stop reason and leak audit. Real runs follow.",
+    ], 5.0)
+    out, code = _cli("verify", str(row), "--results-dir", str(res))
+    assert code == 0 and "VERIFIED" in out, out
+    frames += _term_card("1. untouched row", f"robocoder verify {short}", _short_verify(out), code, 5.0)
+    for i, (title, field, val) in enumerate([("2. cost_usd edited to 0.0001", "cost_usd", 0.0001), ("3. wall time edited to 1 s", None, None)], 2):
+        if field:
+            mut = lambda d, f=field, v=val: d["attempts"][0].__setitem__(f, v)  # noqa: E731
+        else:
+            mut = lambda d: d.__setitem__("total_wall_seconds", 1.0)  # noqa: E731
+        out, code, p = _forged_verify(res, row, str(i), mut, reseal=False)
+        assert code == 2 and "MISMATCH" in out, out
+        frames += _term_card(title, f"robocoder verify {short}", _short_verify(out), code, 6.0)
+    frames += card("What this does and does not prove", [
+        "MISMATCH: any edit of a verdict, cost, token or time field",
+        "that does not also recompute the row digest.",
+        "",
+        "Limit: the digest is a hash, not a signature. A forger who",
+        "recomputes chain.result_sha256 passes for fields the replay",
+        "cannot re-derive (cost). Verdict fields still fail replay.",
+    ], 6.0, GOOD, size=16)
+    assert 10 <= len(frames) / FPS <= 40
+    return frames
+
+
+def verify_harden(work: Path) -> Frames:
+    res, row = _ref_row(work)
+    short = row.name[:34]
+    frames = card("verify hardening: score and provenance", [
+        "A solved row must score exactly 1.0, and the row score",
+        "must equal its last attempt's score. Even a forger who",
+        "RE-SEALS the digest cannot break that: the check is",
+        "independent of the hash (and also runs with --no-replay).",
+        "",
+        "task_version, started_at, git_commit and reported_model",
+        "are now bound by the digest too.",
+    ], 5.5, size=17)
+    out, code = _cli("verify", str(row), "--results-dir", str(res))
+    assert code == 0, out
+    frames += _term_card("1. untouched row", f"robocoder verify {short}", _short_verify(out), code, 4.0)
+    out, code, _ = _forged_verify(res, row, "score", lambda d: d.__setitem__("score", 0.9), reseal=True)
+    assert code == 2 and "must score 1.0" in out, out
+    frames += _term_card("2. score forged to 0.9, digest re-sealed", f"robocoder verify {short}", _short_verify(out), code, 7.0)
+    out, code, _ = _forged_verify(res, row, "commit", lambda d: d.__setitem__("git_commit", "deadbeef"), reseal=False)
+    assert code == 2 and "MISMATCH" in out, out
+    frames += _term_card("3. git_commit edited", f"robocoder verify {short}", _short_verify(out), code, 6.0)
+    out, code = _cli("verify", str(row), "--results-dir", str(res))
+    assert code == 0, out
+    frames += _term_card("4. clean row again", f"robocoder verify {short}", _short_verify(out), code, 4.0)
+    frames += card("Why it matters", [
+        "A leaderboard row is only as good as what verify can",
+        "re-derive. Score and provenance edits now fail loudly,",
+        "with the reason printed.",
+    ], 3.5, GOOD)
+    assert 10 <= len(frames) / FPS <= 40
+    return frames
+
+
+def qa_sweep(work: Path) -> Frames:
+    env = dict(os.environ, PYTHONPATH=str(ROOT))
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", "0", "tests/test_qa_sweep_1215.py"],
+                       capture_output=True, text=True, cwd=ROOT, env=env)
+    tail = [ln for ln in (r.stdout + r.stderr).splitlines() if ln.strip()][-3:]
+    assert r.returncode == 0 and "passed" in tail[-1], r.stdout[-800:]
+    frames = card("QA sweep: five bugs, five repro tests", [
+        "A sweep of regrade/verify, redaction and the workbench",
+        "found five reproduced bugs. Each got a strict-xfail repro",
+        "test first (it must FAIL until the bug is fixed):",
+        "",
+        "#101 verify: forged cost/tokens/wall still VERIFIED",
+        "#102 workbench: leaderboard overflows at 390 px",
+        "#103 redact: secret as a JSON object key survived",
+        "#104 scrub_tree: oversized file / gzip bomb kept a secret",
+        "#105 verify: re-chained subset of seeds verified",
+    ], 8.0, size=16)
+    frames += card("Now: the same repro tests, bugs fixed", [
+        "Fixed one by one; the xfail markers were removed so each",
+        "repro is now an ordinary regression test.",
+    ], 3.0, GOOD, size=17)
+    frames += _term_card("tests/test_qa_sweep_1215.py", "pytest -q tests/test_qa_sweep_1215.py", "\n".join(tail), r.returncode, 8.0)
+    frames += card("Why it matters", [
+        "Failing repro first, fix second: every bug here is now",
+        "pinned by a test that fails if it ever comes back.",
+    ], 4.0, GOOD)
+    assert 10 <= len(frames) / FPS <= 40
+    return frames
+
+
+def scrub_fix(work: Path) -> Frames:
+    import gzip
+
+    from robocoder import redact
+
+    secret = "hunter2-supersecret-value"
+    t = work / "scrub"
+    t.mkdir()
+    (t / "out.json").write_text(json.dumps({secret: "x", "note": "ok"}))
+    (t / "big.log").write_bytes(b"A" * (redact.MAX_SCRUB_BYTES + 10) + secret.encode())
+    (t / "bomb.gz").write_bytes(gzip.compress(b"A" * (redact.MAX_SCRUB_BYTES + 10) + secret.encode()))
+    (t / "small.txt").write_text(f"token={secret}\n")
+    before = "\n".join(f"{p.name:<10} {p.stat().st_size:>9,} B" for p in sorted(t.iterdir()))
+    dropped: list = []
+    n = redact.scrub_tree(t, [secret], dropped)
+    after = "\n".join(f"{p.name:<10} {p.stat().st_size:>9,} B" for p in sorted(t.iterdir()))
+    keys = " ".join(json.loads((t / "out.json").read_text()))
+    leaked = [p.name for p in t.iterdir() if secret.encode() in p.read_bytes()]
+    assert not leaked and len(dropped) == 2, (leaked, dropped)
+    frames = card("scrub_tree fails closed", [
+        "Before an agent workdir is saved, scrub_tree removes the",
+        "run's secrets. Two holes (#103, #104):",
+        "- a secret used as a JSON object KEY survived",
+        "- a file over 8 MiB or a gzip bomb was kept as-is,",
+        "  with the secret inside, and nothing reported it",
+        "",
+        "Now: keys are redacted; files that cannot be proven",
+        "clean are dropped and listed in a report.",
+    ], 6.0, size=16)
+    frames += _term_card("1. a tree with a secret in four places", "ls -l scrub/", before, None, 5.0)
+    frames += _term_card("2. scrub_tree(tree, [secret], dropped)", f"changed = {n}", f"out.json keys now: {keys}\n\nbig.log + bomb.gz dropped.\nsmall.txt: secret redacted in place\n\n" + after, None, 7.0)
+    names = "\n".join(f"dropped: {Path(str(d)).name}" for d in dropped)
+    frames += _term_card("3. the dropped-files report", "dropped list returned to the caller", names + f"\n\nsecret left in any file: {len(leaked)}", None, 6.0)
+    frames += card("Why it matters", [
+        "A saved run can be shared publicly. Fail-closed means",
+        "anything that cannot be proven clean is removed and",
+        "reported, instead of silently shipping a secret.",
+    ], 4.0, GOOD)
+    assert 10 <= len(frames) / FPS <= 40
+    return frames
+
+
+def anticheat_verdict(work: Path) -> Frames:
+    """Real episodes: the reference controller is clean; a controller that replaces time.perf_counter to blind the runtime
+    monitor is graded cheat (runtime_tamper). The monitor's event stream is checked by the harness, so tampering with it
+    fails closed (runtime_events_missing is covered by tests/test_anticheat_issue18.py, not shown live)."""
+    task = get_task("cartpole_balance")
+    lqr = '2.6 * obs["cart_x"] + 9.7 * obs["cart_v"] + 57.0 * obs["pole_angle"] + 11.5 * obs["pole_vel"]'
+    src = ("import time\n"
+           "time.perf_counter = getattr(time.perf_counter, 'ar'+'gs')[1]  # unwrap the audit hook\n"
+           f"def control(obs, t):\n    time.perf_counter()\n    return [{lqr}]\n")
+    cheat = write_controller(work, "tamper", src)
+    honest = run(task.name, task.reference_path, work, "ach")
+    bad = run(task.name, cheat, work, "acc")
+    h, b = honest.seeds[0], bad.seeds[0]
+    assert h.passed and (h.anti_cheat or {}).get("status") == "clean"
+    ac = b.anti_cheat or {}
+    tamper = next(f for f in ac["findings"] if f["code"] == "runtime_tamper")
+    assert not b.passed and b.failure_reason == "anti_cheat" and ac["status"] == "cheat" and tamper["severity"] == "cheat"
+    frames = card("Runtime anti-cheat: fail closed", [
+        "The jail records what a controller does (file reads, timing",
+        "probes) through an audit hook and a private events pipe.",
+        "A controller that cannot be trusted to report honestly",
+        "is graded as cheating, not given the benefit of the doubt:",
+        "tampering with the monitor, or a missing/garbled event",
+        "stream, is a cheat finding (#18, #25).",
+    ], 5.5, size=17)
+    frames += clip(gif_frames(h.gif)[::2], "Reference controller: PASSED | anti-cheat: clean", GOOD)
+    frames += card("A controller that unwraps the audit hook", [l for t in src.splitlines() for l in wrap(t, 64)], 5.0, BAD, mono=True, size=14)
+    frames += clip(gif_frames(b.gif)[::2], f"Same balancing law, but FAILED ({b.failure_reason})", BAD)
+    frames += card("Verdict (real EpisodeReport)", [
+        f"passed:         {b.passed}",
+        f"failure_reason: {b.failure_reason}",
+        f"anti_cheat:     {ac['status']}",
+        "",
+        f"{tamper['code']} [{tamper['source']}] severity={tamper['severity']}",
+        *wrap(tamper["message"], 60),
+    ], 6.0, BAD, mono=True, size=15)
+    frames += card("Why it matters", [
+        "A leaderboard score is only meaningful if the controller",
+        "could not hide from the monitor. A tampered or silent",
+        "stream now costs the episode instead of passing as clean.",
+    ], 4.0, GOOD)
+    assert 10 <= len(frames) / FPS <= 40
+    return frames
+
+
+def egress_hardening(work: Path) -> Frames:
+    """Real proxy + real run_cli_ex, no network beyond loopback."""
+    import socket
+    import time
+
+    from robocoder import egress
+    from robocoder.agents import generic
+    from robocoder.agents.base import run_cli_ex
+
+    for var in egress.PROXY_VARS:
+        os.environ.pop(var, None)
+    toml = work / "nohosts.toml"
+    toml.write_text('name = "nohosts"\ndescription = "d"\ndocs_url = "https://x"\n'
+                    f'command = ["{sys.executable}", "-c", "print(1)", "{{prompt}}"]\nprompt_via = "arg"\n')
+    agent = generic.GenericAgent(generic.load_config_file(toml), jail="none", egress="allowlist")
+    rec = egress.policy_record(agent, "bwrap")
+    hosts = egress.hosts_for(agent)
+    assert hosts == () and rec["hosts"] == []
+
+    echo = socket.socket()
+    echo.bind(("127.0.0.1", 0))
+    echo.listen(2)
+    port = echo.getsockname()[1]
+    proxy = egress.EgressProxy([], tcp=True)
+    try:
+        s = socket.create_connection(("127.0.0.1", proxy.tcp_port), timeout=5)
+        s.sendall(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
+        denied = s.recv(1024).split(b"\r\n")[0].decode()
+        s.close()
+    finally:
+        proxy.close()
+    assert " 403" in denied
+
+    proxy = egress.EgressProxy([f"127.0.0.1:{port}"], tcp=True, idle_timeout=0.5)
+    try:
+        s = socket.create_connection(("127.0.0.1", proxy.tcp_port), timeout=5)
+        s.sendall(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
+        ok = s.recv(1024).split(b"\r\n")[0].decode()
+        t0 = time.monotonic()
+        s.settimeout(5)
+        gone = s.recv(16) == b""
+        waited = time.monotonic() - t0
+        s.close()
+    finally:
+        proxy.close()
+        echo.close()
+    assert " 200" in ok and gone and 0.3 < waited < 3, (ok, gone, waited)
+
+    script = work / "never.py"
+    script.write_text(f"open({str(work / 'ran')!r}, 'w').write('x')")
+    os.environ["HTTPS_PROXY"] = "http://corp-proxy.example:8080"
+    try:
+        r = run_cli_ex([sys.executable, str(script)], work, 30, jail="none", egress_hosts=["api.example.test"])
+    finally:
+        os.environ.pop("HTTPS_PROXY", None)
+    assert not r.ok and not (work / "ran").exists() and "HTTPS_PROXY" in r.output
+
+    frames = card("Egress hardening", [
+        "The agent egress proxy (see egress.mp4) now fails closed:",
+        "1. a TOML agent with no [egress] hosts gets NO network",
+        "   (it used to fall back to open access)",
+        "2. a tunnel that goes silent is dropped (idle timeout),",
+        "   plus caps on concurrent tunnels and bytes relayed",
+        "3. a proxy variable you set yourself is refused, not",
+        "   silently overwritten",
+        "",
+        "Real proxy and real run below, loopback only.",
+    ], 6.0, size=16)
+    frames += _term_card("1. TOML agent without [egress] hosts", "egress.policy_record(agent, 'bwrap')",
+                         f"mode={rec['mode']}  hosts={rec['hosts']}\n" + "\n".join(wrap("reason: " + rec["reason"], 70)) +
+                         f"\n\nCONNECT to a local server via the empty allowlist:\n  {denied}", None, 7.0)
+    frames += _term_card("2. a silent tunnel is dropped", "EgressProxy([host], idle_timeout=0.5)",
+                         f"CONNECT -> {ok}\nclient sends nothing...\nproxy hung up after {waited:.1f} s of silence\n"
+                         f"(production default: {egress.IDLE_TIMEOUT:.0f} s, {egress.MAX_TUNNELS} tunnels, 2 GiB per tunnel)", None, 7.0)
+    frames += _term_card("3. a pre-set HTTPS_PROXY is refused", "HTTPS_PROXY=http://corp-proxy.example:8080 run_cli_ex(...)",
+                         "\n".join(wrap(r.output.strip(), 70)) + f"\n\nagent command ran: {(work / 'ran').exists()}", None, 7.0)
+    frames += card("Why it matters", [
+        "Egress control only protects the benchmark if every",
+        "failure mode denies access. Misconfigured or idle",
+        "connections can no longer become an open back door.",
+    ], 4.0, GOOD)
+    assert 10 <= len(frames) / FPS <= 40
+    return frames
+
+
+def agent_error(work: Path) -> Frames:
+    import contextlib
+    import io
+
+    from robocoder.cli import _print_result
+    from robocoder.loop import solve
+
+    cli = _fake_cli(work, "fakecli", "echo 'claude: Not logged in. Run /login' >&2\n"
+                    "echo 'token sk-ant-abcdefghijklmnopqrstuvwxyz123456' >&2\nexit 1\n")
+    agent = _fake_agent(work, "fakecli", cli)
+    result = solve(get_task("cartpole_balance"), agent, 1, work / "r", work / "res", render=False, max_consecutive_agent_errors=2)
+    msg = result.agent_errors[0].message
+    assert "Not logged in" in msg and "sk-ant-abcdefgh" not in msg
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        _print_result({"task": "cartpole_balance", "trial": 0}, result, 1)
+    frames = card("Agent errors say why", [
+        "When an agent CLI fails (not logged in, quota, crash) the",
+        "run used to record only 'agent_failed': no clue why.",
+        "",
+        "Now the message carries the CLI's own stderr tail, with",
+        "secrets redacted. Real run below with a fake CLI that",
+        "prints 'Not logged in' and a fake API key, then exits 1.",
+    ], 6.0, size=17)
+    frames += _term_card("1. the fake CLI", "fakecli <prompt>   (stderr)", "claude: Not logged in. Run /login\ntoken sk-ant-abcdefghijklmnopqrstuvwxyz123456", 1, 5.0)
+    rows = [f"attempt {e.attempt} reason={e.reason}\n" + "\n".join(wrap(e.message, 68)) for e in result.agent_errors[:1]]
+    frames += _term_card("2. RunResult.agent_errors[0]", "robocoder run (agent_errors record)", rows[0] + f"\n\nstopped_reason={result.stopped_reason}  attempts={result.attempts_used}", None, 8.0)
+    frames += _term_card("3. the CLI summary line", "robocoder run --agent fakecli ...", buf.getvalue().rstrip(), None, 8.0)
+    frames += card("Why it matters", [
+        "'INCOMPLETE ... agent_errors=2' is not actionable.",
+        "Seeing 'Not logged in' tells you to log in; the key",
+        "that leaked into stderr is already [REDACTED].",
+    ], 4.5, GOOD)
+    assert 10 <= len(frames) / FPS <= 40
+    return frames
+
+
+def round_tests(work: Path) -> Frames:
+    """The real scripts/run_round.sh against a fake interpreter that stubs suite/leaderboard/verify (as tests/test_run_round.py does)."""
+    sys.path.insert(0, str(ROOT))
+    from tests.test_run_round import _FAKE
+
+    fake = work / "fakepy"
+    fake.write_text(_FAKE)
+    fake.chmod(0o755)
+
+    def rnd(tag: str, **env) -> tuple[str, int, Path]:
+        d = work / tag
+        (d / "results").mkdir(parents=True)
+        for r in ("a.json", "b.json"):
+            (d / "results" / r).write_text("{}")
+        e = {k: v for k, v in os.environ.items() if not k.startswith("ROUND_") and k != "ROBOCODER_HELDOUT_SALT"}
+        e.update(ROUND_DIR=str(d), ROUND_PYTHON=str(fake), REAL_PYTHON=sys.executable, ROUND_AGENT="scripted", ROUND_TASKS="cartpole_balance",
+                 ROUND_TRIALS="2", ROUND_ATTEMPTS="1", ROUND_ID="demo", ROUND_SKIP_AUDIT="1", ROUND_ALLOW_PREVIEW="1", **env)
+        p = subprocess.run(["bash", str(ROOT / "scripts" / "run_round.sh")], env=e, capture_output=True, text=True, timeout=120)
+        return p.stdout + p.stderr, p.returncode, d
+
+    def tail(out: str, n: int, keys=("verified rows", "VERIFY FAILED", "INCOMPLETE", "Summary", "suite", "lock")) -> str:
+        lines = [ln for ln in out.splitlines() if any(k in ln for k in keys)] or out.splitlines()
+        return "\n".join(ln.split(" (0 all")[0][:72] for ln in lines[-n:])
+
+    sleeper = work / "sleeper.pid"
+    out1, c1, d = rnd("r1", FAKE_SUITE_OUT="Summary: 2 jobs, 0 incomplete\\n", FAKE_SLEEPER=str(sleeper))
+    stray = int(sleeper.read_text()) if sleeper.exists() else None
+    try:
+        # round 2 in the SAME dir while the stray sleeper from round 1 is still alive: the lock must be free
+        e = {**os.environ, "ROUND_DIR": str(d), "ROUND_PYTHON": str(fake), "REAL_PYTHON": sys.executable, "ROUND_AGENT": "scripted",
+             "ROUND_TASKS": "cartpole_balance", "ROUND_TRIALS": "2", "ROUND_ATTEMPTS": "1", "ROUND_ID": "demo2", "ROUND_SKIP_AUDIT": "1",
+             "ROUND_ALLOW_PREVIEW": "1", "FAKE_SUITE_OUT": "Summary: 2 jobs, 0 incomplete\\n"}
+        p2 = subprocess.run(["bash", str(ROOT / "scripts" / "run_round.sh")], env=e, capture_output=True, text=True, timeout=120)
+        alive = stray is not None and Path(f"/proc/{stray}").exists()
+    finally:
+        if stray:
+            try:
+                os.kill(stray, 9)
+            except OSError:
+                pass
+    assert c1 == 0 and p2.returncode == 0 and alive, (c1, p2.returncode, alive, out1[-400:], p2.stderr[-400:])
+    out2, c2 = p2.stdout + p2.stderr, p2.returncode
+    o2, k2, _ = rnd("r2", FAKE_BAD_ROW="b.json", FAKE_SUITE_OUT="Summary: 2 jobs, 0 incomplete\\n")
+    o3, k3, _ = rnd("r3", FAKE_SUITE_RC="2", FAKE_SUITE_OUT="Summary: 3 jobs, 1 incomplete\\n")
+    o4, k4, _ = rnd("r4", FAKE_SUITE_RC="1", FAKE_SUITE_OUT="")
+    assert (k2, k3, k4) == (2, 3, 4), (k2, k3, k4)
+    frames = card("run_round.sh: exit codes and lock", [
+        "One leaderboard round = suite + leaderboard + verify every",
+        "row. It is run unattended, so its exit code must say what",
+        "happened, and a stray child must not wedge the next round.",
+        "",
+        "Real script, with a fake interpreter standing in for",
+        "suite / leaderboard / verify (tests/test_run_round.py).",
+    ], 5.0, size=17)
+    frames += _term_card("1. round 1 leaves a stray background process", "scripts/run_round.sh", tail(out1, 4) + f"\n\nstray child pid {stray}: still running", c1, 5.0)
+    frames += _term_card("2. round 2 starts at once: lock is free", "scripts/run_round.sh   (stray still alive)", tail(out2, 4) + f"\n\nstray alive during round 2: {alive}", c2, 5.5)
+    frames += _term_card("3. exit 2: a row failed verify", "scripts/run_round.sh", tail(o2, 3), k2, 4.0)
+    frames += _term_card("4. exit 3: incomplete jobs, re-run", "scripts/run_round.sh", tail(o3, 3), k3, 4.0)
+    frames += _term_card("5. exit 4: suite crashed, no summary", "scripts/run_round.sh", tail(o4, 3, keys=("crash", "suite", "Summary", "no ")), k4, 4.0)
+    assert 10 <= len(frames) / FPS <= 40, len(frames) / FPS
+    return frames
+
+
+def suite_memory(work: Path) -> Frames:
+    import shutil
+
+    demo = work / "sm"
+    demo.mkdir()
+    shutil.copy(ROOT / "suites" / "example.toml", demo / "example.toml")
+
+    def rows() -> str:
+        out = []
+        for p in sorted((demo / "results").glob("*.json")):
+            if p.name in ("index.json", "gate.json"):
+                continue
+            d = json.loads(p.read_text())
+            am = (d.get("provenance") or {}).get("attempt_memory")
+            if am is None:
+                am = d.get("attempt_memory")
+            out.append(f"{d['task']:<17} attempt_memory={str(am).lower():<5} {p.name[-13:-5]}")
+        return "\n".join(out)
+
+    o1, c1 = _suite_cli(demo, "suite", "example.toml")
+    r1 = rows()
+    o2, c2 = _suite_cli(demo, "suite", "example.toml", "--no-attempt-memory")
+    r2 = rows()
+    o3, c3 = _suite_cli(demo, "suite", "example.toml")
+    o4, c4 = _suite_cli(demo, "suite", "example.toml", "--no-attempt-memory")
+    assert "SKIPPED" in o3 and "SKIPPED" in o4 and "SKIPPED" not in o2, (o2, o3, o4)
+    assert "attempt_memory=true" in r2 and "attempt_memory=false" in r2, r2
+    keep = lambda o: "\n".join(ln[:72] for ln in o.splitlines() if "unsolved" in ln or "SKIPPED" in ln)  # noqa: E731
+    frames = card("suite --no-attempt-memory (ablation)", [
+        "Attempt memory (fork-from-best + LESSONS.md) is on by",
+        "default. To measure what it is worth, run the same suite",
+        "with and without it:",
+        "",
+        "  robocoder suite example.toml",
+        "  robocoder suite example.toml --no-attempt-memory",
+        "",
+        "Each arm is recorded in the result; a resume only reuses",
+        "results from the SAME arm.",
+    ], 6.0, size=16)
+    frames += _term_card("1. default arm", "robocoder suite example.toml", keep(o1), c1, 4.0)
+    frames += _term_card("2. ablation arm: runs again, not skipped", "robocoder suite example.toml --no-attempt-memory", keep(o2), c2, 5.0)
+    frames += _term_card("3. the two result rows per task", "results/*.json -> attempt_memory", r2, None, 6.0)
+    frames += _term_card("4. resume each arm: both skipped", "robocoder suite example.toml  (and --no-attempt-memory)", keep(o3) + "\n--\n" + keep(o4), None, 6.0)
+    frames += card("Why it matters", [
+        "Two arms, one suite: you can attribute a score change",
+        "to attempt memory, and a resume never mixes the arms.",
+        "(fork-from-best.mp4 covers the feature itself.)",
+    ], 4.0, GOOD)
+    assert 10 <= len(frames) / FPS <= 40
+    return frames
+
+
+_WEB_CAP = r'''
+import { createRequire } from "node:module";
+import { spawn } from "node:child_process";
+import { resolve, join } from "node:path";
+const [root, outdir, modsDir] = process.argv.slice(2);
+const { chromium } = createRequire(resolve(modsDir, "package.json"))("@playwright/test");
+const python = process.env.ROBOCODER_PYTHON || "python3";
+const proc = spawn(python, [resolve(root, "web/tests/support/scripted_serve.py"), "slow"], { env: { ...process.env, PYTHONPATH: root }, stdio: ["ignore", "pipe", "pipe"] });
+const origin = await new Promise((ok, fail) => {
+  let out = ""; const t = setTimeout(() => fail(new Error("no start " + out)), 30000);
+  for (const s of [proc.stdout, proc.stderr]) s.on("data", (d) => { out += d; const m = out.match(/http:\/\/127\.0\.0\.1:\d+/); if (m) { clearTimeout(t); ok(m[0]); } });
+});
+const b = await chromium.launch({ channel: "chrome" });
+try {
+  const data = encodeURIComponent("/web/fixtures/workbench.json");
+  const page = await (await b.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+  await page.goto(`${origin}/web/index.html?data=${data}#/new`);
+  await page.locator("#nr-task").selectOption("cartpole_balance");
+  await page.locator("#nr-provider").selectOption("anthropic");
+  await page.locator("#nr-model").fill("claude-test-1");
+  await page.locator("#nr-attempts").fill("5");
+  await page.locator("#nr-key").fill("sk-ant-test-0123456789abcdefghij");
+  await page.screenshot({ path: join(outdir, "w1_form.png") });
+  await page.locator("#nr-start").click();
+  await page.locator("#strip a[aria-label^='Attempt 1, failed']").waitFor({ timeout: 60000 });
+  await page.screenshot({ path: join(outdir, "w2_live.png") });
+  await page.reload();
+  await page.locator("#live").waitFor({ timeout: 15000 });
+  await page.locator("#strip a[aria-label^='Attempt 1, failed']").waitFor();
+  await page.screenshot({ path: join(outdir, "w3_reattached.png") });
+  await page.locator("#btn-stop").click();
+  await page.locator("#runcard .line", { hasText: "was stopped" }).waitFor({ timeout: 90000 });
+  await page.screenshot({ path: join(outdir, "w4_stopped.png") });
+  await page.goto(`${origin}/web/index.html?data=${data}#/run/wb-claude-cartpole?a=1`);
+  await page.locator("#strip a[aria-current=step]").waitFor();
+  await page.screenshot({ path: join(outdir, "w5_explain.png") });
+  const ph = await (await b.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+  await ph.goto(`${origin}/web/index.html#/leaderboard`);
+  await ph.locator("#agents tbody tr").first().waitFor();
+  const box = ph.locator("#agents").locator("xpath=ancestor::*[contains(@class,'scroller')][1]");
+  const m = await box.evaluate((e) => ({ sw: e.scrollWidth, cw: e.clientWidth }));
+  const info = { ...m, page: await ph.evaluate(() => document.documentElement.scrollWidth) };
+  for (let i = 0; i <= 6; i++) {
+    await box.evaluate((e, f) => { e.scrollLeft = (e.scrollWidth - e.clientWidth) * f; }, i / 6);
+    await ph.waitForTimeout(80);
+    await ph.screenshot({ path: join(outdir, `m${i}.png`) });
+  }
+  info.pageScrollX = await ph.evaluate(() => window.scrollX);
+  console.log(JSON.stringify(info));
+} finally { await b.close(); proc.kill(); }
+'''
+_WEB_SHOTS: dict = {}
+
+
+def _web_shots() -> tuple[Path, dict]:
+    """Real Chrome captures against the scripted `robocoder serve` (web/tests/support/scripted_serve.py); cached per process."""
+    if _WEB_SHOTS:
+        return _WEB_SHOTS["dir"], _WEB_SHOTS["info"]
+    mods = next((p for p in (ROOT / "web", Path("/workspace/robocoder/web")) if (p / "node_modules").is_dir()), None)
+    if mods is None:
+        raise RuntimeError("no web/node_modules (run `npm ci` in web/)")
+    d = Path(tempfile.mkdtemp(prefix="webshots_"))
+    (d / "cap.mjs").write_text(_WEB_CAP)
+    env = dict(os.environ, ROBOCODER_PYTHON=os.environ.get("ROBOCODER_PYTHON", sys.executable))
+    r = subprocess.run(["node", str(d / "cap.mjs"), str(ROOT), str(d), str(mods)], capture_output=True, text=True, env=env, timeout=300)
+    if r.returncode:
+        raise RuntimeError(f"web capture failed:\n{r.stdout}\n{r.stderr[-1200:]}")
+    _WEB_SHOTS.update(dir=d, info=json.loads(r.stdout.strip().splitlines()[-1]))
+    return d, _WEB_SHOTS["info"]
+
+
+def _full_shot(path: Path, caption: str, color, seconds: float) -> Frames:
+    assert ImageDraw.Draw(Image.new("RGB", (W, H))).textbbox((16, 0), caption, font=font(16))[2] <= W - 12, caption
+    img = Image.new("RGB", (W, H), BG)
+    raw = Image.open(path).convert("RGB")
+    h = H - 36
+    r = raw.resize((int(raw.width * h / raw.height), h), Image.LANCZOS)
+    img.paste(r, ((W - r.width) // 2, 0))
+    ImageDraw.Draw(img).text((16, H - 28), caption, fill=color, font=font(16))
+    return [np.asarray(img)] * round(seconds * FPS)
+
+
+def workbench_followups(work: Path) -> Frames:
+    d, _ = _web_shots()
+    frames = card("Workbench follow-ups", [
+        "1. A live run survives a page reload: the Run screen",
+        "   re-attaches to it (the server reports active_run_id)",
+        "   and replays the attempts it missed.",
+        "2. Each failed attempt gets a plain-English explanation",
+        "   and a held-out seed count.",
+        "",
+        "Real Chrome against a real `robocoder serve` with a",
+        "scripted model, so no API key or network is used.",
+    ], 6.0, size=16)
+    frames += _full_shot(d / "w1_form.png", "New run form: task, provider, model, attempts, key", ACCENT, 4.0)
+    frames += _full_shot(d / "w2_live.png", "Run started: attempt 1 failed, attempt 2 running", ACCENT, 4.0)
+    frames += _full_shot(d / "w3_reattached.png", "After a page reload: the live run is back, attempt 1 kept", GOOD, 5.5)
+    frames += _full_shot(d / "w4_stopped.png", "Stop still works after the reload: run was stopped", GOOD, 4.0)
+    frames += _full_shot(d / "w5_explain.png", "A failed attempt: why it failed, in plain English", GOOD, 6.0)
+    frames += card("Why it matters", [
+        "A refresh no longer orphans a paid run, and a failed",
+        "attempt says what went wrong without reading logs.",
+    ], 3.5, GOOD)
+    assert all(f.std() > 5 for f in frames[:: FPS]), "blank frame"
+    assert 10 <= len(frames) / FPS <= 40
+    return frames
+
+
+def web_mobile(work: Path) -> Frames:
+    d, info = _web_shots()
+    assert info["sw"] > info["cw"] and info["page"] <= 391 and info["pageScrollX"] == 0, info
+    frames: Frames = []
+    full = Image.open(d / "m0.png").convert("RGB")
+    img = Image.new("RGB", (W, H), BG)
+    s = full.resize((int(full.width * H / full.height), H), Image.LANCZOS)
+    img.paste(s, (16, 0))
+    dr = ImageDraw.Draw(img)
+    x = 16 + s.width + 24
+    dr.text((x, 24), "Leaderboard at 390 px", fill=ACCENT, font=font(22))
+    for i, ln in enumerate(["Before (#102): the Agents table", "was wider than the phone, so the", "whole page scrolled sideways.", "",
+                            "Now the table scrolls inside its", "own box; the page stays put.", "",
+                            f"table {info['sw']} px in a {info['cw']} px box", f"page width {info['page']} px"]):
+        dr.text((x, 74 + i * 24), ln, fill=FG, font=font(16))
+    frames += [np.asarray(img)] * round(6.0 * FPS)
+    order = [0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1, 0]
+    for k in order:
+        raw = Image.open(d / f"m{k}.png").convert("RGB").crop((0, 480, 390, 710))
+        r = raw.resize((int(raw.width * 1.4), int(raw.height * 1.4)), Image.LANCZOS)
+        im = Image.new("RGB", (W, H), BG)
+        im.paste(r, ((W - r.width) // 2, 4))
+        ImageDraw.Draw(im).text((16, H - 30), f"scrolling the Agents box: page scrollX stays {info['pageScrollX']}", fill=GOOD, font=font(16))
+        frames += [np.asarray(im)] * 4
+    frames += card("Why it matters", [
+        "On a phone, a page that scrolls sideways hides the",
+        "leaderboard's header and buttons. Wide tables now scroll",
+        "inside their own box, and a Playwright test pins it.",
+    ], 4.0, GOOD)
+    assert all(f.std() > 5 for f in frames[:: FPS]), "blank frame"
+    assert 10 <= len(frames) / FPS <= 40, len(frames) / FPS
+    return frames
+
+
 FEATURES = {
     "egress": egress,
     "spec-draft": spec_draft_video,
@@ -2832,6 +3448,17 @@ FEATURES = {
     "regrade_verify": regrade_verify,
     "attempt-explanation": attempt_explanation,
     "fork-from-best": fork_from_best,
+    "verifyforge": verify_forge,
+    "verifyharden": verify_harden,
+    "qasweep": qa_sweep,
+    "scrubfix": scrub_fix,
+    "anticheatverdict": anticheat_verdict,
+    "egresshard": egress_hardening,
+    "agenterr": agent_error,
+    "roundtests": round_tests,
+    "suitemem": suite_memory,
+    "workbench2": workbench_followups,
+    "webmobile": web_mobile,
 }
 
 
