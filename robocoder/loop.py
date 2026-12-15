@@ -738,5 +738,11 @@ def save_result(result: RunResult, final_code: str, results_dir: Path, secrets: 
     atomic_write_text(results_dir / "controllers" / f"{stem}.py", final_code)
     path = results_dir / f"{stem}.json"
     data = redact_obj(json.loads(result.to_json()), secrets)  # redact values, never the JSON syntax
+    if secrets and result.chain and not result.regrades:
+        # the digest covers fields (agent error messages, leak audits) that redaction may rewrite on disk: seal the saved form
+        from robocoder.chain import result_digest
+
+        saved = RunResult.from_json(json.dumps(data))
+        data["chain"] = {**data["chain"], "result_sha256": result_digest(saved)}
     atomic_write_text(path, json.dumps(data, indent=2))
     return path

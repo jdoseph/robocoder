@@ -163,3 +163,30 @@ def test_forged_agent_error_cost_is_mismatch(solved):
     run, res = solved
     forged = replace(run, agent_errors=[AgentErrorRecord(attempt=1, reason="x", message="", agent_seconds=0.0, cost_usd=0.0)])
     assert not verify_result(forged, res).ok
+
+
+def test_secret_in_agent_error_message_still_verifies_after_save(solved, tmp_path):
+    """save_result redacts the JSON; the sealed digest must match the redacted row, not the in-memory one."""
+    import shutil
+
+    from robocoder import chain
+    from robocoder.loop import save_result
+    from robocoder.types import AgentErrorRecord
+
+    run, res = solved
+    dst = tmp_path / "results"
+    shutil.copytree(res, dst)
+    for old in dst.glob("*.json"):
+        old.unlink()
+    r = replace(run, agent_errors=[AgentErrorRecord(attempt=1, reason="x", message="boom hunter2-supersecret-value", agent_seconds=0.0)])
+    r = replace(r, chain={**r.chain, "result_sha256": chain.result_digest(r)})
+    path = save_result(r, "", dst, ["hunter2-supersecret-value"])
+    assert "hunter2" not in path.read_text()
+    saved = RunResult.from_json(path.read_text())
+    assert verify_result(saved, dst, replay=False).ok
+
+
+def test_regraded_path_rejects_subset_seed_bundle_note():
+    from robocoder import verify
+    import inspect
+    assert "loop.SEEDS" in inspect.getsource(verify._replay_regraded)

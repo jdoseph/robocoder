@@ -151,6 +151,8 @@ def _replay_regraded(run: RunResult, task, results_dir: Path, rep: VerifyReport)
     root = Path(results_dir).resolve()
     for a, e in zip(run.attempts, run.chain["attempts"]):
         b = json.loads(_gunzip_capped((root / e["replay_file"]).read_bytes()))
+        if sorted(int(s["seed"]) for s in b["report"]["seeds"]) != sorted(loop.SEEDS):
+            rep.problems.append(f"attempt {e['attempt']}: bundle report seeds are not the official seeds {sorted(loop.SEEDS)}")
         if a.passed != all(s.get("passed") for s in b["report"]["seeds"]):
             rep.problems.append(f"attempt {e['attempt']}: stored passed={a.passed} contradicts its bundle report")
     if run.attempts_used != len(run.attempts):
