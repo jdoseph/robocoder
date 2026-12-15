@@ -41,7 +41,8 @@ export ROBOCODER_HELDOUT_ROUND="$ROUND_ID"
 LOG="results/round-$ROUND_ID.log"
 exec 9>"results/round.lock"
 flock -n 9 || die "another round is already running (lock results/round.lock)"
-exec > >(tee -a "$LOG") 2>&1
+# fd 9 (the lock) is closed (9>&-) for every child so a stray background child cannot hold the lock after we exit
+exec > >(tee -a "$LOG" 9>&-) 2>&1
 
 rc=0
 echo "=== round $ROUND_ID start $(date -Is) ==="
@@ -57,7 +58,7 @@ fi
 
 # held-out salt: create only if missing (gitignored, never printed beyond its fingerprint)
 if [[ -z "${ROBOCODER_HELDOUT_SALT:-}" && ! -s .robocoder/heldout_salt ]]; then
-  $PY -m robocoder.cli heldout-salt --new || die "could not create held-out salt"
+  $PY -m robocoder.cli heldout-salt --new 9>&- || die "could not create held-out salt"
 else
   echo "held-out salt: existing (env or .robocoder/heldout_salt)"
 fi
@@ -79,11 +80,11 @@ if [[ "$TASKS" == "all" ]]; then TASKLIST='"all"'; else
   echo "tasks = $TASKLIST"
 } > "$SUITE"
 
-$PY -m robocoder.cli suite --dry-run "$SUITE" > /dev/null 2> results/.round-dryrun.err || { cat results/.round-dryrun.err >&2; die "invalid suite (bad task name or setting); nothing was run"; }
+$PY -m robocoder.cli suite --dry-run "$SUITE" > /dev/null 9>&- 2> results/.round-dryrun.err || { cat results/.round-dryrun.err >&2; die "invalid suite (bad task name or setting); nothing was run"; }
 rm -f results/.round-dryrun.err
 echo "--- suite (resume-safe; jobs run one at a time under nice -n 10) ---"
 suite_out="$(mktemp)"
-nice -n 10 $PY -m robocoder.cli suite "$SUITE" 2>&1 | tee "$suite_out"
+nice -n 10 $PY -m robocoder.cli suite "$SUITE" 9>&- 2>&1 | tee "$suite_out" 9>&-
 suite_rc=${PIPESTATUS[0]}
 echo "suite exit code: $suite_rc (0 all solved, 1 some graded unsolved: normal, 2 incomplete jobs)"
 incomplete="$(sed -n 's/^Summary:.* \([0-9][0-9]*\) incomplete.*/\1/p' "$suite_out" | tail -1)"
@@ -97,7 +98,7 @@ rm -f "$suite_out"
 echo "--- leaderboard ---"
 lb_args=()
 [[ "${ROUND_SKIP_AUDIT:-}" == 1 ]] && lb_args+=(--skip-audit)
-nice -n 10 $PY -m robocoder.cli leaderboard "${lb_args[@]}" || { echo "leaderboard failed"; rc=$(( rc > 5 ? rc : 5 )); }
+nice -n 10 $PY -m robocoder.cli leaderboard "${lb_args[@]}" 9>&- || { echo "leaderboard failed"; rc=$(( rc > 5 ? rc : 5 )); }
 
 echo "--- verify every row ---"
 n=0; bad=0
@@ -106,7 +107,7 @@ for f in results/*.json; do
   b="$(basename "$f")"
   [[ "$b" == index.json || "$b" == gate.json ]] && continue
   n=$((n + 1))
-  if nice -n 10 $PY -m robocoder.cli verify "$f" --results-dir results; then :; else bad=$((bad + 1)); echo "VERIFY FAILED: $b"; fi
+  if nice -n 10 $PY -m robocoder.cli verify "$f" --results-dir results 9>&-; then :; else bad=$((bad + 1)); echo "VERIFY FAILED: $b"; fi
 done
 echo "verified rows: $((n - bad))/$n"
 if [[ $n -eq 0 ]]; then echo "no result rows found"; rc=$(( rc > 6 ? rc : 6 )); fi

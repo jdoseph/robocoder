@@ -73,3 +73,85 @@ def test_unknown_task_is_config_error_not_incomplete(tmp_path):
     p = _run(tmp_path, ROUND_TASKS="no_such_task")
     assert p.returncode == 64 and "invalid suite" in p.stdout + p.stderr
     assert not list((tmp_path / "results").glob("2*.json"))
+
+
+# ---- exit codes 2/3/4 and lock fd hygiene, using a fake interpreter (no real suite run) ----
+
+_FAKE = """#!/usr/bin/env bash
+# fake ROUND_PYTHON: intercepts `-m robocoder.cli <sub>`; FAKE_* env picks the behaviour
+if [[ "$1" == "-m" && "$2" == "robocoder.cli" ]]; then
+  sub="$3"
+  case "$sub" in
+    heldout-salt) mkdir -p .robocoder; echo fakesalt > .robocoder/heldout_salt; exit 0;;
+    suite)
+      [[ "$4" == "--dry-run" ]] && exit 0
+      if [[ -n "${FAKE_SLEEPER:-}" ]]; then sleep 60 >/dev/null 2>&1 </dev/null & echo $! > "$FAKE_SLEEPER"; fi
+      printf '%b' "${FAKE_SUITE_OUT:-}"; exit "${FAKE_SUITE_RC:-0}";;
+    leaderboard) exit "${FAKE_LB_RC:-0}";;
+    verify) [[ "$(basename "$4")" == "${FAKE_BAD_ROW:-none}" ]] && exit 1; exit 0;;
+  esac
+fi
+exec "$REAL_PYTHON" "$@"
+"""
+
+
+def _fake_run(tmp_path, rows=("a.json", "b.json"), **env):
+    fake = tmp_path.parent / (tmp_path.name + "-fakepy")
+    fake.write_text(_FAKE)
+    fake.chmod(0o755)
+    res = tmp_path / "results"
+    res.mkdir(exist_ok=True)
+    for r in rows:
+        (res / r).write_text("{}")
+    return _run(tmp_path, ROUND_PYTHON=str(fake), REAL_PYTHON=sys.executable, **env)
+
+
+def _run_env(monkeypatch, **env):
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+
+
+def test_exit_2_when_a_row_fails_verify(tmp_path, monkeypatch):
+    _run_env(monkeypatch, FAKE_BAD_ROW="b.json", FAKE_SUITE_OUT="Summary: 2 jobs, 0 incomplete\\n")
+    p = _fake_run(tmp_path)
+    assert p.returncode == 2, p.stdout + p.stderr
+    assert "VERIFY FAILED: b.json" in p.stdout and "verified rows: 1/2" in p.stdout
+
+
+def test_exit_3_when_suite_reports_incomplete_jobs(tmp_path, monkeypatch):
+    _run_env(monkeypatch, FAKE_SUITE_RC="2", FAKE_SUITE_OUT="Summary: 3 jobs, 1 incomplete\\n")
+    p = _fake_run(tmp_path)
+    assert p.returncode == 3, p.stdout + p.stderr
+    assert "INCOMPLETE jobs" in p.stdout
+
+
+def test_exit_3_beats_verify_failure_only_by_size(tmp_path, monkeypatch):
+    # both 3 and 2 apply: the larger code wins
+    _run_env(monkeypatch, FAKE_SUITE_RC="2", FAKE_SUITE_OUT="Summary: 3 jobs, 1 incomplete\\n", FAKE_BAD_ROW="a.json")
+    assert _fake_run(tmp_path).returncode == 3
+
+
+def test_exit_4_when_suite_crashes_without_summary(tmp_path, monkeypatch):
+    _run_env(monkeypatch, FAKE_SUITE_RC="1", FAKE_SUITE_OUT="Traceback (most recent call last): boom\\n")
+    p = _fake_run(tmp_path)
+    assert p.returncode == 4, p.stdout + p.stderr
+    assert "no summary" in p.stdout
+
+
+def test_lock_not_leaked_to_background_children(tmp_path, monkeypatch):
+    import fcntl
+    pidfile = tmp_path.parent / (tmp_path.name + "-sleeper.pid")
+    _run_env(monkeypatch, FAKE_SLEEPER=str(pidfile), FAKE_SUITE_OUT="Summary: 1 jobs, 0 incomplete\\n")
+    try:
+        p = _fake_run(tmp_path)
+        assert p.returncode == 0, p.stdout + p.stderr
+        pid = int(pidfile.read_text())
+        os.kill(pid, 0)  # the stray child is still alive after the round ended
+        with open(tmp_path / "results" / "round.lock", "w") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)  # must not raise: the child holds no lock fd
+    finally:
+        if pidfile.exists():
+            try:
+                os.kill(int(pidfile.read_text()), 15)
+            except OSError:
+                pass

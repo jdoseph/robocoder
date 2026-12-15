@@ -20,4 +20,6 @@ Resume: after a crash or usage limit run the same command again. Pass the same `
 
 Exit code: 0 finished and every row verified (unsolved tasks are normal data), 2 a row failed `verify`, 3 incomplete jobs after the suite (agent error or usage limit; re-run the same command), 4 the suite crashed or printed no summary, 5 the leaderboard step failed, 6 no result rows, 64 bad settings, invalid suite or a round already running. When several apply the largest wins.
 
-Test: `tests/test_run_round.py` runs the script with the scripted agent in a temp dir (never with claude).
+The lock fd (9) is closed for every child process (`9>&-`), so a stray background child of the suite or an agent cannot keep the round locked after the script exits.
+
+Test: `tests/test_run_round.py` runs the script with the scripted agent in a temp dir (never with claude); exit codes 2, 3 and 4 and the lock-leak check use a fake `ROUND_PYTHON` that stubs `suite`/`leaderboard`/`verify`.
