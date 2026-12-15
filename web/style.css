@@ -142,6 +142,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .tbl td.agent a { font:500 15px var(--mono); color:var(--ink) }
 .tbl .faint { color:var(--faint) }
 .scroller { overflow-x:auto }
+.scroller.pad { padding:6px; margin:-6px } /* room for the 3px focus ring + offset that overflow would clip */
 #bytask { border-collapse:separate; border-spacing:4px }
 #bytask th { font:400 13px var(--mono); color:var(--ink-2); max-width:110px; min-width:80px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:center; padding:0 2px 4px }
 #bytask th.agent, #bytask td.agent { position:sticky; left:0; background:var(--surface); text-align:left; font:500 14px var(--mono); color:var(--ink); z-index:1; min-width:120px; max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
