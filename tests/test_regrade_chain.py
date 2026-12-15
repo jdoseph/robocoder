@@ -250,7 +250,7 @@ def test_regraded_row_score_must_equal_last_attempt_score(regraded):
     # sealed-entry check or the score check must reject it; either way it must not verify
     forged = _rechain(replace(new, score=0.4321))
     rep = verify_result(forged, res)
-    assert not rep.ok
+    assert not rep.ok and any("last attempt score" in p or "regrade" in p for p in rep.problems), rep.problems
 
 
 def test_regraded_solved_row_must_score_one(regraded):
@@ -258,4 +258,4 @@ def test_regraded_solved_row_must_score_one(regraded):
     new = load(path)
     forged = _rechain(replace(new, solved=True, score=0.5, attempts=[*new.attempts[:-1], replace(new.attempts[-1], score=0.5)]))
     rep = verify_result(forged, res)
-    assert not rep.ok
+    assert not rep.ok and any("must score 1.0" in p or "regrade" in p for p in rep.problems), rep.problems
