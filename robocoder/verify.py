@@ -132,12 +132,12 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
             ctrl = Path(tmp) / "controller.py"
             ctrl.write_text(b["controller"], encoding="utf-8")
             report = evaluate(task, ctrl, seeds, Path(tmp) / "eval", render=False)
-        if rec_a is not None and rec_a.passed and not all(s.passed for s in report.seeds):
-            rep.problems.append(f"{tag}: row says passed=True but the re-run fails visible seeds")
             prefix_problems = {
                 s.seed: _prefix_problems(tag, s, b["seeds"][str(s.seed)], Path(tmp) / "eval")
                 for s in report.seeds if expect.get(s.seed, {}).get("failure_reason") == "wall_timeout"
             }
+        if rec_a is not None and rec_a.passed and not all(s.passed for s in report.seeds):
+            rep.problems.append(f"{tag}: row says passed=True but the re-run fails visible seeds")
         for s in report.seeds:
             rep.seeds_replayed += 1
             stored, rec = expect.get(s.seed, {}), b["seeds"][str(s.seed)]
