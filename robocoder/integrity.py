@@ -30,10 +30,15 @@ def _label(run: RunResult) -> str:
     return run.agent if not run.model or run.model == "default" else f"{run.agent} ({run.model})"
 
 
+def is_leak_flagged(run: RunResult) -> bool:
+    """The leak audit (robocoder/leakaudit.py) found the agent reading or mentioning answer files, task sources, held-out seeds or the salt."""
+    return (run.leak_audit or {}).get("status") == "flagged"
+
+
 def is_publishable(run: RunResult, results_dir: Path | None = None) -> bool:
-    """Salted held-out seeds + complete provenance (resolved model, CLI version, attempt budget) + hash chain present. With results_dir the chain is also verified
+    """Salted held-out seeds + complete provenance + no leak flag (resolved model, CLI version, attempt budget) + hash chain present. With results_dir the chain is also verified
     against the replay files there (a tampered or missing bundle makes the row unpublishable)."""
-    ok = run.heldout_mode == "salted" and provenance_complete(run)
+    ok = run.heldout_mode == "salted" and provenance_complete(run) and not is_leak_flagged(run)
     if ok and results_dir is not None:
         from robocoder.chain import verify_chain
 
@@ -48,6 +53,8 @@ def row_mode(run: RunResult) -> str:
     """How the row is graded and shown: ranked-eligible, public-dev (marked, never ranked) or legacy (pre-provenance)."""
     if run.heldout_mode != "salted":
         return "public-dev"
+    if is_leak_flagged(run):
+        return "leak-flagged"
     return "eligible" if is_publishable(run) else "legacy"
 
 

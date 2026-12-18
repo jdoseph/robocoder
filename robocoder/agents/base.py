@@ -158,6 +158,25 @@ def _roots_for(exe_path: Path, real_exe: Path, home: Path) -> list[Path]:
     return roots
 
 
+# Subdirectories of a CLI's own (read-write) state dir that hold past sessions: transcripts, tool output and scratch
+# checkouts from earlier agent runs. They can contain copies of reference controllers or task sources, so the jail
+# overlays them with an empty tmpfs (writable for the current run, discarded afterwards).
+HISTORY_DIRS: tuple[str, ...] = (
+    "projects", "sessions", "session-env", "shell-snapshots", "backups", "todos", "history", "file-history",
+    "brain", "conversations", "scratch", "log", "persistent_terminals", "crashes",
+)
+
+
+def _history_masks(rw_binds: Sequence[Path]) -> list[str]:
+    args: list[str] = []
+    for p in rw_binds:
+        if p.is_dir():
+            for name in HISTORY_DIRS:
+                if (p / name).is_dir():
+                    args += ["--tmpfs", str(p / name)]
+    return args
+
+
 def _agent_bwrap_cmd(
     cmd: list[str],
     workdir: Path,
@@ -230,6 +249,7 @@ def _agent_bwrap_cmd(
             if dest not in seen_dests:
                 seen_dests.add(dest)
                 args += ["--bind", dest, dest]
+    args += _history_masks(rw_binds)
 
     if egress_sock_dir is not None:
         # no network interfaces in the jail; the only way out is the relay -> unix socket -> host allowlist proxy
@@ -288,6 +308,11 @@ def run_cli_ex(
     start = time.monotonic()
     workdir = Path(workdir).resolve()
     effective_jail = resolve_jail_mode(jail)
+    if jail == "auto" and effective_jail == "none":
+        # fail closed: an unjailed agent can `find /` and read every reference controller and task source
+        return CliRun(False, 0.0, "refusing to run the agent CLI without a filesystem jail: bubblewrap (bwrap) is not available "
+                                  "and --jail auto will not silently fall back. Install bubblewrap, or pass --jail none to accept "
+                                  "that the agent can read the whole filesystem (such runs are not isolated).")
     env = filtered_env(env_allow, workdir)
     proxy: egress.EgressProxy | None = None
     sock_dir: str | None = None

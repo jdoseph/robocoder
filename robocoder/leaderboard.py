@@ -360,7 +360,7 @@ RANKING_HEADER = ["rank", "agent", "tasks", "min trials / task", "pass rate (95%
 
 
 def ranking_table(runs: list[RunResult]) -> tuple[list[str], list[list[str]]]:
-    """Ranking over ranking-eligible runs only (salted + provenance + chain); public-dev and legacy rows are excluded.
+    """Ranking over ranking-eligible runs only (salted + provenance + chain); public-dev, legacy and leak-flagged rows are excluded.
 
     Pass rate = pooled solved / complete trials per agent, Wilson 95% CI. Mean score = mean over scored trials with the
     normal-approximation CI of robocoder.stats.mean_ci. Sorted by pass rate, then mean score, then label. An agent with
@@ -388,8 +388,10 @@ def ranking_table(runs: list[RunResult]) -> tuple[list[str], list[list[str]]]:
 def excluded_note(runs: list[RunResult], chain_failed: int = 0) -> str:
     pd = sum(1 for r in runs if row_mode(r) == "public-dev")
     legacy = sum(1 for r in runs if row_mode(r) == "legacy")
+    leaked = sum(1 for r in runs if row_mode(r) == "leak-flagged")
+    leak_part = f" {leaked} leak-flagged result(s) (the agent read or mentioned answer files) are excluded from the ranking too." if leaked else ""
     extra = f" {chain_failed} result(s) failed chain verification (tampered or missing replay files) and are excluded too." if chain_failed else ""
-    return f"{pd} public-dev and {legacy} legacy (salted, no provenance or chain) results are listed in the tables below but excluded from the ranking.{extra}"
+    return f"{pd} public-dev and {legacy} legacy (salted, no provenance or chain) results are listed in the tables below but excluded from the ranking.{leak_part}{extra}"
 
 
 def markdown_table(table: Table) -> str:
