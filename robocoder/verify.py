@@ -134,9 +134,21 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
             report = evaluate(task, ctrl, seeds, Path(tmp) / "eval", render=False)
         if rec_a is not None and rec_a.passed and not all(s.passed for s in report.seeds):
             rep.problems.append(f"{tag}: row says passed=True but the re-run fails visible seeds")
+            prefix_problems = {
+                s.seed: _prefix_problems(tag, s, b["seeds"][str(s.seed)], Path(tmp) / "eval")
+                for s in report.seeds if expect.get(s.seed, {}).get("failure_reason") == "wall_timeout"
+            }
         for s in report.seeds:
             rep.seeds_replayed += 1
             stored, rec = expect.get(s.seed, {}), b["seeds"][str(s.seed)]
+            if s.seed in prefix_problems:
+                # Host-speed cutoff: where the real-time limit bites depends on machine load, so neither the stored verdict
+                # nor the full-length hashes are reproducible. The stored prefix still has to replay bit-exactly.
+                rep.problems += prefix_problems[s.seed]
+                if not prefix_problems[s.seed]:
+                    rep.notes.append(f"{tag} seed {s.seed}: stored as wall_timeout (host-speed cutoff); stored prefix replays bit-exactly, "
+                                     f"full-length hashes and verdict not compared")
+                continue
             if bool(stored.get("passed")) != s.passed:
                 rep.problems.append(f"{tag} seed {s.seed}: stored passed={stored.get('passed')} but re-run passed={s.passed}")
             for key in ("trajectory_sha256", "action_log_sha256"):
@@ -149,6 +161,22 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
         if run.solved != last.passed:
             rep.problems.append(f"row says solved={run.solved} but the last attempt says passed={last.passed}")
     _heldout(run, task, results_dir, rep)
+
+
+def _prefix_problems(tag: str, s, rec: dict, eval_dir: Path) -> list[str]:
+    """Compare a stored wall_timeout seed's recorded obs/actions with the same prefix of the re-run's own recording."""
+    from robocoder.replay_record import load_json
+
+    where = f"{tag} seed {s.seed}"
+    try:
+        mine = load_json(eval_dir / s.replay_file)
+    except Exception as exc:
+        return [f"{where}: re-run recorded no replay to compare the stored wall_timeout prefix ({type(exc).__name__})"]
+    old = rec.get("replay") or {}
+    n_obs, n_act = len(old.get("obs", [])), len(old.get("actions", []))
+    if not n_obs or len(mine["obs"]) < n_obs or mine["obs"][:n_obs] != old["obs"] or mine["actions"][:n_act] != old["actions"]:
+        return [f"{where}: stored wall_timeout prefix ({n_obs} steps) does not replay bit-exactly (prefix diverges on re-run)"]
+    return []
 
 
 def _replay_regraded(run: RunResult, task, results_dir: Path, rep: VerifyReport) -> None:

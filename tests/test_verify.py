@@ -189,3 +189,53 @@ def test_no_replay_still_rejects_solved_with_low_score(solved, tmp_path):
     forged = _rechain(replace(run, solved=True, score=0.5, attempts=[*run.attempts[:-1], replace(run.attempts[-1], score=0.5)]))
     rep = verify_result(forged, res, replay=False)
     assert not rep.ok and any("must score 1.0" in p for p in rep.problems)
+
+
+# --- host-speed (wall_timeout) seeds: stored verdict is load-dependent, the stored prefix must still replay bit-exactly --------
+def _with_wall_timeout_seed(solved, tmp_path, steps=40, corrupt=False):
+    """Clone the fixture and rewrite attempt 1 seed 0 as a truncated wall_timeout (as in row 621a323406224259), re-chained."""
+    from robocoder import chain as C
+    from robocoder.replay_record import ReplayRecorder, action_log_hash
+
+    run, res = clone(solved, tmp_path)
+    ents = []
+    for e in run.chain["attempts"]:
+        f = res / e["replay_file"]
+        b = json.loads(gzip.decompress(f.read_bytes()))
+        if e["attempt"] == 1:
+            rec = b["seeds"]["0"]
+            r = rec["replay"]
+            r_obs, r_act = r["obs"][:steps], r["actions"][: steps - 1]
+            if corrupt:
+                r_act[5] = [x + 1e-3 for x in r_act[5]]
+            rr = ReplayRecorder()
+            rr.obs, rr.actions = r_obs, r_act
+            chain = rr.chain()
+            r.update(obs=r_obs, actions=r_act, chain=[c[:16] for c in chain], trajectory_sha256=chain[-1], termination="controller_failure")
+            rec["trajectory_sha256"], rec["action_log_sha256"] = chain[-1], action_log_hash(r_act)
+            s = next(x for x in b["report"]["seeds"] if x["seed"] == 0)
+            s.update(passed=False, failure_reason="wall_timeout", trajectory_sha256=chain[-1], action_log_sha256=rec["action_log_sha256"],
+                     message="episode exceeded the 30 s wall-clock limit (at t=0.39 s)")
+            b["report_sha256"] = C.sha256_hex(C.canonical(b["report"]))
+        blob = C.encode_bundle(b)
+        f.write_bytes(blob)
+        ents.append({**{k: e[k] for k in ("attempt", "controller_sha256", "heldout_report_sha256", "replay_file", "truncation", "bytes")},
+                     "report_sha256": b["report_sha256"], "replay_sha256": C.sha256_hex(blob)})
+    forged = replace(run, chain=C.build_chain(run.run_id, run.task_hash, ents, run.chain["result_sha256"]))
+    assert C.verify_chain(forged, res) == []
+    return forged, res
+
+
+def test_wall_timeout_seed_replays_by_prefix_not_by_final_hash(solved, tmp_path):
+    """A seed stored as wall_timeout was cut off by host load, so the re-run legitimately runs longer: the stored prefix
+    must match bit-exactly, but the full-length hashes and the cut-off verdict must not read as a mismatch."""
+    run, res = _with_wall_timeout_seed(solved, tmp_path)
+    rep = verify_result(run, res)
+    assert rep.ok, rep.problems
+    assert any("wall_timeout" in n for n in rep.notes)
+
+
+def test_wall_timeout_seed_with_diverging_prefix_is_mismatch(solved, tmp_path):
+    run, res = _with_wall_timeout_seed(solved, tmp_path, corrupt=True)
+    rep = verify_result(run, res)
+    assert not rep.ok and any("prefix" in p for p in rep.problems)
