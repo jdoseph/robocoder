@@ -11,7 +11,7 @@ from robocoder.loop import find_completed_result, new_run_id, solve
 from robocoder.tasks import get_task
 from robocoder.types import RunResult
 
-REPO = Path(__file__).resolve().parent.parent
+LEGACY = Path(__file__).resolve().parent / "fixtures" / "legacy_results"  # frozen 8-hex rows; never the live results/
 
 
 def test_new_run_ids_are_16_hex_and_unique():
@@ -31,7 +31,7 @@ def test_solve_uses_long_run_id_in_every_filename(tmp_path: Path):
 
 
 def test_old_8_hex_results_still_load(tmp_path: Path):
-    src = sorted(p for p in (REPO / "results").glob("*.json") if p.name not in ("index.json", "gate.json"))
+    src = sorted(p for p in LEGACY.glob("*.json"))
     assert src, "repo ships legacy results"
     res = tmp_path / "results"
     res.mkdir()
@@ -52,7 +52,7 @@ def test_old_8_hex_results_still_load(tmp_path: Path):
 def test_mixed_old_and_new_ids_coexist(tmp_path: Path):
     res = tmp_path / "results"
     run = solve(get_task("cartpole_balance"), ScriptedAgent(), 1, tmp_path / "runs", res, render=False)
-    old = next(p for p in (REPO / "results").glob("*_scripted_cartpole_balance_*.json"))
+    old = next(p for p in LEGACY.glob("*_scripted_cartpole_balance_*.json"))
     shutil.copy(old, res / old.name)
     ids = {r.run_id for r in load_results(res)}
     assert run.run_id in ids and len(ids) == 2

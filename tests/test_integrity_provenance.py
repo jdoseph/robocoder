@@ -117,8 +117,7 @@ def test_solve_records_provenance_and_max_attempts(tmp_path: Path):
 
 
 def test_provenance_roundtrip_and_old_results_load_none():
-    repo = Path(__file__).resolve().parent.parent
-    old = next(p for p in (repo / "results").glob("*.json") if p.name != "index.json")
+    old = next((Path(__file__).resolve().parent / "fixtures" / "legacy_results").glob("*.json"))
     r = RunResult.from_json(old.read_text())
     assert r.provenance is None
     assert "provenance" not in json.loads(r.to_json())  # old results re-serialise byte-compatibly

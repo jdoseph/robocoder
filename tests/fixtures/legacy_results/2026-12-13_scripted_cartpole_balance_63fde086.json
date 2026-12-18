@@ -1,0 +1,75 @@
+{
+  "agent": "scripted",
+  "model": "default",
+  "task": "cartpole_balance",
+  "solved": false,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "pole_fell"
+      ],
+      "agent_seconds": 0.0,
+      "eval_seconds": 1.29,
+      "message": "seed 0: pole angle reached 0.37 rad at t=0.42 s (limit 0.35)",
+      "controller_code": "def control(obs: dict, t: float) -> list[float]:\n    return [0.0] * 1\n",
+      "diff_from_previous": "",
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "clip": "clips/63fde086_a1.mp4",
+      "heldout_passed": null,
+      "heldout_pass_rate": null
+    }
+  ],
+  "total_wall_seconds": 1.39,
+  "started_at": "2026-12-13T00:29:17+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "cfa179c",
+  "run_id": "63fde086",
+  "heldout_passed": null,
+  "heldout_pass_rate": null,
+  "jail": null,
+  "isolation": null,
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "public-dev",
+  "heldout_round": null,
+  "heldout_salt_fingerprint": null,
+  "trial": 0,
+  "max_attempts": null,
+  "task_version": 2,
+  "task_hash": "aa0599402b074b64f97e0e0fdebefbf27991c807ecb7f0eac665b808a5d4bebc",
+  "regrades": [
+    {
+      "regraded_at": "2026-12-13T03:36:27+00:00",
+      "git_commit": "bb6342d",
+      "previous": {
+        "solved": false,
+        "task_version": null,
+        "task_hash": null,
+        "heldout_passed": null,
+        "heldout_pass_rate": null,
+        "heldout_mode": null,
+        "heldout_round": null,
+        "heldout_salt_fingerprint": null
+      },
+      "new": {
+        "solved": false,
+        "task_version": 2,
+        "task_hash": "aa0599402b074b64f97e0e0fdebefbf27991c807ecb7f0eac665b808a5d4bebc",
+        "heldout_passed": null,
+        "heldout_pass_rate": null,
+        "heldout_mode": "public-dev",
+        "heldout_round": null,
+        "heldout_salt_fingerprint": null
+      },
+      "failure_reasons": [
+        "pole_fell"
+      ],
+      "message": "seed 0: pole angle reached 0.37 rad at t=0.42 s (limit 0.35)"
+    }
+  ]
+}
