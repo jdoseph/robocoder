@@ -54,7 +54,8 @@ Metric definitions (shared with web/app.js):
 - Leak flags (last column): ``flagged / audited`` over every run of the agent whose ``leak_audit`` is
   present (runs predating T6 are not audited; ``-`` when none are). A flagged run means the agent
   log or workdir read or mentioned a reference controller, task source, held-out seed or salt file.
-  It is evidence, not a verdict, and never changes pass rate or ranking.
+  A leak-flagged run is excluded from the ranking table (it is never ranking-eligible, whatever its provenance) and is
+  listed with a leak-flagged count in the exclusion note; the unfiltered tables still show it so the flag stays visible.
 - Per-task matrix cell: ``"-"`` if no runs; ``"⚠ incomplete: usage limit"`` (agent_limit) or ``"⚠ incomplete: agent crash"`` (agent_error)
   if only incomplete runs; for 1 complete trial, ``"✓ <att> att, <dur>"`` or
   ``"✗ <att> att"``; for ``n >= 2`` complete trials with ``k`` solved,
