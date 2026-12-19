@@ -1,0 +1,279 @@
+/* Shared foreman mascot styles and motion (docs/MASCOT.md).
+   All @keyframes animate transform and opacity only. No inline styles anywhere. */
+
+.foreman {
+  --fm-amber: #ffbf5a;
+  --fm-amber-dim: #c98f3c;
+  --fm-screen: #0d0e10;
+  --fm-rim: #f4f2ee;
+  --fm-hat: #d9704a;
+  --fm-pass: #3fbf6a;
+  --fm-fail: #e5484d;
+  --fm-spring: cubic-bezier(.34, 1.56, .64, 1);
+  display: block;
+  max-width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.foreman:not([width]) { width: 100%; }
+.foreman:focus { outline: none; }
+.foreman:focus-visible { outline: 3px solid var(--ink, #1c1d1a); outline-offset: 2px; border-radius: 12px; }
+
+.foreman .screen { fill: var(--fm-screen); }
+.foreman .rim { fill: var(--fm-rim); }
+.foreman .hat { fill: var(--fm-hat); }
+.foreman .eye {
+  fill: var(--fm-amber);
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform .28s var(--fm-spring), opacity .2s ease;
+}
+.foreman .eye-l,
+.foreman .eye-r {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform .28s var(--fm-spring);
+}
+.foreman .arc,
+.foreman .under {
+  fill: none;
+  stroke: var(--fm-amber);
+  stroke-width: 9;
+  stroke-linecap: round;
+  opacity: 0;
+  transition: opacity .18s ease;
+}
+.foreman .under { stroke-width: 5; }
+.foreman .gaze { transition: transform .4s var(--fm-spring); }
+
+/* Expressions */
+.foreman[data-expr="focused"] .eye { transform: scaleY(.45); }
+.foreman[data-expr="happy"] .eye { opacity: 0; }
+.foreman[data-expr="happy"] .arc { opacity: 1; }
+.foreman[data-expr="confused"] .eye-l .eye { transform: scale(.45) translateY(6px); }
+.foreman[data-expr="confused"] .eye-r .eye { transform: rotate(-14deg) scaleY(.8); }
+.foreman[data-expr="sleepy"] .eye { transform: scaleY(.22) translateY(14px); opacity: .75; }
+.foreman[data-expr="determined"] .eye { transform: scaleY(.62); }
+.foreman[data-expr="determined"] .under { opacity: 1; }
+
+/* Body / eye / chest keyframes (transform and opacity only) */
+@keyframes bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+@keyframes roll {
+  0%, 100% { transform: rotate(0); }
+  50% { transform: rotate(6deg); }
+}
+@keyframes blink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  95% { transform: scaleY(.08); }
+}
+@keyframes scan {
+  0%, 18% { transform: translateX(-14px); }
+  45%, 62% { transform: translateX(14px); }
+  88%, 100% { transform: translateX(-14px); }
+}
+@keyframes ring {
+  0% { transform: scale(.7); opacity: .9; }
+  100% { transform: scale(1.8); opacity: 0; }
+}
+@keyframes hop {
+  0% { transform: translateY(0); }
+  35% { transform: translateY(-10px) scale(1.02, .98); }
+  65% { transform: translateY(0) scale(.98, 1.02); }
+  100% { transform: translateY(0); }
+}
+@keyframes droop {
+  0% { transform: translateY(0); }
+  100% { transform: translateY(3px) rotate(-2deg); }
+}
+@keyframes retry {
+  0% { transform: translateY(3px) rotate(-2deg); }
+  40% { transform: translateY(-4px); }
+  100% { transform: translateY(0) rotate(0); }
+}
+
+/* Blink (applied to .eye-l / .eye-r so determined's scaleY(.62) on .eye composes) */
+.foreman.idle-blink:not(.no-loops)[data-expr="neutral"] .eye-l,
+.foreman.idle-blink:not(.no-loops)[data-expr="neutral"] .eye-r,
+.foreman.idle-blink:not(.no-loops)[data-expr="determined"] .eye-l,
+.foreman.idle-blink:not(.no-loops)[data-expr="determined"] .eye-r {
+  animation: blink 4.2s ease-in-out infinite;
+}
+
+/* Thinking eye-scan */
+.foreman:not(.no-loops)[data-expr="focused"] .gaze {
+  animation: scan 2.4s ease-in-out infinite;
+}
+
+/* Chest light */
+.foreman .chest { fill: var(--fm-amber); opacity: .85; transition: fill .3s ease; }
+.foreman .chest-ring {
+  fill: none;
+  stroke: var(--fm-amber);
+  stroke-width: 3;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.foreman .chest-check,
+.foreman .chest-x {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 3.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+}
+.foreman[data-chest="running"] .chest { fill: var(--fm-amber); }
+.foreman[data-chest="running"] .chest-ring { opacity: .9; }
+.foreman:not(.no-loops)[data-chest="running"] .chest-ring { animation: ring 1.4s ease-out infinite; }
+.foreman[data-chest="pass"] .chest { fill: var(--fm-pass); }
+.foreman[data-chest="pass"] .chest-check { opacity: 1; }
+.foreman[data-chest="fail"] .chest { fill: var(--fm-fail); }
+.foreman[data-chest="fail"] .chest-x { opacity: 1; }
+
+/* Hat hover/focus tip (transition on .hat-tip; composes with state motion on .hat-g) */
+.foreman .hat-tip {
+  transform-box: fill-box;
+  transform-origin: 80% 100%;
+  transition: transform .35s var(--fm-spring);
+}
+@media (hover: hover) {
+  .foreman:hover .hat-tip,
+  a:hover .foreman .hat-tip {
+    transform: rotate(-9deg) translateY(-3px);
+  }
+}
+.foreman:focus-visible .hat-tip,
+a:focus-visible .foreman .hat-tip {
+  transform: rotate(-9deg) translateY(-3px);
+}
+
+/* Per-state hat motion */
+.foreman .hat-g,
+.foreman .antenna-tip,
+.foreman .arm { transform-box: fill-box; }
+.foreman .hat-g { transform-origin: 50% 100%; }
+.foreman .antenna-tip { fill: var(--fm-amber); opacity: 0; transform-origin: center; }
+.foreman .arm { transform-origin: 30% 0%; }
+
+@keyframes hat-settle {
+  0%, 100% { transform: rotate(-3deg); }
+  50% { transform: rotate(3deg); }
+}
+@keyframes hat-tilt {
+  0%, 18% { transform: rotate(9deg) translateX(2px); }
+  45%, 62% { transform: rotate(-9deg) translateX(-2px); }
+  88%, 100% { transform: rotate(9deg) translateX(2px); }
+}
+@keyframes antenna-blink {
+  0%, 14% { opacity: .15; transform: scale(1); }
+  20%, 40% { opacity: 1; transform: scale(1.25); }
+  48%, 60% { opacity: .15; transform: scale(1); }
+  66%, 86% { opacity: 1; transform: scale(1.25); }
+  94%, 100% { opacity: .15; transform: scale(1); }
+}
+@keyframes hat-nod {
+  0%, 50%, 100% { transform: translateY(0) rotate(0); }
+  25% { transform: translateY(3px) rotate(4deg); }
+  75% { transform: translateY(3px) rotate(-4deg); }
+}
+@keyframes hat-pop {
+  0%, 50% { transform: translateY(0) rotate(0) scale(1, 1); }
+  58% { transform: translateY(2px) scale(1.06, .9); }
+  68% { transform: translateY(-30px) rotate(0) scale(.97, 1.05); }
+  78% { transform: translateY(-32px) rotate(90deg); }
+  88% { transform: translateY(0) rotate(0) scale(1.1, .82); }
+  93% { transform: translateY(-5px) scale(.97, 1.05); }
+  100% { transform: translateY(0) rotate(0) scale(1, 1); }
+}
+@keyframes hat-slump {
+  0%, 8% { transform: translateY(0) rotate(0); }
+  26%, 52% { transform: translateY(44px) rotate(-5deg); }
+  60% { transform: translateY(28px) rotate(-2deg); }
+  68% { transform: translateY(-3px) rotate(1deg); }
+  76%, 100% { transform: translateY(0) rotate(0); }
+}
+@keyframes arm-nudge {
+  0%, 50% { transform: rotate(0); }
+  60% { transform: rotate(118deg); }
+  68% { transform: rotate(108deg); }
+  80%, 100% { transform: rotate(0); }
+}
+@keyframes hat-tug {
+  0%, 62%, 100% { transform: translateY(0) rotate(0); }
+  70% { transform: translateY(8px) rotate(2deg) scale(1.02, .95); }
+  76% { transform: translateY(-1px); }
+  82% { transform: translateY(0); }
+}
+@keyframes hat-slide {
+  0%, 10% { transform: translateY(0) rotate(0); }
+  60%, 85% { transform: translateY(40px) rotate(3deg); }
+  100% { transform: translateY(0) rotate(0); }
+}
+
+/* idle (neutral) */
+.foreman:not(.no-loops):not(.foreman-sm)[data-motion="idle"] .hat-g,
+.foreman:not(.no-loops):not(.foreman-sm):not([data-motion])[data-expr="neutral"] .hat-g {
+  animation: hat-settle 6.4s ease-in-out infinite;
+}
+/* thinking (focused) */
+.foreman:not(.no-loops):not(.foreman-sm)[data-motion="thinking"] .hat-g,
+.foreman:not(.no-loops):not(.foreman-sm):not([data-motion])[data-expr="focused"] .hat-g {
+  animation: hat-tilt 2.4s ease-in-out infinite;
+}
+.foreman:not(.no-loops):not(.foreman-sm)[data-motion="thinking"] .antenna-tip,
+.foreman:not(.no-loops):not(.foreman-sm):not([data-motion])[data-expr="focused"] .antenna-tip {
+  animation: antenna-blink 2.4s ease-in-out infinite;
+}
+/* running */
+.foreman:not(.no-loops):not(.foreman-sm)[data-motion="running"] .hat-g {
+  animation: hat-nod 3.2s ease-in-out infinite;
+}
+/* pass (happy) - once on the site */
+.foreman:not(.no-loops):not(.foreman-sm)[data-motion="pass"] .hat-g,
+.foreman:not(.no-loops):not(.foreman-sm):not([data-motion])[data-expr="happy"] .hat-g {
+  animation: hat-pop 3.6s var(--fm-spring) 1;
+}
+/* fail (confused) - once on the site */
+.foreman:not(.no-loops):not(.foreman-sm)[data-motion="fail"] .hat-g,
+.foreman:not(.no-loops):not(.foreman-sm):not([data-motion])[data-expr="confused"] .hat-g {
+  animation: hat-slump 4.8s ease-in-out 1;
+}
+.foreman:not(.no-loops):not(.foreman-sm)[data-motion="fail"] .arm,
+.foreman:not(.no-loops):not(.foreman-sm):not([data-motion])[data-expr="confused"] .arm {
+  animation: arm-nudge 4.8s var(--fm-spring) 1;
+}
+/* retry (determined) - once on the site */
+.foreman:not(.no-loops):not(.foreman-sm)[data-motion="retry"] .hat-g,
+.foreman:not(.no-loops):not(.foreman-sm):not([data-motion])[data-expr="determined"] .hat-g {
+  animation: hat-tug 3s var(--fm-spring) 1;
+}
+/* sleepy */
+.foreman:not(.no-loops):not(.foreman-sm)[data-motion="sleepy"] .hat-g,
+.foreman:not(.no-loops):not(.foreman-sm):not([data-motion])[data-expr="sleepy"] .hat-g {
+  animation: hat-slide 8s ease-in-out infinite;
+}
+
+/* Motion helper classes for later slices */
+.foreman-bob { animation: bob 4s ease-in-out infinite; }
+.foreman-hop { animation: hop .6s var(--fm-spring) 1; }
+.foreman-droop { animation: droop .45s var(--fm-spring) 1 forwards; }
+.foreman-retry { animation: retry .5s var(--fm-spring) 1; }
+
+@media (prefers-reduced-motion: reduce) {
+  .foreman,
+  .foreman *,
+  .foreman-bob,
+  .foreman-hop,
+  .foreman-droop,
+  .foreman-retry {
+    animation: none !important;
+    transition: none !important;
+  }
+  .foreman .hat-tip {
+    transform: none !important;
+  }
+}

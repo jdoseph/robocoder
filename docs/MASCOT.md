@@ -1,6 +1,6 @@
 # Mascot: foreman
 
-Status: planned. The kit exists; the site does not use it yet. Placement and test plan: `INTEGRATION.md` in the kit (`/workspace/robocoder-spec/mascot/INTEGRATION.md`).
+Status: Slice 1 built (shared SVG component `web/mascot.js`, styles/motion `web/mascot.css`, and PNG assets in `web/mascot/`); site pages are not wired yet (slices 2+). Placement and test plan: `INTEGRATION.md` in the kit (`/workspace/robocoder-spec/mascot/INTEGRATION.md`).
 
 ## Who foreman is
 
@@ -10,7 +10,7 @@ Joseph Do picked the design on 2026-12-19. The tone is serious, clean and premiu
 
 ## Assets
 
-The kit lives in `/workspace/robocoder-spec/mascot/`, outside this repo. **The assets are not in the repo yet; Neon adds them together with the code** (slice 1 of `INTEGRATION.md`). Do not commit the kit before then.
+The kit lives in `/workspace/robocoder-spec/mascot/`, outside this repo. **Slice 1 shipped:** the shippable PNG assets (`foreman-default.png`, `expr-*.png`, `chest-*.png`, `pose-*.png`, `favicon-*.png`) are now in `web/mascot/` together with `web/mascot.js` and `web/mascot.css` (`reference-foreman.jpg` and `gen/` remain outside the repo).
 
 | file | use |
 |---|---|

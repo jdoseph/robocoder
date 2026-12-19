@@ -1,0 +1,8 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body { background: #eceae6; color: #222; font: 14px system-ui, sans-serif; padding: 16px; }
+.fixture-main { max-width: 100%; }
+#focus-park { margin-bottom: 12px; }
+.fixture-stage { padding-top: 56px; display: flex; justify-content: center; max-width: 100%; }
+.fixture-narrow { width: 140px; max-width: 100%; margin-top: 24px; }
+.fixture-small { display: flex; align-items: center; gap: 16px; margin-top: 24px; }
