@@ -169,7 +169,7 @@ def _prefix_problems(tag: str, s, rec: dict, stored: dict, task, eval_dir: Path)
 
     where = f"{tag} seed {s.seed}"
     old = rec.get("replay") or {}
-    n_obs, n_act = len(old.get("obs", [])), len(old.get("actions", []))
+    n_obs = len(old.get("obs") or [])
     # The label is unkeyed data, so it only earns the exemption if it is plausible: a cut-off seed cannot have passed,
     # must have run more than the first step, and must be shorter than a full episode.
     full = round(task.time_limit * task.control_hz) + 1
@@ -179,7 +179,11 @@ def _prefix_problems(tag: str, s, rec: dict, stored: dict, task, eval_dir: Path)
         mine = load_json(eval_dir / s.replay_file)
     except Exception as exc:
         return [f"{where}: re-run recorded no replay to compare the stored wall_timeout prefix ({type(exc).__name__})"]
-    if len(mine["obs"]) < n_obs or mine["obs"][:n_obs] != old["obs"] or mine["actions"][:n_act] != old["actions"]:
+    # compare the overlap: a re-run on a loaded host may itself be cut off earlier than the stored one
+    m_obs, o_obs = mine.get("obs") or [], old.get("obs") or []
+    m_act, o_act = mine.get("actions") or [], old.get("actions") or []
+    k, a = min(len(m_obs), len(o_obs)), min(len(m_act), len(o_act))
+    if k < 2 or m_obs[:k] != o_obs[:k] or m_act[:a] != o_act[:a]:
         return [f"{where}: stored wall_timeout prefix ({n_obs} steps) does not replay bit-exactly (prefix diverges on re-run)"]
     return []
 

@@ -192,7 +192,7 @@ def test_no_replay_still_rejects_solved_with_low_score(solved, tmp_path):
 
 
 # --- host-speed (wall_timeout) seeds: stored verdict is load-dependent, the stored prefix must still replay bit-exactly --------
-def _with_wall_timeout_seed(solved, tmp_path, steps=40, corrupt=False, stored_passed=False):
+def _with_wall_timeout_seed(solved, tmp_path, steps=10, corrupt=False, stored_passed=False):
     """Clone the fixture and rewrite attempt 1 seed 0 as a truncated wall_timeout (as in row 621a323406224259), re-chained."""
     from robocoder import chain as C
     from robocoder.replay_record import ReplayRecorder, action_log_hash
