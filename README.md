@@ -38,7 +38,7 @@ def reset(seed: int) -> None:  # optional
     ...
 ```
 
-Controllers may import numpy, math, and the standard library. Each seed runs in a bubblewrap per-trial jail (`bwrap+audit_hook`, with a 1 GiB memory cap, CPU/per-step time limits, no network, and no repo/`$HOME` visibility) plus static AST and runtime anti-cheat checks (`robocoder/anticheat.py`), and agent CLIs also run inside a per-attempt bubblewrap jail (`--jail auto|bwrap|none`) whose network is limited to the model API hosts (`--egress allowlist|off`, [video](docs/videos/egress.mp4)).
+Controllers may import numpy, math, and the standard library. Each seed runs in a bubblewrap per-trial jail (`bwrap+audit_hook`, with a 1 GiB memory cap, CPU/per-step time limits, no network, and no repo/`$HOME` visibility) plus static AST and runtime anti-cheat checks (`robocoder/anticheat.py`), and agent CLIs also run inside a per-attempt bubblewrap jail (`--jail auto|bwrap|none`) whose network is limited to the model API hosts (`--egress allowlist|off`).
 
 ## Tasks
 
@@ -65,65 +65,12 @@ Every task ships a reference controller (it passes all seeds in tests; on 250 he
 
 See [LEADERBOARD.md](LEADERBOARD.md). The leaderboard is labelled **preview** (banner above, generated from real data by `robocoder leaderboard`) until the scoring-integrity gate holds; see [Scoring integrity](docs/ARCHITECTURE.md#scoring-integrity). Only salted, provenance-recorded, hash-chained results are ranked, by pooled pass rate with a Wilson 95% CI; public-dev results are marked and excluded. Only real runs are recorded in `results/`. Alongside headline binary pass rate, `LEADERBOARD.md` and the web viewer report a secondary `partial credit` column (`100%` only on solved runs, failures capped at `99%`, crashes and safety trips `0%`). A last `leak flags` column (`flagged / audited` runs, `-` for runs predating the audit) shows how many runs had an agent log or workdir touching reference controllers, task sources or held-out seeds; it is evidence only and never affects ranking. The web app in `web/` shows the same leaderboard plus an episode viewer: each attempt's clip, failure reason, controller code, and the diff from the previous attempt. Serve the repo root (`node web/server.mjs`) and open `/web/`.
 
-## Features and videos
+## Features
 
-Each feature has a short video in `docs/videos/`; [docs/FEATURES.md](docs/FEATURES.md) says what it is and why it exists.
+[docs/FEATURES.md](docs/FEATURES.md) says what each feature is and why it exists.
 
 What to build next, ranked: [docs/MUST_HAVES.md](docs/MUST_HAVES.md).
 
-- [Feedback loop](docs/videos/feedback_loop.mp4)
-- [Task suite](docs/videos/task_suite.mp4)
-- [Sandbox](docs/videos/sandbox.mp4)
-- [Episode report](docs/videos/episode_report.mp4)
-- [Leaderboard](docs/videos/leaderboard.mp4)
-- [robocoder verify: re-derive a score certificate](docs/videos/verify.mp4)
-- [regrade keeps certificates valid: verify before/after a regrade](docs/videos/regrade_verify.mp4)
-- [Held-out seeds](docs/videos/heldout_seeds.mp4)
-- [Fork from best attempt + lessons file](docs/videos/fork-from-best.mp4)
-- [Held-out seed rotation](docs/videos/heldout-rotation.mp4)
-- [Grader audit suite](docs/videos/grader-audit.mp4)
-- [Per-trial jail](docs/videos/jail.mp4)
-- [Task versions + regrade](docs/videos/task-versioning.mp4)
-- [Safety envelope](docs/videos/safety-envelope.mp4)
-- [Multi-trial scores](docs/videos/multi-trial.mp4)
-- [Suite resume](docs/videos/suite-resume.mp4)
-- [SO-101 reach task](docs/videos/so101.mp4)
-- [SO-101 pick-and-place task](docs/videos/so101_pick_place.mp4)
-- [Safety envelope, part 2: workspace + floor](docs/videos/safety-envelope-2.mp4)
-- [Adapters: any coding CLI on the leaderboard](docs/videos/adapters.mp4)
-- [Deterministic replay](docs/videos/deterministic-replay.mp4)
-- [Cost per success](docs/videos/cost-per-success.mp4)
-- [Errored attempts](docs/videos/errored-attempts.mp4)
-- [Anti-cheat detectors](docs/videos/anti-cheat.mp4)
-- [Leak audit](docs/videos/leak-audit.mp4)
-- [Domain randomization on held-out seeds](docs/videos/domain-randomization.mp4)
-- [Partial credit](docs/videos/partial-credit.mp4)
-- [Playground shell (read-only `#/play`)](docs/videos/playground-shell.mp4)
-- [Custom tasks from the command line (`run --spec`)](docs/videos/custom-spec-cli.mp4)
-- [Plain-English task builder (`spec draft`)](docs/videos/spec-draft.mp4)
-- [Custom spec domain randomization (held-out seeds)](docs/videos/custom-spec-randomization.mp4)
-- [`robocoder serve` (guarded local server for the viewer)](docs/videos/serve.mp4)
-- [`robocoder serve` run flow (POST /api/runs, SSE, cancel, key never persisted)](docs/videos/serve-run-flow.mp4)
-- [Scoring integrity (preview gate, provenance, hash chain, CI ranking)](docs/videos/scoring-integrity.mp4)
-- [Scoring fixes (clip seed, CPU-time limits, env allowlist, so101 reference)](docs/videos/scoring-fixes.mp4)
-- [Pinned environment (dependency lock)](docs/videos/pinned-env.mp4)
-- [Task ladder: three harder tasks (cartpole_swingup, block_push_wall, acrobot_swingup)](docs/videos/task-ladder.mp4)
-- [verify forged-field rejection](docs/videos/verifyforge.mp4)
-- [verify hardening (score and provenance)](docs/videos/verifyharden.mp4)
-- [QA sweep repro tests](docs/videos/qasweep.mp4)
-- [scrub_tree fail-closed](docs/videos/scrubfix.mp4)
-- [runtime anti-cheat fail-closed](docs/videos/anticheatverdict.mp4)
-- [egress hardening](docs/videos/egresshard.mp4)
-- [agent error messages](docs/videos/agenterr.mp4)
-- [run_round.sh exit codes](docs/videos/roundtests.mp4)
-- [suite attempt-memory ablation](docs/videos/suitemem.mp4)
-- [workbench follow-ups](docs/videos/workbench2.mp4)
-- [leaderboard mobile overflow fix](docs/videos/webmobile.mp4)
-- [Failure feedback (first failure, signal summary, clipping)](docs/videos/failure-feedback.mp4)
-- [Event frames and plots (frames at contact/drop/limit/fall, signal and action PNGs)](docs/videos/event-frames.mp4)
-- [Attempt explanations (plain-English why it failed / what changed)](docs/videos/attempt-explanation.mp4)
-- [Viewer chain verification and diagnostics (browser-side hash check, first-failure panel)](docs/videos/viewer-chain-verify.mp4)
-- [Workbench frontend: Run and Leaderboard screens](docs/videos/workbench.mp4)
 
 Design docs: [architecture](docs/ARCHITECTURE.md), [frontend](docs/FRONTEND.md), [harness roadmap](docs/HARNESS_ROADMAP.md), [competitors](docs/COMPETITORS.md), [QA](docs/QA.md), [harness landscape](docs/HARNESS_LANDSCAPE.md).
 

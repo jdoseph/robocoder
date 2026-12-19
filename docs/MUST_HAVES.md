@@ -35,7 +35,6 @@ The front half exists. DeepMind's [robotics-antigravity-plugin](https://github.c
 - Robots: SO-101 reach and pick-and-place in sim, safety envelope parts 1-2 (R3 sim slice).
 - Agents: config-driven TOML adapters for Codex, Gemini CLI, Aider and Cursor.
 - Playground: read-only `#/play` shell (slice 1), typed custom task spec with check terms and `robocoder spec check` (slice 2), `HttpLlmAgent` with streaming and cancel (slice 3, library only), slice 4 design for `robocoder serve` (not built). Since `317c1cd`: `robocoder run --spec` / `--task custom_<hash12>` (`54aefdf`).
-- 28 feature videos in `docs/videos/` (26 at `317c1cd`).
 
 **Since the scan (`317c1cd` to `b10abf8`), audit bugs 1, 5, 6 and 9 below were fixed:** attempt clip shows the first failing seed (`4943f21`), per-step controller timeouts use CPU time with wall clock as a backstop (`29daac4`, follow-up `b10abf8`, #76), CLI agents get an environment allowlist (`dad8f19`), and the so101_reach reference handles targets behind the base with the xfail removed (`dc692e8`).
 
