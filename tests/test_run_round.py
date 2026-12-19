@@ -84,7 +84,11 @@ if [[ "$1" == "-m" && "$2" == "robocoder.cli" ]]; then
   case "$sub" in
     heldout-salt) mkdir -p .robocoder; echo fakesalt > .robocoder/heldout_salt; exit 0;;
     suite)
-      [[ "$4" == "--dry-run" ]] && exit 0
+      if [[ "$4" == "--dry-run" ]]; then
+        [[ -n "${FAKE_DRY_FAIL:-}" ]] && { echo "bad task: nope" >&2; exit 2; }
+        exit 0
+      fi
+      if [[ -n "${FAKE_HANG:-}" ]]; then touch "$FAKE_HANG"; exec sleep 30; fi
       if [[ -n "${FAKE_SLEEPER:-}" ]]; then sleep 60 >/dev/null 2>&1 </dev/null & echo $! > "$FAKE_SLEEPER"; fi
       printf '%b' "${FAKE_SUITE_OUT:-}"; exit "${FAKE_SUITE_RC:-0}";;
     leaderboard) exit "${FAKE_LB_RC:-0}";;
@@ -169,3 +173,63 @@ def test_lock_not_leaked_to_background_children(tmp_path, monkeypatch):
                 os.kill(int(pidfile.read_text()), 15)
             except OSError:
                 pass
+
+
+# ---- temp-file hygiene (TMPDIR is private to each test so leaks are visible) ----
+
+def _tmpdir(tmp_path, monkeypatch):
+    td = tmp_path.parent / (tmp_path.name + "-tmp")
+    td.mkdir()
+    _run_env(monkeypatch, TMPDIR=str(td))
+    return td
+
+
+def test_temp_files_removed_after_normal_run(tmp_path, monkeypatch):
+    td = _tmpdir(tmp_path, monkeypatch)
+    _run_env(monkeypatch, FAKE_SUITE_OUT="Summary: 1 jobs, 0 incomplete\\n")
+    p = _fake_run(tmp_path)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert list(td.iterdir()) == []
+    assert not list((tmp_path / "results").glob(".round-dryrun*"))
+
+
+def test_temp_files_removed_on_sigterm_during_suite(tmp_path, monkeypatch):
+    import signal
+    import time
+    td = _tmpdir(tmp_path, monkeypatch)
+    ready = tmp_path.parent / (tmp_path.name + "-ready")
+    _run_env(monkeypatch, FAKE_HANG=str(ready))
+    fake = tmp_path.parent / (tmp_path.name + "-fakepy")
+    fake.write_text(_FAKE)
+    fake.chmod(0o755)
+    (tmp_path / "results").mkdir()
+    e = {**os.environ, "ROUND_DIR": str(tmp_path), "ROUND_PYTHON": str(fake), "REAL_PYTHON": sys.executable,
+         "ROUND_AGENT": "scripted", "ROUND_TASKS": "cartpole_balance", "ROUND_TRIALS": "2", "ROUND_ID": "t1",
+         "ROUND_ALLOW_PREVIEW": "1"}
+    proc = subprocess.Popen(["bash", str(SCRIPT)], env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            start_new_session=True)
+    try:
+        for _ in range(100):
+            if ready.exists():
+                break
+            time.sleep(0.1)
+        assert ready.exists(), "suite step never started"
+        assert list(td.iterdir()), "expected the suite temp file to exist mid-run"
+        os.killpg(proc.pid, signal.SIGTERM)  # like a terminal/service kill: whole group
+        proc.communicate(timeout=30)
+        assert proc.returncode == 143
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+    assert list(td.iterdir()) == []
+
+
+def test_dry_run_error_printed_and_exit_64_without_leftovers(tmp_path, monkeypatch):
+    td = _tmpdir(tmp_path, monkeypatch)
+    _run_env(monkeypatch, FAKE_DRY_FAIL="1")
+    p = _fake_run(tmp_path)
+    assert p.returncode == 64, p.stdout + p.stderr
+    out = p.stdout + p.stderr  # the script merges stderr into stdout (tee)
+    assert "bad task: nope" in out and "invalid suite" in out
+    assert not list((tmp_path / "results").glob(".round-dryrun*"))
+    assert list(td.iterdir()) == []

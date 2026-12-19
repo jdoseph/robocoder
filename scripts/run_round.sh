@@ -42,9 +42,16 @@ LOG="results/round-$ROUND_ID.log"
 exec 9>"results/round.lock"
 flock -n 9 || die "another round is already running (lock results/round.lock)"
 # fd 9 (the lock) is closed (9>&-) for every child so a stray background child cannot hold the lock after we exit
-exec > >(tee -a "$LOG" 9>&-) 2>&1
+# the log tee ignores INT/TERM so it outlives the script long enough to flush the last lines (no SIGPIPE on shutdown)
+exec > >(trap "" INT TERM; exec tee -a "$LOG" 9>&-) 2>&1
 
 rc=0
+# temp files (suite output, dry-run stderr) are removed on any exit; INT/TERM exit with the usual 128+signal
+suite_out=""; dry_err=""
+cleanup() { rm -f -- "$suite_out" "$dry_err"; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 echo "=== round $ROUND_ID start $(date -Is) ==="
 echo "agent=$AGENT model=$MODEL tasks=$TASKS trials=$TRIALS max_attempts=$ATTEMPTS timeout=${ROUND_TIMEOUT:-default}"
 echo "harness git: $(git -C "$REPO" rev-parse HEAD 2>/dev/null 9>&- || echo unknown)$(git -C "$REPO" status --porcelain -- robocoder pyproject.toml 2>/dev/null 9>&- | grep -q . && echo ' (dirty)')"
@@ -80,10 +87,11 @@ if [[ "$TASKS" == "all" ]]; then TASKLIST='"all"'; else
   echo "tasks = $TASKLIST"
 } > "$SUITE"
 
-$PY -m robocoder.cli suite --dry-run "$SUITE" > /dev/null 9>&- 2> results/.round-dryrun.err || { cat results/.round-dryrun.err >&2; die "invalid suite (bad task name or setting); nothing was run"; }
-rm -f results/.round-dryrun.err
+dry_err="$(mktemp "results/.round-dryrun.XXXXXX")" || die "cannot create temp file in results/"
+$PY -m robocoder.cli suite --dry-run "$SUITE" > /dev/null 9>&- 2> "$dry_err" || { cat "$dry_err" >&2; die "invalid suite (bad task name or setting); nothing was run"; }
+rm -f -- "$dry_err"; dry_err=""
 echo "--- suite (resume-safe; jobs run one at a time under nice -n 10) ---"
-suite_out="$(mktemp)"
+suite_out="$(mktemp)" || die "cannot create temp file"
 nice -n 10 $PY -m robocoder.cli suite "$SUITE" 9>&- 2>&1 | tee "$suite_out" 9>&-
 suite_rc=${PIPESTATUS[0]}
 echo "suite exit code: $suite_rc (0 all solved, 1 some graded unsolved: normal, 2 incomplete jobs)"
@@ -93,7 +101,7 @@ if [[ $suite_rc -ne 0 ]] && { ! grep -qE '^Summary:| SKIPPED ' "$suite_out" || {
 elif [[ "${incomplete:-0}" -gt 0 || $suite_rc -gt 2 ]]; then
   echo "INCOMPLETE jobs (agent error or usage limit): re-run the same command to retry only those"; rc=3
 fi
-rm -f "$suite_out"
+rm -f -- "$suite_out"; suite_out=""
 
 echo "--- leaderboard ---"
 lb_args=()

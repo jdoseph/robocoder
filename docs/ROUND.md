@@ -23,3 +23,5 @@ Exit code: 0 finished and every row verified (unsolved tasks are normal data), 2
 The lock fd (9) is closed for every child process (`9>&-`), so a stray background child of the suite or an agent cannot keep the round locked after the script exits.
 
 Test: `tests/test_run_round.py` runs the script with the scripted agent in a temp dir (never with claude); exit codes 2, 3 and 4 and the lock-leak check use a fake `ROUND_PYTHON` that stubs `suite`/`leaderboard`/`verify`.
+
+Temp files: the suite output capture (`mktemp`) and the dry-run stderr (a unique `results/.round-dryrun.XXXXXX`, so concurrent rounds in one checkout cannot clobber each other) are removed by an `EXIT` trap; `INT`/`TERM` exit 130/143 after cleanup. The dry-run error is still printed on failure (exit 64). Tests cover cleanup after a normal run, after SIGTERM during the suite, and the dry-run error path.
