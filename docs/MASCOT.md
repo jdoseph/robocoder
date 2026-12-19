@@ -20,7 +20,7 @@ The kit lives in `/workspace/robocoder-spec/mascot/`, outside this repo. **The a
 | `chest-pass.png`, `chest-running.png`, `chest-fail.png` | chest light states |
 | `pose-front.png`, `pose-three-quarter.png`, `pose-waving.png`, `pose-cube.png` | full-body poses for docs, README and the hero |
 | `favicon-512.png`, `favicon-32.png`, `favicon-16.png` | head icon |
-| `face.html` | the live SVG face: 6 expressions, blink, thinking scan, chest states, in pure HTML/CSS/SVG |
+| `face.html` | the live SVG face: 6 expressions, blink, thinking scan, chest states, per-state hat motion (`data-motion`), hover tip, in pure HTML/CSS/SVG |
 | `INTEGRATION.md` | slice brief for Neon |
 | `gen/` | drafts and rejected variants; not part of the kit, never ship |
 
@@ -63,11 +63,29 @@ Principles: springy but subtle, never in the way of reading results. Easing is `
 | thinking eye-scan | `data-expr="focused"` while an episode runs | `scan` on the eye group: 0-18% `translateX(-14px)`, 45-62% `translateX(14px)`, 88-100% `translateX(-14px)` (SVG units) | 2.4s, `ease-in-out`, infinite. Chest ring: `ring` 0% `scale(.7)` opacity .9, 100% `scale(1.8)` opacity 0, 1.4s `ease-out`, infinite |
 | expression change | any `data-expr` change | eyes `transform` and `opacity` transition | .28s transform with `--spring`; .2s opacity `ease` |
 | happy hop, chest turns green | pass | `hop`: 0% `translateY(0)`, 35% `translateY(-10px) scale(1.02, .98)`, 65% `translateY(0) scale(.98, 1.02)`, 100% `translateY(0)`. Chest fill goes green with the check fading in | 0.6s `--spring`, once. Chest fill .3s `ease` |
-| sad droop, chest turns red | fail | `droop`: 0% `translateY(0)`, 100% `translateY(3px) rotate(-2deg)` held (`forwards`); hat tilts with it. Chest red with the x | 0.45s `--spring`, once, then holds until the state changes |
-| determined retry | next attempt begins after a fail | `retry`: 0% `translateY(3px) rotate(-2deg)` (the droop), 40% `translateY(-4px)`, 100% `translateY(0) rotate(0)`; a short nod, then back to the scan | 0.5s `--spring`, once |
-| hat tip | hover or keyboard focus on the mascot (when it is interactive or sits inside a link) | `tip`: 0% `rotate(0)`, 50% `rotate(-8deg) translateY(-3px)`, 100% `rotate(-6deg) translateY(-2px)` on the hat group, origin at the hat's right edge; reverses on blur | 0.3s `--spring`. Apply on `:hover` inside `@media (hover: hover)` and on `:focus-visible` |
+| sad droop, chest turns red | fail | `droop`: 0% `translateY(0)`, 100% `translateY(3px) rotate(-2deg)` held (`forwards`) on the body. Chest red with the x. The hat does not just follow the body: it has its own `hat-slump` (see the hat table) | 0.45s `--spring`, once, then holds until the state changes |
+| determined retry | next attempt begins after a fail | `retry`: 0% `translateY(3px) rotate(-2deg)` (the droop), 40% `translateY(-4px)`, 100% `translateY(0) rotate(0)`; a short nod, then back to the scan. The hat has its own `hat-tug` | 0.5s `--spring`, once |
+| hat tip | **hover or keyboard focus only**, not a state motion (when the mascot is interactive or sits inside a link) | rotate -9deg and lift 3px on the `.hat-tip` group (`transform: rotate(-9deg) translateY(-3px)`), origin at the hat's right edge (`80% 100%`); a `transition`, so it reverses on blur | 0.35s `--spring`. Apply only on `:hover` inside `@media (hover: hover)` and on `:focus-visible` |
 
-Loops (bob, blink, scan, ring) run only while visible. Keep them to the one or two foremans on screen; the small inline mascot (header, favicon-size spots) has no loops, only the chest and expression change.
+### Hat motion per state
+
+Every state has its own hat motion, so the states read differently at a glance even without looking at the eyes. The old generic hat tip is no longer a state motion; it stays only as the hover/focus interaction (last row above).
+
+Two nested groups keep the motions from fighting: `.hat-tip` (outer, hover/focus transition) and `.hat-g` (inner, per-state animation, origin `50% 100%`, `transform-box: fill-box`). The hat is drawn after (in front of) the face screen, so it can cover the eyes. The motion is chosen by `data-motion` on the face SVG; when `data-motion` is absent it follows `data-expr` (neutral = idle, focused = thinking, happy = pass, confused = fail, sleepy = sleepy, determined = retry). `running` is only reachable with an explicit `data-motion="running"`.
+
+| state (`data-motion`) | hat does | keyframes | duration, easing |
+|---|---|---|---|
+| idle (neutral) | slow settle wobble | `hat-settle`: 0% / 100% `rotate(-3deg)`, 50% `rotate(3deg)` | 6.4s, `ease-in-out`, infinite |
+| thinking (focused) | tilts to one side, then the other, in sync with the eye scan; the notch antenna blinks amber | `hat-tilt`: 0-18% `rotate(9deg) translateX(2px)`, 45-62% `rotate(-9deg) translateX(-2px)`, 88-100% back to the first pose. `antenna-blink` on an amber copy of the antenna tip: opacity .15 to 1 and `scale(1)` to `scale(1.25)`, two blinks per loop | both 2.4s, `ease-in-out`, infinite (same period as `scan`) |
+| running | steady small nod, in rhythm with the wheel micro-roll and body bob | `hat-nod`: 0% / 50% / 100% `translateY(0) rotate(0)`, 25% `translateY(3px) rotate(4deg)`, 75% `translateY(3px) rotate(-4deg)`. On the face-only SVG there is no wheel; the nod still runs | 3.2s, `ease-in-out`, infinite (same period as `roll` and `bob`) |
+| pass (happy) | pops up 30px, quarter spin in the air, lands with a small squash and a tiny rebound; chest turns green | `hat-pop`: 0-50% rest, 58% `translateY(2px) scale(1.06,.9)` (wind-up), 68% `translateY(-30px) scale(.97,1.05)`, 78% `translateY(-32px) rotate(90deg)`, 88% `translateY(0) rotate(0) scale(1.1,.82)` (squash), 93% `translateY(-5px) scale(.97,1.05)`, 100% rest | 3.6s `--spring` in the demo loop; once on the site |
+| fail (confused) | slumps down over the eyes and holds, then he pushes it back up; chest turns red | `hat-slump`: 0-8% rest, 26-52% `translateY(34px) rotate(-5deg)` (44px on the face-only SVG), 60% about 28px (22px on the body), 68% `translateY(-3px) rotate(1deg)`, 76-100% rest. Full body: the gripper arm does `arm-nudge`: 0-50% `rotate(0)`, 60% `rotate(118deg)` about the shoulder, 68% `rotate(108deg)`, 80-100% `rotate(0)`. Face-only: the hat's own nudge back up stands in for the arm | 4.8s demo loop, once on the site. Hat `ease-in-out`, arm `--spring` |
+| retry (determined) | quick brim tug down and back | `hat-tug`: 0-62% rest, 70% `translateY(7px)` (8px on the face-only SVG) `rotate(2deg) scale(1.02,.95)`, 76% `translateY(-1px)`, 82% rest | 3s `--spring` demo loop; once on the site |
+| sleepy | slowly slides forward over the eyes, holds, slides back | `hat-slide`: 0-10% rest, 60-85% `translateY(30px) rotate(3deg)` (40px on the face-only SVG), 100% rest | 8s, `ease-in-out`, infinite |
+
+Distances: the full-body figure uses the smaller translate, the face-only SVG the larger one, because the face screen is scaled differently; the hat must cover the eyes in both. All of it is `transform` and `opacity` only. "Once on the site" means `animation-iteration-count: 1` for pass, fail and retry (the demo page loops them so they can be reviewed); idle, thinking, running and sleepy loop.
+
+Loops (bob, blink, scan, ring, and the looping hat motions: settle, tilt, nod, slide) run only while visible. Keep them to the one or two foremans on screen; the small inline mascot (header, favicon-size spots) has no loops, only the chest and expression change, and its hat stays at rest apart from the hover/focus tip.
 
 ### prefers-reduced-motion: reduce
 
@@ -77,14 +95,15 @@ Loops (bob, blink, scan, ring) run only while visible. Keep them to the one or t
 }
 ```
 
-All motion is off: no bob, roll, blink, scan, ring pulse, hop, droop, retry or hat tip, and no expression or chest transitions. State stays visible because it lives in static attributes: the chosen expression's eye shape, the chest colour, the check or x, and the ring drawn at rest. `web/style.css` already has a `prefers-reduced-motion` rule for `.mark-run`, `.dot` and `.btn`; the mascot CSS adds its own block. A test emulates `reduce` and asserts `getAnimations()` is empty on the mascot and that `data-expr` / `data-chest` still render.
+All motion is off: no bob, roll, blink, scan, ring pulse, hop, droop, retry, no per-state hat motion (settle, tilt, nod, pop, slump, tug, slide), no antenna blink, no arm nudge, no hat tip, and no expression or chest transitions. In every state the hat is static in its resting position (no transform, so it is never left slumped over the eyes or mid-spin), and the antenna tip copy stays hidden or at rest. State stays visible because it lives in static attributes: the chosen expression's eye shape, the chest colour, the check or x, and the ring drawn at rest. `web/style.css` already has a `prefers-reduced-motion` rule for `.mark-run`, `.dot` and `.btn`; the mascot CSS adds its own block. A test emulates `reduce` and asserts `getAnimations()` is empty on the mascot and that `data-expr` / `data-chest` still render.
 
 ### 390 px behavior
 
 - The large hero foreman (docs page, `#/` empty state) scales with its container: `width: min(100%, 200px)` at 390 px (about 260 px on desktop). It sits above the text, centred, not beside it.
 - Small mascots (header, loading) are fixed at 28 px high and keep their place in the header, which already wraps under 700 px. The `Runs` drawer toggle and nav stay reachable, and the page must not scroll sideways (page `scrollWidth` <= 390).
 - No mascot is allowed to push a result below the fold on a run page. At 390 px the run page shows no foreman larger than the 28 px header one except in the empty and error views, which have nothing else to show.
-- Touch has no hover: the hat tip is hover/focus only, so it never gates anything. Loops stay on, subject to reduced motion.
+- Each state's hat motion must still read at 390 px wide, where the large hero is about 200 px: tilt (thinking), nod (running), pop with spin (pass), slump over the eyes (fail), brim tug (retry) and slide (sleepy) all move the hat by at least 3 px and are visible at that size; they stay inside the figure's box so nothing overflows (the pass pop rises 30px in SVG units, so leave headroom above the hat in the hero container). The 28 px and 40 px mascots do not play per-state hat motion.
+- Touch has no hover: the hat tip is hover/focus only, so it never gates anything. The per-state hat motions are not hover-gated and play on touch, subject to reduced motion.
 
 ## Rules
 
