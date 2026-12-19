@@ -99,3 +99,32 @@ def test_nested_gzip_dropped(tmp_path):
     dropped: list = []
     scrub_tree(tmp_path, [SECRET], dropped)
     assert not p.exists() and dropped == [p]
+
+
+def test_hardlink_not_written_through(tmp_path):
+    outside = tmp_path / "outside" / "o.txt"
+    outside.parent.mkdir()
+    outside.write_text(f"keep {SECRET}")
+    outside.chmod(0o640)
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    link = tree / "l.txt"
+    import os
+    os.link(outside, link)
+    scrub_tree(tree, [SECRET])
+    assert SECRET not in link.read_text()
+    assert outside.read_text() == f"keep {SECRET}"
+    assert outside.stat().st_mode & 0o777 == 0o640
+    assert link.stat().st_nlink == 1
+
+
+def test_hardlink_readonly_not_chmodded_outside(tmp_path):
+    import os
+    outside = tmp_path / "o.txt"
+    outside.write_text(SECRET)
+    outside.chmod(0o444)
+    tree = tmp_path / "t"
+    tree.mkdir()
+    os.link(outside, tree / "l.txt")
+    scrub_tree(tree, [SECRET])
+    assert outside.stat().st_mode & 0o777 == 0o444 and outside.read_text() == SECRET

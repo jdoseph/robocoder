@@ -140,3 +140,22 @@ def test_dropped_files_recorded_on_agent_error_and_not_carried_over(tmp_path: Pa
     assert "junk.bin" in agent.feedback_seen[1]
     assert all(a.scrub_dropped is None for a in run.attempts)
     assert RunResult.from_json(run.to_json()) == run
+
+
+def test_heldout_scrub_dropped_recorded(tmp_path: Path, monkeypatch) -> None:
+    import robocoder.loop as loop
+
+    real = loop.scrub_tree
+    ho_root = loop.heldout_reports_dir()
+
+    def fake(root, secrets=(), dropped=None):
+        if dropped is not None and Path(root).is_relative_to(ho_root):
+            dropped.append(Path(root) / "seed_3" / "huge.bin")
+        return real(root, secrets, dropped)
+
+    monkeypatch.setattr(loop, "scrub_tree", fake)
+    agent = FakeAgent("cartpole_balance", solve_on=1)
+    run = solve(get_task("cartpole_balance"), agent, 2, tmp_path / "runs", render=False, results_dir=tmp_path / "results")
+    got = [a.scrub_dropped for a in run.attempts if a.heldout_report]
+    assert got and got[0] == ["heldout:seed_3/huge.bin"]
+    assert all("heldout" not in fb for fb in agent.feedback_seen)

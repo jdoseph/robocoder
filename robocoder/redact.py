@@ -167,8 +167,11 @@ def scrub_tree(root: Path, secrets: Iterable[str] = (), dropped: list | None = N
         if new is None:
             new = redact_bytes(data, secrets)
         if new != data:
-            mode = p.stat().st_mode
+            st = p.stat()
+            mode = st.st_mode
             try:
+                if st.st_nlink > 1:  # hardlink: writing in place (or chmod) would alter the other link(s) outside the tree
+                    raise OSError("hardlink")
                 p.chmod(mode | 0o200)
                 p.write_bytes(new)
                 changed += 1
@@ -185,7 +188,7 @@ def scrub_tree(root: Path, secrets: Iterable[str] = (), dropped: list | None = N
                         pass
             finally:
                 try:
-                    if p.exists():
+                    if p.exists() and p.stat().st_nlink == 1:
                         p.chmod(mode)
                 except OSError:
                     pass

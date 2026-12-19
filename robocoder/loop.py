@@ -485,6 +485,7 @@ def solve(
             except Exception:
                 replay_info = None
             heldout_passed = heldout_rate = heldout_rand = heldout_report_ptr = None
+            ho_dropped_rel: list[str] = []
             heldout_eval: HeldoutEval | None = None
             eval_note = ""
             if report.passed:
@@ -496,7 +497,11 @@ def solve(
                 )
                 heldout_report_ptr = (ho_rel / "report.json").as_posix() if ho_rel is not None else None
                 if ho_rel is not None:
-                    scrub_tree(heldout_reports_dir() / ho_rel, secrets)
+                    ho_root = heldout_reports_dir() / ho_rel
+                    ho_dropped: list[Path] = []
+                    scrub_tree(ho_root, secrets, ho_dropped)
+                    # relative to the report dir (never the salted path); recorded, never shown to the agent
+                    ho_dropped_rel = ["heldout:" + r for r in _rel_paths(ho_dropped, ho_root, secrets)]
                 if cancelled():  # the held-out run was cut short: its numbers are partial, discard the attempt
                     stopped_reason = "cancelled"
                     break
@@ -563,7 +568,7 @@ def solve(
                 explanation=explanation,
                 seeds=seed_rows,
                 feedback=feedback_rel,
-                scrub_dropped=dropped_rel or None,
+                scrub_dropped=[*dropped_rel, *ho_dropped_rel] or None,
             ))
             if results_dir is not None:
                 try:
