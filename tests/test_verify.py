@@ -192,7 +192,7 @@ def test_no_replay_still_rejects_solved_with_low_score(solved, tmp_path):
 
 
 # --- host-speed (wall_timeout) seeds: stored verdict is load-dependent, the stored prefix must still replay bit-exactly --------
-def _with_wall_timeout_seed(solved, tmp_path, steps=40, corrupt=False):
+def _with_wall_timeout_seed(solved, tmp_path, steps=40, corrupt=False, stored_passed=False):
     """Clone the fixture and rewrite attempt 1 seed 0 as a truncated wall_timeout (as in row 621a323406224259), re-chained."""
     from robocoder import chain as C
     from robocoder.replay_record import ReplayRecorder, action_log_hash
@@ -214,7 +214,7 @@ def _with_wall_timeout_seed(solved, tmp_path, steps=40, corrupt=False):
             r.update(obs=r_obs, actions=r_act, chain=[c[:16] for c in chain], trajectory_sha256=chain[-1], termination="controller_failure")
             rec["trajectory_sha256"], rec["action_log_sha256"] = chain[-1], action_log_hash(r_act)
             s = next(x for x in b["report"]["seeds"] if x["seed"] == 0)
-            s.update(passed=False, failure_reason="wall_timeout", trajectory_sha256=chain[-1], action_log_sha256=rec["action_log_sha256"],
+            s.update(passed=stored_passed, failure_reason="wall_timeout", trajectory_sha256=chain[-1], action_log_sha256=rec["action_log_sha256"],
                      message="episode exceeded the 30 s wall-clock limit (at t=0.39 s)")
             b["report_sha256"] = C.sha256_hex(C.canonical(b["report"]))
         blob = C.encode_bundle(b)
@@ -239,3 +239,23 @@ def test_wall_timeout_seed_with_diverging_prefix_is_mismatch(solved, tmp_path):
     run, res = _with_wall_timeout_seed(solved, tmp_path, corrupt=True)
     rep = verify_result(run, res)
     assert not rep.ok and any("prefix" in p for p in rep.problems)
+
+
+def test_wall_timeout_label_cannot_hide_a_stored_pass(solved, tmp_path):
+    run, res = _with_wall_timeout_seed(solved, tmp_path, stored_passed=True)
+    rep = verify_result(run, res)
+    assert not rep.ok and any("wall_timeout" in p for p in rep.problems)
+
+
+def test_wall_timeout_label_on_a_complete_episode_is_mismatch(solved, tmp_path):
+    """An episode that ran its full length was not cut off by a real-time limit."""
+    from robocoder.tasks import get_task
+
+    t = get_task("cartpole_balance")
+    run, res = _with_wall_timeout_seed(solved, tmp_path, steps=round(t.time_limit * t.control_hz) + 1)
+    assert not verify_result(run, res).ok
+
+
+def test_wall_timeout_label_with_trivial_prefix_is_mismatch(solved, tmp_path):
+    run, res = _with_wall_timeout_seed(solved, tmp_path, steps=1)
+    assert not verify_result(run, res).ok

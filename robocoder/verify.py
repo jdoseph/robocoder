@@ -133,7 +133,7 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
             ctrl.write_text(b["controller"], encoding="utf-8")
             report = evaluate(task, ctrl, seeds, Path(tmp) / "eval", render=False)
             prefix_problems = {
-                s.seed: _prefix_problems(tag, s, b["seeds"][str(s.seed)], Path(tmp) / "eval")
+                s.seed: _prefix_problems(tag, s, b["seeds"][str(s.seed)], expect[s.seed], task, Path(tmp) / "eval")
                 for s in report.seeds if expect.get(s.seed, {}).get("failure_reason") == "wall_timeout"
             }
         if rec_a is not None and rec_a.passed and not all(s.passed for s in report.seeds):
@@ -163,7 +163,7 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
     _heldout(run, task, results_dir, rep)
 
 
-def _prefix_problems(tag: str, s, rec: dict, eval_dir: Path) -> list[str]:
+def _prefix_problems(tag: str, s, rec: dict, stored: dict, task, eval_dir: Path) -> list[str]:
     """Compare a stored wall_timeout seed's recorded obs/actions with the same prefix of the re-run's own recording."""
     from robocoder.replay_record import load_json
 
@@ -174,6 +174,11 @@ def _prefix_problems(tag: str, s, rec: dict, eval_dir: Path) -> list[str]:
         return [f"{where}: re-run recorded no replay to compare the stored wall_timeout prefix ({type(exc).__name__})"]
     old = rec.get("replay") or {}
     n_obs, n_act = len(old.get("obs", [])), len(old.get("actions", []))
+    # The label is unkeyed data, so it only earns the exemption if it is plausible: a cut-off seed cannot have passed,
+    # must have run more than the first step, and must be shorter than a full episode.
+    full = round(task.time_limit * task.control_hz) + 1
+    if stored.get("passed") or n_obs < 2 or n_obs >= full:
+        return [f"{where}: stored wall_timeout is not a plausible real-time cutoff (passed={stored.get('passed')}, {n_obs} of {full} steps)"]
     if not n_obs or len(mine["obs"]) < n_obs or mine["obs"][:n_obs] != old["obs"] or mine["actions"][:n_act] != old["actions"]:
         return [f"{where}: stored wall_timeout prefix ({n_obs} steps) does not replay bit-exactly (prefix diverges on re-run)"]
     return []
