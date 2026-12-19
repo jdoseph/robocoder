@@ -43,11 +43,11 @@ Leaderboard numbers are computed in the browser from the index: tasks solved ove
 - Trials table (`#trials`, below the matrix): one row per `(agent, model, task)` with trial count n, `pass@1 (95% CI)` such as `60% [23%, 88%]`, and `pass^k` (`-` when n < k); `#trials-note` states k. Computed by `trialsView` in `app.js`, mirroring `robocoder/stats.py`; covered by `tests/multi-trial.spec.mjs` with `fixtures/multi-trial.json` and by the Python/JS parity test in `tests/test_multitrial.py`.
 - Filters: task and agent. Nothing else.
 
-### Episode viewer (`run.html?id=<run id>`)
+### Episode viewer (`#/run/<run id>`, rendered by `workbench.js`)
 
 - Header: agent, model, task, solved or not, attempts used, wall time, commit, and `partial credit N%` when scored.
 - Attempt strip: one tab per attempt, labelled with its number, pass or fail mark, timings, and partial credit `%` when scored. The selected attempt drives everything below.
-- Clip: the GIF of the selected attempt and seed, with a seed switcher. The contact sheet is linked under it.
+- Clip: the H.264 clip (`<video>`) of the selected attempt and seed, with a seed switcher. The contact sheet is linked under it.
 - Safety line (only when the attempt has `safety`): `Safety envelope: N% of steps clamped`, plus `tripped: <code>` in the failure colour when the envelope hard-tripped. Rendered by `safetyEl` in `app.js`; covered by `tests/safety.spec.mjs` with `fixtures/safety.json`.
 - Partial credit line (only when the attempt has a finite `score`): `#partial-credit` (`Partial credit: N%`) beneath `#heldout`, omitted on unscored runs.
 - Chain badge (`#chain-badge`, `data-status` `verified` | `unverified` | `broken`; absent when the run has no `chain`): `verifyChain` in `app.js` recomputes in the browser (SubtleCrypto sha256) the genesis, every attempt hash and `prev` link, the head, the sha256 of each attempt's `controller_code`, and fetches each `replay_file` (relative to the data file, same origin, no `..`) to check its sha256 and that the gunzipped bundle belongs to this run/attempt. Any mismatch is `broken` and each problem is listed in `#chain-problems` (messages match `robocoder/chain.py`). Bundles that cannot be fetched give `unverified` (not a pass). Not re-checked in the browser: `result_sha256` (needs Python float formatting) and bundle internals; run `robocoder verify` for those. Fixtures `fixtures/chainfx` (real scripted run, verifies) and `fixtures/chainbad` (one bundle byte flipped, one controller edited) come from `scripts/make_chain_fixture.py`; `tests/chain.spec.mjs` and `tests/test_web_chain_fixture.py` (Python agrees) cover them. For a regraded row the genesis is recomputed from `regrades[0].previous.task_hash` (the original task hash), as in `chain.origin_task_hash`; covered by two tests in `tests/chain.spec.mjs`.
@@ -58,20 +58,7 @@ Leaderboard numbers are computed in the browser from the index: tasks solved ove
 
 ## Components
 
-Small functions that return DOM nodes, in `web/components/`:
-
-| Component | Used on | Does |
-|---|---|---|
-| `Table` | both | sortable table from rows and column specs |
-| `TaskMatrix` | leaderboard | agent by task grid of result cells |
-| `RunHeader` | viewer | summary line for a run |
-| `AttemptTabs` | viewer | attempt selector with pass/fail marks |
-| `Clip` | viewer | GIF, seed switcher, contact sheet link |
-| `FailurePanel` | viewer | reason code, message, metrics |
-| `CodeView` | viewer | numbered code block |
-| `DiffView` | viewer | line diff of two strings |
-
-Support modules: `data.js` (fetch and cache the index), `stats.js` (leaderboard numbers), `diff.js` (a plain line-based LCS diff), `format.js` (durations and rates).
+There is no `web/components/` directory and no separate `data.js`, `stats.js`, `diff.js` or `format.js`. The table, task matrix, run header, attempt tabs, clip, failure panel, code view and diff view are functions inside `web/app.js` (for example `diffView`, `clipEl`, `failureP`, `safetyEl`, `trialsView`, `verifyChain`) and `web/workbench.js`.
 
 ## Replay badge
 The run page shows `#replay-badge` for an attempt that has `replay` (from `robocoder/replay.py`): green "replay verified (bit-exact|tolerance)", red "diverged at step K", grey "no replay data" / "task changed"; nothing when the attempt was never checked. Fixture `web/fixtures/replay.json`, test `web/tests/replay.spec.mjs`.
@@ -83,13 +70,12 @@ The run page shows `#anticheat` (badge `#anticheat-badge` plus findings list `#a
 
 Dark background, near-black with a slight blue cast, and light grey text. One accent color, used for the selected tab, links, the sort indicator and pass marks. Failures use the same grey with a different glyph, not a second color, so the page keeps one accent. Diff additions and removals are told apart by `+` and `-` markers and a faint background tint, not red and green.
 
-All numbers (rates, counts, times, metrics, line numbers) are monospace and right-aligned in tables, with tabular figures. No web fonts to download. Thin 1 px borders, no shadows, no rounded cards, tight spacing. A single column up to about 1100 px.
+All numbers (rates, counts, times, metrics, line numbers) are monospace and right-aligned in tables, with tabular figures. Fonts are self-hosted under `web/fonts/`, nothing is fetched from a third party. Thin 1 px borders, no shadows, no rounded cards, tight spacing. A single column up to about 1100 px.
 
 ## Testing
 
-- Node unit tests, no dependencies, for `stats.js`, `diff.js` and `format.js`, using a fixture index.
+- Playwright specs under `web/tests/` (see Tests above), run against fixtures and `robocoder serve`; Python tests cover the leaderboard numbers and the JS/Python parity of the stats.
 - A fixture index and clips under `web/fixtures/` so the app runs before there are real results. Fixtures are never copied into `results/`.
-- A manual check in a browser that both pages load from the fixture.
 
 ## Not in v1
 

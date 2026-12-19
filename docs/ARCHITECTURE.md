@@ -1,6 +1,6 @@
 # Architecture
 
-Status: the core harness (types, sandbox, episode, render, two tasks, CLI list/eval/reference) exists. The agent adapters, the attempt loop, the leaderboard generator and the web app are specified but not built yet. Sections below say which is which.
+Status: everything in the component table below exists on main: the core harness (types, sandbox, episode, render, tasks), the agent adapters (`claude`, `agy`, `scripted`, TOML-configured generic adapters, and `HttpLlmAgent` used by `robocoder serve` and `spec draft`), the attempt loop (`loop.py`), the leaderboard generator, the static web app under `web/` and the local `robocoder serve` server. The CLI has `list`, `eval`, `reference`, `run`, `suite`, `agents`, `spec` (`check`, `draft`), `serve`, `heldout`, `heldout-salt`, `leaderboard`, `verify`, `env-check`, `audit`, `leak-audit`, `replay` and `regrade`. Individual sections say where a feature is still planned (for example the mascot in FRONTEND.md).
 
 ## Components
 
@@ -14,13 +14,13 @@ Status: the core harness (types, sandbox, episode, render, two tasks, CLI list/e
 | `controller_host.py` | The child's entry point. Standalone and stdlib-only. Loads `controller.py`, installs limits, import blocker, audit hook and time-probe wrappers, then serves `reset` and `step`. | exists |
 | `anticheat.py` | Static AST anti-cheat scanner (never imports/execs controller code) + runtime audit-event merger and verdict formatter. | exists |
 | `render.py` | Snapshots of `qpos`/`qvel` are re-rendered after the episode with EGL into frames, a contact sheet and a GIF. A rendering failure becomes `render_error`, not a crash. | exists |
-| `agents/` | `Agent` protocol plus `claude`, `agy` (records tokens from its JSON output, never a dollar cost) and `scripted` adapters. `http_llm.py` adds `HttpLlmAgent` (library only, not in `make_agent`/CLI; `robocoder serve` exists as of slice 4 step 1 but has no run endpoint yet). | directory empty |
-| `loop.py` | `solve(task, agent, max_attempts, out_dir) -> RunResult`. | todo |
+| `agents/` | `Agent` protocol plus `claude`, `agy` (records tokens from its JSON output, never a dollar cost) and `scripted` adapters. `http_llm.py` adds `HttpLlmAgent` (not in `make_agent`; used by `robocoder spec draft` and by `RunManager` behind `POST /api/runs` in `robocoder serve`). `generic.py` loads `agents/*.toml` adapters. | exists |
+| `loop.py` | `solve(task, agent, max_attempts, out_dir) -> RunResult`. | exists |
 | `leaderboard.py` | Builds `LEADERBOARD.md` and `results/index.json`, including the per-group Trials table. | exists |
 | `stats.py` | `pass_at_1`, `pass_hat_k`, `pass_at_k`, `wilson_interval` (pure math, mirrored in `web/app.js`). | exists |
 | `envlock.py` | Parses `requirements.lock` (exact PEP 440 pins) and compares against `importlib.metadata` for `robocoder env-check`. | exists |
 | `audit.py` + `audit/<task>/` | Grader audit suite: committed per-task controllers (reference variant, near-miss, exploit) with an `audit.toml` of expected verdicts; `run_audit(tasks, seeds)` evaluates them through `evaluate` and `robocoder audit` prints the table (exit 1 on any mismatch). Lives outside `tasks/<task>/`, so `task_hash` is unaffected. | exists |
-| `web/` | Static viewer, see FRONTEND.md. | todo |
+| `web/` | Static viewer, see FRONTEND.md. | exists |
 
 ## Data flow
 
@@ -219,7 +219,7 @@ Until the gate below holds, the leaderboard (README block, `LEADERBOARD.md`, `do
 
 ## Storage layout
 
-Planned, written by `loop.py` and the leaderboard step. Only real runs are committed.
+Written by `loop.py` and the leaderboard step. Only real runs are committed.
 
 ```
 results/
