@@ -1,7 +1,7 @@
 # Design: plain-English task builder (D) and zero-install web playground (E)
 
 Status: **design only, no code.** Required step before any user-facing build (see [HARNESS_ROADMAP.md](../HARNESS_ROADMAP.md) items D, E, H, I, U2, U3, D6).
-Inputs: two independent critiques (Claude and agy/Gemini) of [HARNESS_ROADMAP.md](../HARNESS_ROADMAP.md), [FRONTEND.md](../FRONTEND.md), [BACKLOG_RESEARCH.md](../BACKLOG_RESEARCH.md). Raw text lives in `/workspace/robocoder-lanes/pg-claude.out` and `pg-agy.out` on the box (not committed).
+Inputs: two independent critiques (Claude and agy/Gemini) of [HARNESS_ROADMAP.md](../HARNESS_ROADMAP.md), [FRONTEND.md](../FRONTEND.md). Raw text lives in `/workspace/robocoder-lanes/pg-claude.out` and `pg-agy.out` on the box (not committed).
 Neither critic ran code; claims about the harness came from the docs and layout. Slice 0 (2026-12-14) checked them against the code, see [Slice 0 findings](#slice-0-findings).
 
 ## Decision gist

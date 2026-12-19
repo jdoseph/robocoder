@@ -69,10 +69,10 @@ See [LEADERBOARD.md](LEADERBOARD.md). The leaderboard is labelled **preview** (b
 
 [docs/FEATURES.md](docs/FEATURES.md) says what each feature is and why it exists.
 
-What to build next, ranked: [docs/MUST_HAVES.md](docs/MUST_HAVES.md).
+What to build next, ranked: [priority order in docs/HARNESS_ROADMAP.md](docs/HARNESS_ROADMAP.md#priority-order-approved-2026-12-19).
 
 
-Design docs: [architecture](docs/ARCHITECTURE.md), [frontend](docs/FRONTEND.md), [harness roadmap](docs/HARNESS_ROADMAP.md), [competitors](docs/COMPETITORS.md), [QA](docs/QA.md), [harness landscape](docs/HARNESS_LANDSCAPE.md).
+Design docs: [architecture](docs/ARCHITECTURE.md), [frontend](docs/FRONTEND.md), [harness roadmap](docs/HARNESS_ROADMAP.md), [competitors](docs/COMPETITORS.md), [QA](docs/QA.md).
 
 Agents working on this repo can verify it with the project skill in `.cursor/skills/verify-robocoder/`.
 

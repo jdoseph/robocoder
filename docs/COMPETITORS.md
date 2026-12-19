@@ -24,11 +24,11 @@ The links came from the project owner. I have not checked every claim against th
 
 **Positioning.** That plugin already lets agents write and run SO-101 robot code, so robocoder's edge is not "agents can write robot code" but the trustworthy scoreboard: jailed trials, held-out seeds, k-trial statistics, grader audits, and reproducible replays.
 
-**Planned experiment (C5, [BACKLOG_RESEARCH.md](BACKLOG_RESEARCH.md)).** Benchmark agents with vs. without the plugin on the same robocoder tasks and seeds, reported on the leaderboard as separate agent configs (such as `agy` vs. `agy + robotics-antigravity-plugin`).
+**Planned experiment (C5, [HARNESS_ROADMAP.md](HARNESS_ROADMAP.md)).** Benchmark agents with vs. without the plugin on the same robocoder tasks and seeds, reported on the leaderboard as separate agent configs (such as `agy` vs. `agy + robotics-antigravity-plugin`).
 
 ## What makes robocoder stand out
 
-The thesis, from [HARNESS_LANDSCAPE.md](HARNESS_LANDSCAPE.md#4-what-would-make-robocoder-stand-out): general coding harnesses and eval frameworks do not feed simulated physics back to the agent, and robot-coding projects do not publish results you can check. These are judgments scoped to the sources we read, not a survey of everything that exists.
+The thesis, from [HARNESS_ROADMAP.md](HARNESS_ROADMAP.md#a2-what-would-make-robocoder-stand-out): general coding harnesses and eval frameworks do not feed simulated physics back to the agent, and robot-coding projects do not publish results you can check. These are judgments scoped to the sources we read, not a survey of everything that exists.
 
 - **A physics-grounded fix loop.** After each attempt the agent gets time series and frames of what the robot did, not only pass or fail. Eureka feeds back training statistics; none of the coding harnesses we read feed back simulated behavior.
 - **A leaderboard you can trust.** Held-out seeds, a verifier the agent cannot reach, tamper checks, repeated trials with intervals (pass@1 with a Wilson 95% interval and pass^k, shipped in roadmap item 2), and a published bundle anyone can rerun. Many leaderboards show bare percentages.
