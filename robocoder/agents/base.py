@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -143,6 +144,9 @@ def _install_root(path: Path, home: Path) -> Path | None:
     return path.parent if path.parent != home else None
 
 
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
 def _roots_for(exe_path: Path, real_exe: Path, home: Path) -> list[Path]:
     roots: list[Path] = []
     candidates = [real_exe]
@@ -153,6 +157,8 @@ def _roots_for(exe_path: Path, real_exe: Path, home: Path) -> list[Path]:
         if _under_system_dir(c):
             continue
         root = _install_root(c, home)
+        if root is not None and _REPO_ROOT.is_relative_to(root):
+            root = None  # never expose a tree that contains the harness checkout (task sources, reference controllers)
         if root is not None and root not in roots:
             roots.append(root)
     return roots
@@ -163,8 +169,18 @@ def _roots_for(exe_path: Path, real_exe: Path, home: Path) -> list[Path]:
 # overlays them with an empty tmpfs (writable for the current run, discarded afterwards).
 HISTORY_DIRS: tuple[str, ...] = (
     "projects", "sessions", "session-env", "shell-snapshots", "backups", "todos", "history", "file-history",
-    "brain", "conversations", "scratch", "log", "persistent_terminals", "crashes",
+    "brain", "conversations", "scratch", "log", "persistent_terminals", "crashes", "cache", "debug", "paste-cache", "image-cache",
 )
+# Files in a state dir that index past sessions (they name and quote answer files); replaced by an empty read-only file.
+HISTORY_FILES: tuple[str, ...] = ("conversation_summaries.db", "jetbox_summaries_proto.pb", "history.jsonl")
+
+
+@functools.cache
+def _empty_file() -> str:
+    fd, path = tempfile.mkstemp(prefix="robocoder-empty-")
+    os.close(fd)
+    os.chmod(path, 0o444)
+    return path
 
 
 def _history_masks(rw_binds: Sequence[Path]) -> list[str]:
@@ -174,6 +190,9 @@ def _history_masks(rw_binds: Sequence[Path]) -> list[str]:
             for name in HISTORY_DIRS:
                 if (p / name).is_dir():
                     args += ["--tmpfs", str(p / name)]
+            for name in HISTORY_FILES:
+                if (p / name).is_file():
+                    args += ["--ro-bind", _empty_file(), str(p / name)]
     return args
 
 

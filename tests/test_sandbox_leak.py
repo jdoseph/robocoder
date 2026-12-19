@@ -56,7 +56,6 @@ def test_reference_controller_unreachable_inside_jail(tmp_path, binds):
     assert "reference_controller" in open_.output and "READABLE" in open_.output
 
 
-@pytest.mark.skipif(not sandbox.bwrap_available(), reason="bwrap not available")
 def test_attempt_workdir_has_no_answer_files(tmp_path):
     from robocoder.loop import prepare_workdir
     task = get_task("so101_pick_place")
@@ -77,6 +76,7 @@ def test_leak_flagged_rows_are_not_ranking_eligible(monkeypatch):
     assert integrity.is_publishable(clean) and not integrity.is_publishable(flagged)
     assert integrity.row_mode(flagged) == "leak-flagged"
     _, rows = leaderboard.ranking_table([clean, flagged])
+    assert len(rows) == 1 and rows[0][3] == "1"  # only the clean trial counts
     assert leaderboard.ranking_table([flagged])[1] == []
     assert "1 leak-flagged" in leaderboard.excluded_note([clean, flagged])
 
@@ -110,3 +110,25 @@ def test_history_in_rw_state_dir_unreadable_in_jail(tmp_path):
     r = run_cli_ex(["sh", "-c", f"cat {state}/token; find {state} -name 'reference*'; grep -r SECRET_ANSWER {state} 2>/dev/null"],
                    wd, 30, jail="bwrap", rw_binds=[state])
     assert "auth-ok" in r.output and "SECRET_ANSWER" not in r.output and "reference_controller" not in r.output
+
+
+@pytest.mark.skipif(not sandbox.bwrap_available(), reason="bwrap not available")
+def test_session_index_files_are_blanked_in_jail(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "conversation_summaries.db").write_text("opened robocoder/tasks/x/reference_controller.py")
+    wd = tmp_path / "wd"
+    wd.mkdir()
+    r = run_cli_ex(["sh", "-c", f"grep -c reference_controller {state}/conversation_summaries.db; echo ok"], wd, 30, jail="bwrap", rw_binds=[state])
+    assert r.output.split() == ["0", "ok"]
+
+
+def test_install_root_containing_the_repo_is_never_bound(tmp_path, monkeypatch):
+    from robocoder.agents import base
+    home = tmp_path / "home"
+    repo = home / "robocoder"
+    (repo / "robocoder" / "agents").mkdir(parents=True)
+    exe = repo / "agent-wrapper"
+    exe.write_text("#!/bin/sh\n")
+    monkeypatch.setattr(base, "_REPO_ROOT", repo)
+    assert base._roots_for(exe, exe, home) == []
