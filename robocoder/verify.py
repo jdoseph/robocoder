@@ -168,10 +168,6 @@ def _prefix_problems(tag: str, s, rec: dict, stored: dict, task, eval_dir: Path)
     from robocoder.replay_record import load_json
 
     where = f"{tag} seed {s.seed}"
-    try:
-        mine = load_json(eval_dir / s.replay_file)
-    except Exception as exc:
-        return [f"{where}: re-run recorded no replay to compare the stored wall_timeout prefix ({type(exc).__name__})"]
     old = rec.get("replay") or {}
     n_obs, n_act = len(old.get("obs", [])), len(old.get("actions", []))
     # The label is unkeyed data, so it only earns the exemption if it is plausible: a cut-off seed cannot have passed,
@@ -179,7 +175,11 @@ def _prefix_problems(tag: str, s, rec: dict, stored: dict, task, eval_dir: Path)
     full = round(task.time_limit * task.control_hz) + 1
     if stored.get("passed") or n_obs < 2 or n_obs >= full:
         return [f"{where}: stored wall_timeout is not a plausible real-time cutoff (passed={stored.get('passed')}, {n_obs} of {full} steps)"]
-    if not n_obs or len(mine["obs"]) < n_obs or mine["obs"][:n_obs] != old["obs"] or mine["actions"][:n_act] != old["actions"]:
+    try:
+        mine = load_json(eval_dir / s.replay_file)
+    except Exception as exc:
+        return [f"{where}: re-run recorded no replay to compare the stored wall_timeout prefix ({type(exc).__name__})"]
+    if len(mine["obs"]) < n_obs or mine["obs"][:n_obs] != old["obs"] or mine["actions"][:n_act] != old["actions"]:
         return [f"{where}: stored wall_timeout prefix ({n_obs} steps) does not replay bit-exactly (prefix diverges on re-run)"]
     return []
 
