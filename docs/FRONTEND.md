@@ -94,3 +94,7 @@ All numbers (rates, counts, times, metrics, line numbers) are monospace and righ
 ## Not in v1
 
 Live updates while a run is in progress, side-by-side comparison of two agents on one task, accounts, and syntax highlighting.
+
+## Mascot
+
+Planned, not built. The site mascot is "foreman", a white capsule robot with an amber-eyed face screen and a terracotta hard hat. It shows run state next to the existing text: running (focused, amber ring), passed (happy, green check), failed (confused, red x), empty (sleepy). It is an inline SVG driven by `data-expr` and `data-chest` attributes, animated with CSS transforms and opacity only, with all motion off under `prefers-reduced-motion: reduce`. CSS goes in a linked file (strict CSP, no inline styles). Spec: [MASCOT.md](MASCOT.md).

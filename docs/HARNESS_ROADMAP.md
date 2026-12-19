@@ -179,6 +179,7 @@ Next: a k >= 5 salted round for every agent x task pair.
 - **U8** *(P2)* — Undo and restore any earlier attempt's controller in the playground — `S` · [U8](BACKLOG_RESEARCH.md#L88)
 - **U10** *(P2)* — Browser-only MuJoCo WASM replay (and later execution) without a server — `L` · [U10](BACKLOG_RESEARCH.md#L90)
 - **U11** *(P2)* — Open Graph social preview cards (last frame + result + title) on share links — `S` · [U11](BACKLOG_RESEARCH.md#L91)
+- **Foreman mascot** *(P2, planned)* — site mascot on the docs leaderboard hero, run viewer (running / pass / fail reactions), loading and empty states, leaderboard header, favicon and not-found view; inline SVG, CSS transform/opacity motion only, reduced-motion safe — `M` · [MASCOT.md](MASCOT.md)
 
 ## Distribution
 
