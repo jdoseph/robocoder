@@ -227,14 +227,8 @@ results/
   <date>_<agent>_<task>_<id>.json  one RunResult per run (id: 16 hex chars; older results use 8)
   replays/<run_id>/attempt_<n>.json.gz  hash-chained replay bundle per attempt (visible seeds only)
   gate.json                        audit status read by the viewer banner
-  controllers/
-    <date>_<agent>_<task>_<id>/
-      attempt_1.py ...             every attempt's controller
-      final.py                     last attempt
-  clips/
-    <date>_<agent>_<task>_<id>/
-      attempt_1_seed_0.gif ...     one clip per attempt and seed
-      attempt_1_seed_0_sheet.png   contact sheet
+  controllers/<date>_<agent>_<task>_<id>.py  the run's final controller (flat)
+  clips/<run_id>_a<n>.mp4          one H.264 clip per attempt (flat)
 ```
 
 `results/<run>.json` is a `RunResult`: agent, model, task, solved, attempts used, per-attempt `AttemptRecord`, wall time, start time, harness version, git commit. Today `AttemptRecord` holds only pass/fail, failure reasons and timings. The viewer also needs the failure message, the metrics, and the clip and controller paths per attempt, so `AttemptRecord` will gain those fields or point at the per-attempt `report.json`. The per-attempt clip encodes the first failing seed's GIF (seed 0 when all pass), recorded as `AttemptRecord.clip_seed`, with `clip_seed_passed` saying whether that seed passed (the viewer label describes the seed, not the attempt).
