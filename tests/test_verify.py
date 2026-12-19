@@ -247,13 +247,18 @@ def test_wall_timeout_label_cannot_hide_a_stored_pass(solved, tmp_path):
     assert not rep.ok and any("wall_timeout" in p for p in rep.problems)
 
 
-def test_wall_timeout_label_on_a_complete_episode_is_mismatch(solved, tmp_path):
+def test_wall_timeout_label_on_a_complete_episode_is_mismatch(tmp_path):
     """An episode that ran its full length was not cut off by a real-time limit."""
+    from types import SimpleNamespace
+
     from robocoder.tasks import get_task
+    from robocoder.verify import _prefix_problems
 
     t = get_task("cartpole_balance")
-    run, res = _with_wall_timeout_seed(solved, tmp_path, steps=round(t.time_limit * t.control_hz) + 1)
-    assert not verify_result(run, res).ok
+    full = round(t.time_limit * t.control_hz) + 1
+    rec = {"replay": {"obs": [[0.0]] * full, "actions": [[0.0]] * (full - 1)}}
+    probs = _prefix_problems("attempt 1", SimpleNamespace(seed=0, replay_file="x"), rec, {"passed": False}, t, tmp_path)
+    assert probs and "plausible" in probs[0]
 
 
 def test_wall_timeout_label_with_trivial_prefix_is_mismatch(solved, tmp_path):
