@@ -89,7 +89,7 @@ python3.12 -m venv .venv && .venv/bin/pip install --upgrade pip && .venv/bin/pip
 .venv/bin/robocoder run --agent claude --task cartpole_balance --max-attempts 3   # let a coding agent solve it (needs the `claude` CLI; see `robocoder agents`)
 ```
 
-**macOS / conda note:** If `python3` resolves to a conda `base` environment or system Python older than 3.12, `pip install -r requirements.lock` will fail on locked wheels (such as `imageio==2.38.2`). Install Python 3.12 (`brew install python@3.12` on macOS, or `conda create -n robocoder python=3.12 && conda activate robocoder`), run `conda deactivate` if an older base env is shadowing it, and create `.venv` with `python3.12 -m venv .venv`.
+**macOS / conda note:** If `python3` resolves to a conda `base` environment or system Python older than 3.12, `pip install -r requirements.lock` will fail on locked wheels (such as `imageio==2.38.2` on <3.11 or `numpy==2.5.5` on <3.12). Either run `conda deactivate` and use a Python 3.12+ binary (`brew install python@3.12` on macOS, or `python3.13 -m venv .venv` if you have Python 3.13), or create a conda environment (`conda create -n robocoder python=3.12 && conda activate robocoder`) before creating `.venv`.
 
 Those are the four commands. More, once you are set up (`robocoder list` shows the tasks; `eval <task> <file>` works for any of them, for example `eval arm_reach my_controller.py` with your own file):
 
