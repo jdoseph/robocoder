@@ -74,12 +74,12 @@ All numbers (rates, counts, times, metrics, line numbers) are monospace and righ
 
 ## Testing
 
-- Playwright specs under `web/tests/` (see Tests above), run against fixtures and `robocoder serve`; Python tests cover the leaderboard numbers and the JS/Python parity of the stats.
+- Playwright specs under `web/tests/` (see the Tests note under Implemented notes), run against fixtures and `robocoder serve`; Python tests cover the leaderboard numbers and the JS/Python parity of the stats.
 - A fixture index and clips under `web/fixtures/` so the app runs before there are real results. Fixtures are never copied into `results/`.
 
 ## Not in v1
 
-Live updates while a run is in progress, side-by-side comparison of two agents on one task, accounts, and syntax highlighting.
+Side-by-side comparison of two agents on one task, accounts, and syntax highlighting.
 
 ## Mascot
 
