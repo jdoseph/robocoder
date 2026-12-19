@@ -80,14 +80,16 @@ The core stays in Python because MuJoCo, the robotics tooling, and the controlle
 
 ## Quickstart
 
-Python 3.12+, CPU only. Rendering uses EGL (`MUJOCO_GL=egl`); without it, reports still have all metrics, just no frames.
+Python 3.12+, CPU only. Rendering defaults to `MUJOCO_GL=egl` on Linux and `MUJOCO_GL=cgl` on macOS (set `MUJOCO_GL=glfw` on macOS as a fallback, or set `MUJOCO_GL` yourself to override); without rendering, reports still have all metrics, just no frames.
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -r requirements.lock && .venv/bin/pip install -e . --no-deps
+python3.12 -m venv .venv && .venv/bin/pip install --upgrade pip && .venv/bin/pip install -r requirements.lock && .venv/bin/pip install -e . --no-deps
 .venv/bin/robocoder reference                          # every reference controller should pass
 .venv/bin/robocoder eval cartpole_balance controller.py  # grade the sample controller in this repo (3 visible seeds, prints PASSED/FAILED)
 .venv/bin/robocoder run --agent claude --task cartpole_balance --max-attempts 3   # let a coding agent solve it (needs the `claude` CLI; see `robocoder agents`)
 ```
+
+**macOS / conda note:** If `python3` resolves to a conda `base` environment or system Python older than 3.12, `pip install -r requirements.lock` will fail on locked wheels (such as `imageio==2.38.2`). Install Python 3.12 (`brew install python@3.12` on macOS, or `conda create -n robocoder python=3.12 && conda activate robocoder`), run `conda deactivate` if an older base env is shadowing it, and create `.venv` with `python3.12 -m venv .venv`.
 
 Those are the four commands. More, once you are set up (`robocoder list` shows the tasks; `eval <task> <file>` works for any of them, for example `eval arm_reach my_controller.py` with your own file):
 
