@@ -1,12 +1,13 @@
-"""Run manager behind `robocoder serve` POST /api/runs (slice 4 step 3).
+"""Run manager behind `robocoder serve` POST /api/runs (slice 4 step 3; W3a FIFO queue).
 
-One run at a time (a non-blocking semaphore: a second start is refused, MuJoCo/EGL and hide_salt_env are process-wide).
-The API key lives only on the HttpLlmAgent instance of the worker thread: it is never written to disk by this module,
-never logged, and every event/snapshot/error that leaves the manager goes through redact_obj. Events are buffered
-(bounded) so an SSE client can resume with Last-Event-ID. Runs write to .robocoder/playground_runs/<run_id>/ only,
-never to results/index.json."""
+One worker at a time (MuJoCo/EGL and hide_salt_env are process-wide), backed by a bounded FIFO queue (cap MAX_QUEUE=5,
+then 429). The API key lives only on the HttpLlmAgent instance until its run completes or is cancelled: it is never
+written to disk by this module, never logged, and every event/snapshot/error that leaves the manager goes through
+redact_obj. Events are buffered (bounded) so an SSE client can resume with Last-Event-ID. Runs write to
+.robocoder/playground_runs/<run_id>/ only, never to results/index.json."""
 from __future__ import annotations
 
+from collections import deque
 import math
 import os
 import re
@@ -21,14 +22,17 @@ from robocoder.redact import redact, redact_obj
 
 MAX_EVENTS = 2000
 MAX_ATTEMPTS = 8
+MAX_QUEUE = 5
 FINISHED_TTL_S = 3600.0
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$")
 BODY_KEYS = {"task_id", "provider", "model", "max_attempts"}
 # event type -> fields that may leave the server (solve()'s own run_id stays internal; ids here are server-minted)
 EVENT_FIELDS: dict[str, tuple[str, ...]] = {
+    "queued": ("position",),
     "run_started": ("task", "agent", "model", "max_attempts"),
     "attempt_started": ("attempt", "call"),
     "agent_done": ("attempt", "ok", "seconds", "input_tokens", "output_tokens", "cost_usd"),
+    "eval_progress": ("attempt", "seed", "passed", "score", "index", "total"),
     "eval_done": ("attempt", "passed", "seconds", "seeds"),
     "attempt_finished": ("attempt", "passed", "score", "error", "message"),
     "cancelled": ("attempts_used",),
@@ -56,10 +60,13 @@ class RunError(Exception):
 
 
 class Run:
-    def __init__(self, run_id: str, cancel_token: str, run_dir: Path, task: str, provider: str, model: str, max_attempts: int) -> None:
+    def __init__(self, run_id: str, cancel_token: str, run_dir: Path, task: str, provider: str, model: str, max_attempts: int,
+                 *, kind: str = "run", status: str = "running", position: int | None = None) -> None:
         self.id, self.cancel_token, self.dir = run_id, cancel_token, run_dir
         self.task, self.provider, self.model, self.max_attempts = task, provider, model, max_attempts
-        self.status = "running"  # running | finished | cancelled | error
+        self.kind = kind
+        self.status = status  # queued | running | finished | cancelled | error
+        self.position: int | None = position
         self.error: str | None = None
         self.summary: dict[str, Any] | None = None
         self.cancel = threading.Event()
@@ -80,7 +87,7 @@ class Run:
 
     @property
     def done(self) -> bool:
-        return self.status != "running"
+        return self.status not in ("queued", "running")
 
     def events_after(self, last_id: int, timeout: float) -> tuple[list[tuple[int, dict]], bool]:
         """(events with id > last_id, run_is_done); waits up to timeout when nothing is new."""
@@ -91,8 +98,9 @@ class Run:
 
     def snapshot(self) -> dict:
         with self.cond:
-            return {"run_id": self.id, "status": self.status, "task": self.task, "provider": self.provider,
-                    "model": self.model, "max_attempts": self.max_attempts, "error": self.error, "summary": self.summary,
+            return {"run_id": self.id, "kind": self.kind, "status": self.status, "position": self.position,
+                    "task": self.task, "provider": self.provider, "model": self.model, "max_attempts": self.max_attempts,
+                    "error": self.error, "summary": self.summary,
                     "events": len(self.events), "last_event_id": self.next_id - 1}
 
 
@@ -103,10 +111,11 @@ class RunManager:
         self.transport = transport  # test seam: Python argument only, no CLI flag or env var
         self.render = render
         self._solve = solve_fn
-        self._sem = threading.Semaphore(1)
         self._lock = threading.Lock()
         self.runs: dict[str, Run] = {}
         self.active: Run | None = None
+        self._queue: deque[tuple[Run, Any]] = deque()
+        self._worker: threading.Thread | None = None
 
     # --- lookup
     def get(self, run_id: str) -> Run | None:
@@ -116,13 +125,20 @@ class RunManager:
 
     def active_id(self) -> str | None:
         with self._lock:
-            return self.active.id if self.active and not self.active.done else None
+            return self.active.id if self.active and self.active.status == "running" else None
 
     def _expire(self) -> None:
         now = time.monotonic()
         for rid in [r.id for r in self.runs.values() if r.finished_at is not None and now - r.finished_at > FINISHED_TTL_S]:
             run = self.runs.pop(rid)
             shutil.rmtree(run.dir, ignore_errors=True)  # controller code, bundles and work/ must not pile up on disk
+
+    def _update_positions_locked(self) -> None:
+        for idx, (queued_run, _) in enumerate(self._queue, start=1):
+            with queued_run.cond:
+                if queued_run.position != idx:
+                    queued_run.position = idx
+                    queued_run.push({"type": "queued", "position": idx})
 
     # --- start
     def validate(self, payload: dict) -> tuple[str, str, str, int]:
@@ -149,41 +165,68 @@ class RunManager:
             agent = HttpLlmAgent(provider, model, api_key or "", transport=self.transport)
         except ValueError:
             raise RunError(400, "missing or malformed api key") from None
-        if not self._sem.acquire(blocking=False):
-            raise RunError(429, "another run is active")
-        try:
+        with self._lock:
+            self._expire()
+            if self.active is None:
+                status, pos = "running", None
+            elif len(self._queue) < MAX_QUEUE:
+                status, pos = "queued", len(self._queue) + 1
+            else:
+                raise RunError(429, "queue is full")
             run_id = secrets.token_hex(24)
             run = Run(run_id, secrets.token_hex(24), self.root / ".robocoder" / "playground_runs" / run_id,
-                      task_id, provider, model, attempts)
-            for d in (run.dir.parent.parent, run.dir.parent):  # .robocoder/ and playground_runs/: run ids are capabilities
-                d.mkdir(exist_ok=True, mode=0o700)
-                os.chmod(d, 0o700)
-            run.dir.mkdir(mode=0o700)
-            run.thread = threading.Thread(target=self._work, args=(run, agent), name=f"run-{run_id[:8]}", daemon=True)
-            with self._lock:
-                self._expire()
+                      task_id, provider, model, attempts, kind="run", status=status, position=pos)
+            try:
+                for d in (run.dir.parent.parent, run.dir.parent):  # .robocoder/ and playground_runs/: run ids are capabilities
+                    d.mkdir(exist_ok=True, mode=0o700)
+                    os.chmod(d, 0o700)
+                run.dir.mkdir(mode=0o700)
+            except BaseException:
+                shutil.rmtree(run.dir, ignore_errors=True)
+                raise
+            if status == "running":
+                worker = threading.Thread(target=self._worker_loop, args=(run, agent), name=f"run-{run_id[:8]}", daemon=True)
+                run.thread = worker
                 self.runs[run_id] = run
                 self.active = run
-            try:
-                run.thread.start()
-            except BaseException:
-                with self._lock:
+                self._worker = worker
+                try:
+                    worker.start()
+                except BaseException:
                     self.runs.pop(run_id, None)
                     self.active = None
-                raise
-        except BaseException:
-            self._sem.release()
-            raise
+                    self._worker = None
+                    shutil.rmtree(run.dir, ignore_errors=True)
+                    raise
+            else:
+                run.push({"type": "queued", "position": pos})
+                self.runs[run_id] = run
+                self._queue.append((run, agent))
         return run
 
     def cancel(self, run: Run, token: str) -> bool:
         if not secrets.compare_digest(token.encode("utf-8", "replace"), run.cancel_token.encode()):
             return False
+        with self._lock:
+            for idx, (queued_run, _) in enumerate(self._queue):
+                if queued_run is run:
+                    del self._queue[idx]
+                    run.cancel.set()
+                    with run.cond:
+                        run.status = "cancelled"
+                        run.position = None
+                        run.summary = {"solved": False, "attempts_used": 0, "stopped_reason": "cancelled"}
+                        run.finished_at = time.monotonic()
+                        run.push({"type": "cancelled", "attempts_used": 0})
+                        run.push({"type": "run_finished", "solved": False, "attempts_used": 0, "stopped_reason": "cancelled"})
+                        run.cond.notify_all()
+                    self._update_positions_locked()
+                    return True
         run.cancel.set()
         return True
 
     # --- worker
-    def _work(self, run: Run, agent: Any) -> None:
+    def _execute(self, run: Run, agent: Any) -> tuple[str, str | None, dict[str, Any] | None, list[dict]]:
         key = agent.secrets
         solve = self._solve
         if solve is None:
@@ -197,8 +240,8 @@ class RunManager:
             if fields is None:
                 return
             out = redact_obj({"type": ev["type"], **{k: ev[k] for k in fields if k in ev}}, key)
-            # run_finished is held back until status/semaphore have flipped: a client that reacts to it by
-            # starting another run or fetching the snapshot must not see "running" or get a 429
+            # run_finished is held back until status and queue state have flipped: a client that reacts to it by
+            # starting another run or fetching the snapshot must not see "running" or stale active_run_id
             (final.append if ev["type"] == "run_finished" else run.push)(out)
 
         status, error, summary = "error", None, None
@@ -207,14 +250,39 @@ class RunManager:
                            render=self.render, on_event=on_event, cancel=run.cancel)
             summary = {"solved": result.solved, "attempts_used": result.attempts_used, "stopped_reason": result.stopped_reason}
             status = "cancelled" if result.stopped_reason == "cancelled" else "finished"
+            if not final:
+                final.append(redact_obj({"type": "run_finished", **summary}, key))
         except BaseException as exc:  # never echo the exception text: it may carry request data
             error = redact(type(exc).__name__, key)
             final[:] = [{"type": "run_finished", "solved": False, "stopped_reason": "server_error"}]
-        finally:
-            with run.cond:  # status flips and the semaphore frees together, so "done" implies "can start another"
-                run.status, run.error, run.summary = status, error, summary
-                run.finished_at = time.monotonic()
-                for ev in final:  # same acquisition (cond is reentrant): no reader sees "done" without run_finished
-                    run.push(ev)
-                self._sem.release()
-                run.cond.notify_all()
+        return status, error, summary, final
+
+    def _worker_loop(self, run: Run, agent: Any) -> None:
+        cur_run: Run | None = run
+        cur_agent: Any = agent
+        while cur_run is not None:
+            status, error, summary, final = self._execute(cur_run, cur_agent)
+            cur_agent = None  # drop API key reference as soon as the run finishes
+            next_run: Run | None = None
+            next_agent: Any = None
+            with self._lock:
+                if self._queue:
+                    next_run, next_agent = self._queue.popleft()
+                    self.active = next_run
+                    next_run.thread = self._worker
+                    with next_run.cond:
+                        next_run.status = "running"
+                        next_run.position = None
+                        next_run.cond.notify_all()
+                    self._update_positions_locked()
+                else:
+                    self.active = None
+                    self._worker = None
+                with cur_run.cond:  # status flips and queue advances before run_finished is visible
+                    cur_run.status, cur_run.error, cur_run.summary = status, error, summary
+                    cur_run.position = None
+                    cur_run.finished_at = time.monotonic()
+                    for ev in final:  # same acquisition (cond is reentrant): no reader sees "done" without run_finished
+                        cur_run.push(ev)
+                    cur_run.cond.notify_all()
+            cur_run, cur_agent = next_run, next_agent

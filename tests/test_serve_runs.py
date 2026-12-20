@@ -128,16 +128,27 @@ def test_keepalive_comment_sent_while_idle(mk):
     wait_done(srv, d["run_id"])
 
 
-def test_second_run_gets_429_until_first_ends(mk):
+def test_second_run_queues_until_cap_five_then_429(mk):
     gate = threading.Event()
     t = FakeTransport(gate=gate)
     srv = mk(t)
-    _, d = start_run(srv)
-    assert t.started.wait(10)
-    status, body = start_run(srv)
-    assert status == 429 and body == {"error": "another run is active"}
-    assert json.loads(req(srv, "GET", "/api/session")[2])["active_run_id"] == d["run_id"]
-    gate.set()
+    try:
+        _, d = start_run(srv)
+        assert t.started.wait(10)
+        queued = []
+        for pos in range(1, 6):
+            status, body = start_run(srv)
+            assert status == 202
+            snap = json.loads(req(srv, "GET", f"/api/runs/{body['run_id']}")[2])
+            assert snap["status"] == "queued" and snap["position"] == pos
+            queued.append(body)
+        status, body = start_run(srv)
+        assert status == 429 and body == {"error": "queue is full"}
+        assert json.loads(req(srv, "GET", "/api/session")[2])["active_run_id"] == d["run_id"]
+        for q in queued:
+            assert post(srv, path=f"/api/runs/{q['run_id']}/cancel", extra={"X-Cancel-Token": q["cancel_token"]})[0] == 204
+    finally:
+        gate.set()
     wait_done(srv, d["run_id"])
     assert start_run(srv)[0] == 202
 

@@ -1,0 +1,492 @@
+"""W3a FIFO queue tests for `robocoder/runs.py` behind `robocoder serve` POST /api/runs."""
+from __future__ import annotations
+
+import gzip
+import json
+import logging
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from robocoder.runs import RunManager
+from robocoder.serve import make_server
+from tests.fake_llm import BAD, REF, FakeTransport
+from tests.test_serve import post, req
+from tests.test_serve_runs import BODY, sse, start_run
+
+CANARY_1 = "sk-ant-api03-QUEUECANARYONE0123456789abcdef"
+CANARY_2 = "sk-ant-api03-QUEUECANARYTWO0123456789abcdef"
+CANARY_3 = "sk-ant-api03-QUEUECANARYTHREE123456789abcdef"
+CANARY_4 = "sk-ant-api03-QUEUECANARYFOUR0123456789abcdef"
+
+
+def _make_stub_server(tmp_path: Path, solve_fn):
+    (tmp_path / "web").mkdir(exist_ok=True)
+    server = make_server(root=tmp_path, port=0, transport=FakeTransport())
+    server.manager = RunManager(tmp_path, transport=FakeTransport(), solve_fn=solve_fn)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+    return server
+
+
+@pytest.fixture()
+def mk_stub(tmp_path: Path):
+    servers = []
+
+    def make(solve_fn):
+        s = _make_stub_server(tmp_path, solve_fn)
+        servers.append(s)
+        return s
+
+    yield make
+    for s in servers:
+        s.shutdown()
+        s.server_close()
+
+
+@pytest.fixture()
+def mk_real(tmp_path: Path):
+    servers = []
+
+    def make(transport):
+        (tmp_path / "web").mkdir(exist_ok=True)
+        s = make_server(root=tmp_path, port=0, transport=transport)
+        threading.Thread(target=s.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        servers.append(s)
+        return s
+
+    yield make
+    for s in servers:
+        s.shutdown()
+        s.server_close()
+
+
+def snap(srv, run_id: str) -> dict:
+    status, _, data = req(srv, "GET", f"/api/runs/{run_id}")
+    assert status == 200
+    return json.loads(data)
+
+
+def wait_terminal(srv, run_id: str, timeout: float = 30.0) -> dict:
+    end = time.time() + timeout
+    while time.time() < end:
+        s = snap(srv, run_id)
+        if s["status"] not in ("queued", "running"):
+            return s
+        time.sleep(0.02)
+    raise AssertionError(f"run {run_id} did not finish; last={snap(srv, run_id)}")
+
+
+def wait_status(srv, run_id: str, expected: str, timeout: float = 15.0) -> dict:
+    end = time.time() + timeout
+    while time.time() < end:
+        s = snap(srv, run_id)
+        if s["status"] == expected:
+            return s
+        time.sleep(0.02)
+    raise AssertionError(f"run {run_id} did not reach {expected!r}; last={snap(srv, run_id)}")
+
+
+def _make_gated_solver():
+    """Returns (solve_fn, state) where each run waits on its own gate keyed by execution index."""
+    lock = threading.Lock()
+    state = {
+        "order": [],
+        "in_flight": 0,
+        "max_concurrent": 0,
+        "entered": {},
+        "gates": {},
+        "fail_models": set(),
+    }
+
+    def get_gate(model: str) -> threading.Event:
+        with lock:
+            return state["gates"].setdefault(model, threading.Event())
+
+    def get_entered(model: str) -> threading.Event:
+        with lock:
+            return state["entered"].setdefault(model, threading.Event())
+
+    def solve_fn(task, agent, max_attempts, out_dir, results_dir=None, render=False, on_event=None, cancel=None):
+        model = agent.model
+        with lock:
+            state["in_flight"] += 1
+            state["max_concurrent"] = max(state["max_concurrent"], state["in_flight"])
+            state["order"].append(model)
+            entered = state["entered"].setdefault(model, threading.Event())
+            gate = state["gates"].setdefault(model, threading.Event())
+            should_fail = model in state["fail_models"]
+        entered.set()
+        try:
+            if on_event:
+                on_event({"type": "run_started", "task": task.name, "agent": agent.name, "model": model, "max_attempts": max_attempts})
+            if should_fail:
+                raise RuntimeError(f"boom with {agent.secrets[0] if agent.secrets else ''}")
+            # Wait until gate opens or run is cancelled
+            deadline = time.time() + 15.0
+            while not gate.is_set() and time.time() < deadline:
+                if cancel is not None and cancel.is_set():
+                    if on_event:
+                        on_event({"type": "cancelled", "attempts_used": 0})
+                        on_event({"type": "run_finished", "solved": False, "attempts_used": 0, "stopped_reason": "cancelled"})
+                    return SimpleNamespace(solved=False, attempts_used=0, stopped_reason="cancelled")
+                gate.wait(0.02)
+            if cancel is not None and cancel.is_set():
+                if on_event:
+                    on_event({"type": "cancelled", "attempts_used": 0})
+                    on_event({"type": "run_finished", "solved": False, "attempts_used": 0, "stopped_reason": "cancelled"})
+                return SimpleNamespace(solved=False, attempts_used=0, stopped_reason="cancelled")
+            if on_event:
+                on_event({"type": "run_finished", "solved": True, "attempts_used": 1, "stopped_reason": None})
+            return SimpleNamespace(solved=True, attempts_used=1, stopped_reason=None)
+        finally:
+            with lock:
+                state["in_flight"] -= 1
+
+    return solve_fn, state, get_gate, get_entered
+
+
+def test_second_start_queues_with_position_and_runs_fifo(mk_stub):
+    solve_fn, state, get_gate, get_entered = _make_gated_solver()
+    srv = mk_stub(solve_fn)
+
+    st1, d1 = start_run(srv, body={**BODY, "model": "job-1"}, key=CANARY_1)
+    assert st1 == 202
+    assert get_entered("job-1").wait(5)
+    s1 = snap(srv, d1["run_id"])
+    assert s1["status"] == "running" and s1["position"] is None and s1["kind"] == "run"
+
+    # Second and third starts must queue with 1-based positions instead of 429.
+    st2, d2 = start_run(srv, body={**BODY, "model": "job-2"}, key=CANARY_2)
+    assert st2 == 202
+    s2 = snap(srv, d2["run_id"])
+    assert s2["status"] == "queued" and s2["position"] == 1 and s2["kind"] == "run"
+
+    st3, d3 = start_run(srv, body={**BODY, "model": "job-3"}, key=CANARY_3)
+    assert st3 == 202
+    s3 = snap(srv, d3["run_id"])
+    assert s3["status"] == "queued" and s3["position"] == 2
+
+    # /api/session reports the currently running job as active_run_id.
+    assert json.loads(req(srv, "GET", "/api/session")[2])["active_run_id"] == d1["run_id"]
+
+    # Release job-1 -> job-2 starts, job-3 shifts to position 1.
+    get_gate("job-1").set()
+    assert wait_terminal(srv, d1["run_id"])["status"] == "finished"
+    assert get_entered("job-2").wait(5)
+    assert snap(srv, d2["run_id"])["status"] == "running"
+    assert snap(srv, d2["run_id"])["position"] is None
+    assert snap(srv, d3["run_id"])["status"] == "queued"
+    assert snap(srv, d3["run_id"])["position"] == 1
+    assert json.loads(req(srv, "GET", "/api/session")[2])["active_run_id"] == d2["run_id"]
+
+    # Release job-2 -> job-3 starts.
+    get_gate("job-2").set()
+    assert wait_terminal(srv, d2["run_id"])["status"] == "finished"
+    assert get_entered("job-3").wait(5)
+    assert json.loads(req(srv, "GET", "/api/session")[2])["active_run_id"] == d3["run_id"]
+
+    # Release job-3 -> queue empty, active_run_id None.
+    get_gate("job-3").set()
+    assert wait_terminal(srv, d3["run_id"])["status"] == "finished"
+    assert json.loads(req(srv, "GET", "/api/session")[2])["active_run_id"] is None
+
+    # Strict FIFO and single worker concurrency.
+    assert state["order"] == ["job-1", "job-2", "job-3"]
+    assert state["max_concurrent"] == 1
+
+    # SSE for job-3 recorded queued(2) -> queued(1) -> run_started -> run_finished.
+    ev3 = sse(srv, d3["run_id"])
+    assert [(e[1], e[2].get("position")) for e in ev3 if e[1] == "queued"] == [("queued", 2), ("queued", 1)]
+    assert ev3[-1][1] == "run_finished"
+    assert [e[0] for e in ev3] == list(range(1, len(ev3) + 1))
+
+
+def test_queue_cap_five_then_429_and_recovers(mk_stub, tmp_path: Path):
+    solve_fn, state, get_gate, get_entered = _make_gated_solver()
+    srv = mk_stub(solve_fn)
+
+    # 1 active + 5 queued = cap reached.
+    st0, d0 = start_run(srv, body={**BODY, "model": "job-0"}, key=CANARY_1)
+    assert st0 == 202 and get_entered("job-0").wait(5)
+
+    queued = []
+    for i in range(1, 6):
+        st, d = start_run(srv, body={**BODY, "model": f"job-{i}"}, key=CANARY_1)
+        assert st == 202
+        s = snap(srv, d["run_id"])
+        assert s["status"] == "queued" and s["position"] == i
+        queued.append(d)
+
+    # 7th start (6th queued) must fail with 429 and not create a run or directory.
+    runs_before = set(srv.manager.runs)
+    pg_dir = tmp_path / ".robocoder" / "playground_runs"
+    dirs_before = set(pg_dir.iterdir())
+    st_over, err_body = start_run(srv, body={**BODY, "model": "job-over"}, key=CANARY_4)
+    assert st_over == 429
+    assert isinstance(err_body.get("error"), str) and err_body["error"]
+    assert CANARY_4 not in json.dumps(err_body)
+    assert set(srv.manager.runs) == runs_before
+    assert set(pg_dir.iterdir()) == dirs_before
+
+    # Drain all 6 jobs in FIFO order.
+    for i in range(6):
+        get_gate(f"job-{i}").set()
+    for d in [d0, *queued]:
+        assert wait_terminal(srv, d["run_id"])["status"] == "finished"
+    assert state["order"] == [f"job-{i}" for i in range(6)]
+    assert state["max_concurrent"] == 1
+
+    # Server accepts new work immediately after draining.
+    get_gate("job-after").set()
+    st_after, d_after = start_run(srv, body={**BODY, "model": "job-after"}, key=CANARY_1)
+    assert st_after == 202
+    assert wait_terminal(srv, d_after["run_id"])["status"] == "finished"
+
+
+def test_cancel_queued_job_updates_positions_frees_slot_and_never_runs(mk_stub):
+    solve_fn, state, get_gate, get_entered = _make_gated_solver()
+    srv = mk_stub(solve_fn)
+
+    _, d0 = start_run(srv, body={**BODY, "model": "job-0"}, key=CANARY_1)
+    assert get_entered("job-0").wait(5)
+    queued = [start_run(srv, body={**BODY, "model": f"job-{i}"}, key=CANARY_2)[1] for i in range(1, 6)]
+    assert start_run(srv, body={**BODY, "model": "job-over"}, key=CANARY_4)[0] == 429
+
+    victim = queued[1]  # job-2 at position 2
+    # Missing or wrong cancel token is 403 and leaves the job queued.
+    assert post(srv, path=f"/api/runs/{victim['run_id']}/cancel")[0] == 403
+    assert post(srv, path=f"/api/runs/{victim['run_id']}/cancel", extra={"X-Cancel-Token": "0" * 48})[0] == 403
+    assert snap(srv, victim["run_id"])["status"] == "queued"
+
+    # Valid cancel immediately cancels the queued job and closes its SSE stream.
+    assert post(srv, path=f"/api/runs/{victim['run_id']}/cancel", extra={"X-Cancel-Token": victim["cancel_token"]})[0] == 204
+    vs = snap(srv, victim["run_id"])
+    assert vs["status"] == "cancelled"
+    assert vs["position"] is None
+    assert vs["summary"] == {"solved": False, "attempts_used": 0, "stopped_reason": "cancelled"}
+
+    ev_v = sse(srv, victim["run_id"])
+    assert [e[1] for e in ev_v] == ["queued", "cancelled", "run_finished"]
+    assert ev_v[0][2] == {"type": "queued", "position": 2}
+    assert ev_v[-1][2]["stopped_reason"] == "cancelled"
+
+    # Second cancel is idempotent and does not duplicate events.
+    assert post(srv, path=f"/api/runs/{victim['run_id']}/cancel", extra={"X-Cancel-Token": victim["cancel_token"]})[0] == 204
+    assert len(sse(srv, victim["run_id"])) == len(ev_v)
+
+    # Remaining queued jobs shifted cleanly: job-1 stays 1; job-3/4/5 become 2/3/4.
+    assert snap(srv, queued[0]["run_id"])["position"] == 1
+    assert snap(srv, queued[2]["run_id"])["position"] == 2
+    assert snap(srv, queued[3]["run_id"])["position"] == 3
+    assert snap(srv, queued[4]["run_id"])["position"] == 4
+
+    # Cancelling freed a slot so a 6th queued job is now accepted at position 5, and the next is 429.
+    st6, d6 = start_run(srv, body={**BODY, "model": "job-6"}, key=CANARY_3)
+    assert st6 == 202
+    assert snap(srv, d6["run_id"])["status"] == "queued" and snap(srv, d6["run_id"])["position"] == 5
+    assert start_run(srv, body={**BODY, "model": "job-over2"}, key=CANARY_4)[0] == 429
+
+    # Release all gates and verify victim never ran.
+    for name in ("job-0", "job-1", "job-3", "job-4", "job-5", "job-6"):
+        get_gate(name).set()
+    for d in [d0, queued[0], queued[2], queued[3], queued[4], d6]:
+        assert wait_terminal(srv, d["run_id"])["status"] == "finished"
+    assert state["order"] == ["job-0", "job-1", "job-3", "job-4", "job-5", "job-6"]
+
+
+def test_cancel_active_run_advances_queue(mk_stub):
+    solve_fn, state, get_gate, get_entered = _make_gated_solver()
+    srv = mk_stub(solve_fn)
+
+    _, d0 = start_run(srv, body={**BODY, "model": "job-0"}, key=CANARY_1)
+    assert get_entered("job-0").wait(5)
+    _, d1 = start_run(srv, body={**BODY, "model": "job-1"}, key=CANARY_2)
+    _, d2 = start_run(srv, body={**BODY, "model": "job-2"}, key=CANARY_3)
+
+    assert post(srv, path=f"/api/runs/{d0['run_id']}/cancel", extra={"X-Cancel-Token": d0["cancel_token"]})[0] == 204
+    assert wait_terminal(srv, d0["run_id"])["status"] == "cancelled"
+    assert get_entered("job-1").wait(5)
+    assert snap(srv, d2["run_id"])["position"] == 1
+
+    get_gate("job-1").set()
+    get_gate("job-2").set()
+    assert wait_terminal(srv, d1["run_id"])["status"] == "finished"
+    assert wait_terminal(srv, d2["run_id"])["status"] == "finished"
+    assert state["order"] == ["job-0", "job-1", "job-2"]
+
+
+def test_worker_exception_does_not_stall_queue(mk_stub):
+    solve_fn, state, get_gate, get_entered = _make_gated_solver()
+    state["fail_models"].add("job-boom")
+    srv = mk_stub(solve_fn)
+
+    _, d0 = start_run(srv, body={**BODY, "model": "job-0"}, key=CANARY_1)
+    assert get_entered("job-0").wait(5)
+    _, d_boom = start_run(srv, body={**BODY, "model": "job-boom"}, key=CANARY_2)
+    _, d_after = start_run(srv, body={**BODY, "model": "job-after"}, key=CANARY_3)
+
+    get_gate("job-0").set()
+    get_gate("job-after").set()
+
+    s_boom = wait_terminal(srv, d_boom["run_id"])
+    assert s_boom["status"] == "error" and s_boom["error"] == "RuntimeError"
+    assert CANARY_2 not in json.dumps(s_boom)
+
+    s_after = wait_terminal(srv, d_after["run_id"])
+    assert s_after["status"] == "finished"
+    assert state["order"] == ["job-0", "job-boom", "job-after"]
+
+
+def test_queued_sse_streams_live_and_resumes_with_last_event_id(mk_stub):
+    solve_fn, _, get_gate, get_entered = _make_gated_solver()
+    srv = mk_stub(solve_fn)
+
+    _, d0 = start_run(srv, body={**BODY, "model": "job-0"}, key=CANARY_1)
+    assert get_entered("job-0").wait(5)
+    _, d1 = start_run(srv, body={**BODY, "model": "job-1"}, key=CANARY_2)
+    _, d2 = start_run(srv, body={**BODY, "model": "job-2"}, key=CANARY_3)
+
+    streamed = []
+    err = []
+
+    def reader():
+        try:
+            streamed.extend(sse(srv, d2["run_id"], timeout=20))
+        except BaseException as exc:  # pragma: no cover
+            err.append(exc)
+
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    time.sleep(0.05)
+
+    # Cancel job-1 while reader is listening to job-2 -> job-2 moves 2 -> 1, then runs after job-0.
+    assert post(srv, path=f"/api/runs/{d1['run_id']}/cancel", extra={"X-Cancel-Token": d1["cancel_token"]})[0] == 204
+    get_gate("job-0").set()
+    get_gate("job-2").set()
+    t.join(timeout=15)
+    assert not err and not t.is_alive()
+    assert [(e[1], e[2].get("position")) for e in streamed if e[1] == "queued"] == [("queued", 2), ("queued", 1)]
+    assert streamed[-1][1] == "run_finished"
+    assert [e[0] for e in streamed] == list(range(1, len(streamed) + 1))
+
+    # Last-Event-ID replay skips already-seen events.
+    tail = sse(srv, d2["run_id"], last_id=1)
+    assert [e[0] for e in tail] == [e[0] for e in streamed if e[0] > 1]
+
+
+def test_concurrent_starts_respect_cap_five_and_single_worker(mk_stub):
+    solve_fn, state, get_gate, get_entered = _make_gated_solver()
+    srv = mk_stub(solve_fn)
+
+    _, d0 = start_run(srv, body={**BODY, "model": "job-0"}, key=CANARY_1)
+    assert get_entered("job-0").wait(5)
+
+    barrier = threading.Barrier(10)
+    results = []
+    rlock = threading.Lock()
+
+    def worker(i: int):
+        barrier.wait(5)
+        st, body = start_run(srv, body={**BODY, "model": f"race-{i}"}, key=CANARY_2)
+        with rlock:
+            results.append((st, body, f"race-{i}"))
+
+    threads = [threading.Thread(target=worker, args=(i,), daemon=True) for i in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=15)
+
+    accepted = [(b, name) for st, b, name in results if st == 202]
+    rejected = [b for st, b, _ in results if st == 429]
+    assert len(accepted) == 5 and len(rejected) == 5
+    positions = sorted(snap(srv, b["run_id"])["position"] for b, _ in accepted)
+    assert positions == [1, 2, 3, 4, 5]
+
+    get_gate("job-0").set()
+    for _, name in accepted:
+        get_gate(name).set()
+    for d in [d0, *(b for b, _ in accepted)]:
+        assert wait_terminal(srv, d["run_id"])["status"] == "finished"
+    assert state["max_concurrent"] == 1
+    assert len(state["order"]) == 6
+
+
+def test_cancel_queued_job_drops_agent_reference(mk_stub):
+    import gc
+    import weakref
+    solve_fn, _, get_gate, get_entered = _make_gated_solver()
+    srv = mk_stub(solve_fn)
+
+    _, d0 = start_run(srv, body={**BODY, "model": "job-0"}, key=CANARY_1)
+    assert get_entered("job-0").wait(5)
+    _, d1 = start_run(srv, body={**BODY, "model": "job-1"}, key=CANARY_2)
+    with srv.manager._lock:
+        assert len(srv.manager._queue) == 1
+        agent_ref = weakref.ref(srv.manager._queue[0][1])
+
+    assert post(srv, path=f"/api/runs/{d1['run_id']}/cancel", extra={"X-Cancel-Token": d1["cancel_token"]})[0] == 204
+    gc.collect()
+    assert agent_ref() is None
+    get_gate("job-0").set()
+    assert wait_terminal(srv, d0["run_id"])["status"] == "finished"
+
+
+@pytest.mark.parametrize("mode", ["ok", "echo_error", "raise"])
+def test_canary_key_grep_clean_across_queue_cancel_and_429(mk_real, tmp_path: Path, capfd, caplog, mode: str):
+    """End-to-end real solve() + FakeTransport canary audit across running, queued, cancelled, and 429 jobs."""
+    caplog.set_level(logging.DEBUG)
+    gate = threading.Event()
+    srv = mk_real(FakeTransport(codes=(REF,), gate=gate, mode=mode))
+
+    # Start 1 active + 5 queued (4 queued will be cancelled; 7th gets 429).
+    try:
+        st0, d0 = start_run(srv, body={**BODY, "max_attempts": 1}, key=CANARY_1)
+        assert st0 == 202
+        assert srv.manager.transport.started.wait(10)
+
+        queued = []
+        keys = [CANARY_2, CANARY_3, CANARY_2, CANARY_3, CANARY_2]
+        for k in keys:
+            st, d = start_run(srv, body={**BODY, "max_attempts": 1}, key=k)
+            assert st == 202
+            queued.append(d)
+
+        # 7th start -> 429 with CANARY_4.
+        st_over, over_body = start_run(srv, body={**BODY, "max_attempts": 1}, key=CANARY_4)
+        assert st_over == 429
+
+        # Cancel 4 of the 5 queued jobs so real solve() runs 1 active + 1 queued job end-to-end.
+        for idx in (1, 2, 3, 4):
+            q = queued[idx]
+            assert post(srv, path=f"/api/runs/{q['run_id']}/cancel", extra={"X-Cancel-Token": q["cancel_token"]})[0] == 204
+    finally:
+        # Release gate: active (d0) and remaining queued job (queued[0]) both run through real solve().
+        gate.set()
+    all_ids = [d0["run_id"]] + [q["run_id"] for q in queued]
+    snaps = [json.dumps(wait_terminal(srv, rid, timeout=60)) for rid in all_ids]
+    frames = [json.dumps(sse(srv, rid, timeout=60)) for rid in all_ids]
+    out = capfd.readouterr()
+
+    haystack = snaps + frames + [json.dumps(over_body), out.out, out.err, caplog.text]
+    for chunk in haystack:
+        for needle in (CANARY_1, CANARY_2, CANARY_3, CANARY_4, "QUEUECANARY"):
+            assert needle not in chunk
+
+    hits = []
+    for p in tmp_path.rglob("*"):
+        if not p.is_file():
+            continue
+        data = p.read_bytes()
+        if b"QUEUECANARY" in data:
+            hits.append(str(p))
+        if p.suffix == ".gz":
+            try:
+                if b"QUEUECANARY" in gzip.decompress(data):
+                    hits.append(str(p))
+            except OSError:
+                pass
+    assert hits == []
