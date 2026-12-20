@@ -1,4 +1,4 @@
-/* Shared styles for web-first pages (docs/WEB_FIRST.md W0). Strict CSP: no inline styles anywhere. */
+/* Shared styles for web-first pages and UI kit (docs/WEB_FIRST.md W0). Strict CSP: no inline styles anywhere. */
 
 h1[tabindex="-1"]:focus-visible,
 [tabindex="-1"]:focus-visible {
@@ -16,14 +16,33 @@ h1[tabindex="-1"]:focus:not(:focus-visible) {
   color: var(--ink);
 }
 
-.wf-placeholder {
+.wf-placeholder,
+.wf-empty {
   padding: 32px 24px;
 }
 
-.wf-placeholder-body {
+.wf-empty-slot {
+  display: flex;
+  justify-content: center;
+}
+
+.wf-empty-title {
+  margin: 0;
+  font: 700 22px/1.25 var(--font);
+  color: var(--ink);
+}
+
+.wf-placeholder-body,
+.wf-empty-body,
+.wf-empty-hint {
   margin: 0;
   max-width: 52ch;
   color: var(--ink-2);
+}
+
+.wf-empty-hint {
+  font-size: 14px;
+  color: var(--muted);
 }
 
 .wf-serve-note {
@@ -37,15 +56,206 @@ h1[tabindex="-1"]:focus:not(:focus-visible) {
   gap: 10px;
 }
 
+/* Error summary (P7, GOV.UK pattern) */
+.wf-error-summary {
+  border: 2px solid var(--fail);
+  border-radius: 10px;
+  background: var(--fail-tint);
+  color: var(--fail-ink);
+  padding: 14px 16px;
+}
+
+.wf-error-summary[hidden] {
+  display: none;
+}
+
+.wf-error-summary:focus {
+  outline: 3px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.wf-error-summary-title {
+  margin: 0 0 8px;
+  font: 700 16px/1.3 var(--font);
+  color: var(--fail-ink);
+}
+
+.wf-error-summary-list {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wf-error-summary-list a {
+  color: var(--fail-ink);
+  font-weight: 700;
+  text-decoration: underline;
+  display: inline-block;
+  min-height: 24px;
+}
+
+/* Form fields and inline field error */
+.wf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wf-field label {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.wf-field input,
+.wf-field select,
+.wf-field textarea {
+  font: 400 15px var(--font);
+  min-height: 44px;
+  border: 1.5px solid var(--control-border);
+  border-radius: 8px;
+  padding: 0 12px;
+  background: var(--surface);
+  color: var(--ink);
+  max-width: 100%;
+}
+
+.wf-field textarea {
+  padding: 10px 12px;
+  min-height: 96px;
+}
+
+.wf-field input[aria-invalid="true"],
+.wf-field select[aria-invalid="true"],
+.wf-field textarea[aria-invalid="true"] {
+  border-color: var(--fail);
+}
+
+.wf-field-error {
+  margin: 2px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fail-ink);
+}
+
+/* Live status line (P1/P2/P8) */
+.wf-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+
+.wf-status-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--control-border);
+}
+
+.wf-status[data-kind="running"] .wf-status-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--ink);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+.wf-status[data-kind="ok"] {
+  background: var(--pass-tint);
+  border-color: var(--pass);
+  color: var(--pass-ink);
+}
+
+.wf-status[data-kind="ok"] .wf-status-dot {
+  background: var(--pass);
+}
+
+.wf-status[data-kind="error"] {
+  background: var(--fail-tint);
+  border-color: var(--fail);
+  color: var(--fail-ink);
+}
+
+.wf-status[data-kind="error"] .wf-status-dot {
+  background: var(--fail);
+}
+
+.wf-status-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wf-status-text {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.wf-status-detail {
+  font-size: 14px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.wf-status[data-kind="ok"] .wf-status-detail {
+  color: var(--pass-ink);
+}
+
+.wf-status[data-kind="error"] .wf-status-detail {
+  color: var(--fail-ink);
+}
+
+/* Fixture layout helper (used by web/fixtures/ui-kit.html) */
+.wf-fixture {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 24px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.wf-fixture h1 {
+  margin: 0;
+  font: 700 24px/1.2 var(--font);
+  color: var(--ink);
+}
+
+.wf-fixture form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: var(--surface);
+  padding: 20px;
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+
+.wf-fixture #mount-status {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-start;
+}
+
 @media (max-width: 700px) {
-  .wf-placeholder {
+  .wf-placeholder,
+  .wf-empty {
     padding: 24px 16px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .wf-placeholder,
-  .wf-actions .btn {
+  .wf-empty,
+  .wf-actions .btn,
+  .wf-status-dot {
     transition: none;
     animation: none;
   }
