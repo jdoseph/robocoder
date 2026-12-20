@@ -36,7 +36,7 @@ export const ROUTES = [
     pattern: /^\/new\/?$/,
     nav: null,
     title: "New run — robocoder",
-    load: null,
+    load: () => import("./new.js"),
   },
   {
     name: "jobs",
