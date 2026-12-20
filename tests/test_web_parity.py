@@ -13,10 +13,14 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WEB_FIRST_DOC = REPO_ROOT / "docs" / "WEB_FIRST.md"
 
-_SECTION2_RE = re.compile(r"^##\s+2\.\s+Parity\s+audit\b", re.IGNORECASE)
-_SECTION_END_RE = re.compile(r"^#{1,2}\s+")
+_SECTION2_RE = re.compile(r"^ {0,3}##\s+2\.\s+Parity\s+audit\b", re.IGNORECASE)
+_SECTION_END_RE = re.compile(r"^ {0,3}#{1,2}(?:[ \t]+|$)")
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
+_INDENTED_CODE_RE = re.compile(r"^(?: {4}|\t)")
+_TABLE_BREAK_RE = re.compile(r"^ {0,3}(?:#{1,6}(?:[ \t]|$)|>)")
+_BR_TAG_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+_LEAD_CONJ_RE = re.compile(r"^(?:and|or)\s+", re.IGNORECASE)
 _SEP_CELL_RE = re.compile(r"^:?-+:?$")
 _GROUP_TOK_RE = re.compile(r"^[A-Za-z0-9._-]+(?:\|[A-Za-z0-9._-]+)+$")
 
@@ -80,36 +84,66 @@ def cli_subcommands() -> set[str]:
     return _collect_subcommands(_build_cli_parser())
 
 
-def _iter_with_fence_state(lines: Iterable[str]) -> Iterable[tuple[str, bool]]:
-    """Yield (line, in_fence) following CommonMark fenced code block rules."""
+def _iter_non_code_state(lines: Iterable[str]) -> Iterable[tuple[str, bool]]:
+    """Yield (line, ignored) tracking CommonMark fenced code blocks and HTML comments."""
     in_fence = False
     fence_char = ""
     fence_len = 0
+    in_comment = False
+
     for line in lines:
-        if not in_fence:
-            match = _FENCE_OPEN_RE.match(line)
-            if match:
-                marker, info = match.group(1), match.group(2)
-                # CommonMark: backtick fence info strings cannot contain backticks.
-                if marker[0] == "~" or "`" not in info:
-                    in_fence = True
-                    fence_char = marker[0]
-                    fence_len = len(marker)
-                    yield line, True
-                    continue
-            yield line, False
-        else:
+        if in_fence:
             match = _FENCE_CLOSE_RE.match(line)
             if match and match.group(1)[0] == fence_char and len(match.group(1)) >= fence_len:
                 in_fence = False
             yield line, True
+            continue
+
+        if in_comment:
+            end_idx = line.find("-->")
+            if end_idx != -1:
+                in_comment = False
+                remainder = line[end_idx + 3 :]
+                if remainder.strip():
+                    yield remainder, False
+                    continue
+            yield line, True
+            continue
+
+        match = _FENCE_OPEN_RE.match(line)
+        if match:
+            marker, info = match.group(1), match.group(2)
+            # CommonMark: backtick fence info strings cannot contain backticks.
+            if marker[0] == "~" or "`" not in info:
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+                yield line, True
+                continue
+
+        stripped = line.lstrip(" ")
+        leading_spaces = len(line) - len(stripped)
+        if leading_spaces <= 3 and stripped.startswith("<!--"):
+            end_idx = stripped.find("-->", 4)
+            if end_idx == -1:
+                in_comment = True
+                yield line, True
+                continue
+            remainder = stripped[end_idx + 3 :]
+            if not remainder.strip():
+                yield line, True
+                continue
+            yield remainder, False
+            continue
+
+        yield line, False
 
 
 def _has_unescaped_pipe(line: str) -> bool:
     i = 0
     n = len(line)
     while i < n:
-        if line[i] == "\\" and i + 1 < n and line[i + 1] == "|":
+        if line[i] == "\\" and i + 1 < n and line[i + 1] in ("\\", "|"):
             i += 2
             continue
         if line[i] == "|":
@@ -119,7 +153,7 @@ def _has_unescaped_pipe(line: str) -> bool:
 
 
 def _split_md_row(line: str) -> list[str]:
-    """Split a GFM table row into stripped cells, respecting escaped pipes (\\|)."""
+    """Split a GFM table row into stripped cells, respecting \\\\ and \\| escapes."""
     s = line.strip()
     if not _has_unescaped_pipe(s):
         raise ValueError(f"not a markdown table row: {line!r}")
@@ -130,6 +164,10 @@ def _split_md_row(line: str) -> list[str]:
     saw_trailing_pipe = False
     while i < n:
         ch = s[i]
+        if ch == "\\" and i + 1 < n and s[i + 1] == "\\":
+            buf.append("\\\\")
+            i += 2
+            continue
         if ch == "\\" and i + 1 < n and s[i + 1] == "|":
             buf.append("|")
             i += 2
@@ -153,17 +191,15 @@ def _norm_header(cell: str) -> str:
 
 
 def _is_separator_row(cells: list[str], expected_cols: int) -> bool:
-    return len(cells) == expected_cols and all(
-        _SEP_CELL_RE.match(c) and "-" in c for c in cells
-    )
+    return len(cells) == expected_cols and all(_SEP_CELL_RE.match(c) for c in cells)
 
 
 def _extract_section2_lines(doc_text: str) -> list[tuple[str, bool]]:
-    """Return (line, in_fence) pairs inside '## 2. Parity audit' up to the next H1/H2."""
+    """Return (line, ignored) pairs inside '## 2. Parity audit' up to the next H1/H2."""
     in_section = False
     collected: list[tuple[str, bool]] = []
-    for line, in_fence in _iter_with_fence_state(doc_text.splitlines()):
-        if not in_fence:
+    for line, ignored in _iter_non_code_state(doc_text.splitlines()):
+        if not ignored:
             if not in_section:
                 if _SECTION2_RE.match(line):
                     in_section = True
@@ -171,7 +207,7 @@ def _extract_section2_lines(doc_text: str) -> list[tuple[str, bool]]:
             if _SECTION_END_RE.match(line):
                 break
         if in_section:
-            collected.append((line, in_fence))
+            collected.append((line, ignored))
 
     if not in_section:
         raise ValueError("section '## 2. Parity audit' not found")
@@ -187,11 +223,14 @@ def parse_section2_table(doc_text: str) -> list[dict[str, str]]:
     n = len(sec_lines)
 
     while idx + 1 < n:
-        line, in_fence = sec_lines[idx]
-        next_line, next_in_fence = sec_lines[idx + 1]
+        line, ignored = sec_lines[idx]
+        next_line, next_ignored = sec_lines[idx + 1]
         if (
-            in_fence
-            or next_in_fence
+            ignored
+            or next_ignored
+            or _INDENTED_CODE_RE.match(line)
+            or _INDENTED_CODE_RE.match(next_line)
+            or _TABLE_BREAK_RE.match(line)
             or not _has_unescaped_pipe(line)
             or not _has_unescaped_pipe(next_line)
         ):
@@ -214,8 +253,14 @@ def parse_section2_table(doc_text: str) -> list[dict[str, str]]:
         idx += 2
         table_rows = 0
         while idx < n:
-            row_line, row_in_fence = sec_lines[idx]
-            if row_in_fence or not row_line.strip() or not _has_unescaped_pipe(row_line):
+            row_line, row_ignored = sec_lines[idx]
+            if (
+                row_ignored
+                or not row_line.strip()
+                or _INDENTED_CODE_RE.match(row_line)
+                or _TABLE_BREAK_RE.match(row_line)
+                or not _has_unescaped_pipe(row_line)
+            ):
                 break
             cells = _split_md_row(row_line)
             if len(cells) != len(headers):
@@ -234,7 +279,7 @@ def parse_section2_table(doc_text: str) -> list[dict[str, str]]:
 
 
 def _split_top_level_items(cell: str) -> list[str]:
-    """Split a cell on ',' or ';' outside backtick code spans and parentheses."""
+    """Split a cell on ',', ';', '/', or <br> outside backtick code spans and parentheses."""
     items: list[str] = []
     buf: list[str] = []
     i = 0
@@ -261,31 +306,105 @@ def _split_top_level_items(cell: str) -> list[str]:
                 paren_depth += 1
             elif ch == ")" and paren_depth > 0:
                 paren_depth -= 1
-            elif ch in (",", ";") and paren_depth == 0:
-                items.append("".join(buf).strip())
-                buf = []
-                i += 1
-                continue
+            elif paren_depth == 0:
+                if ch in (",", ";", "/"):
+                    items.append("".join(buf).strip())
+                    buf = []
+                    i += 1
+                    continue
+                if ch == "<":
+                    br_match = _BR_TAG_RE.match(cell, i)
+                    if br_match:
+                        items.append("".join(buf).strip())
+                        buf = []
+                        i = br_match.end()
+                        continue
         buf.append(ch)
         i += 1
 
     items.append("".join(buf).strip())
-    return [item for item in items if item]
+    cleaned: list[str] = []
+    for idx, item in enumerate(items):
+        if not item:
+            continue
+        if idx > 0:
+            item = _LEAD_CONJ_RE.sub("", item).strip()
+        if item:
+            cleaned.append(item)
+    return cleaned
+
+
+def _is_only_parenthetical_notes(text: str) -> bool:
+    """Return True if text consists solely of whitespace and balanced (...) parentheticals."""
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i].isspace():
+            i += 1
+            continue
+        if text[i] != "(":
+            return False
+        depth = 0
+        tick_delim = 0
+        while i < n:
+            ch = text[i]
+            if ch == "`":
+                j = i
+                while j < n and text[j] == "`":
+                    j += 1
+                run = j - i
+                if tick_delim == 0:
+                    tick_delim = run
+                elif run == tick_delim:
+                    tick_delim = 0
+                i = j
+                continue
+            if tick_delim == 0:
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        i += 1
+                        break
+            i += 1
+        if depth != 0:
+            return False
+    return True
 
 
 def _leading_backtick_span(item: str) -> str | None:
-    """If item starts with a backtick code span, return its content; otherwise None."""
+    """Return content of a leading CommonMark code span if no non-parenthetical prose follows."""
     if not item.startswith("`"):
         return None
     j = 0
     n = len(item)
     while j < n and item[j] == "`":
         j += 1
-    delim = item[:j]
-    end = item.find(delim, j)
-    if end == -1:
+    delim_len = j
+
+    i = j
+    close_start = -1
+    close_end = -1
+    while i < n:
+        if item[i] == "`":
+            k = i
+            while k < n and item[k] == "`":
+                k += 1
+            if k - i == delim_len:
+                close_start = i
+                close_end = k
+                break
+            i = k
+            continue
+        i += 1
+
+    if close_start == -1:
         return None
-    return item[j:end].strip()
+    remainder = item[close_end:].strip()
+    if remainder and not _is_only_parenthetical_notes(remainder):
+        return None
+    return item[delim_len:close_start].strip()
 
 
 def _extract_top_level_cli_spans(cell: str) -> list[str]:
@@ -303,7 +422,12 @@ def _expand_invocation_tokens(span: str) -> list[list[str]]:
     tokens = span.strip().split()
     if tokens and tokens[0] == "$":
         tokens = tokens[1:]
-    if len(tokens) >= 3 and tokens[0] in ("python", "python3") and tokens[1] == "-m" and tokens[2] == "robocoder":
+    if (
+        len(tokens) >= 3
+        and tokens[0] in ("python", "python3")
+        and tokens[1] == "-m"
+        and tokens[2] in ("robocoder", "robocoder.cli")
+    ):
         tokens = tokens[3:]
     elif tokens and tokens[0] == "robocoder":
         tokens = tokens[1:]
@@ -321,6 +445,19 @@ def _expand_invocation_tokens(span: str) -> list[list[str]]:
     return variants
 
 
+def _match_cli_cell(cell: str, actual_tuples: set[tuple[str, ...]], max_len: int) -> set[str]:
+    """Return every command in actual_tuples matched by top-level spans in a 'CLI today' cell."""
+    matched: set[str] = set()
+    for span in _extract_top_level_cli_spans(cell):
+        for inv in _expand_invocation_tokens(span):
+            for length in range(min(len(inv), max_len), 0, -1):
+                prefix = tuple(inv[:length])
+                if prefix in actual_tuples:
+                    matched.add(" ".join(prefix))
+                    break
+    return matched
+
+
 def section2_cli_commands(
     doc_text: str,
     commands: Iterable[str] | None = None,
@@ -336,19 +473,17 @@ def section2_cli_commands(
         spans = _extract_top_level_cli_spans(row["cli today"])
         if not spans:
             continue
-        status_col = "gap" if "gap" in row else "status"
-        for col in ("flow", "web today", status_col):
+        for col in ("flow", "web today"):
             if not row[col].strip():
                 raise ValueError(
                     f"section 2 table row for {spans!r} has empty {col!r} cell"
                 )
-        for span in spans:
-            for inv in _expand_invocation_tokens(span):
-                for length in range(min(len(inv), max_len), 0, -1):
-                    prefix = tuple(inv[:length])
-                    if prefix in actual_tuples:
-                        matched.add(" ".join(prefix))
-                        break
+        status_cols = [col for col in ("gap", "status") if col in row]
+        if not any(row[col].strip() for col in status_cols):
+            raise ValueError(
+                f"section 2 table row for {spans!r} has empty {'/'.join(status_cols)!r} cell"
+            )
+        matched |= _match_cli_cell(row["cli today"], actual_tuples, max_len)
     return matched
 
 
@@ -380,22 +515,85 @@ def assert_web_parity(
         )
 
 
-def _delete_row_containing(doc_text: str, needle: str) -> str:
-    """Return a copy of doc_text with the section 2 table row matching needle deleted."""
-    lines = doc_text.splitlines(keepends=True)
+def _delete_row_for_command(
+    doc_text: str,
+    target_cmd: str,
+    commands: Iterable[str] | None = None,
+) -> str:
+    """Return a copy of doc_text with the section 2 parity table row documenting target_cmd deleted."""
+    actual = cli_subcommands() if commands is None else set(commands)
+    actual_tuples = {tuple(cmd.split()) for cmd in actual}
+    max_len = max((len(t) for t in actual_tuples), default=0)
+
+    raw_lines = doc_text.splitlines(keepends=True)
+    states = list(_iter_non_code_state(doc_text.splitlines()))
     in_sec2 = False
+    headers: list[str] | None = None
+    in_table = False
     removed = 0
     out: list[str] = []
-    for line in lines:
-        if _SECTION2_RE.match(line):
-            in_sec2 = True
-        elif in_sec2 and _SECTION_END_RE.match(line):
-            in_sec2 = False
-        if in_sec2 and _has_unescaped_pipe(line) and needle in line:
-            removed += 1
-            continue
-        out.append(line)
-    assert removed == 1, f"expected to delete exactly 1 section 2 row matching {needle!r}, deleted {removed}"
+
+    idx = 0
+    n = len(raw_lines)
+    while idx < n:
+        raw = raw_lines[idx]
+        line, ignored = states[idx]
+
+        if not ignored:
+            if not in_sec2:
+                if _SECTION2_RE.match(line):
+                    in_sec2 = True
+            elif _SECTION_END_RE.match(line):
+                in_sec2 = False
+                in_table = False
+                headers = None
+
+        if in_sec2 and not in_table and not ignored and idx + 1 < n:
+            next_line, next_ignored = states[idx + 1]
+            if (
+                not next_ignored
+                and not _INDENTED_CODE_RE.match(line)
+                and not _INDENTED_CODE_RE.match(next_line)
+                and not _TABLE_BREAK_RE.match(line)
+                and _has_unescaped_pipe(line)
+                and _has_unescaped_pipe(next_line)
+            ):
+                cand_headers = [_norm_header(h) for h in _split_md_row(line)]
+                sep_cells = _split_md_row(next_line)
+                if _is_separator_row(sep_cells, len(cand_headers)) and "cli today" in cand_headers:
+                    headers = cand_headers
+                    in_table = True
+                    out.append(raw)
+                    out.append(raw_lines[idx + 1])
+                    idx += 2
+                    continue
+
+        if in_table:
+            if (
+                ignored
+                or not line.strip()
+                or _INDENTED_CODE_RE.match(line)
+                or _TABLE_BREAK_RE.match(line)
+                or not _has_unescaped_pipe(line)
+            ):
+                in_table = False
+                headers = None
+            else:
+                assert headers is not None
+                cells = _split_md_row(line)
+                if len(cells) == len(headers):
+                    row = dict(zip(headers, cells))
+                    if target_cmd in _match_cli_cell(row["cli today"], actual_tuples, max_len):
+                        removed += 1
+                        idx += 1
+                        continue
+
+        out.append(raw)
+        idx += 1
+
+    assert removed == 1, (
+        f"expected to delete exactly 1 section 2 parity row for {target_cmd!r}, deleted {removed}"
+    )
     return "".join(out)
 
 
@@ -404,33 +602,51 @@ def test_all_cli_subcommands_in_web_first_section_2() -> None:
 
 
 @pytest.mark.parametrize(
-    ("row_needle", "expected_missing"),
+    "target_cmd",
     [
-        ("| Evaluate a controller |", ["eval"]),
+        "eval",
         # 'regrade' is also mentioned in another row's 'Web today' column and in prose:
         # deleting its row must still fail.
-        ("| Regrade |", ["regrade"]),
+        "regrade",
         # Nested subcommand also mentioned in section 2 intro prose:
-        ("| Validate a spec |", ["spec check"]),
-        # Single row documenting two commands:
-        ("| Held-out salt |", ["heldout init-salt", "heldout-salt"]),
+        "spec check",
     ],
 )
 def test_parity_guard_fails_when_table_row_deleted(
     tmp_path: Path,
-    row_needle: str,
-    expected_missing: list[str],
+    target_cmd: str,
 ) -> None:
-    broken_doc = tmp_path / "WEB_FIRST.md"
-    broken_doc.write_text(
-        _delete_row_containing(WEB_FIRST_DOC.read_text(encoding="utf-8"), row_needle),
-        encoding="utf-8",
+    broken_text = _delete_row_for_command(
+        WEB_FIRST_DOC.read_text(encoding="utf-8"), target_cmd
     )
-    with pytest.raises(AssertionError) as exc_info:
+    assert find_undocumented_subcommands(broken_text) == [target_cmd]
+
+    broken_doc = tmp_path / "WEB_FIRST.md"
+    broken_doc.write_text(broken_text, encoding="utf-8")
+    with pytest.raises(AssertionError, match="missing from") as exc_info:
         assert_web_parity(broken_doc)
-    msg = str(exc_info.value)
-    for cmd in expected_missing:
-        assert cmd in msg
+    assert target_cmd in str(exc_info.value)
+
+
+def test_parity_guard_fails_when_multi_command_row_deleted(tmp_path: Path) -> None:
+    doc = (
+        "## 2. Parity audit\n\n"
+        "| Flow | CLI today | Web today | Gap |\n"
+        "|---|---|---|---|\n"
+        "| Keep | `list` | none | Whole flow. |\n"
+        "| Combined | `heldout init-salt`, `heldout-salt [--new]` | none | Whole flow. |\n"
+    )
+    cmds = {"list", "heldout init-salt", "heldout-salt"}
+    broken_text = _delete_row_for_command(doc, "heldout init-salt", commands=cmds)
+    assert find_undocumented_subcommands(broken_text, commands=cmds) == [
+        "heldout init-salt",
+        "heldout-salt",
+    ]
+    broken_doc = tmp_path / "WEB_FIRST.md"
+    broken_doc.write_text(broken_text, encoding="utf-8")
+    with pytest.raises(AssertionError, match="missing from") as exc_info:
+        assert_web_parity(broken_doc, commands=cmds)
+    assert "heldout init-salt, heldout-salt" in str(exc_info.value)
 
 
 def test_parity_guard_fails_for_unlisted_subcommand() -> None:
@@ -523,15 +739,162 @@ def test_multiple_section2_tables_gfm_pipes_and_status_column() -> None:
         "### Core\n"
         "Flow | **CLI today** | Web today | Status\n"
         "---|---|---|---\n"
-        "First | `alpha a \\\\| b` | none | Todo\n\n"
+        "First | `alpha\\|gamma` | none | Todo\n\n"
         "### Admin\n"
         "| Flow | CLI today | Web today | Status |\n"
         "|---|---|---|---|\n"
         "| Second | `beta` | none | Todo |\n"
     )
-    assert find_undocumented_subcommands(doc, commands={"alpha", "beta"}) == []
+    assert find_undocumented_subcommands(doc, commands={"alpha", "gamma", "beta"}) == []
 
 
 def test_empty_command_set_is_rejected() -> None:
     with pytest.raises(AssertionError, match="no CLI subcommands"):
         assert_web_parity(WEB_FIRST_DOC, commands=set())
+
+
+def test_escaped_backslash_before_pipe_splits_gfm_cells() -> None:
+    doc = (
+        "## 2. Parity audit\n\n"
+        "| Flow | CLI today | Web today | Gap |\n"
+        "|---|---|---|---|\n"
+        "| Windows path C:\\\\| `export-lerobot` | none | Whole flow. |\n"
+    )
+    assert _has_unescaped_pipe(r"foo\\|bar") is True
+    assert _has_unescaped_pipe(r"foo\|bar") is False
+    assert _has_unescaped_pipe(r"foo\\\|bar") is False
+    rows = parse_section2_table(doc)
+    assert rows[0]["flow"] == "Windows path C:\\\\"
+    assert find_undocumented_subcommands(doc, commands={"export-lerobot"}) == []
+
+
+def test_module_cli_invocation_prefix_is_recognized() -> None:
+    doc = (
+        "## 2. Parity audit\n\n"
+        "| Flow | CLI today | Web today | Gap |\n"
+        "|---|---|---|---|\n"
+        "| Export | `python -m robocoder.cli export-lerobot run_dir` | none | Whole flow. |\n"
+    )
+    assert find_undocumented_subcommands(doc, commands={"export-lerobot"}) == []
+
+
+def test_commonmark_exact_backtick_run_lengths() -> None:
+    assert _leading_backtick_span("``foo ```bar``") == "foo ```bar"
+    doc = (
+        "## 2. Parity audit\n\n"
+        "| Flow | CLI today | Web today | Gap |\n"
+        "|---|---|---|---|\n"
+        "| Valid double | ``export-lerobot ```arg``` `` | none | Whole flow. |\n"
+        "| Unclosed | `ghost`` | none | Whole flow. |\n"
+    )
+    missing = find_undocumented_subcommands(doc, commands={"export-lerobot", "ghost"})
+    assert missing == ["ghost"]
+
+
+def test_indented_code_block_and_html_comment_tables_are_ignored() -> None:
+    doc = (
+        "## 2. Parity audit\n\n"
+        "Example:\n\n"
+        "    | Flow | CLI today | Web today | Gap |\n"
+        "    |---|---|---|---|\n"
+        "    | Fake indented | `ghost-indented` | none | none |\n\n"
+        "<!--\n"
+        "| Flow | CLI today | Web today | Gap |\n"
+        "|---|---|---|---|\n"
+        "| Fake comment | `ghost-comment` | none | none |\n"
+        "-->\n\n"
+        "| Flow | CLI today | Web today | Gap |\n"
+        "|---|---|---|---|\n"
+        "| Real | `real-cmd` | none | Whole flow. |\n"
+        "### Notes: `a | b`\n\n"
+        " ## 3. Next section\n\n"
+        "| Flow | CLI today | Web today | Gap |\n"
+        "|---|---|---|---|\n"
+        "| Later | `later-cmd` | none | none |\n"
+    )
+    missing = find_undocumented_subcommands(
+        doc,
+        commands={"real-cmd", "ghost-indented", "ghost-comment", "later-cmd"},
+    )
+    assert missing == ["ghost-comment", "ghost-indented", "later-cmd"]
+
+
+def test_trailing_prose_rejected_and_multi_command_separators_supported() -> None:
+    doc = (
+        "## 2. Parity audit\n\n"
+        "| Flow | CLI today | Web today | Gap |\n"
+        "|---|---|---|---|\n"
+        "| Run | `run --agent A`; `eval` runs internally | none | Whole flow. |\n"
+        "| Future | none yet, `submit` planned in C4 | none | Not a parity gap. |\n"
+        "| Slash | `cmd-a` / `cmd-b` | none | Whole flow. |\n"
+        "| Comma and | `cmd-c`, and `cmd-d` | none | Whole flow. |\n"
+        "| Break | `cmd-e`<br>`cmd-f` | none | Whole flow. |\n"
+    )
+    missing = find_undocumented_subcommands(
+        doc,
+        commands={"run", "eval", "submit", "cmd-a", "cmd-b", "cmd-c", "cmd-d", "cmd-e", "cmd-f"},
+    )
+    assert missing == ["eval", "submit"]
+
+
+def test_gap_and_status_column_combinations_and_validation_errors() -> None:
+    # Gap + Status with empty Gap on a completed row must succeed.
+    both_cols = (
+        "## 2. Parity audit\n\n"
+        "| Flow | CLI today | Web today | Gap | Status |\n"
+        "|---|---|---|---|---|\n"
+        "| Browse tasks | `list` | `#/tasks` | | Done |\n"
+    )
+    assert find_undocumented_subcommands(both_cols, commands={"list"}) == []
+
+    # Missing required columns
+    with pytest.raises(ValueError, match="missing required columns"):
+        parse_section2_table(
+            "## 2. Parity audit\n\n| CLI today | Gap |\n|---|---|\n| `list` | Whole |\n"
+        )
+    with pytest.raises(ValueError, match="gap.*status"):
+        parse_section2_table(
+            "## 2. Parity audit\n\n| Flow | CLI today | Web today |\n|---|---|---|\n| Browse | `list` | none |\n"
+        )
+    # Wrong cell count
+    with pytest.raises(ValueError, match="malformed section 2 table row"):
+        parse_section2_table(
+            "## 2. Parity audit\n\n| Flow | CLI today | Web today | Gap |\n|---|---|---|---|\n| Browse | `a | b` | none | Whole |\n"
+        )
+    # Zero data rows
+    with pytest.raises(ValueError, match="no data rows"):
+        parse_section2_table(
+            "## 2. Parity audit\n\n| Flow | CLI today | Web today | Gap |\n|---|---|---|---|\n"
+        )
+    # Empty cells on a documented-command row
+    for bad_row, bad_col in [
+        ("| | `list` | none | Whole |", "flow"),
+        ("| Browse | `list` | | Whole |", "web today"),
+        ("| Browse | `list` | none | |", "gap"),
+    ]:
+        with pytest.raises(ValueError, match=bad_col):
+            section2_cli_commands(
+                f"## 2. Parity audit\n\n| Flow | CLI today | Web today | Gap |\n|---|---|---|---|\n{bad_row}\n",
+                commands={"list"},
+            )
+
+
+def test_collect_subcommands_handles_optional_parents_and_aliases() -> None:
+    root = argparse.ArgumentParser(prog="demo")
+    sub = root.add_subparsers(dest="cmd", required=True)
+
+    p_opt_runnable = sub.add_parser("runnable-parent")
+    p_opt_runnable.set_defaults(func=lambda args: None)
+    p_opt_runnable.add_subparsers(dest="sub", required=False).add_parser("child")
+
+    p_opt_nonrunnable = sub.add_parser("nonrunnable-parent")
+    p_opt_nonrunnable.add_subparsers(dest="sub", required=False).add_parser("leaf")
+
+    sub.add_parser("primary", aliases=["p", "prim"])
+
+    assert _collect_subcommands(root) == {
+        "runnable-parent",
+        "runnable-parent child",
+        "nonrunnable-parent leaf",
+        "primary",
+    }
