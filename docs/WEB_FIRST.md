@@ -55,6 +55,7 @@ Method: `robocoder --help` and every subcommand's `--help` (17 top-level command
 | Grader audit | `audit [--task] [--seeds] [--json]` | gate condition from `gate.json` | No run, no per-variant verdicts. |
 | Leak audit | `leak-audit PATH [--task] [--heldout-round] [--json]` | per-row "leak-flagged" and a count column | No rescan; no findings view. |
 | Env check | `env-check [--lock] [--json]` | none | Whole flow. |
+| Export LeRobot dataset | `export-lerobot SOURCE --out OUT [--seeds] [--units] [--format] [--repo-id] [--only-passed] [--overwrite] [--json]` | none | Whole flow. |
 | Outside submissions | none yet (roadmap C4/T8) | none | Not a parity gap; design when C4 starts. |
 
 Short gap list: eval, spec check/draft, task builder, reference, CLI agents, multi-run/trials/suite, queue and history, official runs, salt, leaderboard regenerate, full verify/replay, regrade apply, audit, leak-audit, env-check, setup status, no-terminal launch.
