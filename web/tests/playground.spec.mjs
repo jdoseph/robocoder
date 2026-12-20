@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 
 const DATA = "/web/fixtures/index.json";
 const URL = "/web/index.html?data=" + encodeURIComponent(DATA);
-const TASKS = ["acrobot_swingup", "arm_reach", "biped_balance", "block_push", "block_push_wall", "cartpole_balance", "cartpole_swingup", "pick_place", "so101_pick_place", "so101_reach"];
+const TASKS = ["acrobot_swingup", "arm_reach", "biped_balance", "block_push", "block_push_wall", "cartpole_balance", "cartpole_swingup", "pick_place", "so101_pick_place", "so101_reach", "so101_stack"];
 
 function watchErrors(page) {
   const errs = [];

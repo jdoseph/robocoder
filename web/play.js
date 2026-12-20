@@ -13,6 +13,7 @@ export const TEMPLATES = [
   ["pick_place", "Pick up a box with a gantry gripper, carry it over a wall and set it down on a target pad."],
   ["so101_pick_place", "Pick up a cube with an SO-101 arm's gripper and place it in a goal zone, then release it (LeRobot joint interface)."],
   ["so101_reach", "Move an SO-101 arm's gripper tip onto a 3-D target point and hold it still (LeRobot joint interface)."],
+  ["so101_stack", "Pick up the red cube with an SO-101 arm's gripper and stack it stably on top of the free blue cube, then release it (LeRobot joint interface)."],
 ];
 
 export function parsePlayHash(hash) {

@@ -99,6 +99,7 @@ def test_task_versions_are_explicitly_set() -> None:
         "arm_reach": 3,
         "so101_reach": 4,
         "so101_pick_place": 4,
+        "so101_stack": 1,
         "block_push": 3,
         # ladder tasks, first release
         "cartpole_swingup": 2,
