@@ -18,11 +18,18 @@ _SECTION_END_RE = re.compile(r"^ {0,3}#{1,2}(?:[ \t]+|$)")
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 _INDENTED_CODE_RE = re.compile(r"^(?: {4}|\t)")
-_TABLE_BREAK_RE = re.compile(r"^ {0,3}(?:#{1,6}(?:[ \t]|$)|>)")
+_TABLE_BREAK_RE = re.compile(
+    r"^ {0,3}(?:#{1,6}(?:[ \t]|$)|>|[-*+][ \t]+|\d{1,9}[.)][ \t]+)"
+)
 _BR_TAG_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _LEAD_CONJ_RE = re.compile(r"^(?:and|or)\s+", re.IGNORECASE)
+_TOP_LEVEL_CONJ_RE = re.compile(r"\s+(?:and|or)\s+(?=`)", re.IGNORECASE)
 _SEP_CELL_RE = re.compile(r"^:?-+:?$")
-_GROUP_TOK_RE = re.compile(r"^[A-Za-z0-9._-]+(?:\|[A-Za-z0-9._-]+)+$")
+_GROUP_TOK_RE = re.compile(
+    r"^(?:\(([A-Za-z0-9._-]+(?:\|[A-Za-z0-9._-]+)+)\)"
+    r"|\{([A-Za-z0-9._-]+(?:\|[A-Za-z0-9._-]+)+)\}"
+    r"|([A-Za-z0-9._-]+(?:\|[A-Za-z0-9._-]+)+))$"
+)
 
 
 class _CapturedParser(BaseException):
@@ -84,6 +91,25 @@ def cli_subcommands() -> set[str]:
     return _collect_subcommands(_build_cli_parser())
 
 
+def _comment_still_open(line: str, start: int = 0) -> bool:
+    """Return True if an HTML comment open at `start` stays unclosed at EOL."""
+    pos = start
+    in_c = True
+    while True:
+        if in_c:
+            end = line.find("-->", pos)
+            if end == -1:
+                return True
+            in_c = False
+            pos = end + 3
+        else:
+            nxt = line.find("<!--", pos)
+            if nxt == -1:
+                return False
+            in_c = True
+            pos = nxt + 4
+
+
 def _iter_non_code_state(lines: Iterable[str]) -> Iterable[tuple[str, bool]]:
     """Yield (line, ignored) tracking CommonMark fenced code blocks and HTML comments."""
     in_fence = False
@@ -100,13 +126,7 @@ def _iter_non_code_state(lines: Iterable[str]) -> Iterable[tuple[str, bool]]:
             continue
 
         if in_comment:
-            end_idx = line.find("-->")
-            if end_idx != -1:
-                in_comment = False
-                remainder = line[end_idx + 3 :]
-                if remainder.strip():
-                    yield remainder, False
-                    continue
+            in_comment = _comment_still_open(line, 0)
             yield line, True
             continue
 
@@ -124,16 +144,8 @@ def _iter_non_code_state(lines: Iterable[str]) -> Iterable[tuple[str, bool]]:
         stripped = line.lstrip(" ")
         leading_spaces = len(line) - len(stripped)
         if leading_spaces <= 3 and stripped.startswith("<!--"):
-            end_idx = stripped.find("-->", 4)
-            if end_idx == -1:
-                in_comment = True
-                yield line, True
-                continue
-            remainder = stripped[end_idx + 3 :]
-            if not remainder.strip():
-                yield line, True
-                continue
-            yield remainder, False
+            in_comment = _comment_still_open(stripped, 4)
+            yield line, True
             continue
 
         yield line, False
@@ -278,14 +290,30 @@ def parse_section2_table(doc_text: str) -> list[dict[str, str]]:
     return all_rows
 
 
+def _find_closing_backticks(text: str, start: int, run: int) -> int:
+    """Return end index of the matching exact-length closing backtick run, or -1."""
+    i = start
+    n = len(text)
+    while i < n:
+        if text[i] == "`":
+            k = i
+            while k < n and text[k] == "`":
+                k += 1
+            if k - i == run:
+                return k
+            i = k
+            continue
+        i += 1
+    return -1
+
+
 def _split_top_level_items(cell: str) -> list[str]:
-    """Split a cell on ',', ';', '/', or <br> outside backtick code spans and parentheses."""
+    """Split a cell on ',', ';', '/', <br>, or top-level 'and'/'or' between command spans."""
     items: list[str] = []
     buf: list[str] = []
     i = 0
     n = len(cell)
     paren_depth = 0
-    tick_delim = 0
 
     while i < n:
         ch = cell[i]
@@ -294,31 +322,39 @@ def _split_top_level_items(cell: str) -> list[str]:
             while j < n and cell[j] == "`":
                 j += 1
             run = j - i
-            if tick_delim == 0:
-                tick_delim = run
-            elif run == tick_delim:
-                tick_delim = 0
-            buf.append(cell[i:j])
-            i = j
+            close_end = _find_closing_backticks(cell, j, run)
+            if close_end != -1:
+                buf.append(cell[i:close_end])
+                i = close_end
+            else:
+                # CommonMark §6.1: an unmatched opening backtick run is literal text.
+                buf.append(cell[i:j])
+                i = j
             continue
-        if tick_delim == 0:
-            if ch == "(":
-                paren_depth += 1
-            elif ch == ")" and paren_depth > 0:
-                paren_depth -= 1
-            elif paren_depth == 0:
-                if ch in (",", ";", "/"):
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")" and paren_depth > 0:
+            paren_depth -= 1
+        elif paren_depth == 0:
+            if ch in (",", ";", "/"):
+                items.append("".join(buf).strip())
+                buf = []
+                i += 1
+                continue
+            if ch == "<":
+                br_match = _BR_TAG_RE.match(cell, i)
+                if br_match:
                     items.append("".join(buf).strip())
                     buf = []
-                    i += 1
+                    i = br_match.end()
                     continue
-                if ch == "<":
-                    br_match = _BR_TAG_RE.match(cell, i)
-                    if br_match:
-                        items.append("".join(buf).strip())
-                        buf = []
-                        i = br_match.end()
-                        continue
+            if ch.isspace():
+                conj_match = _TOP_LEVEL_CONJ_RE.match(cell, i)
+                if conj_match and _leading_backtick_span("".join(buf).strip()) is not None:
+                    items.append("".join(buf).strip())
+                    buf = []
+                    i = conj_match.end()
+                    continue
         buf.append(ch)
         i += 1
 
@@ -345,28 +381,22 @@ def _is_only_parenthetical_notes(text: str) -> bool:
         if text[i] != "(":
             return False
         depth = 0
-        tick_delim = 0
         while i < n:
             ch = text[i]
             if ch == "`":
                 j = i
                 while j < n and text[j] == "`":
                     j += 1
-                run = j - i
-                if tick_delim == 0:
-                    tick_delim = run
-                elif run == tick_delim:
-                    tick_delim = 0
-                i = j
+                close_end = _find_closing_backticks(text, j, j - i)
+                i = close_end if close_end != -1 else j
                 continue
-            if tick_delim == 0:
-                if ch == "(":
-                    depth += 1
-                elif ch == ")":
-                    depth -= 1
-                    if depth == 0:
-                        i += 1
-                        break
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    i += 1
+                    break
             i += 1
         if depth != 0:
             return False
@@ -383,24 +413,10 @@ def _leading_backtick_span(item: str) -> str | None:
         j += 1
     delim_len = j
 
-    i = j
-    close_start = -1
-    close_end = -1
-    while i < n:
-        if item[i] == "`":
-            k = i
-            while k < n and item[k] == "`":
-                k += 1
-            if k - i == delim_len:
-                close_start = i
-                close_end = k
-                break
-            i = k
-            continue
-        i += 1
-
-    if close_start == -1:
+    close_end = _find_closing_backticks(item, j, delim_len)
+    if close_end == -1:
         return None
+    close_start = close_end - delim_len
     remainder = item[close_end:].strip()
     if remainder and not _is_only_parenthetical_notes(remainder):
         return None
@@ -436,8 +452,10 @@ def _expand_invocation_tokens(span: str) -> list[list[str]]:
 
     variants: list[list[str]] = [[]]
     for pos, tok in enumerate(tokens):
-        if pos < 3 and _GROUP_TOK_RE.match(tok):
-            alts = tok.split("|")
+        group_match = _GROUP_TOK_RE.match(tok) if pos < 3 else None
+        if group_match:
+            inner = group_match.group(1) or group_match.group(2) or group_match.group(3)
+            alts = inner.split("|")
             variants = [v + [alt] for v in variants for alt in alts]
         else:
             for v in variants:
@@ -605,7 +623,7 @@ def test_all_cli_subcommands_in_web_first_section_2() -> None:
     "target_cmd",
     [
         "eval",
-        # 'regrade' is also mentioned in another row's 'Web today' column and in prose:
+        # 'regrade' is also mentioned in another row's 'Gap' column and in prose:
         # deleting its row must still fail.
         "regrade",
         # Nested subcommand also mentioned in section 2 intro prose:
@@ -898,3 +916,89 @@ def test_collect_subcommands_handles_optional_parents_and_aliases() -> None:
         "nonrunnable-parent leaf",
         "primary",
     }
+
+
+def test_html_comment_lines_follow_commonmark_and_handle_chained_comments() -> None:
+    doc = (
+        "## 2. Parity audit\n\n"
+        "<!-- note --> <!--\n"
+        "| Flow | CLI today | Web today | Gap |\n"
+        "|---|---|---|---|\n"
+        "| Chained | `ghost-chain` | none | none |\n"
+        "-->\n\n"
+        "<!-- open\n"
+        "--> <!--\n"
+        "| Flow | CLI today | Web today | Gap |\n"
+        "|---|---|---|---|\n"
+        "| Reopened | `ghost-reopen` | none | none |\n"
+        "-->\n\n"
+        "| Flow | CLI today | Web today | Gap |\n"
+        "|---|---|---|---|\n"
+        "| Real | `real-cmd` | none | Whole flow. |\n"
+        "<!-- comment --> | Fake | `ghost-prefix` | none | Whole flow. |\n"
+    )
+    missing = find_undocumented_subcommands(
+        doc,
+        commands={"real-cmd", "ghost-chain", "ghost-reopen", "ghost-prefix"},
+    )
+    assert missing == ["ghost-chain", "ghost-prefix", "ghost-reopen"]
+
+
+def test_conjunction_joined_commands_without_comma_and_prose_guard() -> None:
+    doc = (
+        "## 2. Parity audit\n\n"
+        "| Flow | CLI today | Web today | Gap |\n"
+        "|---|---|---|---|\n"
+        "| Salt | `heldout init-salt` and `heldout-salt [--new]` | none | Whole flow. |\n"
+        "| Spec | `spec check SPEC` or `spec draft GOAL` | none | Whole flow. |\n"
+        "| Future | none yet or `ghost-future` | none | Not a parity gap. |\n"
+    )
+    missing = find_undocumented_subcommands(
+        doc,
+        commands={
+            "heldout init-salt",
+            "heldout-salt",
+            "spec check",
+            "spec draft",
+            "ghost-future",
+        },
+    )
+    assert missing == ["ghost-future"]
+
+
+def test_list_item_with_pipe_terminates_section2_table() -> None:
+    doc = (
+        "## 2. Parity audit\n\n"
+        "| Flow | CLI today | Web today | Gap |\n"
+        "|---|---|---|---|\n"
+        "| Keep | `list` | none | Whole flow. |\n"
+        "- Note: see `spec check|draft` above.\n"
+    )
+    assert find_undocumented_subcommands(doc, commands={"list"}) == []
+    assert find_undocumented_subcommands(doc, commands={"list", "spec check"}) == ["spec check"]
+
+
+def test_parenthesized_and_braced_subcommand_groups_are_expanded() -> None:
+    doc = (
+        "## 2. Parity audit\n\n"
+        "| Flow | CLI today | Web today | Gap |\n"
+        "|---|---|---|---|\n"
+        "| Spec parens | `spec (check\\|draft) SPEC` | none | Whole flow. |\n"
+        "| Heldout braces | `heldout {init-salt\\|rotate-salt}` | none | Whole flow. |\n"
+    )
+    missing = find_undocumented_subcommands(
+        doc,
+        commands={"spec check", "spec draft", "heldout init-salt", "heldout rotate-salt"},
+    )
+    assert missing == []
+
+
+def test_unclosed_backtick_run_does_not_swallow_following_commands() -> None:
+    doc = (
+        "## 2. Parity audit\n\n"
+        "| Flow | CLI today | Web today | Gap |\n"
+        "|---|---|---|---|\n"
+        "| Recovery | ``unclosed, `real-cmd` | none | Whole flow. |\n"
+    )
+    assert find_undocumented_subcommands(doc, commands={"real-cmd"}) == []
+
