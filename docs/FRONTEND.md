@@ -83,7 +83,7 @@ Side-by-side comparison of two agents on one task, accounts, and syntax highligh
 
 ## Web-first
 
-Owner request of 2026-12-20: every CLI flow must be reachable from the web app. [WEB_FIRST.md](WEB_FIRST.md) has the CLI-vs-web parity table, the UI principles with sources, the target pages (`#/start`, `#/jobs`, `#/tasks`, `#/eval`, `#/suites`, `#/integrity`, `#/settings`) and the build slices. Planned, not built; what exists today is described above. The existing run viewer and leaderboard content stay; routing and the shell (router, nav, `#/run/live`, empty state) may change.
+Owner request of 2026-12-20: every CLI flow must be reachable from the web app. [WEB_FIRST.md](WEB_FIRST.md) has the CLI-vs-web parity table, the UI principles with sources, the target pages (`#/start`, `#/jobs`, `#/tasks`, `#/eval`, `#/suites`, `#/integrity`, `#/settings`) and the build slices. Slices W0a-W0c are built: central route table with per-route titles and `h1` focus (`web/pages/routes.js`), shared UI kit (`web/pages/ui.js` `emptyState`/`errorSummary`/`statusLine` and `web/pages.css`), and `#/new` moved out of `workbench.js` into `web/pages/new.js`. The remaining pages and backend slices are planned; the existing run viewer and leaderboard content stay.
 
 ## Mascot
 

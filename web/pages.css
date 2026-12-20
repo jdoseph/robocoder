@@ -26,10 +26,14 @@ h1[tabindex="-1"]:focus:not(:focus-visible) {
   justify-content: center;
 }
 
-.wf-empty-title {
+.wf-placeholder h1,
+.wf-empty-title,
+.card.solo h1 {
   margin: 0;
   font: 700 22px/1.25 var(--font);
   color: var(--ink);
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .wf-placeholder-body,
@@ -94,6 +98,7 @@ h1[tabindex="-1"]:focus:not(:focus-visible) {
   text-decoration: underline;
   display: inline-block;
   min-height: 24px;
+  overflow-wrap: anywhere;
 }
 
 /* Form fields and inline field error */
@@ -137,6 +142,7 @@ h1[tabindex="-1"]:focus:not(:focus-visible) {
   font-size: 14px;
   font-weight: 600;
   color: var(--fail-ink);
+  overflow-wrap: anywhere;
 }
 
 /* Live status line (P1/P2/P8) */
@@ -255,6 +261,7 @@ h1[tabindex="-1"]:focus:not(:focus-visible) {
   .wf-placeholder,
   .wf-empty,
   .wf-actions .btn,
+  .wf-status[data-kind="running"] .wf-status-dot,
   .wf-status-dot {
     transition: none;
     animation: none;

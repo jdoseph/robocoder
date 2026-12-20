@@ -81,7 +81,11 @@ test.describe("W0a routes under web/server.mjs", () => {
         hasParse: typeof mod.parseHash === "function",
         allHaveShape: mod.ROUTES.every((r) => typeof r.name === "string" && r.pattern instanceof RegExp && "nav" in r && "load" in r),
         parsedJob: mod.parseHash("#/job/abc%20123").id,
+        parsedJobSlash: mod.parseHash("#/job/demo-job-1/").id,
+        parsedRunSlash: mod.parseHash("#/run/wb-claude-arm/").id,
+        parsedDetailsSlash: mod.parseHash("#/details/run/wb-claude-arm/").id,
         parsedTasksNew: mod.parseHash("#/tasks/new").name,
+        parsedUnknown: mod.parseHash("#/does-not-exist").name,
       };
     });
     expect(info).toEqual({
@@ -90,8 +94,79 @@ test.describe("W0a routes under web/server.mjs", () => {
       hasParse: true,
       allHaveShape: true,
       parsedJob: "abc 123",
+      parsedJobSlash: "demo-job-1",
+      parsedRunSlash: "wb-claude-arm",
+      parsedDetailsSlash: "wb-claude-arm",
       parsedTasksNew: "tasks-new",
+      parsedUnknown: "runs",
     });
+    expect(errs).toEqual([]);
+  });
+
+  test("edge routes: #/run/live, #/play?from=nav, unknown hash, 48-hex job ID reflow at 390px and 320px", async ({ page }) => {
+    const errs = watch(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    // #/run/live renders one h1, focuses it, sets Live run title.
+    await page.goto(staticUrl("#/run/live"));
+    await expect(page.locator("#app h1")).toHaveCount(1);
+    await expect(page.locator("#app h1")).toBeFocused();
+    await expect(page).toHaveTitle(/Live run/i);
+    // #/play with query string renders #play (not invalid link).
+    await page.goto(staticUrl("#/play?from=nav"));
+    await expect(page.locator("#play")).toBeVisible();
+    await expect(page.locator("#app h1")).toBeFocused();
+    // Unknown route degrades to runs view with zero console errors.
+    await page.goto(staticUrl("#/unknown-route-xyz"));
+    await expect(page.locator("#app h1")).toHaveCount(1);
+    await expect(page.locator("#app h1")).toBeFocused();
+    // 48-hex job ID (mint_run_id shape) does not overflow horizontally at 390px or 320px.
+    const hexId = "0123456789abcdef0123456789abcdef0123456789abcdef";
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto(staticUrl(`#/job/${hexId}`));
+      await expect(page.locator("#app h1")).toHaveCount(1);
+      await expect(page.locator("#app h1")).toBeFocused();
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+      expect(overflow, `48-hex job id overflow at ${width}px`).toBeLessThanOrEqual(0);
+    }
+    expect(errs).toEqual([]);
+  });
+
+  test("same-path query change does not steal focus back to h1", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errs = watch(page);
+    await page.goto(staticUrl("#/run/wb-claude-arm?a=1"));
+    await expect(page.locator("#runcard h1")).toBeFocused();
+    // Switch attempt via query change on the same run path.
+    const att2 = page.locator("#strip a").nth(1);
+    await att2.click();
+    await expect(page).toHaveURL(/#\/run\/wb-claude-arm\?a=2/);
+    await expect(page.locator("#runcard h1")).not.toBeFocused();
+    expect(errs).toEqual([]);
+  });
+
+  test("stale async #/new render does not overwrite #/play", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errs = watch(page);
+    let releaseSession;
+    const sessionGate = new Promise((r) => { releaseSession = r; });
+    await page.route("**/api/session", async (route) => {
+      await sessionGate;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ csrf: "tok", tasks: ["cartpole_balance"], providers: ["anthropic"] }),
+      });
+    });
+    await page.goto(staticUrl("#/new"));
+    // Leave #/new for #/play before /api/session resolves.
+    await page.locator("#play-link").click();
+    await expect(page.locator("#play")).toBeVisible();
+    releaseSession();
+    // Allow microtasks/network callbacks to flush, then verify #/play was not overwritten by #newrun.
+    await page.waitForTimeout(100);
+    await expect(page.locator("#play")).toBeVisible();
+    await expect(page.locator("#newrun")).toHaveCount(0);
     expect(errs).toEqual([]);
   });
 
@@ -146,8 +221,8 @@ test.describe("W0a routes under robocoder serve", () => {
     });
     origin = await new Promise((ok, fail) => {
       let out = "";
-      const timer = setTimeout(() => fail(new Error("serve did not start: " + out)), 30000);
-      proc.on("exit", (c) => fail(new Error("serve exited " + c + ": " + out)));
+      const timer = setTimeout(() => { proc.kill(); fail(new Error("serve did not start: " + out)); }, 20000);
+      proc.on("exit", (c) => { clearTimeout(timer); fail(new Error("serve exited " + c + ": " + out)); });
       for (const s of [proc.stdout, proc.stderr]) s.on("data", (d) => {
         out += d;
         const m = out.match(/http:\/\/127\.0\.0\.1:(\d+)\//);

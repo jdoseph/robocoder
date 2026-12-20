@@ -770,6 +770,7 @@ async function main() {
   }
   let gen = 0;
   let lastPath = null;
+  let wbMod = null;
   let navEntries = [
     { id: "nav-runs", nav: "runs" },
     { id: "nav-leaderboard", nav: "leaderboard" },
@@ -809,11 +810,12 @@ async function main() {
       const parsed = routes.parseHash(location.hash);
       document.title = parsed.title;
       setNav(parsed.entry ? parsed.entry.nav : null);
-      const shouldFocus = moveFocus && (lastPath === null || parsed.path !== lastPath);
+      const shouldFocus = moveFocus && (lastPath === null || parsed.path !== lastPath || parsed.name === "play");
       if (parsed.name === "play") {
+        wbMod?.leave?.();
         const { playView, parsePlayHash } = await import("./play.js");
         if (my !== gen) return;
-        const play = parsePlayHash(location.hash);
+        const play = parsePlayHash(`#${parsed.path}`);
         if (play) doc([el("h1", { class: "page-h1" }, "Playground preview"), ...playView(runs, { el, diffView, clipEl, failureP, fmtDur, agentKey, pct }, play)]);
         else doc([el("h1", { class: "page-h1" }, "Invalid playground link"), el("p", { class: "error" }, "Invalid playground link: expected #/play, #/play/<run id> or #/play/<run id>/<attempt number>."), el("p", {}, el("a", { href: "#/play" }, "Open the playground"))]);
         lastPath = parsed.path;
@@ -821,19 +823,23 @@ async function main() {
         return;
       }
       if (parsed.name === "details") {
+        wbMod?.leave?.();
         doc(parsed.id != null ? runView(runs, parsed.id) : [el("p", {}, el("a", { href: "#/leaderboard" }, "← Leaderboard")), ...leaderboard(runs)]);
         lastPath = parsed.path;
         if (shouldFocus) focusH1();
         return;
       }
-      const { route } = await import("./workbench.js");
+      wbMod = await import("./workbench.js");
       if (my !== gen) return;
-      await route(location.hash, { runs, el, sameOriginUrl, dataUrl, baseUrl, agentKey, isIncomplete, bestRun, cellInfo, gate, wilson, pct, fmtDur, fmtNum, agentStats, diffView, REASON_LABELS, app, setNav, rerender: () => render(false) });
+      await wbMod.route(location.hash, { runs, el, sameOriginUrl, dataUrl, baseUrl, agentKey, isIncomplete, bestRun, cellInfo, gate, wilson, pct, fmtDur, fmtNum, agentStats, diffView, REASON_LABELS, app, setNav, isStale: () => my !== gen, rerender: () => render(false) });
       if (my !== gen) return;
       lastPath = parsed.path;
       if (shouldFocus) focusH1();
     } catch (e) {
-      if (my === gen) app.replaceChildren(el("p", { class: "error" }, `Could not render: ${e.message}`));
+      if (my === gen) {
+        lastPath = null;
+        app.replaceChildren(el("p", { class: "error" }, `Could not render: ${e.message}`));
+      }
     }
   };
   document.getElementById("drawer-toggle")?.addEventListener("click", () => {

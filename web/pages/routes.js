@@ -26,7 +26,7 @@ export const ROUTES = [
   },
   {
     name: "run",
-    pattern: /^\/run\/(.+)$/,
+    pattern: /^\/run\/(.+?)\/?$/,
     nav: "runs",
     title: ({ id }) => `${id === "live" ? "Live run" : id} — robocoder`,
     load: null,
@@ -54,7 +54,7 @@ export const ROUTES = [
   },
   {
     name: "job",
-    pattern: /^\/job\/(.+)$/,
+    pattern: /^\/job\/(.+?)\/?$/,
     nav: null,
     title: ({ id }) => `Job ${id} — robocoder`,
     load: null,
@@ -167,7 +167,7 @@ export const ROUTES = [
   },
   {
     name: "details",
-    pattern: /^\/details(?:\/run\/(.+))?\/?$/,
+    pattern: /^\/details(?:\/run\/(.+?))?\/?$/,
     nav: null,
     title: ({ id }) => (id ? `Run ${id} — robocoder` : "Details — robocoder"),
     load: null,

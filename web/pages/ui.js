@@ -9,19 +9,30 @@ const nextId = (prefix) => `${prefix}-${++uidSeq}`;
 function safeHref(raw) {
   if (typeof raw !== "string" || !raw) return null;
   const s = raw.trim();
-  if (!s || s.includes("\\") || s.startsWith("//") || /^[a-z][a-z0-9+.-]*:/i.test(s)) return null;
-  return s;
+  if (!s || /[\u0000-\u001f\u007f]/.test(s) || s.includes("\\") || s.startsWith("//") || /^[a-z][a-z0-9+.-]*:/i.test(s)) return null;
+  if (s.startsWith("#")) return s;
+  try {
+    const u = new URL(s, location.href);
+    return u.origin === location.origin && (u.protocol === "http:" || u.protocol === "https:") ? s : null;
+  } catch {
+    return null;
+  }
 }
 
 export function el(tag, attrs = {}, ...kids) {
   const n = document.createElement(tag);
   if (attrs && typeof attrs === "object") {
     for (const [k, v] of Object.entries(attrs)) {
-      if (v === undefined || v === null || k === "style") continue;
+      const lk = k.toLowerCase();
+      if (v === undefined || v === null || lk === "style" || lk.startsWith("on")) continue;
+      if (typeof v === "boolean" && !lk.startsWith("aria-") && !lk.startsWith("data-")) {
+        if (v) n.setAttribute(k, "");
+        continue;
+      }
       n.setAttribute(k, String(v));
     }
   }
-  n.append(...kids.filter((k) => k != null));
+  n.append(...kids.filter((k) => k != null && k !== false));
   return n;
 }
 
@@ -55,15 +66,16 @@ export function emptyState(opts = {}) {
   } = opts || {};
   const tag = SAFE_HEADINGS.has(headingTag) ? headingTag : "h1";
   const kids = [];
-  if (slot && typeof slot === "object" && "nodeType" in slot) {
+  if (typeof Node !== "undefined" && slot instanceof Node) {
     kids.push(el("div", { class: "wf-empty-slot" }, slot));
   }
-  kids.push(el(tag, { class: "wf-empty-title" }, String(heading)));
-  if (body) kids.push(el("p", { class: "wf-empty-body" }, String(body)));
+  const headingText = heading == null ? "" : String(heading);
+  kids.push(el(tag, { class: "wf-empty-title" }, headingText));
+  if (body != null && String(body)) kids.push(el("p", { class: "wf-empty-body" }, String(body)));
   if (needsServer) {
     kids.push(el("p", { class: "notice wf-serve-note" }, "Interactive actions require ", el("code", {}, "robocoder serve"), "."));
   }
-  if (hint) kids.push(el("p", { class: "muted wf-empty-hint" }, String(hint)));
+  if (hint != null && String(hint)) kids.push(el("p", { class: "muted wf-empty-hint" }, String(hint)));
   const a1 = makeAction(action, true);
   const a2 = makeAction(secondary, false);
   if (a1 || a2) {
@@ -86,6 +98,26 @@ function removeDescribedBy(field, errId) {
   else field.removeAttribute("aria-describedby");
 }
 
+function byId(root, id) {
+  if (!root || typeof id !== "string" || !id || /\s/.test(id)) return null;
+  if (typeof root.getElementById === "function") return root.getElementById(id);
+  if (typeof root.querySelector === "function") {
+    const esc = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(id)
+      : id.replace(/[^a-zA-Z0-9_-]/g, "\\$&");
+    return root.querySelector(`#${esc}`);
+  }
+  return null;
+}
+
+function openAncestorDetails(node) {
+  let p = node?.parentElement;
+  while (p) {
+    if (p.tagName === "DETAILS" && !p.open) p.open = true;
+    p = p.parentElement;
+  }
+}
+
 // P7: Error summary plus matching inline field message; focuses summary, links focus fields without hash jumps.
 export function errorSummary(opts = {}) {
   const {
@@ -98,7 +130,7 @@ export function errorSummary(opts = {}) {
   } = opts || {};
 
   const titleId = nextId("wf-err-title");
-  const titleEl = el("h2", { class: "wf-error-summary-title", id: titleId }, String(heading));
+  const titleEl = el("h2", { class: "wf-error-summary-title", id: titleId }, String(heading ?? ""));
   const listEl = el("ul", { class: "wf-error-summary-list" });
   const box = el("div", {
     class: "wf-error-summary",
@@ -109,20 +141,18 @@ export function errorSummary(opts = {}) {
     hidden: "",
   }, titleEl, listEl);
 
-  const markedFields = new Set();
+  const ownedInline = new Map();
 
   const clearInline = () => {
-    for (const fieldId of markedFields) {
-      const errId = `${fieldId}-error`;
-      const field = root.getElementById(fieldId);
+    for (const { fieldId, errId, errNode } of ownedInline.values()) {
+      const field = byId(root, fieldId);
       if (field) {
         field.removeAttribute("aria-invalid");
         removeDescribedBy(field, errId);
       }
-      const msgEl = root.getElementById(errId);
-      if (msgEl && msgEl.classList.contains("wf-field-error")) msgEl.remove();
+      if (errNode && errNode.parentNode) errNode.remove();
     }
-    markedFields.clear();
+    ownedInline.clear();
   };
 
   const clearErrors = () => {
@@ -132,7 +162,8 @@ export function errorSummary(opts = {}) {
     return box;
   };
 
-  const setErrors = (nextItems = [], { focus: doFocus = true } = {}) => {
+  const setErrors = (nextItems = [], nextOpts = {}) => {
+    const { focus: doFocus = true } = nextOpts && typeof nextOpts === "object" ? nextOpts : {};
     clearInline();
     const valid = Array.isArray(nextItems)
       ? nextItems.filter((it) => it && typeof it === "object" && typeof it.message === "string" && it.message.trim().length > 0)
@@ -143,39 +174,54 @@ export function errorSummary(opts = {}) {
       return box;
     }
 
+    const fieldMsgs = new Map();
     const nodes = valid.map((it) => {
       const msg = it.message.trim();
-      const fieldId = typeof it.fieldId === "string" && it.fieldId.trim() ? it.fieldId.trim() : null;
+      const rawId = typeof it.fieldId === "string" ? it.fieldId.trim() : "";
+      const fieldId = rawId && !/\s/.test(rawId) ? rawId : null;
       if (!fieldId) return el("li", {}, el("span", {}, msg));
 
-      const link = el("a", { href: `#${fieldId}` }, msg);
+      const link = el("a", { href: `#${encodeURIComponent(fieldId)}` }, msg);
       link.addEventListener("click", (e) => {
         e.preventDefault();
-        const target = root.getElementById(fieldId);
+        const target = byId(root, fieldId);
         if (target && typeof target.focus === "function") {
+          openAncestorDetails(target);
           target.focus();
           if (typeof target.scrollIntoView === "function") target.scrollIntoView({ block: "nearest" });
         }
       });
 
       if (inline) {
-        const field = root.getElementById(fieldId);
-        if (field) {
-          const errId = `${fieldId}-error`;
-          field.setAttribute("aria-invalid", "true");
-          addDescribedBy(field, errId);
-          let errNode = root.getElementById(errId);
-          if (!errNode) {
-            errNode = el("p", { class: "wf-field-error", id: errId }, msg);
-            field.insertAdjacentElement("afterend", errNode);
-          } else {
-            errNode.textContent = msg;
-          }
-          markedFields.add(fieldId);
-        }
+        const list = fieldMsgs.get(fieldId);
+        if (list) list.push(msg);
+        else fieldMsgs.set(fieldId, [msg]);
       }
       return el("li", {}, link);
     });
+
+    if (inline) {
+      for (const [fieldId, msgs] of fieldMsgs.entries()) {
+        const field = byId(root, fieldId);
+        if (!field) continue;
+        const preferredId = `${fieldId}-error`;
+        const existing = byId(root, preferredId) || (root !== document ? document.getElementById(preferredId) : null);
+        let errId = preferredId;
+        let errNode = null;
+        if (existing && existing.classList.contains("wf-field-error")) {
+          errNode = existing;
+        } else {
+          if (existing) errId = nextId("wf-field-err");
+          errNode = el("p", { class: "wf-field-error", id: errId });
+          const anchor = field.parentElement?.tagName === "LABEL" ? field.parentElement : field;
+          anchor.insertAdjacentElement("afterend", errNode);
+        }
+        errNode.textContent = msgs.join(" ");
+        field.setAttribute("aria-invalid", "true");
+        addDescribedBy(field, errId);
+        ownedInline.set(fieldId, { fieldId, errId, errNode });
+      }
+    }
 
     listEl.replaceChildren(...nodes);
     box.hidden = false;
@@ -210,9 +256,10 @@ export function statusLine(opts = {}) {
   } = opts || {};
 
   const normKind = (k) => (STATUS_KINDS.has(k) ? k : "idle");
+  const initDetail = detail == null ? "" : String(detail);
   const dot = el("span", { class: "wf-status-dot", "aria-hidden": "true" });
-  const textEl = el("span", { class: "wf-status-text" }, String(text));
-  const detailEl = el("span", { class: "wf-status-detail", ...(detail ? {} : { hidden: "" }) }, String(detail));
+  const textEl = el("span", { class: "wf-status-text" }, String(text ?? ""));
+  const detailEl = el("span", { class: "wf-status-detail", ...(initDetail ? {} : { hidden: "" }) }, initDetail);
   const node = el("div", {
     class: "wf-status",
     id,
@@ -222,7 +269,8 @@ export function statusLine(opts = {}) {
     "data-kind": normKind(kind),
   }, dot, el("div", { class: "wf-status-body" }, textEl, detailEl));
 
-  node.setStatus = (nextText, nextOpts = {}) => {
+  node.setStatus = (nextText, rawOpts = {}) => {
+    const nextOpts = rawOpts && typeof rawOpts === "object" ? rawOpts : {};
     textEl.textContent = String(nextText ?? "");
     if ("detail" in nextOpts) {
       const d = nextOpts.detail == null ? "" : String(nextOpts.detail);

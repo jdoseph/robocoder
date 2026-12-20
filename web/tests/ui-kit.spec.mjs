@@ -44,8 +44,10 @@ async function assertKitBehavior(page, url, vp) {
 
   // Inline messages match summary wording and bind via aria-invalid / aria-describedby (P7).
   await expect(page.locator("#field-model")).toHaveAttribute("aria-invalid", "true");
+  await expect(page.locator("#field-model")).toHaveAttribute("aria-describedby", /\bfield-model-error\b/);
   await expect(page.locator("#field-model-error")).toHaveText("Enter a model name.");
   await expect(page.locator("#field-key")).toHaveAttribute("aria-invalid", "true");
+  await expect(page.locator("#field-key")).toHaveAttribute("aria-describedby", /\bfield-key-error\b/);
   await expect(page.locator("#field-key-error")).toHaveText("Paste your API key.");
 
   // Keyboard-only path from error summary link moves focus directly to the field without changing hash.
@@ -56,13 +58,20 @@ async function assertKitBehavior(page, url, vp) {
   await expect(page.locator("#field-model")).toBeFocused();
   expect(await page.evaluate(() => location.hash)).toBe(hashBefore);
 
-  // Fill fields and resubmit: summary clears, aria-invalid removed, secret key never echoed.
+  // Submitting with secret filled but model missing keeps summary visible and never echoes the secret (P7).
   const SECRET = "sk-test-secret-canary-999";
-  await page.locator("#field-model").fill("claude-test");
   await page.locator("#field-key").fill(SECRET);
+  await page.locator("#demo-submit").click();
+  await expect(summary).toBeVisible();
+  await expect(summary.locator("a")).toHaveCount(1);
+  expect(await page.locator("body").textContent()).not.toContain(SECRET);
+
+  // Fill both fields and resubmit: summary clears, aria-invalid and aria-describedby removed, secret never echoed.
+  await page.locator("#field-model").fill("claude-test");
   await page.locator("#demo-submit").click();
   await expect(summary).toBeHidden();
   await expect(page.locator("#field-model")).not.toHaveAttribute("aria-invalid", "true");
+  await expect(page.locator("#field-model")).not.toHaveAttribute("aria-describedby", /\bfield-model-error\b/);
   await expect(page.locator("#field-model-error")).toHaveCount(0);
   expect(await page.locator("body").textContent()).not.toContain(SECRET);
 
@@ -90,9 +99,141 @@ test.describe("W0b UI kit under web/server.mjs", () => {
     });
   }
 
-  test("prefers-reduced-motion: reduce keeps UI kit functional with zero console errors", async ({ page }) => {
+  test("prefers-reduced-motion: reduce stops running status dot animation with zero console errors", async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await assertKitBehavior(page, FIXTURE, { width: 390, height: 844 });
+    const anim = await page.evaluate(() => getComputedStyle(document.querySelector("#demo-status .wf-status-dot")).animationName);
+    expect(anim).toBe("none");
+  });
+
+  test("UI kit hardening: safeHref, el() CSP/booleans, errorSummary edge cases, statusLine null-safety", async ({ page }) => {
+    const errs = watch(page);
+    await page.goto(FIXTURE);
+    const res = await page.evaluate(async () => {
+      const { el, emptyState, errorSummary, statusLine } = await import("/web/pages/ui.js");
+
+      // safeHref rejects control characters, tabs, schemes, and cross-origin URLs.
+      const badHrefs = [
+        "javascript:alert(1)",
+        "java\tscript:alert(1)",
+        "java\nscript:alert(1)",
+        "\x01javascript:alert(1)",
+        "data\t:text/html,hi",
+        "\x00//evil.com",
+        "/\t/evil.com",
+        "https://evil.com/x",
+      ];
+      const badAnchorCounts = badHrefs.map((href) => emptyState({ action: { label: "Bad", href } }).querySelectorAll("a").length);
+      const goodAnchorCount = emptyState({ action: { label: "Good", href: "#/tasks" }, secondary: { label: "Rel", href: "../index.html#/tasks" } }).querySelectorAll("a").length;
+
+      // el() blocks case-variant style and on* attrs, handles boolean false, ignores false kids.
+      const div = el("div", { STYLE: "color:red", onclick: "alert(1)", ONERROR: "alert(1)" });
+      const btn = el("button", { type: "button", disabled: false, hidden: false, "aria-pressed": "false" }, false, "Go");
+
+      // emptyState rejects plain-object fake Node slot.
+      const fakeSlotEmpty = emptyState({ heading: null, slot: { nodeType: 1 } });
+
+      // statusLine handles null text/detail and null options in setStatus.
+      const st = statusLine({ text: null, detail: null });
+      const stInitialText = st.textContent;
+      st.setStatus("Done", null);
+      const stAfterNullOpts = st.textContent;
+
+      // errorSummary with Element root, duplicate fieldId, <label>-wrapped input, closed <details>, preserved hint aria-describedby, unrelated *-error node.
+      const host = document.createElement("div");
+      const form = document.createElement("form");
+      const hint = document.createElement("span");
+      hint.id = "wrap-hint";
+      const label = document.createElement("label");
+      label.textContent = "Wrapped ";
+      const wrappedInput = document.createElement("input");
+      wrappedInput.id = "wrap-field";
+      wrappedInput.setAttribute("aria-describedby", "wrap-hint");
+      label.append(wrappedInput);
+
+      const unrelated = document.createElement("span");
+      unrelated.id = "wrap-field-error";
+      unrelated.textContent = "Keep me intact";
+
+      const details = document.createElement("details");
+      const advInput = document.createElement("input");
+      advInput.id = "adv-field";
+      details.append(document.createElement("summary"), advInput);
+
+      const summary = errorSummary({ root: form });
+      form.append(summary, label, hint, unrelated, details);
+      host.append(form);
+      document.body.append(host);
+
+      summary.setErrors([
+        { fieldId: "wrap-field", message: "First problem." },
+        { fieldId: "wrap-field", message: "Second problem." },
+        { fieldId: "adv-field", message: "Advanced required." },
+      ], { focus: false });
+
+      const inlineInLabel = label.querySelectorAll(".wf-field-error").length;
+      const inlineAfterLabel = label.nextElementSibling?.classList.contains("wf-field-error") ? label.nextElementSibling.textContent : "";
+      const unrelatedText = unrelated.textContent;
+      const describedOnErr = wrappedInput.getAttribute("aria-describedby") || "";
+
+      // Clicking link for field inside closed <details> opens <details> and focuses the field.
+      const advLink = [...summary.querySelectorAll("a")].find((a) => a.textContent === "Advanced required.");
+      advLink.click();
+      const detailsOpened = details.open;
+      const advFocused = document.activeElement === advInput;
+
+      summary.clearErrors();
+      const describedAfterClear = wrappedInput.getAttribute("aria-describedby") || "";
+      const inlineAfterClear = form.querySelectorAll(".wf-field-error").length;
+      host.remove();
+
+      return {
+        badAnchorCounts,
+        goodAnchorCount,
+        hasStyleAttr: div.hasAttribute("style"),
+        hasOnclick: div.hasAttribute("onclick"),
+        hasOnerror: div.hasAttribute("onerror"),
+        btnDisabled: btn.disabled,
+        btnHidden: btn.hidden,
+        btnAriaPressed: btn.getAttribute("aria-pressed"),
+        btnText: btn.textContent,
+        fakeSlotText: fakeSlotEmpty.textContent,
+        stInitialText,
+        stAfterNullOpts,
+        inlineInLabel,
+        inlineAfterLabel,
+        unrelatedText,
+        describedOnErr,
+        detailsOpened,
+        advFocused,
+        describedAfterClear,
+        inlineAfterClear,
+      };
+    });
+
+    expect(res.badAnchorCounts.every((c) => c === 0)).toBe(true);
+    expect(res.goodAnchorCount).toBe(2);
+    expect(res.hasStyleAttr).toBe(false);
+    expect(res.hasOnclick).toBe(false);
+    expect(res.hasOnerror).toBe(false);
+    expect(res.btnDisabled).toBe(false);
+    expect(res.btnHidden).toBe(false);
+    expect(res.btnAriaPressed).toBe("false");
+    expect(res.btnText).toBe("Go");
+    expect(res.fakeSlotText).not.toContain("[object Object]");
+    expect(res.fakeSlotText).not.toContain("null");
+    expect(res.stInitialText).not.toContain("null");
+    expect(res.stAfterNullOpts).toContain("Done");
+    expect(res.inlineInLabel).toBe(0);
+    expect(res.inlineAfterLabel).toContain("First problem.");
+    expect(res.inlineAfterLabel).toContain("Second problem.");
+    expect(res.unrelatedText).toBe("Keep me intact");
+    expect(res.describedOnErr).toContain("wrap-hint");
+    expect(res.detailsOpened).toBe(true);
+    expect(res.advFocused).toBe(true);
+    expect(res.describedAfterClear).toBe("wrap-hint");
+    expect(res.inlineAfterClear).toBe(0);
+    expect(errs).toEqual([]);
   });
 });
 
@@ -110,8 +251,8 @@ test.describe("W0b UI kit under robocoder serve", () => {
     });
     origin = await new Promise((ok, fail) => {
       let out = "";
-      const timer = setTimeout(() => fail(new Error("serve did not start: " + out)), 30000);
-      proc.on("exit", (c) => fail(new Error("serve exited " + c + ": " + out)));
+      const timer = setTimeout(() => { proc.kill(); fail(new Error("serve did not start: " + out)); }, 20000);
+      proc.on("exit", (c) => { clearTimeout(timer); fail(new Error("serve exited " + c + ": " + out)); });
       for (const s of [proc.stdout, proc.stderr]) s.on("data", (d) => {
         out += d;
         const m = out.match(/http:\/\/127\.0\.0\.1:(\d+)\//);
@@ -126,6 +267,8 @@ test.describe("W0b UI kit under robocoder serve", () => {
     test(`UI kit under robocoder serve with strict CSP (${vp.width}px, reduced motion)`, async ({ page }) => {
       await page.emulateMedia({ reducedMotion: "reduce" });
       await assertKitBehavior(page, `${origin}${FIXTURE}`, vp);
+      const anim = await page.evaluate(() => getComputedStyle(document.querySelector("#demo-status .wf-status-dot")).animationName);
+      expect(anim).toBe("none");
     });
   }
 });

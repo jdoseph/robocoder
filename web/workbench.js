@@ -460,10 +460,15 @@ function leaderboardScreen(ctx, params) {
 
 let keyHandler = null;
 let routeSeq = 0;
+export function leave() {
+  routeSeq += 1;
+  if (keyHandler) { removeEventListener("keydown", keyHandler); keyHandler = null; }
+  live.listeners.clear();
+}
 export async function route(hash, ctx) {
   const r = parseHash(hash);
   const seq = ++routeSeq;
-  const stale = () => seq !== routeSeq;
+  const stale = () => seq !== routeSeq || Boolean(ctx.isStale?.());
   if (!probed) { probed = true; if (hasSavedRun()) reattachActive(ctx); }
   if (keyHandler) { removeEventListener("keydown", keyHandler); keyHandler = null; }
   live.listeners.clear();
