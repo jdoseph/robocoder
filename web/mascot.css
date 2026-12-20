@@ -232,23 +232,23 @@ a:focus-visible .foreman .hat-tip {
 .foreman:not(.no-loops):not(.foreman-sm)[data-motion="running"] .hat-g {
   animation: hat-nod 3.2s ease-in-out infinite;
 }
-/* pass (happy) - once on the site */
-.foreman:not(.no-loops):not(.foreman-sm)[data-motion="pass"] .hat-g,
-.foreman:not(.no-loops):not(.foreman-sm):not([data-motion])[data-expr="happy"] .hat-g {
+/* pass (happy) - once on the site (one-shot, not a loop; disabled on small mascots) */
+.foreman:not(.foreman-sm)[data-motion="pass"] .hat-g,
+.foreman:not(.foreman-sm):not([data-motion])[data-expr="happy"] .hat-g {
   animation: hat-pop 3.6s var(--fm-spring) 1;
 }
 /* fail (confused) - once on the site */
-.foreman:not(.no-loops):not(.foreman-sm)[data-motion="fail"] .hat-g,
-.foreman:not(.no-loops):not(.foreman-sm):not([data-motion])[data-expr="confused"] .hat-g {
+.foreman:not(.foreman-sm)[data-motion="fail"] .hat-g,
+.foreman:not(.foreman-sm):not([data-motion])[data-expr="confused"] .hat-g {
   animation: hat-slump 4.8s ease-in-out 1;
 }
-.foreman:not(.no-loops):not(.foreman-sm)[data-motion="fail"] .arm,
-.foreman:not(.no-loops):not(.foreman-sm):not([data-motion])[data-expr="confused"] .arm {
+.foreman:not(.foreman-sm)[data-motion="fail"] .arm,
+.foreman:not(.foreman-sm):not([data-motion])[data-expr="confused"] .arm {
   animation: arm-nudge 4.8s var(--fm-spring) 1;
 }
 /* retry (determined) - once on the site */
-.foreman:not(.no-loops):not(.foreman-sm)[data-motion="retry"] .hat-g,
-.foreman:not(.no-loops):not(.foreman-sm):not([data-motion])[data-expr="determined"] .hat-g {
+.foreman:not(.foreman-sm)[data-motion="retry"] .hat-g,
+.foreman:not(.foreman-sm):not([data-motion])[data-expr="determined"] .hat-g {
   animation: hat-tug 3s var(--fm-spring) 1;
 }
 /* sleepy */
@@ -257,11 +257,11 @@ a:focus-visible .foreman .hat-tip {
   animation: hat-slide 8s ease-in-out infinite;
 }
 
-/* Motion helper classes for later slices */
+/* Motion helper classes for later slices (fallback spring works outside .foreman too) */
 .foreman-bob { animation: bob 4s ease-in-out infinite; }
-.foreman-hop { animation: hop .6s var(--fm-spring) 1; }
-.foreman-droop { animation: droop .45s var(--fm-spring) 1 forwards; }
-.foreman-retry { animation: retry .5s var(--fm-spring) 1; }
+.foreman-hop { animation: hop .6s var(--fm-spring, cubic-bezier(.34, 1.56, .64, 1)) 1; }
+.foreman-droop { animation: droop .45s var(--fm-spring, cubic-bezier(.34, 1.56, .64, 1)) 1 forwards; }
+.foreman-retry { animation: retry .5s var(--fm-spring, cubic-bezier(.34, 1.56, .64, 1)) 1; }
 
 @media (prefers-reduced-motion: reduce) {
   .foreman,

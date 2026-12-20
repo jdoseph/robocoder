@@ -5,6 +5,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const EXPRS = new Set(["neutral", "focused", "happy", "confused", "sleepy", "determined"]);
 const CHESTS = new Set(["idle", "running", "pass", "fail"]);
 const MOTIONS = new Set(["idle", "thinking", "running", "pass", "fail", "retry", "sleepy"]);
+const customLabels = new WeakSet();
 
 function normExpr(value) {
   return EXPRS.has(value) ? value : "neutral";
@@ -32,15 +33,16 @@ function svgEl(doc, tag, attrs, children = []) {
 }
 
 export function foreman(opts = {}) {
-  const { expr = "neutral", chest = "idle", motion, size, label, loops = true } = opts || {};
+  const { expr = "neutral", chest = "idle", motion, size, label, loops } = opts || {};
   const doc = globalThis.document;
   const e = normExpr(expr);
   const c = normChest(chest);
   const m = normMotion(motion);
   const hasSize = typeof size === "number" && Number.isFinite(size) && size > 0;
   const isSmall = hasSize && size <= 40;
+  const enableLoops = loops !== undefined ? Boolean(loops) : !isSmall;
 
-  const classes = ["foreman", loops ? "idle-blink" : "no-loops"];
+  const classes = ["foreman", enableLoops ? "idle-blink" : "no-loops"];
   if (isSmall) classes.push("foreman-sm");
 
   const attrs = {
@@ -53,15 +55,16 @@ export function foreman(opts = {}) {
   if (m !== null) attrs["data-motion"] = m;
   if (hasSize) attrs.width = size;
 
+  const hasCustomLabel = typeof label === "string" && label.trim().length > 0;
   if (label === false) {
     attrs["aria-hidden"] = "true";
   } else {
     attrs.role = "img";
-    attrs["aria-label"] = typeof label === "string" && label.trim() ? label : defaultLabel(e, c);
+    attrs["aria-label"] = hasCustomLabel ? label : defaultLabel(e, c);
     attrs.tabindex = "0";
   }
 
-  return svgEl(doc, "svg", attrs, [
+  const svg = svgEl(doc, "svg", attrs, [
     svgEl(doc, "rect", { class: "rim", x: 30, y: 66, width: 180, height: 140, rx: 46 }),
     svgEl(doc, "rect", { class: "screen", x: 46, y: 80, width: 148, height: 104, rx: 34 }),
     svgEl(doc, "g", { class: "gaze" }, [
@@ -89,6 +92,8 @@ export function foreman(opts = {}) {
     svgEl(doc, "path", { class: "chest-check", d: "M115.5 196 L119 199.5 L125 192.5" }),
     svgEl(doc, "path", { class: "chest-x", d: "M116.5 192.5 L123.5 199.5 M123.5 192.5 L116.5 199.5" }),
   ]);
+  if (hasCustomLabel) customLabels.add(svg);
+  return svg;
 }
 
 export function setState(node, state = {}) {
@@ -99,9 +104,20 @@ export function setState(node, state = {}) {
     const m = normMotion(state.motion);
     if (m !== null) node.setAttribute("data-motion", m);
     else node.removeAttribute("data-motion");
+  } else if (state.expr !== undefined) {
+    node.removeAttribute("data-motion");
   }
-  if (state.label !== undefined && typeof state.label === "string" && state.label.trim()) {
-    node.setAttribute("aria-label", state.label);
+  if (node.getAttribute("aria-hidden") !== "true") {
+    if (state.label !== undefined) {
+      if (typeof state.label === "string" && state.label.trim()) {
+        node.setAttribute("aria-label", state.label);
+        customLabels.add(node);
+      }
+    } else if (!customLabels.has(node) && (state.expr !== undefined || state.chest !== undefined)) {
+      const e = normExpr(node.getAttribute("data-expr"));
+      const c = normChest(node.getAttribute("data-chest"));
+      node.setAttribute("aria-label", defaultLabel(e, c));
+    }
   }
   return node;
 }
