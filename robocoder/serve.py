@@ -228,13 +228,23 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._fail(403)
             if path == "/api/session":
                 from robocoder.webapi import session_payload
-                return self._json(200, session_payload(self.server))
+                try:
+                    return self._json(200, session_payload(self.server))
+                except Exception:
+                    return self._fail(500)
             if path == "/api/tasks":
                 from robocoder.webapi import tasks_payload
-                return self._json(200, tasks_payload(self.server.root))
+                try:
+                    return self._json(200, tasks_payload(self.server.root))
+                except Exception:
+                    return self._fail(500)
             if path == "/api/agents":
                 from robocoder.webapi import agents_payload
-                return self._json(200, agents_payload())
+                try:
+                    non_loop = bool(self.server.allow_non_loopback or self.server.ip_literals_ok)
+                    return self._json(200, agents_payload(allow_non_loopback=non_loop))
+                except Exception:
+                    return self._fail(500)
             m = re.fullmatch(r"/api/runs/([0-9a-f]{48})(/events)?", path)
             if m:
                 run = self.server.manager.get(m.group(1))

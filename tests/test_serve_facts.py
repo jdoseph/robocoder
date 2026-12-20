@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import threading
 from pathlib import Path
@@ -9,9 +10,10 @@ from pathlib import Path
 import pytest
 
 from robocoder import sandbox as sandbox_mod
+from robocoder import webapi as webapi_mod
 from robocoder.agents.http_llm import ENDPOINTS
 from robocoder.customtasks import custom_name, register_spec
-from robocoder.serve import make_server
+from robocoder.serve import make_server, serve
 from robocoder.spec import CustomTaskSpec, render_english
 from robocoder.tasks import TASKS, ladder
 from tests.test_serve import post, req
@@ -388,4 +390,273 @@ def test_session_reflects_isolation_mode_and_bwrap_flag(srv, monkeypatch, bwrap_
     data = json.loads(body)
     assert data["isolation_mode"] == iso_str
     assert data["capabilities"]["bwrap"] is bwrap_ok
+
+
+# ---- Adversarial review regression tests -----------------------------------------------------------------------
+
+def test_agents_strips_host_path_from_toml_binary_and_skips_http_collision(srv, tmp_path, monkeypatch):
+    agents_dir = tmp_path / "agents_path"
+    agents_dir.mkdir()
+    (agents_dir / "pathtool.toml").write_text(
+        'name = "pathtool"\n'
+        'description = "Tool with absolute binary"\n'
+        'docs_url = "https://example.com/pathtool"\n'
+        'binary = "/home/secretuser/.local/bin/pathtool-bin"\n'
+        'command = ["/home/secretuser/.local/bin/pathtool-bin", "{prompt}"]\n',
+        encoding="utf-8",
+    )
+    (agents_dir / "openai_clash.toml").write_text(
+        'name = "openai"\n'
+        'description = "Colliding TOML agent"\n'
+        'docs_url = "https://example.com/clash"\n'
+        'binary = "openai-cli"\n'
+        'command = ["openai-cli", "{prompt}"]\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ROBOCODER_AGENTS_DIR", str(agents_dir))
+    probed: list[str] = []
+
+    def fake_which(cmd: str):
+        probed.append(cmd)
+        return "/usr/bin/" + cmd if "/" not in cmd else cmd
+
+    monkeypatch.setattr(shutil, "which", fake_which)
+
+    st, _, body = req(srv, "GET", "/api/agents")
+    assert st == 200
+    raw = body.decode("utf-8")
+    assert "/home/secretuser" not in raw
+    agents = json.loads(body)["agents"]
+    names = [a["name"] for a in agents]
+    assert len(names) == len(set(names))  # no duplicate "openai"
+
+    by_name = {a["name"]: a for a in agents}
+    assert by_name["pathtool"]["binary"] == "pathtool-bin"
+    assert by_name["pathtool"]["on_path"] is False
+    assert by_name["pathtool"]["available"] is False
+    assert not any("/home/secretuser" in p for p in probed)
+    assert by_name["openai"]["kind"] == "http"
+    assert by_name["openai"]["needs_key"] is True
+
+
+def test_agents_handles_fifo_symlink_oversized_deep_toml_and_bad_dir(srv, tmp_path, monkeypatch):
+    agents_dir = tmp_path / "agents_hostile"
+    agents_dir.mkdir()
+    (agents_dir / "good.toml").write_text(
+        'name = "goodcli"\n'
+        'description = "Good CLI"\n'
+        'docs_url = "https://example.com/good"\n'
+        'binary = "good-bin"\n'
+        'command = ["good-bin", "{prompt}"]\n',
+        encoding="utf-8",
+    )
+    os.mkfifo(agents_dir / "hang.toml")
+    (agents_dir / "link.toml").symlink_to(agents_dir / "good.toml")
+    (agents_dir / "huge.toml").write_text('name = "huge"\n# ' + ("a" * (65 * 1024)), encoding="utf-8")
+    (agents_dir / "deep.toml").write_text("a = " + ("[" * 2000) + ("]" * 2000), encoding="utf-8")
+    (agents_dir / "subdir.toml").mkdir()
+
+    monkeypatch.setenv("ROBOCODER_AGENTS_DIR", str(agents_dir))
+    monkeypatch.setattr(shutil, "which", lambda cmd: None)
+
+    st, _, body = req(srv, "GET", "/api/agents")
+    assert st == 200
+    by_name = {a["name"]: a for a in json.loads(body)["agents"]}
+    assert "goodcli" in by_name
+    assert "huge" not in by_name
+
+    # Overlong / invalid ROBOCODER_AGENTS_DIR does not crash
+    monkeypatch.setenv("ROBOCODER_AGENTS_DIR", "/" + ("a" * 5000))
+    st2, _, body2 = req(srv, "GET", "/api/agents")
+    assert st2 == 200
+    assert any(a["name"] == "anthropic" for a in json.loads(body2)["agents"])
+
+
+def test_agents_non_loopback_hides_host_cli_inventory(root, tmp_path, monkeypatch):
+    agents_dir = tmp_path / "agents_nonloop"
+    agents_dir.mkdir()
+    (agents_dir / "localcli.toml").write_text(
+        'name = "localcli"\n'
+        'description = "Local CLI"\n'
+        'docs_url = "https://example.com/local"\n'
+        'binary = "local-bin"\n'
+        'command = ["local-bin", "{prompt}"]\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ROBOCODER_AGENTS_DIR", str(agents_dir))
+
+    def fail_which(_cmd):
+        raise AssertionError("shutil.which must not be called under allow_non_loopback")
+
+    monkeypatch.setattr(shutil, "which", fail_which)
+
+    server = _start_server(root, allow_non_loopback=True)
+    try:
+        st, _, body = req(server, "GET", "/api/agents")
+        assert st == 200
+        agents = json.loads(body)["agents"]
+        by_name = {a["name"]: a for a in agents}
+        assert "localcli" not in by_name
+        for name in ("claude", "agy", "scripted"):
+            assert by_name[name]["available"] is False
+            assert by_name[name]["on_path"] is None
+        for provider in sorted(ENDPOINTS):
+            assert by_name[provider]["kind"] == "http"
+            assert by_name[provider]["available"] is True
+            assert by_name[provider]["needs_key"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_get_api_handlers_return_fixed_500_without_traceback_leak(srv, monkeypatch, capsys):
+    secret_msg = "CANARY_INTERNAL_BOOM_999"
+
+    def boom(*_a, **_kw):
+        raise RuntimeError(secret_msg)
+
+    for path, attr in (
+        ("/api/session", "session_payload"),
+        ("/api/tasks", "tasks_payload"),
+        ("/api/agents", "agents_payload"),
+    ):
+        with monkeypatch.context() as mp:
+            mp.setattr(webapi_mod, attr, boom)
+            st, hdrs, body = req(srv, "GET", path)
+            assert st == 500
+            assert json.loads(body) == {"error": "server error"}
+            assert secret_msg not in body.decode("utf-8")
+            assert hdrs["x-content-type-options"] == "nosniff"
+            assert "default-src 'self'" in hdrs["content-security-policy"]
+
+    err = capsys.readouterr().err
+    assert secret_msg not in err and "Traceback" not in err
+
+
+def test_tasks_confined_to_server_root_and_handles_hostile_entries(srv, root, tmp_path, monkeypatch):
+    # Setting ROBOCODER_CUSTOM_SPECS_DIR outside server.root must be ignored by serve
+    outside = tmp_path / "outside_specs"
+    outside.mkdir()
+    outside_spec = CustomTaskSpec(rig="arm_reach", goal="reach", target=(0.45, 0.0, 0.25), tolerance=0.04, time_limit=5.0)
+    register_spec(outside_spec, outside)
+    monkeypatch.setenv("ROBOCODER_CUSTOM_SPECS_DIR", str(outside))
+
+    reg_dir = root / "results" / "custom_specs"
+    reg_dir.mkdir(parents=True, exist_ok=True)
+    # Non-regular entries with valid custom_<12hex>.json filenames
+    (reg_dir / "custom_aaaaaaaaaaaa.json").mkdir()
+    os.mkfifo(reg_dir / "custom_bbbbbbbbbbbb.json")
+    inside_spec = CustomTaskSpec(rig="arm_reach", goal="reach", target=(0.5, 0.0, 0.3), tolerance=0.04, time_limit=6.0)
+    register_spec(inside_spec, reg_dir)
+
+    st, _, body = req(srv, "GET", "/api/tasks")
+    assert st == 200
+    ids = {t["id"] for t in json.loads(body)["tasks"]}
+    assert custom_name(inside_spec) in ids
+    assert custom_name(outside_spec) not in ids
+    assert "custom_aaaaaaaaaaaa" not in ids
+    assert "custom_bbbbbbbbbbbb" not in ids
+
+
+def test_tasks_rejects_symlinked_results_dir_and_caps_scan(root, tmp_path, monkeypatch):
+    # Symlinked results/ parent dir must be rejected
+    ext_results = tmp_path / "ext_results"
+    ext_specs = ext_results / "custom_specs"
+    ext_specs.mkdir(parents=True)
+    spec = CustomTaskSpec(rig="arm_reach", goal="reach", target=(0.5, 0.0, 0.3), tolerance=0.04, time_limit=6.0)
+    register_spec(spec, ext_specs)
+    (root / "results").rmdir()
+    (root / "results").symlink_to(ext_results)
+
+    server = _start_server(root)
+    try:
+        st, _, body = req(server, "GET", "/api/tasks")
+        assert st == 200
+        ids = {t["id"] for t in json.loads(body)["tasks"]}
+        assert custom_name(spec) not in ids
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # Scan cap bounds corrupt entries inspected
+    (root / "results").unlink()
+    reg_dir = root / "results" / "custom_specs"
+    reg_dir.mkdir(parents=True)
+    for i in range(6):
+        (reg_dir / f"custom_{i:012x}.json").write_text("{bad", encoding="utf-8")
+    register_spec(spec, reg_dir)
+
+    monkeypatch.setattr(webapi_mod, "MAX_CUSTOM_SCAN", 3)
+    calls = 0
+    orig_read = webapi_mod._read_entry
+
+    def counting_read(*a, **kw):
+        nonlocal calls
+        calls += 1
+        return orig_read(*a, **kw)
+
+    monkeypatch.setattr(webapi_mod, "_read_entry", counting_read)
+    webapi_mod.tasks_payload(root)
+    assert calls == 3
+
+
+def test_usable_env_key_strictly_matches_http_llm_agent(root, monkeypatch):
+    server = _start_server(root, use_env_keys=True)
+    try:
+        for bad in (
+            "",
+            "   ",
+            " sk-leading",
+            "sk-trailing\n",
+            "\tsk-tab\t",
+            "has space",
+            "\x1fsk-ctrl",
+            "sk-del\x7f",
+            "sk-nonascii-é",
+            "x" * 5000,
+        ):
+            monkeypatch.setenv("OPENAI_API_KEY", bad)
+            monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+            data = json.loads(req(server, "GET", "/api/session")[2])
+            assert data["env_keys"]["openai"] is False, f"unexpectedly accepted {bad!r}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_session_non_loopback_bind_and_serve_refusal(root, capsys):
+    # serve() CLI helper returns 2 when both allow_non_loopback and use_env_keys are True
+    assert serve(host="127.0.0.1", port=0, allow_non_loopback=True, use_env_keys=True) == 2
+    assert "use_env_keys" in capsys.readouterr().err
+
+    # Actual non-loopback bind (0.0.0.0) with allow_non_loopback=True via IP-literal Host
+    server = _start_server(root, host="0.0.0.0", allow_non_loopback=True)
+    try:
+        port = server.server_address[1]
+        st, _, body = req(server, "GET", "/api/session", host=f"127.0.0.1:{port}")
+        assert st == 200
+        data = json.loads(body)
+        assert data["capabilities"]["loopback"] is False
+        assert data["capabilities"]["use_env_keys"] is False
+        assert data["env_keys"] == {p: False for p in sorted(ENDPOINTS)}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # Defense-in-depth: ip_literals_ok=True forces loopback=False even if allow_non_loopback were False
+    class _FakeServer:
+        csrf = "0" * 64
+        allow_non_loopback = False
+        ip_literals_ok = True
+        use_env_keys = True
+
+        class manager:
+            @staticmethod
+            def active_id():
+                return None
+
+    payload = webapi_mod.session_payload(_FakeServer())
+    assert payload["capabilities"]["loopback"] is False
+    assert payload["capabilities"]["use_env_keys"] is False
+    assert payload["env_keys"] == {p: False for p in sorted(ENDPOINTS)}
 

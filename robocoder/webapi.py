@@ -8,20 +8,21 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
+import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from robocoder import sandbox
 from robocoder.agents.base import BUILTIN_AGENT_NAMES
-from robocoder.agents.generic import load_all as load_toml_agents
+from robocoder.agents.generic import AgentConfig, AgentConfigError, agents_dir, parse_config
 from robocoder.agents.http_llm import ENDPOINTS
 from robocoder.customtasks import (
+    REGISTRY_SUBDIR,
     CustomTaskError,
-    _open_registry_dir,
     _read_entry,
     custom_name,
-    registry_for_results,
 )
 from robocoder.spec import CustomTaskSpec, SpecError, render_english
 from robocoder.specdraft import KEY_ENV
@@ -29,6 +30,11 @@ from robocoder.tasks import TASKS, ladder
 
 _CUSTOM_FILE_RE = re.compile(r"^(custom_[0-9a-f]{12})\.json$")
 MAX_CUSTOM_TASKS = 500
+MAX_CUSTOM_SCAN = 2000
+MAX_TOML_BYTES = 64 * 1024
+MAX_TOML_AGENTS = 100
+MAX_TOML_SCAN = 200
+MAX_KEY_LEN = 4096
 PROVIDER_KEY_ENV: dict[str, str] = dict(KEY_ENV)
 
 _BUILTIN_AGENT_META: dict[str, tuple[str, str | None]] = {
@@ -42,46 +48,71 @@ _HTTP_PROVIDER_DESC: dict[str, str] = {
 }
 
 
-def _registered_custom_tasks(root: Path) -> list[dict[str, Any]]:
-    """List valid registered custom specs under root/results/custom_specs (or ROBOCODER_CUSTOM_SPECS_DIR).
-
-    Untrusted directory/files: refuses symlinks via O_NOFOLLOW, enforces the 64 KiB cap, re-parses each JSON
-    through CustomTaskSpec.from_json, verifies the filename matches its content hash, and silently skips any
-    unreadable, corrupt, oversized, or tampered entry without leaking paths or file contents.
-    """
-    reg = registry_for_results(Path(root) / "results")
+def _open_subdir_nofollow(base: Path, parts: tuple[str, ...]) -> int | None:
+    """Open `base / parts...` walking every relative component with O_NOFOLLOW (no uid-0 symlink exemption)."""
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
+    step_flags = dir_flags | getattr(os, "O_NOFOLLOW", 0)
     try:
-        dir_fd = _open_registry_dir(reg, create=False)
-    except (CustomTaskError, OSError):
-        return []
+        fd = os.open(base, dir_flags)
+    except OSError:
+        return None
+    try:
+        for part in parts:
+            nxt = os.open(part, step_flags, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        out, fd = fd, -1
+        return out
+    except OSError:
+        return None
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _registered_custom_tasks(root: Path) -> list[dict[str, Any]]:
+    """List valid registered custom specs strictly under `root/results/custom_specs`.
+
+    Confined to `root` (ignores ROBOCODER_CUSTOM_SPECS_DIR). Refuses symlinks on `results`, `custom_specs`, and
+    every entry via O_NOFOLLOW (even under uid 0), enforces non-blocking regular-file reads and the 64 KiB cap,
+    caps scanned and returned entries, re-parses each JSON through CustomTaskSpec.from_json, verifies the filename
+    matches its content hash, and silently skips any bad entry without leaking paths or file contents.
+    """
+    reg = Path(root) / "results" / REGISTRY_SUBDIR
+    dir_fd = _open_subdir_nofollow(Path(root), ("results", REGISTRY_SUBDIR))
     if dir_fd is None:
         return []
     out: list[dict[str, Any]] = []
+    inspected = 0
     try:
         try:
             names = sorted(os.listdir(dir_fd))
         except OSError:
             return []
         for fname in names:
-            if len(out) >= MAX_CUSTOM_TASKS:
+            if len(out) >= MAX_CUSTOM_TASKS or inspected >= MAX_CUSTOM_SCAN:
                 break
             m = _CUSTOM_FILE_RE.fullmatch(fname)
             if not m:
                 continue
+            inspected += 1
             task_id = m.group(1)
             try:
                 text = _read_entry(dir_fd, fname, reg / fname)
                 if text is None:
                     continue
                 spec = CustomTaskSpec.from_json(text)
-            except (CustomTaskError, SpecError, OSError):
+                if custom_name(spec) != task_id:
+                    continue
+                base = TASKS.get(spec.rig)
+                if base is None:
+                    continue
+                goal = render_english(spec)
+            except (CustomTaskError, SpecError, OSError, KeyError, ValueError, RecursionError):
                 continue
-            if custom_name(spec) != task_id:
-                continue
-            base = TASKS[spec.rig]
             out.append({
                 "id": task_id,
-                "goal": render_english(spec),
+                "goal": goal,
                 "difficulty": "custom",
                 "rig": spec.rig,
                 "builtin": False,
@@ -115,37 +146,105 @@ def tasks_payload(root: Path) -> dict[str, Any]:
     return {"tasks": rows}
 
 
-def agents_payload() -> dict[str, Any]:
+def _read_regular_file(dir_fd: int, fname: str, limit: int) -> str | None:
+    """Non-blocking, O_NOFOLLOW, size-capped UTF-8 read of a regular file inside `dir_fd`."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(fname, flags, dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            raw = fh.read(limit + 1)
+        if len(raw) > limit:
+            return None
+        return raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    finally:
+        os.close(fd)
+
+
+def _load_toml_agents_safe() -> dict[str, AgentConfig]:
+    """Defensively load valid TOML agent configs without blocking on FIFOs, following symlinks, or OOMing."""
+    directory = agents_dir()
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        dir_fd = os.open(directory, dir_flags)
+    except OSError:
+        return {}
+    configs: dict[str, AgentConfig] = {}
+    inspected = 0
+    try:
+        try:
+            names = sorted(os.listdir(dir_fd))
+        except OSError:
+            return {}
+        for fname in names:
+            if len(configs) >= MAX_TOML_AGENTS or inspected >= MAX_TOML_SCAN:
+                break
+            if not fname.endswith(".toml"):
+                continue
+            inspected += 1
+            text = _read_regular_file(dir_fd, fname, MAX_TOML_BYTES)
+            if text is None:
+                continue
+            try:
+                data = tomllib.loads(text)
+                cfg = parse_config(data, source=None)
+            except (AgentConfigError, tomllib.TOMLDecodeError, RecursionError, ValueError):
+                continue
+            if cfg.name in configs or cfg.name in BUILTIN_AGENT_NAMES or cfg.name in ENDPOINTS:
+                continue
+            configs[cfg.name] = cfg
+    finally:
+        os.close(dir_fd)
+    return configs
+
+
+def agents_payload(*, allow_non_loopback: bool = False) -> dict[str, Any]:
     """Payload for `GET /api/agents`: built-ins, valid TOML CLI agents, and HTTP LLM providers.
 
     Reports only booleans (`on_path`, `available`, `needs_key`) and public metadata — never binary paths,
-    config file paths, invalid-file diagnostics, or environment variable values.
+    config file paths, invalid-file diagnostics, or environment variable values. Under `allow_non_loopback=True`,
+    host `$PATH` is not probed, local TOML agents are omitted, and non-HTTP agents report `available: False`.
     """
+    non_loop = bool(allow_non_loopback)
     rows: list[dict[str, Any]] = []
     for name in BUILTIN_AGENT_NAMES:
-        desc, binary = _BUILTIN_AGENT_META[name]
-        on_path = None if binary is None else (shutil.which(binary) is not None)
+        desc, binary = _BUILTIN_AGENT_META.get(name, (name, None))
+        if non_loop:
+            on_path = None
+            available = False
+        else:
+            on_path = None if binary is None else (shutil.which(binary) is not None)
+            available = True if binary is None else bool(on_path)
         rows.append({
             "name": name,
             "kind": "builtin",
             "description": desc,
             "binary": binary,
             "on_path": on_path,
-            "available": True if binary is None else bool(on_path),
+            "available": available,
             "needs_key": False,
         })
-    configs, _ = load_toml_agents()
-    for name, cfg in sorted(configs.items()):
-        on_path = shutil.which(cfg.binary) is not None
-        rows.append({
-            "name": name,
-            "kind": "toml",
-            "description": cfg.description,
-            "binary": cfg.binary,
-            "on_path": on_path,
-            "available": on_path,
-            "needs_key": False,
-        })
+    if not non_loop:
+        for name, cfg in sorted(_load_toml_agents_safe().items()):
+            has_sep = "/" in cfg.binary or "\\" in cfg.binary
+            binary_name = cfg.binary.replace("\\", "/").rsplit("/", 1)[-1] or None
+            on_path = False if has_sep else (shutil.which(cfg.binary) is not None)
+            rows.append({
+                "name": name,
+                "kind": "toml",
+                "description": cfg.description,
+                "binary": binary_name,
+                "on_path": on_path,
+                "available": on_path,
+                "needs_key": False,
+            })
     for provider in sorted(ENDPOINTS):
         rows.append({
             "name": provider,
@@ -160,10 +259,10 @@ def agents_payload() -> dict[str, Any]:
 
 
 def _usable_env_key(var: str, env: Mapping[str, str] | None = None) -> bool:
-    """True iff env[var] is non-empty printable ASCII without whitespace (matches HttpLlmAgent); never returns the value."""
+    """True iff env[var] is a non-empty printable ASCII key without whitespace (strictly matches HttpLlmAgent)."""
     src = os.environ if env is None else env
-    val = src.get(var, "").strip()
-    return bool(val) and all(33 <= ord(c) <= 126 for c in val)
+    val = src.get(var, "")
+    return bool(val) and len(val) <= MAX_KEY_LEN and all(33 <= ord(c) <= 126 for c in val)
 
 
 def provider_env_keys(
@@ -183,7 +282,10 @@ def provider_env_keys(
 
 
 def session_capabilities(*, allow_non_loopback: bool, use_env_keys: bool) -> dict[str, bool]:
-    """Boolean server capabilities for `/api/session` (never secret values)."""
+    """Boolean server capabilities for `/api/session` (never secret values).
+
+    `loopback` reflects loopback-only policy (`not allow_non_loopback`), matching docs/WEB_FIRST.md section 4.
+    """
     loopback = not bool(allow_non_loopback)
     env_ok = bool(use_env_keys) and loopback
     return {
@@ -201,7 +303,7 @@ def session_capabilities(*, allow_non_loopback: bool, use_env_keys: bool) -> dic
 
 def session_payload(server: Any) -> dict[str, Any]:
     """Payload for `GET /api/session`: csrf, tasks, providers, active_run_id, isolation_mode, env_keys, capabilities."""
-    allow_non_loopback = bool(getattr(server, "allow_non_loopback", False))
+    allow_non_loopback = bool(getattr(server, "allow_non_loopback", False) or getattr(server, "ip_literals_ok", False))
     use_env_keys = bool(getattr(server, "use_env_keys", False)) and not allow_non_loopback
     return {
         "csrf": server.csrf,
