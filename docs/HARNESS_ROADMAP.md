@@ -48,6 +48,7 @@ Next: a k >= 5 salted round for every agent x task pair.
 ## Open v1 items
 
 - **Owner request, 2026-12-20: web-first.** Everything must be drivable from the web app (no terminal needed after `robocoder serve`), built to current UI/UX and WCAG 2.2 AA practice. Audit, principles, target pages and Neon slices W0a-W14 are in [WEB_FIRST.md](WEB_FIRST.md). This is an owner request tracked here; it does not change the approved priority order above.
+- **Owner request, 2026-12-20: TASKGEN (plain-English task builder + MuJoCo Menagerie robots).** On-demand SHA-256-verified Menagerie catalog (5 launch robots, zero vendored assets, zero new deps), adapter-backed prompt-to-spec repair loop, sandboxed do-nothing preview/approve UX, and Neon slices TG1-TG10 are in [TASKGEN.md](TASKGEN.md); runs after outside submissions (feature item 5a).
 - ~~Remaining code-review findings~~ — *DONE (`fed8645`).*
 - Frontend design critique (`agy` + `claude` synthesis).
 - Real `claude` runs on `block_push`, `pick_place`, and `biped` push.
