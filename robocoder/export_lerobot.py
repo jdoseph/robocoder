@@ -207,7 +207,12 @@ def _is_strict_int(val: Any) -> bool:
 
 
 def _is_finite_number(val: Any) -> bool:
-    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
+    if not isinstance(val, (int, float)) or isinstance(val, bool):
+        return False
+    try:
+        return math.isfinite(float(val))
+    except OverflowError:
+        return False
 
 
 def _optional_module(name: str) -> Any | None:
@@ -290,7 +295,18 @@ def _is_valid_dataset_marker(out_dir: Path) -> bool:
     return False
 
 
-def _check_out_dir(out_dir: Path, overwrite: bool) -> None:
+def _check_lerobot_removable(out_dir: Path) -> None:
+    resolved = out_dir.resolve()
+    cwd = Path.cwd().resolve()
+    if resolved == resolved.parent:
+        raise ExportError(f"refusing to overwrite filesystem root for --format lerobot: {out_dir}")
+    if resolved == cwd or resolved in cwd.parents:
+        raise ExportError(
+            f"refusing to overwrite current working directory (or ancestor) for --format lerobot: {out_dir}"
+        )
+
+
+def _check_out_dir(out_dir: Path, overwrite: bool, *, resolved_format: str | None = None) -> None:
     if out_dir.is_symlink():
         raise ExportError(f"refusing to write through symlink output path: {out_dir}")
     if out_dir.exists():
@@ -306,10 +322,12 @@ def _check_out_dir(out_dir: Path, overwrite: bool) -> None:
                 raise ExportError(
                     f"refusing to overwrite non-dataset directory {out_dir} (no valid meta/info.json found)"
                 )
+        if resolved_format == "lerobot":
+            _check_lerobot_removable(out_dir)
 
 
 def _prepare_out_dir(out_dir: Path, overwrite: bool, *, resolved_format: str) -> None:
-    _check_out_dir(out_dir, overwrite=overwrite)
+    _check_out_dir(out_dir, overwrite=overwrite, resolved_format=resolved_format)
     managed_subs = ("meta", "data", "videos", "images") if resolved_format == "lerobot" else ("meta", "data")
     if out_dir.exists():
         if list(out_dir.iterdir()):
@@ -362,6 +380,27 @@ def _extract_episode_from_seed(
 ) -> _ExtractedEpisode:
     check = replay_seed(report, report_dir, seed_result)
     if check.status != "verified":
+        if (
+            check.status == "no_replay_data"
+            and seed_result.steps == 0
+            and not seed_result.passed
+            and check.differences == ["episode ended before step 0 (no observations recorded)"]
+        ):
+            replay_path = _within(report_dir, str(seed_result.replay_file))
+            if replay_path is not None:
+                rec0 = load_json(replay_path)
+                if isinstance(rec0, dict) and rec0.get("obs") == [] and rec0.get("actions") == []:
+                    safety0 = seed_result.safety if isinstance(seed_result.safety, dict) else {}
+                    return _ExtractedEpisode(
+                        seed=seed_result.seed,
+                        passed=False,
+                        failure_reason=seed_result.failure_reason,
+                        clamped_steps=safety0.get("clamped_steps"),
+                        trip_reason=safety0.get("trip_reason"),
+                        target_xyz=[0.0, 0.0, 0.0],
+                        states_norm=[],
+                        actions_norm=[],
+                    )
         detail = "; ".join(check.differences) or check.status
         raise ExportError(f"seed {seed_result.seed} failed replay verification ({check.status}): {detail}")
 
@@ -393,6 +432,15 @@ def _extract_episode_from_seed(
             raise ExportError(f"seed {seed_result.seed} step {k}: expected 6 action dims, got {len(act_vec)}")
         if not all(math.isfinite(x) for x in state_vec + act_vec):
             raise ExportError(f"seed {seed_result.seed} step {k}: non-finite state or action")
+        norm_span = so101.NORM_HI - so101.NORM_LO
+        norm_tol = np.maximum(1e-3, 1e-4 * norm_span)
+        if any(
+            v < float(lo_i - t_i) or v > float(hi_i + t_i)
+            for v, lo_i, hi_i, t_i in zip(act_vec, so101.NORM_LO, so101.NORM_HI, norm_tol)
+        ):
+            raise ExportError(
+                f"seed {seed_result.seed} step {k}: action outside SO-101 normalized bounds"
+            )
         states_norm.append(state_vec)
         actions_norm.append(act_vec)
 
@@ -818,11 +866,11 @@ def export_report(
 
     out_path = _validate_out_dir_arg(out_dir)
     task = _so101_task()
-    _resolve_data_format(data_format)
+    resolved_fmt = _resolve_data_format(data_format)
     _validate_repo_id(repo_id)
     if units not in UNITS:
         raise ExportError(f"unsupported units {units!r}; choose from {', '.join(UNITS)}")
-    _check_out_dir(out_path, overwrite=overwrite)
+    _check_out_dir(out_path, overwrite=overwrite, resolved_format=resolved_fmt)
     selected = list(report.seeds)
     if seeds is not None:
         wanted = _validate_seeds(seeds)
@@ -882,11 +930,11 @@ def export_controller(
     out_path = _validate_out_dir_arg(out_dir)
 
     # Validate format/units/repo_id/out_dir early before spending time running episodes.
-    _resolve_data_format(data_format)
+    resolved_fmt = _resolve_data_format(data_format)
     _validate_repo_id(repo_id)
     if units not in UNITS:
         raise ExportError(f"unsupported units {units!r}; choose from {', '.join(UNITS)}")
-    _check_out_dir(out_path, overwrite=overwrite)
+    _check_out_dir(out_path, overwrite=overwrite, resolved_format=resolved_fmt)
 
     task = _so101_task()
     with tempfile.TemporaryDirectory(prefix="robocoder_export_lerobot_") as tmp:
@@ -946,7 +994,18 @@ def _format_data_path_safe(template: Any, *, episode_chunk: int, episode_index: 
             out_parts.append(format(values[field_name], spec))
         else:
             out_parts.append(str(values[field_name]))
-    return "".join(out_parts)
+    formatted = "".join(out_parts)
+    rel_path = Path(formatted)
+    if (
+        not formatted
+        or "\x00" in formatted
+        or "\\" in formatted
+        or formatted.startswith("/")
+        or rel_path.is_absolute()
+        or ".." in rel_path.parts
+    ):
+        raise ExportError(f"unsafe data_path in meta/info.json: {formatted!r}")
+    return formatted
 
 
 def load_episode_rows(dataset_dir: Path | str, episode_index: int) -> list[dict[str, Any]]:
@@ -954,6 +1013,8 @@ def load_episode_rows(dataset_dir: Path | str, episode_index: int) -> list[dict[
     if not _is_strict_int(episode_index) or episode_index < 0:
         raise ExportError(f"invalid episode_index: {episode_index!r}")
     root = Path(dataset_dir)
+    if root.is_symlink():
+        raise ExportError(f"dataset root must not be a symlink: {root}")
     info_path = root / "meta" / "info.json"
     if (root / "meta").is_symlink() or info_path.is_symlink():
         raise ExportError("meta/info.json must not be a symlink")
@@ -971,12 +1032,14 @@ def load_episode_rows(dataset_dir: Path | str, episode_index: int) -> list[dict[
         episode_chunk=episode_index // chunks_size,
         episode_index=episode_index,
     )
+    cur = root
+    for part in Path(rel).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ExportError(f"episode {episode_index} data path must not traverse a symlink: {cur}")
     file_path = _within(root, rel)
     if file_path is None or not file_path.is_file():
         raise ExportError(f"episode {episode_index} data file missing: {rel}")
-    candidate = root / rel
-    if candidate.is_symlink():
-        raise ExportError(f"episode {episode_index} data file must not be a symlink: {rel}")
 
     if file_path.suffix == ".jsonl":
         try:
@@ -1080,6 +1143,39 @@ def validate_dataset(dataset_dir: Path | str) -> list[str]:
     info_total_tasks = info.get("total_tasks")
     if not _is_strict_int(info_total_tasks) or info_total_tasks < 1:
         errors.append(f"total_tasks must be >= 1, got {info_total_tasks!r}")
+    info_total_videos = info.get("total_videos")
+    if not _is_strict_int(info_total_videos) or info_total_videos != 0:
+        errors.append(f"total_videos must be 0, got {info_total_videos!r}")
+    info_total_chunks = info.get("total_chunks")
+    if not _is_strict_int(info_total_chunks) or info_total_chunks < 1:
+        errors.append(f"total_chunks must be >= 1, got {info_total_chunks!r}")
+    elif (
+        _is_strict_int(info_total_episodes)
+        and info_total_episodes >= 1
+        and _is_strict_int(chunks_size)
+        and chunks_size >= 1
+    ):
+        want_chunks = max(1, (info_total_episodes + chunks_size - 1) // chunks_size)
+        if info_total_chunks != want_chunks:
+            errors.append(f"total_chunks must be {want_chunks}, got {info_total_chunks!r}")
+    splits = info.get("splits")
+    if not isinstance(splits, dict) or not splits:
+        errors.append(f"splits must be a non-empty dict, got {splits!r}")
+    elif _is_strict_int(info_total_episodes) and info_total_episodes >= 1:
+        want_train = f"0:{info_total_episodes}"
+        if splits.get("train") != want_train:
+            errors.append(f"splits['train'] must be {want_train!r}, got {splits.get('train')!r}")
+        for sp_name, sp_val in splits.items():
+            if not isinstance(sp_name, str) or not isinstance(sp_val, str):
+                errors.append(f"splits entry {sp_name!r} must map string to 'start:end', got {sp_val!r}")
+                continue
+            parts = sp_val.split(":")
+            if len(parts) != 2 or not all(p.isdigit() for p in parts):
+                errors.append(f"splits[{sp_name!r}] has invalid range {sp_val!r}")
+                continue
+            s_lo, s_hi = int(parts[0]), int(parts[1])
+            if s_lo < 0 or s_hi < s_lo or s_hi > info_total_episodes:
+                errors.append(f"splits[{sp_name!r}] range {sp_val!r} out of bounds for {info_total_episodes} episodes")
 
     expected_features = _lerobot_features_spec()
     features = info.get("features")
@@ -1093,13 +1189,19 @@ def validate_dataset(dataset_dir: Path | str) -> list[str]:
                 continue
             if got.get("dtype") != want["dtype"]:
                 errors.append(f"feature {feat_name!r} dtype {got.get('dtype')!r} != {want['dtype']!r}")
-            if got.get("shape") != want["shape"]:
-                errors.append(f"feature {feat_name!r} shape {got.get('shape')!r} != {want['shape']!r}")
+            got_shape = got.get("shape")
+            if (
+                not isinstance(got_shape, list)
+                or len(got_shape) != len(want["shape"])
+                or not all(_is_strict_int(d) and d == w for d, w in zip(got_shape, want["shape"]))
+            ):
+                errors.append(f"feature {feat_name!r} shape {got_shape!r} != {want['shape']!r}")
             if got.get("names") != want["names"]:
                 errors.append(f"feature {feat_name!r} names {got.get('names')!r} != {want['names']!r}")
 
     tasks = _read_jsonl_dicts(tasks_path, "meta/tasks.jsonl", errors)
     valid_task_indices: set[int] = set()
+    valid_task_descs: set[str] = set()
     if tasks is not None:
         if len(tasks) != info_total_tasks:
             errors.append(f"meta/tasks.jsonl has {len(tasks)} entries, info.json says {info_total_tasks}")
@@ -1108,10 +1210,14 @@ def validate_dataset(dataset_dir: Path | str) -> list[str]:
             t_desc = t_entry.get("task")
             if not _is_strict_int(t_idx) or t_idx < 0:
                 errors.append(f"meta/tasks.jsonl row {idx} has invalid task_index {t_idx!r}")
+            elif t_idx in valid_task_indices:
+                errors.append(f"meta/tasks.jsonl row {idx} has duplicate task_index {t_idx}")
             else:
                 valid_task_indices.add(t_idx)
             if not isinstance(t_desc, str) or not t_desc:
                 errors.append(f"meta/tasks.jsonl row {idx} has invalid task description")
+            else:
+                valid_task_descs.add(t_desc)
 
     episodes = _read_jsonl_dicts(episodes_path, "meta/episodes.jsonl", errors)
     if episodes is not None and len(episodes) != info_total_episodes:
@@ -1156,6 +1262,14 @@ def validate_dataset(dataset_dir: Path | str) -> list[str]:
         expected_len = ep_meta.get("length")
         if not _is_strict_int(expected_len) or expected_len < 1:
             errors.append(f"episodes.jsonl row {ep_idx} has invalid length={expected_len!r}")
+        ep_tasks = ep_meta.get("tasks")
+        if (
+            not isinstance(ep_tasks, list)
+            or not ep_tasks
+            or not all(isinstance(t, str) and bool(t) for t in ep_tasks)
+            or (valid_task_descs and not all(t in valid_task_descs for t in ep_tasks))
+        ):
+            errors.append(f"episodes.jsonl row {ep_idx} has invalid or unknown tasks={ep_tasks!r}")
         try:
             rows = load_episode_rows(root, ep_idx)
         except Exception as exc:
@@ -1198,7 +1312,7 @@ def validate_dataset(dataset_dir: Path | str) -> list[str]:
                 _record("task_index", f"episode {ep_idx} frame {frame_idx} invalid task_index {t_idx!r}")
             ts = row["timestamp"]
             if not _is_finite_number(ts) or (
-                _is_strict_int(fps) and fps > 0 and abs(float(ts) - frame_idx / float(fps)) > 1e-4
+                _is_strict_int(fps) and _is_finite_number(fps) and fps > 0 and abs(float(ts) - frame_idx / float(fps)) > 1e-4
             ):
                 _record("timestamp", f"episode {ep_idx} frame {frame_idx} invalid timestamp {ts!r}")
             for vec_key in ("observation.state", "action"):
@@ -1216,6 +1330,21 @@ def validate_dataset(dataset_dir: Path | str) -> list[str]:
 
         global_idx = ep_start_global_idx + len(rows)
 
+        expected_stats: dict[str, dict[str, list[Any]]] | None = None
+        if rows and not (seen_kinds & {"non_dict", "missing_cols", "timestamp", "observation.state", "action"}):
+            if all(
+                _is_strict_int(r["frame_index"])
+                and _is_strict_int(r["episode_index"])
+                and _is_strict_int(r["index"])
+                and _is_strict_int(r["task_index"])
+                and _is_finite_number(r["frame_index"])
+                and _is_finite_number(r["episode_index"])
+                and _is_finite_number(r["index"])
+                and _is_finite_number(r["task_index"])
+                for r in rows
+            ):
+                expected_stats = _episode_stats(rows)
+
         if stats_list is not None and ep_idx < len(stats_list):
             st_entry = stats_list[ep_idx]
             st_ep_idx = st_entry.get("episode_index")
@@ -1230,9 +1359,16 @@ def validate_dataset(dataset_dir: Path | str) -> list[str]:
                     if not isinstance(col_st, dict):
                         errors.append(f"episodes_stats.jsonl episode {ep_idx} missing stats for {col!r}")
                         continue
-                    if col_st.get("count") != [len(rows)]:
+                    cnt = col_st.get("count")
+                    if (
+                        not isinstance(cnt, list)
+                        or len(cnt) != 1
+                        or not _is_strict_int(cnt[0])
+                        or cnt[0] != len(rows)
+                    ):
                         errors.append(f"episodes_stats.jsonl episode {ep_idx} {col!r} count != [{len(rows)}]")
                     want_dim = len(JOINT_NAMES) if col in ("observation.state", "action") else 1
+                    parsed_stats: dict[str, list[float]] = {}
                     for stat_key in ("min", "max", "mean", "std"):
                         vals = col_st.get(stat_key)
                         if (
@@ -1243,6 +1379,26 @@ def validate_dataset(dataset_dir: Path | str) -> list[str]:
                             errors.append(
                                 f"episodes_stats.jsonl episode {ep_idx} {col!r} invalid {stat_key!r} stats"
                             )
+                        else:
+                            parsed_stats[stat_key] = [float(v) for v in vals]
+                    if "std" in parsed_stats and any(v < -1e-9 for v in parsed_stats["std"]):
+                        errors.append(f"episodes_stats.jsonl episode {ep_idx} {col!r} has negative std")
+                    if (
+                        "min" in parsed_stats
+                        and "max" in parsed_stats
+                        and any(lo_v > hi_v + 1e-9 for lo_v, hi_v in zip(parsed_stats["min"], parsed_stats["max"]))
+                    ):
+                        errors.append(f"episodes_stats.jsonl episode {ep_idx} {col!r} has min > max")
+                    if expected_stats is not None:
+                        for stat_key, got_vals in parsed_stats.items():
+                            want_vals = expected_stats[col][stat_key]
+                            if any(
+                                not math.isclose(g, float(w), rel_tol=1e-4, abs_tol=1e-4)
+                                for g, w in zip(got_vals, want_vals)
+                            ):
+                                errors.append(
+                                    f"episodes_stats.jsonl episode {ep_idx} {col!r} {stat_key!r} mismatch with episode data"
+                                )
 
     if total_frames != info_total_frames:
         errors.append(f"total_frames {total_frames} != meta/info.json total_frames {info_total_frames}")

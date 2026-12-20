@@ -869,3 +869,314 @@ def test_review_zero_action_skip_warning_and_int_stats(tmp_path: Path, capsys: p
     assert "warning:" in captured.err
 
 
+def test_review2_validate_overflow_stats_and_metadata_invariants(tmp_path: Path) -> None:
+    import shutil
+
+    eval_dir = tmp_path / "eval_two"
+    evaluate(TASK, TASK.reference_path, [0, 1], eval_dir, render=False)
+    ds = tmp_path / "ds_base"
+    export_report(eval_dir, ds, data_format="jsonl")
+    assert validate_dataset(ds) == []
+
+    def fresh_copy(name: str) -> Path:
+        dst = tmp_path / name
+        shutil.copytree(ds, dst)
+        return dst
+
+    # F1a: Huge JSON integer (10**400) in row data / stats must return errors, never crash with OverflowError.
+    c_big_row = fresh_copy("c_big_row")
+    ep0 = c_big_row / "data" / "chunk-000" / "episode_000000.jsonl"
+    rows0 = [json.loads(line) for line in ep0.read_text(encoding="utf-8").splitlines()]
+    rows0[0]["timestamp"] = 10**400
+    rows0[0]["observation.state"][0] = 10**400
+    ep0.write_text("\n".join(json.dumps(r) for r in rows0) + "\n", encoding="utf-8")
+    errs_big_row = validate_dataset(c_big_row)
+    assert any("timestamp" in e for e in errs_big_row), errs_big_row
+    assert any("observation.state" in e for e in errs_big_row), errs_big_row
+
+    # F1b: Huge JSON integer in meta/info.json fps must return errors, never crash with OverflowError.
+    c_big_fps = fresh_copy("c_big_fps")
+    info_big_fps = json.loads((c_big_fps / "meta" / "info.json").read_text(encoding="utf-8"))
+    info_big_fps["fps"] = 10**400
+    (c_big_fps / "meta" / "info.json").write_text(json.dumps(info_big_fps), encoding="utf-8")
+    errs_big_fps = validate_dataset(c_big_fps)
+    assert any("fps" in e for e in errs_big_fps), errs_big_fps
+
+    # F2a: Fabricated episodes_stats.jsonl values must be rejected against actual episode rows.
+    c_bad_stats = fresh_copy("c_bad_stats")
+    st_path = c_bad_stats / "meta" / "episodes_stats.jsonl"
+    st_lines = [json.loads(line) for line in st_path.read_text(encoding="utf-8").splitlines()]
+    st_lines[0]["stats"]["action"]["min"] = [999.0] * 6
+    st_lines[0]["stats"]["action"]["max"] = [-999.0] * 6
+    st_lines[0]["stats"]["action"]["std"] = [-5.0] * 6
+    st_path.write_text("\n".join(json.dumps(x) for x in st_lines) + "\n", encoding="utf-8")
+    errs_bad_stats = validate_dataset(c_bad_stats)
+    assert errs_bad_stats and any("episodes_stats" in e for e in errs_bad_stats), errs_bad_stats
+
+    # F2b: Float/bool count in episodes_stats.jsonl must be rejected.
+    c_float_cnt = fresh_copy("c_float_cnt")
+    st_path2 = c_float_cnt / "meta" / "episodes_stats.jsonl"
+    st_lines2 = [json.loads(line) for line in st_path2.read_text(encoding="utf-8").splitlines()]
+    st_lines2[0]["stats"]["action"]["count"] = [float(st_lines2[0]["stats"]["action"]["count"][0])]
+    st_path2.write_text("\n".join(json.dumps(x) for x in st_lines2) + "\n", encoding="utf-8")
+    errs_float_cnt = validate_dataset(c_float_cnt)
+    assert errs_float_cnt and any("count" in e for e in errs_float_cnt), errs_float_cnt
+
+    # F3a: Corrupted splits, total_chunks, total_videos, and bool shape in meta/info.json must be caught.
+    c_bad_info = fresh_copy("c_bad_info")
+    info_bad = json.loads((c_bad_info / "meta" / "info.json").read_text(encoding="utf-8"))
+    info_bad["splits"] = {"train": "0:999"}
+    info_bad["total_chunks"] = 99
+    info_bad["total_videos"] = -1
+    info_bad["features"]["timestamp"]["shape"] = [True]
+    (c_bad_info / "meta" / "info.json").write_text(json.dumps(info_bad), encoding="utf-8")
+    errs_bad_info = validate_dataset(c_bad_info)
+    assert any("splits" in e for e in errs_bad_info), errs_bad_info
+    assert any("total_chunks" in e for e in errs_bad_info), errs_bad_info
+    assert any("total_videos" in e for e in errs_bad_info), errs_bad_info
+    assert any("shape" in e for e in errs_bad_info), errs_bad_info
+
+    # F3b: Missing/unknown tasks in meta/episodes.jsonl must be caught.
+    c_bad_ep_tasks = fresh_copy("c_bad_ep_tasks")
+    eps_path = c_bad_ep_tasks / "meta" / "episodes.jsonl"
+    eps = [json.loads(line) for line in eps_path.read_text(encoding="utf-8").splitlines()]
+    eps[0]["tasks"] = ["completely unknown task"]
+    del eps[1]["tasks"]
+    eps_path.write_text("\n".join(json.dumps(x) for x in eps) + "\n", encoding="utf-8")
+    errs_ep_tasks = validate_dataset(c_bad_ep_tasks)
+    assert any("tasks" in e for e in errs_ep_tasks), errs_ep_tasks
+
+    # F3c: Duplicate task_index in meta/tasks.jsonl must be caught.
+    c_dup_task = fresh_copy("c_dup_task")
+    info_dup = json.loads((c_dup_task / "meta" / "info.json").read_text(encoding="utf-8"))
+    info_dup["total_tasks"] = 2
+    (c_dup_task / "meta" / "info.json").write_text(json.dumps(info_dup), encoding="utf-8")
+    (c_dup_task / "meta" / "tasks.jsonl").write_text(
+        json.dumps({"task_index": 0, "task": TASK.goal})
+        + "\n"
+        + json.dumps({"task_index": 0, "task": TASK.goal})
+        + "\n",
+        encoding="utf-8",
+    )
+    errs_dup_task = validate_dataset(c_dup_task)
+    assert any("duplicate task_index" in e for e in errs_dup_task), errs_dup_task
+
+    # F8: Single-frame episode and multi-chunk dataset (chunks_size=1) both validate cleanly.
+    c_multi = fresh_copy("c_multi_chunk")
+    info_m = json.loads((c_multi / "meta" / "info.json").read_text(encoding="utf-8"))
+    info_m["chunks_size"] = 1
+    info_m["total_chunks"] = 2
+    (c_multi / "meta" / "info.json").write_text(json.dumps(info_m), encoding="utf-8")
+    (c_multi / "data" / "chunk-001").mkdir(parents=True)
+    shutil.move(
+        str(c_multi / "data" / "chunk-000" / "episode_000001.jsonl"),
+        str(c_multi / "data" / "chunk-001" / "episode_000001.jsonl"),
+    )
+    assert validate_dataset(c_multi) == []
+
+    # Single-frame valid episode (length=1, std=0.0) and bool count=[True] rejected on it.
+    one_step_ctrl = tmp_path / "one_step.py"
+    one_step_ctrl.write_text(
+        "N = 0\n"
+        "def control(obs, t):\n"
+        "    global N\n"
+        "    N += 1\n"
+        "    if N > 1:\n"
+        "        raise RuntimeError('stop after 1 step')\n"
+        "    return obs['q']\n",
+        encoding="utf-8",
+    )
+    ds_one = tmp_path / "ds_one_frame"
+    sum_one = export_controller(one_step_ctrl, ds_one, seeds=[0], data_format="jsonl")
+    assert sum_one.total_frames == 1
+    assert validate_dataset(ds_one) == []
+    st_one_path = ds_one / "meta" / "episodes_stats.jsonl"
+    st_one = json.loads(st_one_path.read_text(encoding="utf-8").splitlines()[0])
+    st_one["stats"]["action"]["count"] = [True]
+    st_one_path.write_text(json.dumps(st_one) + "\n", encoding="utf-8")
+    errs_bool_cnt = validate_dataset(ds_one)
+    assert any("count" in e for e in errs_bool_cnt), errs_bool_cnt
+
+
+def test_review2_load_episode_rows_symlinks_and_relative_data_path(tmp_path: Path) -> None:
+    import shutil
+
+    eval_dir = tmp_path / "eval_one"
+    evaluate(TASK, TASK.reference_path, [0], eval_dir, render=False)
+    ds = tmp_path / "ds_real"
+    export_report(eval_dir, ds, data_format="jsonl")
+
+    # F4a: load_episode_rows must refuse symlinked dataset root.
+    ds_link = tmp_path / "ds_link"
+    ds_link.symlink_to(ds)
+    with pytest.raises(ExportError, match="symlink"):
+        load_episode_rows(ds_link, 0)
+
+    # F4b: Absolute data_path or '..' traversal inside root must be rejected.
+    ds_abs = tmp_path / "ds_abs"
+    shutil.copytree(ds, ds_abs)
+    info_path = ds_abs / "meta" / "info.json"
+    info = json.loads(info_path.read_text(encoding="utf-8"))
+    abs_ep = str((ds_abs / "data" / "chunk-000" / "episode_000000.jsonl").resolve())
+    info["data_path"] = abs_ep
+    info_path.write_text(json.dumps(info), encoding="utf-8")
+    with pytest.raises(ExportError):
+        load_episode_rows(ds_abs, 0)
+    assert validate_dataset(ds_abs)
+
+    info["data_path"] = "data/chunk-000/../chunk-000/episode_{episode_index:06d}.jsonl"
+    info_path.write_text(json.dumps(info), encoding="utf-8")
+    with pytest.raises(ExportError):
+        load_episode_rows(ds_abs, 0)
+
+    # F4c: Intermediate symlink directory inside dataset root must be refused.
+    ds_mid = tmp_path / "ds_mid_sym"
+    shutil.copytree(ds, ds_mid)
+    real_chunk = ds_mid / "data" / "real_chunk"
+    shutil.move(str(ds_mid / "data" / "chunk-000"), str(real_chunk))
+    (ds_mid / "data" / "chunk-000").symlink_to(real_chunk)
+    with pytest.raises(ExportError, match="symlink"):
+        load_episode_rows(ds_mid, 0)
+    assert validate_dataset(ds_mid)
+
+
+def test_review2_lerobot_overwrite_cwd_preserves_existing_dataset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eval_dir = tmp_path / "eval_one"
+    evaluate(TASK, TASK.reference_path, [0], eval_dir, render=False)
+    ds = tmp_path / "ds_cwd"
+    export_report(eval_dir, ds, data_format="jsonl")
+
+    class FakeLeRobotDataset:
+        @classmethod
+        def create(cls, *, repo_id, fps, features, root=None, robot_type=None, use_videos=False):
+            Path(root).mkdir(parents=True, exist_ok=False)
+            return cls()
+
+        def add_frame(self, frame):
+            pass
+
+        def save_episode(self):
+            pass
+
+        def finalize(self):
+            pass
+
+    fake_pkg = types.ModuleType("lerobot")
+    fake_ds_pkg = types.ModuleType("lerobot.datasets")
+    fake_ds_mod = types.ModuleType("lerobot.datasets.lerobot_dataset")
+    fake_ds_mod.LeRobotDataset = FakeLeRobotDataset
+    monkeypatch.setitem(sys.modules, "lerobot", fake_pkg)
+    monkeypatch.setitem(sys.modules, "lerobot.datasets", fake_ds_pkg)
+    monkeypatch.setitem(sys.modules, "lerobot.datasets.lerobot_dataset", fake_ds_mod)
+
+    # F5: Targeting '.' (cwd) with --format lerobot --overwrite must raise ExportError BEFORE deleting meta/ or data/.
+    monkeypatch.chdir(ds)
+    with pytest.raises(ExportError):
+        export_report(eval_dir, ".", data_format="lerobot", overwrite=True)
+    assert (ds / "meta" / "info.json").is_file(), "meta/ was deleted even though '.' cannot be rmdir'd"
+    assert (ds / "data" / "chunk-000" / "episode_000000.jsonl").is_file()
+
+
+def test_review2_export_report_rejects_out_of_bounds_forged_actions(tmp_path: Path) -> None:
+    import gzip
+    from robocoder.replay_record import CHAIN_SEED, action_log_hash, chain_link
+
+    eval_dir = tmp_path / "eval_forged"
+    evaluate(TASK, TASK.reference_path, [0], eval_dir, render=False)
+
+    # Forge a replay with an out-of-range action [500.0, ...] whose chain & hashes still match,
+    # exploiting so101.apply clipping actions silently during replay_seed.
+    rp = eval_dir / "seed_0" / "replay.json.gz"
+    rec = json.loads(gzip.decompress(rp.read_bytes()).decode("utf-8"))
+    # Set action[0][0] = 500.0 (so101.apply clips to 100.0); re-simulate to match obs & chain.
+    from robocoder.backend import MujocoBackend
+    from robocoder.replay_record import flatten_obs
+
+    backend = MujocoBackend(TASK)
+    backend.reset(0)
+    forged_actions = [list(a) for a in rec["actions"]]
+    forged_actions[0][0] = 500.0
+    forged_obs = []
+    for k in range(len(forged_actions) + 1):
+        obs = backend.observe()
+        forged_obs.append(flatten_obs(obs))
+        if k < len(forged_actions):
+            backend.apply(forged_actions[k])
+            backend.step()
+
+    prev = CHAIN_SEED
+    chain = []
+    for k, o in enumerate(forged_obs):
+        prev = chain_link(prev, o, forged_actions[k] if k < len(forged_actions) else None)
+        chain.append(prev.hex())
+
+    # Update verdict & metrics to match replayed trajectory.
+    from robocoder.types import Sample
+
+    backend2 = MujocoBackend(TASK)
+    backend2.reset(0)
+    hist = []
+    for k in range(len(forged_actions) + 1):
+        obs = backend2.observe()
+        hist.append(Sample(k / TASK.control_hz, obs))
+        v = TASK.check(hist)
+        if v.status != "running":
+            forged_actions = forged_actions[:k]
+            forged_obs = forged_obs[: k + 1]
+            break
+        if k < len(forged_actions):
+            backend2.apply(forged_actions[k])
+            backend2.step()
+
+    prev = CHAIN_SEED
+    chain = []
+    for k, o in enumerate(forged_obs):
+        prev = chain_link(prev, o, forged_actions[k] if k < len(forged_actions) else None)
+        chain.append(prev.hex())
+
+    rec["actions"] = forged_actions
+    rec["obs"] = forged_obs
+    rec["chain"] = [c[:16] for c in chain]
+    rec["trajectory_sha256"] = chain[-1]
+    rec["verdict"] = {"status": v.status, "reason": v.reason, "metrics": v.metrics}
+    rp.write_bytes(gzip.compress(json.dumps(rec).encode("utf-8")))
+
+    rep_path = eval_dir / "report.json"
+    rep_data = json.loads(rep_path.read_text(encoding="utf-8"))
+    s0 = rep_data["seeds"][0]
+    s0["steps"] = len(forged_actions)
+    s0["passed"] = v.status == "passed"
+    s0["failure_reason"] = v.reason
+    s0["metrics"] = v.metrics
+    s0["trajectory_sha256"] = chain[-1]
+    s0["action_log_sha256"] = action_log_hash(forged_actions)
+    rep_path.write_text(json.dumps(rep_data), encoding="utf-8")
+
+    # F6: export_report must reject out-of-bounds actions instead of emitting an invalid dataset.
+    with pytest.raises(ExportError, match="bounds|limits|range"):
+        export_report(rep_path, tmp_path / "ds_forged_out", data_format="jsonl")
+
+
+def test_review2_reset_crash_skips_seed_consistently_with_step0_crash(tmp_path: Path) -> None:
+    # F7: Controller crashing in reset(0) (0 obs, 0 actions) must skip seed 0 with a warning
+    # and export seed 1, matching step-0 control() crash behavior.
+    ctrl = tmp_path / "reset0_crash.py"
+    ctrl.write_text(
+        "def reset(seed):\n"
+        "    if seed == 0:\n"
+        "        raise RuntimeError('boom in reset')\n"
+        "def control(obs, t):\n"
+        "    return obs['q']\n",
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "ds_reset_skip"
+    summary = export_controller(ctrl, out_dir, seeds=[0, 1], data_format="jsonl")
+    assert summary.total_episodes == 1
+    assert summary.episodes[0]["seed"] == 1
+    assert any("seed 0" in w and "0 recorded actions" in w for w in summary.warnings), summary.warnings
+    assert validate_dataset(out_dir) == []
+
+
+
