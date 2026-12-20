@@ -138,8 +138,7 @@ def test_sampled_level_keeps_actions_and_bounded_obs(tmp_path, monkeypatch):
 
 
 def test_legacy_result_has_no_chain_and_is_not_publishable():
-    repo = Path(__file__).resolve().parent.parent
-    old = next(p for p in (repo / "results").glob("*.json") if p.name not in ("index.json", "gate.json"))
+    old = next((Path(__file__).resolve().parent / "fixtures" / "legacy_results").glob("*.json"))
     r = RunResult.from_json(old.read_text())
     assert r.chain is None and not I.is_publishable(r)
 

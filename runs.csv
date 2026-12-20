@@ -1,0 +1,11 @@
+run_id,agent,model,task,task_version,salted_seed_id,passed,score,tokens,cost_usd,harness_sha,verify_status,leak_flag
+033bbe3d,agy,default,cartpole_balance,2,public-dev,true,,,,b00b106,unverified,not_audited
+7e220524,agy,default,arm_reach,1,public-dev,true,,,,d925163,unverified,not_audited
+ac163ed3,claude,default,cartpole_balance,2,public-dev,true,,132678,0.0749,d925163,unverified,not_audited
+a012a578,claude,default,arm_reach,1,public-dev,true,,133224,0.1077,d925163,unverified,not_audited
+63fde086,scripted,default,cartpole_balance,2,public-dev,false,,,,cfa179c,unverified,not_audited
+70586a67,scripted,default,arm_reach,1,public-dev,false,,,,cfa179c,unverified,not_audited
+45749348,scripted,default,block_push,1,public-dev,false,,,,cfa179c,unverified,not_audited
+f8931613,scripted,default,pick_place,2,public-dev,false,,,,cfa179c,unverified,not_audited
+40137d50,scripted,default,biped_balance,2,public-dev,false,,,,cfa179c,unverified,not_audited
+41ee9505,agy,default,block_push,1,public-dev,true,,,,73d9da1,unverified,not_audited

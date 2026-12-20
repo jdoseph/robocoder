@@ -1,19 +1,21 @@
 # Leaderboard
 
-> **PREVIEW: this leaderboard is not final. Unmet conditions: Only salted held-out seeds are used (10 of 10 results used public-dev seeds); Every agent x task pair has k>=5 trials (10 of 10 agent x task pairs have fewer than 5 ranking-eligible trials); Every row records model, CLI version, budget and a hash-chained replay (10 of 10 rows lack provenance or a hash chain); robocoder verify reproduces every published row on a clean checkout (not implemented yet (later slice); see docs/QA.md for the manual procedure).**
+> **PREVIEW: this leaderboard is not final. Unmet conditions: Only salted held-out seeds are used (10 of 10 results used public-dev seeds); Every agent x task pair has k>=5 trials (10 of 10 agent x task pairs have fewer than 5 ranking-eligible trials); Every row records model, CLI version, budget and a hash-chained replay (10 of 10 rows lack provenance or a hash chain); robocoder verify reproduces every published row on a clean checkout (no published (ranking-eligible) rows to verify).**
 
-- met: Every grader audit passes (robocoder audit)
-- UNMET: Only salted held-out seeds are used
-- UNMET: Every agent x task pair has k>=5 trials
-- UNMET: Every row records model, CLI version, budget and a hash-chained replay
-- met: Step limits are CPU-time based
-- UNMET: robocoder verify reproduces every published row on a clean checkout
+- met: Every grader audit passes (robocoder audit) (31/31 audit controllers ok)
+- UNMET: Only salted held-out seeds are used (10 of 10 results used public-dev seeds)
+- UNMET: Every agent x task pair has k>=5 trials (10 of 10 agent x task pairs have fewer than 5 ranking-eligible trials)
+- UNMET: Every row records model, CLI version, budget and a hash-chained replay (10 of 10 rows lack provenance or a hash chain)
+- met: Step limits are CPU-time based (shipped in 29daac4)
+- UNMET: robocoder verify reproduces every published row on a clean checkout (no published (ranking-eligible) rows to verify)
 
 ## Ranking (eligible results only)
 
 _No ranking-eligible results yet (needs salted held-out seeds, provenance and a hash chain)._
 
 _10 public-dev and 0 legacy (salted, no provenance or chain) results are listed in the tables below but excluded from the ranking. Pass rate: pooled solved / complete trials with the Wilson 95% interval; mean score: normal-approximation 95% interval._
+
+Per-trial ledger: [runs.csv](runs.csv).
 
 ## Overall
 
@@ -51,3 +53,7 @@ _Incomplete runs (agent crash or usage limit) are excluded from pass rate; they 
 _k = 1 (the most trials in any group); pass^k is the chance all k trials solve the task, '-' when a group has fewer than k trials. CI is the Wilson 95% interval._
 
 _10 run(s) were graded under older or unknown task rules; run `robocoder regrade` to rescore them._
+
+## Known issues
+
+- Gemini CLI agent was not run (board scope is claude only): `gemini` 0.73.0 is installed at `~/.npm-global/bin/gemini` but has no authentication configured on this host (exits with code 41: no `~/.gemini/settings.json` and none of `GEMINI_API_KEY`, `GOOGLE_API_KEY`, or `GOOGLE_GENAI_USE_VERTEXAI` are set).

@@ -73,9 +73,12 @@ Metric definitions (shared with web/app.js):
 
 from __future__ import annotations
 
+import csv
 import html
+import io
 import json
 import math
+import os
 import re
 import statistics
 import warnings
@@ -83,7 +86,7 @@ from collections import Counter, defaultdict
 from dataclasses import asdict
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from robocoder.episode import MAX_UNSOLVED_SCORE
 from robocoder.integrity import verify_runs, MIN_TRIALS, Condition, banner_text, conditions, is_publishable, row_mode
@@ -108,6 +111,23 @@ from robocoder.types import RunResult, to_strict_json
 
 INDEX_NAME = "index.json"
 GATE_NAME = "gate.json"  # audit status recorded by `robocoder leaderboard`; the web banner reads it
+CSV_NAME = "runs.csv"
+KNOWN_ISSUES_NAME = "known_issues.md"
+LEDGER_HEADER = [
+    "run_id",
+    "agent",
+    "model",
+    "task",
+    "task_version",
+    "salted_seed_id",
+    "passed",
+    "score",
+    "tokens",
+    "cost_usd",
+    "harness_sha",
+    "verify_status",
+    "leak_flag",
+]
 Table = tuple[list[str], list[list[str]]]
 
 
@@ -131,7 +151,7 @@ def load_results(results_dir: Path) -> list[RunResult]:
     runs: list[RunResult] = []
     seen: set[str] = set()
     for p in sorted(results_dir.glob("*.json")):
-        if p.name == INDEX_NAME:
+        if p.name in (INDEX_NAME, GATE_NAME):
             continue
         try:
             run = RunResult.from_json(p.read_text(encoding="utf-8"))
@@ -628,41 +648,208 @@ def stale_runs_count(runs: list[RunResult], registry_dir: Path | None = None) ->
     )
 
 
+def _resolved_model(run: RunResult) -> str:
+    p = run.provenance
+    if p is not None and p.model and p.model_source != "unresolved":
+        return p.model
+    return run.reported_model or run.model
+
+
+def _salted_seed_id(run: RunResult) -> str:
+    if run.heldout_mode == "salted":
+        return f"{run.heldout_round or 'default'}:{run.heldout_salt_fingerprint or 'unknown'}"
+    return run.heldout_mode or "public-dev"
+
+
+def _trial_tokens_and_cost(run: RunResult) -> tuple[str, str]:
+    records = (*run.attempts, *run.agent_errors)
+    tokens = [
+        (a.input_tokens or 0) + (a.output_tokens or 0)
+        for a in records
+        if a.input_tokens is not None or a.output_tokens is not None
+    ]
+    costs = [a.cost_usd for a in records if a.cost_usd is not None and math.isfinite(a.cost_usd)]
+    tok_total = _seq_sum(tokens)
+    tok_ok = bool(tokens) and math.isfinite(tok_total) and 0 <= tok_total <= _MAX_SAFE_INT
+    cost_total = _seq_sum(costs)
+    cost_ok = bool(costs) and math.isfinite(cost_total) and 0 <= cost_total < _MAX_USD
+    return (str(int(tok_total)) if tok_ok else "", fmt_fixed(cost_total, 4) if cost_ok else "")
+
+
+def _leak_flag(run: RunResult) -> str:
+    if run.leak_audit is None:
+        return "not_audited"
+    return "flagged" if run.leak_audit.get("status") == "flagged" else "clean"
+
+
+def ledger_rows(runs: Sequence[RunResult], verify_statuses: Mapping[str, str] | None = None) -> list[list[str]]:
+    """One CSV ledger row per trial (RunResult), in input order."""
+    statuses = verify_statuses or {}
+    rows: list[list[str]] = []
+    for r in runs:
+        passed = "incomplete" if is_incomplete(r) else ("true" if r.solved else "false")
+        score = fmt_fixed(r.score, 4) if r.score is not None and math.isfinite(r.score) else ""
+        tokens, cost_usd = _trial_tokens_and_cost(r)
+        harness_sha = (r.provenance.harness_git_sha if r.provenance and r.provenance.harness_git_sha else r.git_commit) or ""
+        rows.append([
+            r.run_id,
+            r.agent,
+            _resolved_model(r),
+            r.task,
+            "" if r.task_version is None else str(r.task_version),
+            _salted_seed_id(r),
+            passed,
+            score,
+            tokens,
+            cost_usd,
+            harness_sha,
+            statuses.get(r.run_id, "unverified"),
+            _leak_flag(r),
+        ])
+    return rows
+
+
+def render_csv(rows: Sequence[Sequence[str]]) -> str:
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(LEDGER_HEADER)
+    writer.writerows(rows)
+    return buf.getvalue()
+
+
+def board_scope_note(checked: Sequence[RunResult]) -> str:
+    ranked_agents = sorted({r.agent for r in checked if not is_incomplete(r) and is_publishable(r)})
+    if len(ranked_agents) == 1:
+        a = ranked_agents[0]
+        return f"Board scope: {a} only (only {a} has ranking-eligible trials in this round; see Known issues)."
+    return ""
+
+
+def load_known_issues(results_dir: Path) -> list[str]:
+    path = results_dir / KNOWN_ISSUES_NAME
+    if not path.is_file():
+        return []
+    items: list[str] = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith(("- ", "* ")):
+            line = line[2:].strip()
+        if line:
+            items.append(line)
+    return items
+
+
+def known_issues_list(
+    runs: Sequence[RunResult],
+    checked: Sequence[RunResult],
+    chain_failed: int = 0,
+    extra: Sequence[str] | None = None,
+) -> list[str]:
+    items: list[str] = []
+    for text in extra or ():
+        s = text.strip()
+        if s and s not in items:
+            items.append(s)
+    pd = sum(1 for r in checked if row_mode(r) == "public-dev")
+    legacy = sum(1 for r in checked if row_mode(r) == "legacy")
+    eligible = sum(1 for r in checked if row_mode(r) == "eligible")
+    if (pd or legacy) and eligible:
+        items.append(
+            f"{pd + legacy} legacy/public-dev row(s) remain in results/ (excluded from the Ranking table) "
+            "and keep the scoring-integrity preview gate active until retired."
+        )
+    incomp = sum(1 for r in runs if is_incomplete(r))
+    if incomp:
+        items.append(
+            f"{incomp} incomplete trial(s) (agent crash or usage limit) are excluded from pass rates; "
+            "tokens and cost still include them."
+        )
+    leaked = sum(1 for r in checked if row_mode(r) == "leak-flagged")
+    if leaked:
+        items.append(f"{leaked} run(s) triggered the leak audit and are excluded from ranking.")
+    if chain_failed:
+        items.append(f"{chain_failed} row(s) failed hash-chain verification and are excluded from ranking.")
+    if eligible:
+        items.append(
+            "Held-out seeds stay private: running `robocoder verify` on a clean checkout without the round salt "
+            "replays visible seeds bit-exactly and checks held-out digests only."
+        )
+    return items
+
+
 def render_markdown(overall: Table, matrix: Table, stale_count: int = 0, trials: tuple[list[str], list[list[str]], int] | None = None,
-                    gate: list[Condition] | None = None, ranking: Table | None = None, note: str = "") -> str:
+                    gate: list[Condition] | None = None, ranking: Table | None = None, note: str = "",
+                    scope_note: str = "", known_issues: Sequence[str] | None = None, csv_rel: str = "") -> str:
     head = ""
     if gate is not None:
         banner = banner_text(gate)
         if banner:
             head += f"> **{banner}**\n\n"
-            head += "\n".join(f"- {'met' if c.met else 'UNMET'}: {c.label}" for c in gate) + "\n\n"
+            head += "\n".join(f"- {'met' if c.met else 'UNMET'}: {c.label} ({c.detail})" for c in gate) + "\n\n"
+    if scope_note:
+        head += f"> **{scope_note}**\n\n"
     if ranking is not None:
         head += "## Ranking (eligible results only)\n\n"
         head += markdown_table(ranking) + "\n" if ranking[1] else "_No ranking-eligible results yet (needs salted held-out seeds, provenance and a hash chain)._\n"
         head += f"\n_{note} Pass rate: pooled solved / complete trials with the Wilson 95% interval; mean score: normal-approximation 95% interval._\n\n"
+    if csv_rel:
+        head += f"Per-trial ledger: [{csv_rel}]({csv_rel}).\n\n"
     body = f"# Leaderboard\n\n{head}## Overall\n\n{markdown_table(overall)}\n\n_{INCOMPLETE_NOTE}_\n\n## Per task\n\n{markdown_table(matrix)}\n"
     if trials is not None and trials[1]:
         body += f"\n## Trials\n\n{markdown_table((trials[0], trials[1]))}\n\n_{trials_note(trials[2])}_\n"
     if stale_count > 0:
         body += f"\n_{stale_count} run(s) were graded under older or unknown task rules; run `robocoder regrade` to rescore them._\n"
+    if known_issues is not None:
+        body += "\n## Known issues\n\n"
+        if known_issues:
+            body += "\n".join(f"- {item}" for item in known_issues) + "\n"
+        else:
+            body += "_No known issues recorded._\n"
     return body
 
 
-def render_html(overall: Table, matrix: Table, trials: tuple[list[str], list[list[str]], int] | None = None, gate_text: str = "") -> str:
+def render_html(overall: Table, matrix: Table, trials: tuple[list[str], list[list[str]], int] | None = None, gate_text: str = "",
+                ranking: Table | None = None, note: str = "", scope_note: str = "",
+                known_issues: Sequence[str] | None = None, csv_rel: str = "") -> str:
     css = (
         "body{font-family:sans-serif;margin:2em auto;max-width:60em;padding:0 1em}"
         "table{border-collapse:collapse;margin-bottom:2em}"
         "th,td{border:1px solid #ccc;padding:.3em .7em;text-align:left}th{background:#f3f3f3}"
     )
-    return (
+    parts = [
         f"<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>robocoder leaderboard</title>"
         f"<style>{css}</style></head><body>\n<h1>Leaderboard</h1>\n"
-        + (f"<p><strong>{html.escape(gate_text)}</strong></p>\n" if gate_text else "")
-        + f"<h2>Overall</h2>\n{html_table(overall)}\n<p>{html.escape(INCOMPLETE_NOTE)}</p>\n"
-        f"<h2>Per task</h2>\n{html_table(matrix)}\n"
-        + (f"<h2>Trials</h2>\n{html_table((trials[0], trials[1]))}\n<p>{html.escape(trials_note(trials[2]))}</p>\n" if trials and trials[1] else "")
-        + "</body></html>\n"
-    )
+    ]
+    if gate_text:
+        parts.append(f"<p><strong>{html.escape(gate_text)}</strong></p>\n")
+    if scope_note:
+        parts.append(f"<p><strong>{html.escape(scope_note)}</strong></p>\n")
+    if ranking is not None:
+        parts.append("<h2>Ranking (eligible results only)</h2>\n")
+        if ranking[1]:
+            parts.append(f"{html_table(ranking)}\n")
+        else:
+            parts.append("<p><em>No ranking-eligible results yet (needs salted held-out seeds, provenance and a hash chain).</em></p>\n")
+        if note:
+            parts.append(f"<p>{html.escape(note)}</p>\n")
+    if csv_rel:
+        esc = html.escape(csv_rel, quote=True)
+        parts.append(f"<p>Per-trial ledger: <a href=\"{esc}\">{html.escape(Path(csv_rel).name)}</a></p>\n")
+    parts.append(f"<h2>Overall</h2>\n{html_table(overall)}\n<p>{html.escape(INCOMPLETE_NOTE)}</p>\n")
+    parts.append(f"<h2>Per task</h2>\n{html_table(matrix)}\n")
+    if trials and trials[1]:
+        parts.append(f"<h2>Trials</h2>\n{html_table((trials[0], trials[1]))}\n<p>{html.escape(trials_note(trials[2]))}</p>\n")
+    if known_issues is not None:
+        parts.append("<h2>Known issues</h2>\n")
+        if known_issues:
+            items = "".join(f"<li>{html.escape(item)}</li>" for item in known_issues)
+            parts.append(f"<ul>{items}</ul>\n")
+        else:
+            parts.append("<p><em>No known issues recorded.</em></p>\n")
+    parts.append("</body></html>\n")
+    return "".join(parts)
 
 
 README_START, README_END = "<!-- gate:start (generated by `robocoder leaderboard`; do not edit) -->", "<!-- gate:end -->"
@@ -688,6 +875,44 @@ def update_readme(readme: Path, gate: list[Condition]) -> bool:
     return True
 
 
+def _verify_rows(
+    runs: Sequence[RunResult],
+    checked: Sequence[RunResult],
+    results_dir: Path,
+    verify: bool,
+) -> tuple[bool | None, str, dict[str, str]]:
+    """Compute per-row verify status for runs.csv and, when verify=True, the gate's (verify_ok, verify_detail)."""
+    statuses: dict[str, str] = {}
+    verify_ok: bool | None = None
+    verify_detail = ""
+    if verify:
+        from robocoder.verify import verify_result
+    pub_ids: list[str] = []
+    for orig, chk in zip(runs, checked):
+        if is_publishable(orig):
+            pub_ids.append(orig.run_id)
+        if orig.chain is not None and chk.chain is None:
+            statuses[orig.run_id] = "MISMATCH"
+        elif not is_publishable(chk):
+            statuses[orig.run_id] = "unverified"
+        elif verify:
+            rep = verify_result(orig, results_dir)
+            statuses[orig.run_id] = rep.status
+        else:
+            statuses[orig.run_id] = "not_run"
+    if verify:
+        if not pub_ids:
+            verify_ok, verify_detail = False, "no published (ranking-eligible) rows to verify"
+        else:
+            bad = [rid for rid in pub_ids if statuses.get(rid) != "VERIFIED"]
+            if bad:
+                verify_ok = False
+                verify_detail = f"{len(bad)} of {len(pub_ids)} published rows fail verify ({', '.join(bad[:3])}{'...' if len(bad) > 3 else ''})"
+            else:
+                verify_ok, verify_detail = True, f"all {len(pub_ids)} published rows verified"
+    return verify_ok, verify_detail, statuses
+
+
 def generate(
     results_dir: Path,
     markdown_path: Path,
@@ -696,6 +921,8 @@ def generate(
     audit_detail: str = "",
     readme_path: Path | None = None,
     verify: bool = False,
+    csv_path: Path | None = None,
+    known_issues: Sequence[str] | None = None,
     *,
     submissions_dir: Path | None = None,
     verdicts_path: Path | None = None,
@@ -703,14 +930,18 @@ def generate(
     runs = load_results(results_dir)
     checked, chain_failed = verify_runs(runs, results_dir)  # tampered or missing replays drop out of the gate and ranking
     sub_verdicts, sub_rejected, sub_unverified = resolve_submission_verdicts(submissions_dir, verdicts_path)
-    verify_ok, verify_detail = None, ""
-    if verify:  # re-run every published row (chain + replay); slow, so opt-in for library callers, default on in the CLI
-        from robocoder.verify import verify_published
-
-        verify_ok, verify_detail = verify_published(runs, results_dir)
+    verify_ok, verify_detail, verify_statuses = _verify_rows(runs, checked, results_dir, verify)
     gate = conditions(checked, audit_ok, audit_detail, verify_ok, verify_detail)
     overall, matrix = tables(runs)
     trials = trials_table(runs)
+    ranking = ranking_table(checked, verdicts=sub_verdicts)
+    excl_note = excluded_note(checked, chain_failed, submissions_rejected=sub_rejected, submissions_unverified=sub_unverified)
+    scope = board_scope_note(checked)
+    extra_issues = list(known_issues) if known_issues is not None else load_known_issues(results_dir)
+    issues = known_issues_list(runs, checked, chain_failed, extra_issues)
+    target_csv = csv_path if csv_path is not None else markdown_path.parent / CSV_NAME
+    md_csv_rel = Path(os.path.relpath(target_csv, markdown_path.parent)).as_posix()
+    html_csv_rel = Path(os.path.relpath(target_csv, html_path.parent)).as_posix()
     if readme_path is not None and readme_path.is_file():
         update_readme(readme_path, gate)
     markdown_path.parent.mkdir(parents=True, exist_ok=True)
@@ -721,17 +952,31 @@ def generate(
             stale_count=stale_runs_count(runs, registry_for_results(results_dir)),
             trials=trials,
             gate=gate,
-            ranking=ranking_table(checked, verdicts=sub_verdicts if sub_verdicts else None),
-            note=excluded_note(
-                checked,
-                chain_failed,
-                submissions_rejected=sub_rejected,
-                submissions_unverified=sub_unverified,
-            ),
-        )
+            ranking=ranking,
+            note=excl_note,
+            scope_note=scope,
+            known_issues=issues,
+            csv_rel=md_csv_rel,
+        ),
+        encoding="utf-8",
     )
     html_path.parent.mkdir(parents=True, exist_ok=True)
-    html_path.write_text(render_html(overall, matrix, trials, banner_text(gate)))
+    html_path.write_text(
+        render_html(
+            overall,
+            matrix,
+            trials,
+            banner_text(gate),
+            ranking=ranking,
+            note=excl_note,
+            scope_note=scope,
+            known_issues=issues,
+            csv_rel=html_csv_rel,
+        ),
+        encoding="utf-8",
+    )
+    target_csv.parent.mkdir(parents=True, exist_ok=True)
+    target_csv.write_text(render_csv(ledger_rows(runs, verify_statuses)), encoding="utf-8")
     results_dir.mkdir(parents=True, exist_ok=True)
     (results_dir / GATE_NAME).write_text(to_strict_json({"audit_ok": audit_ok, "audit_detail": audit_detail, "verify_ok": verify_ok, "verify_detail": verify_detail}))
     (results_dir / INDEX_NAME).write_text(to_strict_json([asdict(r) for r in runs]))

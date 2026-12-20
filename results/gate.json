@@ -1,4 +1,6 @@
 {
   "audit_ok": true,
-  "audit_detail": "21/21 audit controllers ok"
+  "audit_detail": "31/31 audit controllers ok",
+  "verify_ok": false,
+  "verify_detail": "no published (ranking-eligible) rows to verify"
 }
