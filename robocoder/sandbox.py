@@ -67,13 +67,27 @@ def isolation_mode() -> str:
     return "unshare+audit_hook" if unshare_available() else "audit_hook"
 
 
+_PKG_ROOT = Path(__file__).resolve().parent
+
+
+def _mask_pkg_under(host_root: Path, jail_root: Path) -> list[str]:
+    """Hide the robocoder package with an empty tmpfs when it resides inside a bound host tree."""
+    try:
+        rel = _PKG_ROOT.resolve().relative_to(host_root.resolve())
+    except ValueError:
+        return []
+    if not rel.parts:
+        return []
+    return ["--tmpfs", str(jail_root / rel)]
+
+
 def system_bwrap_args(etc_paths: Sequence[str]) -> list[str]:
-    args: list[str] = ["--ro-bind", "/usr", "/usr"]
+    args: list[str] = ["--ro-bind", "/usr", "/usr", *_mask_pkg_under(Path("/usr"), Path("/usr"))]
     for entry in _ROOT_USR_ENTRIES:
         if os.path.islink(entry):
             args += ["--symlink", os.readlink(entry), entry]
         elif os.path.isdir(entry):
-            args += ["--ro-bind", entry, entry]
+            args += ["--ro-bind", entry, entry, *_mask_pkg_under(Path(entry), Path(entry))]
     for path in etc_paths:
         args += ["--ro-bind-try", path, path]
     args += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
@@ -90,7 +104,7 @@ def python_bwrap_args(executable: Path) -> tuple[list[str], str]:
     args: list[str] = []
     if executable.parent.name == "bin" and (executable.parent.parent / "pyvenv.cfg").is_file():
         venv_dir = executable.parent.parent
-        args += ["--ro-bind", str(venv_dir), "/venv"]
+        args += ["--ro-bind", str(venv_dir), "/venv", *_mask_pkg_under(venv_dir, Path("/venv"))]
         inner_exe = f"/venv/bin/{executable.name}"
     else:
         inner_exe = str(executable)
@@ -98,7 +112,7 @@ def python_bwrap_args(executable: Path) -> tuple[list[str], str]:
     if not _under_system_usr(real_exe):
         base = Path(sys.base_prefix).resolve()
         if base != Path("/") and not _under_system_usr(base):
-            args += ["--ro-bind", str(base), str(base)]
+            args += ["--ro-bind", str(base), str(base), *_mask_pkg_under(base, base)]
         else:
             args += ["--ro-bind", str(real_exe), str(real_exe)]
     return args, inner_exe
