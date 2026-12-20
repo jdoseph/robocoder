@@ -81,6 +81,10 @@ All numbers (rates, counts, times, metrics, line numbers) are monospace and righ
 
 Side-by-side comparison of two agents on one task, accounts, and syntax highlighting.
 
+## Web-first
+
+Owner request of 2026-12-20: every CLI flow must be reachable from the web app. [WEB_FIRST.md](WEB_FIRST.md) has the CLI-vs-web parity table, the UI principles with sources, the target pages (`#/start`, `#/jobs`, `#/tasks`, `#/eval`, `#/suites`, `#/integrity`, `#/settings`) and the build slices. Planned, not built; what exists today is described above. The existing run viewer and leaderboard content stay; routing and the shell (router, nav, `#/run/live`, empty state) may change.
+
 ## Mascot
 
 Slice 1 built (`web/mascot.js`, `web/mascot.css`, `web/mascot/` PNG assets, linked from `web/index.html`; not wired into screens yet, slices 2+). The site mascot is "foreman", a white capsule robot with an amber-eyed face screen and a terracotta hard hat. It shows run state next to the existing text: running (focused, amber ring), passed (happy, green check), failed (confused, red x), empty (sleepy). It is an inline SVG driven by `data-expr` and `data-chest` attributes, animated with CSS transforms and opacity only, with all motion off under `prefers-reduced-motion: reduce`. CSS lives in linked `web/mascot.css` (strict CSP, no inline styles). Spec: [MASCOT.md](MASCOT.md).
