@@ -1,0 +1,190 @@
+name: Verify Submissions
+
+on:
+  pull_request:
+    paths:
+      - "submissions/**"
+  workflow_dispatch:
+    inputs:
+      submission:
+        description: "Optional submission folder name under submissions/ (empty = all)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify-submissions:
+    name: Verify submission bundles
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.lock
+            pyproject.toml
+
+      - name: Install system packages (MuJoCo GL + bubblewrap)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bubblewrap \
+            libegl1 \
+            libegl-mesa0 \
+            libgl1 \
+            libgl1-mesa-dri \
+            libopengl0
+          sudo apt-get install -y --no-install-recommends libosmesa6 || true
+
+      - name: Allow unprivileged user namespaces for bubblewrap
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp true
+
+      - name: Install robocoder from lock
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -r requirements.lock
+          .venv/bin/pip install -e . --no-deps
+          .venv/bin/pip check
+          .venv/bin/robocoder env-check
+
+      - name: Configure headless MuJoCo rendering
+        run: |
+          probe='import mujoco; m = mujoco.MjModel.from_xml_string("<mujoco><worldbody><geom type=\"sphere\" size=\"0.1\"/></worldbody></mujoco>"); d = mujoco.MjData(m); mujoco.mj_forward(m, d); r = mujoco.Renderer(m, 64, 64); r.update_scene(d); r.render(); r.close()'
+          if MUJOCO_GL=egl .venv/bin/python -c "$probe"; then
+            echo "MUJOCO_GL=egl" >> "$GITHUB_ENV"
+          elif MUJOCO_GL=osmesa .venv/bin/python -c "$probe"; then
+            echo "MUJOCO_GL=osmesa" >> "$GITHUB_ENV"
+          else
+            echo "Headless MuJoCo rendering failed for both egl and osmesa" >&2
+            exit 1
+          fi
+
+      - name: Run robocoder verify on submissions
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          INPUT_SUBMISSION: ${{ inputs.submission }}
+        run: |
+          .venv/bin/python - <<'PY'
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          from robocoder.submissions import (
+              STATUS_VERIFIED,
+              SubmissionVerdict,
+              discover_submissions,
+              plan_pr_verification,
+              validate_submission_name,
+              write_verdicts_index,
+          )
+
+          out_dir = Path("submission-verdicts")
+          out_dir.mkdir(parents=True, exist_ok=True)
+          event = os.environ.get("EVENT_NAME", "")
+          targets: list[str] = []
+
+          if event == "pull_request":
+              base_sha = os.environ.get("BASE_SHA", "").strip()
+              if not base_sha:
+                  print("REJECTED: missing pull_request base SHA", file=sys.stderr)
+                  sys.exit(2)
+              changed_raw = subprocess.run(
+                  ["git", "diff", "-z", "--name-only", base_sha, "HEAD"],
+                  check=True,
+                  capture_output=True,
+              ).stdout
+              changed = [p.decode("utf-8", "replace") for p in changed_raw.split(b"\x00") if p]
+              targets, scope_errors = plan_pr_verification(changed, Path("submissions"))
+              if scope_errors:
+                  for err in scope_errors:
+                      print(f"REJECTED: {err}", file=sys.stderr)
+                  sys.exit(2)
+          else:
+              single = os.environ.get("INPUT_SUBMISSION", "").strip()
+              if single:
+                  err = validate_submission_name(single)
+                  if err is not None:
+                      print(f"REJECTED: {err}", file=sys.stderr)
+                      sys.exit(2)
+                  targets = [single]
+              else:
+                  targets = [p.name for p in discover_submissions(Path("submissions"))]
+
+          if not targets:
+              print("No submission bundles to verify.")
+              write_verdicts_index([], out_dir / "index.json")
+              sys.exit(0)
+
+          verdicts: list[SubmissionVerdict] = []
+          any_rejected = False
+          for name in targets:
+              sub_dir = Path("submissions") / name
+              verdict_file = out_dir / f"{name}.json"
+              proc = subprocess.run(
+                  [
+                      ".venv/bin/robocoder",
+                      "verify",
+                      "--submission",
+                      str(sub_dir),
+                      "--verdict-out",
+                      str(verdict_file),
+                  ],
+                  check=False,
+              )
+              if verdict_file.is_file():
+                  verdict = SubmissionVerdict.from_json(verdict_file.read_text(encoding="utf-8"))
+                  verdicts.append(verdict)
+                  if verdict.status != STATUS_VERIFIED:
+                      any_rejected = True
+              else:
+                  any_rejected = True
+              if proc.returncode != 0:
+                  any_rejected = True
+
+          write_verdicts_index(verdicts, out_dir / "index.json")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              lines = [
+                  "## Submission Verification",
+                  "",
+                  "| Submission | Status | Task | Run ID | Ranking Eligible | Reasons |",
+                  "|---|---|---|---|---|---|",
+              ]
+              for v in verdicts:
+                  reasons_txt = "; ".join(f"`{r.code}`: {r.message}" for r in v.reasons) or "-"
+                  lines.append(
+                      f"| `{v.submission}` | **{v.status}** | `{v.task or '-'}` | `{v.run_id or '-'}` | "
+                      f"{'yes' if v.ranking_eligible else 'no'} | {reasons_txt} |"
+                  )
+              Path(summary_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+          if any_rejected:
+              sys.exit(1)
+          PY
+
+      - name: Upload submission verdicts artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: submission-verdicts
+          path: submission-verdicts/
+          if-no-files-found: warn

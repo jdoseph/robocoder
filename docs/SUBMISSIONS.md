@@ -1,0 +1,113 @@
+# Outside Submissions
+
+Outside contributors can submit verifiable `robocoder` runs by opening a pull request that adds a replay bundle under `submissions/<name>/`. There is no backend server: GitHub Actions checks every submission PR on a clean checkout with `robocoder verify` and emits a machine-readable JSON verdict.
+
+## Bundle Layout
+
+Place each submission in its own folder under `submissions/<name>/`:
+
+```text
+submissions/
+  <name>/
+    result.json
+    replays/
+      <run_id>/
+        attempt_1.json.gz
+        attempt_2.json.gz
+        ...
+```
+
+Rules for `<name>` and bundle contents:
+
+- `<name>` must start with an ASCII letter or digit and contain only letters, digits, `.`, `_`, or `-` (max 128 characters). Example: `2026-12-20_alice_cartpole_balance_a1b2c3d4`.
+- `result.json` is the `RunResult` JSON file written by `robocoder run` (copied from `results/<date>_<agent>_<task>_<run_id>.json`).
+- `replays/<run_id>/attempt_<n>.json.gz` are the compressed attempt replay bundles written by `robocoder run` under `results/replays/<run_id>/`. Every `replay_file` path listed in `result.json`'s `chain.attempts` must exist under `submissions/<name>/`.
+- Symlinks and path traversal (`..`, absolute paths, backslashes) are rejected.
+- Do not edit `result.json` or any `.json.gz` bundle after `robocoder run`; the hash chain binds all verdicts, scores, costs, tokens, wall time, leak audits, provenance, and replay bytes.
+- Never commit `.robocoder/heldout_salt` or `.robocoder/heldout_reports/`. Replay bundles contain visible-seed trajectories and held-out outcome digests only, never held-out seed values or salts.
+- Do not modify files outside `submissions/<name>/` in a submission PR. The CI workflow rejects submission PRs that also touch harness, task, or workflow files.
+
+## Creating and Checking a Submission Locally
+
+1. Run your agent on a clean checkout of `robocoder` (uncommitted edits under `robocoder/` set `harness_dirty: true` and will be rejected):
+
+   ```bash
+   robocoder run --agent claude --task cartpole_balance
+   ```
+
+2. Package the run into `submissions/<name>/`:
+
+   ```bash
+   NAME="2026-12-20_myhandle_cartpole_balance_<run_id>"
+   mkdir -p "submissions/$NAME/replays"
+   cp "results/<result_file>.json" "submissions/$NAME/result.json"
+   cp -r "results/replays/<run_id>" "submissions/$NAME/replays/<run_id>"
+   ```
+
+3. Validate locally before opening your PR:
+
+   ```bash
+   robocoder verify --submission "submissions/$NAME" --verdict-out "verdict.json"
+   ```
+
+   - Exit `0`: `VERIFIED` (human-readable summary printed, JSON verdict written to `verdict.json`).
+   - Exit `2`: `REJECTED` (every rejection reason printed with its code and message, JSON verdict still written to `verdict.json`).
+   - Pass `--json` to print the machine-readable JSON verdict directly to stdout.
+
+4. Open a pull request adding only `submissions/<name>/`.
+
+## What CI Checks (`.github/workflows/submissions.yml`)
+
+When a PR touches `submissions/**`, `.github/workflows/submissions.yml` runs on `ubuntu-latest` with read-only permissions (`contents: read`), installs the locked dependency set from `requirements.lock`, verifies the environment with `robocoder env-check`, enables the `bwrap` sandbox jail, and runs `robocoder verify --submission` on every added or updated `submissions/<name>/` directory.
+
+A submission is **VERIFIED** only if every check passes:
+
+| Check | Rejection code | What causes rejection |
+|---|---|---|
+| Submission folder name | `invalid_submission_name` | Empty, hidden (`.` prefix), spaces, path separators, or disallowed characters |
+| Required files & containment | `missing_files` | Missing folder, missing `result.json`, missing `replays/...` bundle, symlinks anywhere in the bundle, or `replay_file` escaping `submissions/<name>/` |
+| Result schema | `invalid_result` | Malformed JSON, invalid `RunResult` structure, missing `run_id`, or `result.json` exceeding 16 MiB |
+| Task & version match | `unknown_task`, `task_version_mismatch` | Unknown or non-official (custom) task name, missing/wrong `task_version`, or missing/mismatched `task_hash` against the current repo |
+| Leak audit | `leak_flag` | Missing `leak_audit` or any `status != "clean"` (including `flagged`) on the run summary, any attempt, or any agent error |
+| Hash chain | `bad_hash_chain` | Missing/malformed chain, older `digest_version`, modified `result.json` fields (`result_sha256` mismatch), broken attempt link/head hashes, or modified replay bytes |
+| Provenance | `incomplete_provenance` | Missing provenance, unresolved model, missing CLI version or `max_attempts`, dirty harness checkout (`harness_dirty != false`), or non-40-hex `harness_git_sha` |
+| Deterministic replay | `replay_mismatch` | Re-running each stored controller inside the sandbox on the official visible seeds (`0, 1, 2`) disagrees with stored pass/fail, `action_log_sha256`, `trajectory_sha256`, score consistency, or held-out bundle digests |
+
+Any pre-committed `verdict.json` inside `submissions/<name>/` is ignored; CI always computes verdicts fresh from `result.json` + `replays/` and uploads them in the `submission-verdicts` workflow artifact (`<name>.json` per submission plus `index.json`).
+
+## Machine-Readable Verdict JSON
+
+`robocoder/submissions.py` emits strict JSON (no `NaN`/`Infinity`) with `schema_version: 1`:
+
+```json
+{
+  "schema_version": 1,
+  "submission": "2026-12-20_alice_cartpole_balance_a1b2c3d4",
+  "status": "VERIFIED",
+  "reasons": [],
+  "notes": [
+    "held-out seeds not re-run (public-dev or no held-out verdict)",
+    "verified on visible seeds (heldout_mode='public-dev'); not ranking-eligible until graded with salted held-out seeds"
+  ],
+  "run_id": "a1b2c3d4e5f60718",
+  "agent": "claude",
+  "model": "claude-sonnet-4-6",
+  "task": "cartpole_balance",
+  "task_version": 4,
+  "task_hash": "...",
+  "solved": true,
+  "score": 1.0,
+  "heldout_mode": "public-dev",
+  "ranking_eligible": false,
+  "seeds_replayed": 3,
+  "verified_at": "2026-12-20T00:30:00Z"
+}
+```
+
+When rejected, `status` is `"REJECTED"`, `ranking_eligible` is always `false`, and `reasons` contains one or more `{"code": "...", "message": "..."}` entries explaining every failure in plain English.
+
+## Ranking Rule
+
+**Only `VERIFIED` submissions may ever be ranked.** `robocoder.submissions.is_verified_submission(verdict)` checks `status == "VERIFIED"` with no rejection reasons, and `robocoder.submissions.can_rank(verdict)` additionally requires `ranking_eligible == true` (salted held-out seeds, complete provenance, clean leak audit, and a complete run).
+
+Because outside submitters do not have the maintainer's private held-out salt, self-submitted PR runs using `public-dev` seeds can achieve `status: "VERIFIED"` (confirming hash chain, leak audit, provenance, and visible-seed replay) with `ranking_eligible: false`. Official leaderboard ranking requires salted held-out grading; integrating verified submissions into `robocoder/leaderboard.py` and the web viewer is planned for the follow-up slice.

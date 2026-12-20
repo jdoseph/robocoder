@@ -659,6 +659,21 @@ def cmd_leak_audit(args: argparse.Namespace) -> int:
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
+    target_path = Path(args.target)
+    if args.submission or args.verdict_out is not None or args.json or target_path.is_dir():
+        from robocoder.submissions import STATUS_VERIFIED, format_verdict, validate_submission
+
+        verdict = validate_submission(
+            target_path,
+            replay=not args.no_replay,
+            verdict_out=Path(args.verdict_out) if args.verdict_out else None,
+        )
+        if args.json:
+            print(verdict.to_json())
+        else:
+            print(format_verdict(verdict))
+        return 0 if verdict.status == STATUS_VERIFIED else 2
+
     from robocoder.types import RunResult
     from robocoder.verify import resolve_result, verify_result
 
@@ -667,7 +682,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     if path is None:
         print(f"MISMATCH: no result found for {args.target!r} (path or run id under {results_dir})", file=sys.stderr)
         return 2
-    if Path(args.target).is_file() and not (results_dir / "replays").is_dir() and (path.parent / "replays").is_dir():
+    if target_path.is_file() and not (results_dir / "replays").is_dir() and (path.parent / "replays").is_dir():
         results_dir = path.parent
     try:
         run = RunResult.from_json(path.read_text(encoding="utf-8"))
@@ -796,10 +811,13 @@ def main(argv: list[str] | None = None) -> int:
     p_lb.add_argument("--skip-verify", action="store_true", help="do not run `robocoder verify` over the published rows; the gate then reports verify as not run (unmet)")
     p_lb.set_defaults(func=cmd_leaderboard)
 
-    p_verify = sub.add_parser("verify", help="re-check a result's hash chain, provenance and replay its stored controller on its stored seeds (exit 0 VERIFIED, 2 MISMATCH)")
-    p_verify.add_argument("target", help="a result .json or a run id / file stem under --results-dir")
+    p_verify = sub.add_parser("verify", help="re-check a result's hash chain, provenance and replay its stored controller on its stored seeds (exit 0 VERIFIED, 2 MISMATCH/REJECTED)")
+    p_verify.add_argument("target", help="a result .json, a run id / file stem under --results-dir, or a submissions/<name>/ directory")
     p_verify.add_argument("--results-dir", default="results", help="results directory holding replays/ (default: results; for a path target its parent is used when it has replays/)")
     p_verify.add_argument("--no-replay", action="store_true", help="check hashes only; do not re-run the controller")
+    p_verify.add_argument("--submission", action="store_true", help="validate target as an outside submission bundle directory under submissions/<name>/")
+    p_verify.add_argument("--verdict-out", default=None, help="write a machine-readable JSON verdict file (submission mode)")
+    p_verify.add_argument("--json", action="store_true", help="print the machine-readable JSON verdict to stdout (submission mode)")
     p_verify.set_defaults(func=cmd_verify)
 
     p_env = sub.add_parser("env-check", help="compare installed package versions against requirements.lock")
