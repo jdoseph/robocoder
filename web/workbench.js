@@ -1,6 +1,7 @@
 // robocoder Workbench (version B): shared shell routes, Run screen, Leaderboard screen, new-run form.
 // Spec: docs/design/workbench-B.md. Safety: no inline script/style, every string goes in as a text node (el()), same-origin URLs only.
-// Hash routes: #/ (newest run), #/run/<id>?a=<attempt>&s=<seed>, #/run/live, #/leaderboard?agent=<key>, #/new?agent=&task=.
+// Routes live in web/pages/routes.js.
+import { parseHash, renderPlaceholder } from "./pages/routes.js";
 
 const ADAPTERS = { claude: "Claude Code", agy: "Antigravity CLI", generic: "Generic command", http_llm: "HTTP LLM", scripted: "Scripted baseline" };
 const FEEDBACK_RE = /^feedback\/[0-9A-Za-z_.-]+\.md$/;
@@ -108,16 +109,7 @@ async function reattachActive(ctx) {
 }
 
 // ---- helpers
-function parseHash(hash) {
-  const [path, q = ""] = hash.replace(/^#/, "").split("?");
-  const params = new URLSearchParams(q);
-  const dec = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
-  const m = path.match(/^\/run\/(.+)$/);
-  if (m) return { name: "run", id: dec(m[1]), params };
-  if (path === "/leaderboard") return { name: "leaderboard", params };
-  if (path === "/new") return { name: "new", params };
-  return { name: "runs", params };
-}
+export { parseHash };
 const runHref = (id, a, s) => {
   const q = new URLSearchParams();
   if (a != null) q.set("a", String(a));
@@ -362,7 +354,8 @@ function runScreen(ctx, id, params) {
   ctx.app.replaceChildren(list, el("section", { id: "runcard", class: "card", "aria-label": "Run" }, ...children), sim);
   // Left and right arrows move between attempts (one handler at a time, removed when another screen renders)
   keyHandler = (e) => {
-    if (/^#\/(play|details|leaderboard|new)(\/|\?|$)/.test(location.hash)) return; // screens that return before route() leave this attached
+    const curName = parseHash(location.hash).name;
+    if (curName !== "run" && curName !== "runs") return; // screens that return before route() leave this attached
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
     const i = attemptNos.indexOf(sel);
     const next = e.key === "ArrowLeft" ? attemptNos[i - 1] : e.key === "ArrowRight" ? attemptNos[i + 1] : null;
@@ -514,13 +507,22 @@ async function newRunScreen(ctx, params, stale) {
 
 let keyHandler = null;
 let routeSeq = 0;
-export function route(hash, ctx) {
+export async function route(hash, ctx) {
   const r = parseHash(hash);
   const seq = ++routeSeq;
+  const stale = () => seq !== routeSeq;
   if (!probed) { probed = true; if (hasSavedRun()) reattachActive(ctx); }
   if (keyHandler) { removeEventListener("keydown", keyHandler); keyHandler = null; }
   live.listeners.clear();
+  ctx.setNav(r.entry ? r.entry.nav : null);
+  if (r.entry && typeof r.entry.load === "function") {
+    const mod = await r.entry.load();
+    if (stale()) return;
+    const renderPage = mod.render || mod.default;
+    return await renderPage(ctx, r, stale);
+  }
   if (r.name === "leaderboard") return leaderboardScreen(ctx, r.params);
-  if (r.name === "new") return newRunScreen(ctx, r.params, () => seq !== routeSeq);
+  if (r.name === "new") return newRunScreen(ctx, r.params, stale);
+  if (r.entry && r.entry.placeholder) return renderPlaceholder(ctx, r);
   return runScreen(ctx, r.name === "run" ? r.id : null, r.params);
 }

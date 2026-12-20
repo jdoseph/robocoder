@@ -769,40 +769,72 @@ async function main() {
     document.getElementById("source").append(el("span", { id: "dup-note", class: "muted" }, `${dupes} duplicate run(s) ignored`));
   }
   let gen = 0;
+  let lastPath = null;
+  let navEntries = [
+    { id: "nav-runs", nav: "runs" },
+    { id: "nav-leaderboard", nav: "leaderboard" },
+    { id: "play-link", nav: "tasks" },
+  ];
+  // Lazy import: keeps app.js free of static imports (tests evaluate its source directly).
+  const routesReady = import("./pages/routes.js");
   const setNav = (name) => {
-    for (const [id, n] of [["nav-runs", "runs"], ["nav-leaderboard", "leaderboard"], ["play-link", "tasks"]]) {
-      const a = document.getElementById(id);
-      if (a) { if (n === name) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); }
+    const seen = new Set();
+    for (const item of navEntries) {
+      seen.add(item.id);
+      const a = document.getElementById(item.id);
+      if (a) { if (item.nav === name) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); }
+    }
+    for (const a of document.querySelectorAll('nav[aria-label="Main"] a')) {
+      if (a.id && seen.has(a.id)) continue;
+      const key = a.dataset.nav;
+      if (key && key === name) a.setAttribute("aria-current", "page");
+      else a.removeAttribute("aria-current");
     }
   };
+  const focusH1 = () => {
+    const h1 = app.querySelector("h1");
+    if (!h1) return;
+    if (!h1.hasAttribute("tabindex")) h1.setAttribute("tabindex", "-1");
+    h1.focus();
+  };
   const doc = (nodes) => app.replaceChildren(el("div", { class: "doc" }, ...nodes.filter((n) => n != null)));
-  const render = () => {
+  const render = async (moveFocus = true) => {
     const my = ++gen;
     document.getElementById("runlist")?.classList.remove("open");
     document.getElementById("drawer-toggle")?.setAttribute("aria-expanded", "false");
-    if (/^#\/play(\/|$)/.test(location.hash)) {
-      setNav("tasks");
-      // Lazy import: keeps app.js free of static imports (tests evaluate its source directly).
-      import("./play.js").then(({ playView, parsePlayHash }) => {
+    try {
+      const routes = await routesReady;
+      if (my !== gen) return;
+      navEntries = routes.NAV_ENTRIES;
+      const parsed = routes.parseHash(location.hash);
+      document.title = parsed.title;
+      setNav(parsed.entry ? parsed.entry.nav : null);
+      const shouldFocus = moveFocus && (lastPath === null || parsed.path !== lastPath);
+      if (parsed.name === "play") {
+        const { playView, parsePlayHash } = await import("./play.js");
         if (my !== gen) return;
         const play = parsePlayHash(location.hash);
-        if (play) doc(playView(runs, { el, diffView, clipEl, failureP, fmtDur, agentKey, pct }, play));
-        else doc([el("p", { class: "error" }, "Invalid playground link: expected #/play, #/play/<run id> or #/play/<run id>/<attempt number>."), el("p", {}, el("a", { href: "#/play" }, "Open the playground"))]);
-      });
-      return;
-    }
-    const det = location.hash.match(/^#\/details(?:\/run\/(.+))?$/);
-    if (det) {
-      setNav(null);
-      let id = null;
-      if (det[1] != null) { try { id = decodeURIComponent(det[1]); } catch { id = det[1]; } }
-      doc(id != null ? runView(runs, id) : [el("p", {}, el("a", { href: "#/leaderboard" }, "← Leaderboard")), ...leaderboard(runs)]);
-      return;
-    }
-    import("./workbench.js").then(({ route }) => {
+        if (play) doc([el("h1", { class: "page-h1" }, "Playground preview"), ...playView(runs, { el, diffView, clipEl, failureP, fmtDur, agentKey, pct }, play)]);
+        else doc([el("h1", { class: "page-h1" }, "Invalid playground link"), el("p", { class: "error" }, "Invalid playground link: expected #/play, #/play/<run id> or #/play/<run id>/<attempt number>."), el("p", {}, el("a", { href: "#/play" }, "Open the playground"))]);
+        lastPath = parsed.path;
+        if (shouldFocus) focusH1();
+        return;
+      }
+      if (parsed.name === "details") {
+        doc(parsed.id != null ? runView(runs, parsed.id) : [el("p", {}, el("a", { href: "#/leaderboard" }, "← Leaderboard")), ...leaderboard(runs)]);
+        lastPath = parsed.path;
+        if (shouldFocus) focusH1();
+        return;
+      }
+      const { route } = await import("./workbench.js");
       if (my !== gen) return;
-      route(location.hash, { runs, el, sameOriginUrl, dataUrl, baseUrl, agentKey, isIncomplete, bestRun, cellInfo, gate, wilson, pct, fmtDur, fmtNum, agentStats, diffView, REASON_LABELS, app, setNav, rerender: render });
-    }).catch((e) => app.replaceChildren(el("p", { class: "error" }, `Could not render: ${e.message}`)));
+      await route(location.hash, { runs, el, sameOriginUrl, dataUrl, baseUrl, agentKey, isIncomplete, bestRun, cellInfo, gate, wilson, pct, fmtDur, fmtNum, agentStats, diffView, REASON_LABELS, app, setNav, rerender: () => render(false) });
+      if (my !== gen) return;
+      lastPath = parsed.path;
+      if (shouldFocus) focusH1();
+    } catch (e) {
+      if (my === gen) app.replaceChildren(el("p", { class: "error" }, `Could not render: ${e.message}`));
+    }
   };
   document.getElementById("drawer-toggle")?.addEventListener("click", () => {
     const list = document.getElementById("runlist");
@@ -810,7 +842,7 @@ async function main() {
     const open = list.classList.toggle("open");
     document.getElementById("drawer-toggle").setAttribute("aria-expanded", String(open));
   });
-  addEventListener("hashchange", render);
-  render();
+  addEventListener("hashchange", () => render(true));
+  render(true);
 }
 main();
