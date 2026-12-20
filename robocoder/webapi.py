@@ -8,9 +8,11 @@ from __future__ import annotations
 import os
 import re
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from robocoder import sandbox
 from robocoder.agents.base import BUILTIN_AGENT_NAMES
 from robocoder.agents.generic import load_all as load_toml_agents
 from robocoder.agents.http_llm import ENDPOINTS
@@ -22,10 +24,12 @@ from robocoder.customtasks import (
     registry_for_results,
 )
 from robocoder.spec import CustomTaskSpec, SpecError, render_english
+from robocoder.specdraft import KEY_ENV
 from robocoder.tasks import TASKS, ladder
 
 _CUSTOM_FILE_RE = re.compile(r"^(custom_[0-9a-f]{12})\.json$")
 MAX_CUSTOM_TASKS = 500
+PROVIDER_KEY_ENV: dict[str, str] = dict(KEY_ENV)
 
 _BUILTIN_AGENT_META: dict[str, tuple[str, str | None]] = {
     "claude": ("Claude Code CLI (claude -p)", "claude"),
@@ -153,3 +157,58 @@ def agents_payload() -> dict[str, Any]:
             "needs_key": True,
         })
     return {"agents": rows}
+
+
+def _usable_env_key(var: str, env: Mapping[str, str] | None = None) -> bool:
+    """True iff env[var] is non-empty printable ASCII without whitespace (matches HttpLlmAgent); never returns the value."""
+    src = os.environ if env is None else env
+    val = src.get(var, "").strip()
+    return bool(val) and all(33 <= ord(c) <= 126 for c in val)
+
+
+def provider_env_keys(
+    *,
+    use_env_keys: bool,
+    allow_non_loopback: bool,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, bool]:
+    """Per-provider booleans indicating whether the server has a usable env key enabled for that provider."""
+    allow = bool(use_env_keys) and not bool(allow_non_loopback)
+    return {
+        provider: (allow and _usable_env_key(PROVIDER_KEY_ENV[provider], env))
+        if provider in PROVIDER_KEY_ENV
+        else False
+        for provider in sorted(ENDPOINTS)
+    }
+
+
+def session_capabilities(*, allow_non_loopback: bool, use_env_keys: bool) -> dict[str, bool]:
+    """Boolean server capabilities for `/api/session` (never secret values)."""
+    loopback = not bool(allow_non_loopback)
+    env_ok = bool(use_env_keys) and loopback
+    return {
+        "loopback": loopback,
+        "use_env_keys": env_ok,
+        "bwrap": bool(sandbox.bwrap_available()),
+        "cli_agents": loopback,
+        "official_runs": loopback,
+        "eval_upload": loopback,
+        "job_list": loopback,
+        "salt_manage": loopback,
+        "regrade_apply": loopback,
+    }
+
+
+def session_payload(server: Any) -> dict[str, Any]:
+    """Payload for `GET /api/session`: csrf, tasks, providers, active_run_id, isolation_mode, env_keys, capabilities."""
+    allow_non_loopback = bool(getattr(server, "allow_non_loopback", False))
+    use_env_keys = bool(getattr(server, "use_env_keys", False)) and not allow_non_loopback
+    return {
+        "csrf": server.csrf,
+        "tasks": sorted(TASKS),
+        "providers": sorted(ENDPOINTS),
+        "active_run_id": server.manager.active_id(),
+        "isolation_mode": str(sandbox.isolation_mode()),
+        "env_keys": provider_env_keys(use_env_keys=use_env_keys, allow_non_loopback=allow_non_loopback),
+        "capabilities": session_capabilities(allow_non_loopback=allow_non_loopback, use_env_keys=use_env_keys),
+    }

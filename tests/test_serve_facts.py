@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from robocoder import sandbox as sandbox_mod
 from robocoder.agents.http_llm import ENDPOINTS
 from robocoder.customtasks import custom_name, register_spec
 from robocoder.serve import make_server
@@ -259,3 +260,132 @@ def test_facts_never_leak_env_secrets_or_query_canaries(srv, monkeypatch, capsys
     err = capsys.readouterr().err
     for c in (*canaries.values(), "CANARY-QUERY-666", "CANARY-QUERY-777"):
         assert c not in err
+
+
+# ---- W2b: /api/session capabilities and per-provider key-source booleans ---------------------------------------
+
+def _start_server(root: Path, **kwargs):
+    server = make_server(root=root, port=0, **kwargs)
+    t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    t.start()
+    return server
+
+
+def test_session_includes_capabilities_env_keys_and_isolation_mode(srv, monkeypatch):
+    ant_canary = "sk-ant-CANARY-SESSION-111"
+    oai_canary = "sk-CANARY-SESSION-222"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", ant_canary)
+    monkeypatch.setenv("OPENAI_API_KEY", oai_canary)
+
+    status, _, body = req(srv, "GET", "/api/session")
+    assert status == 200
+    data = json.loads(body)
+
+    # Existing keys preserved
+    assert set(data["tasks"]) == set(TASKS)
+    assert data["providers"] == sorted(ENDPOINTS)
+    assert data["active_run_id"] is None
+    assert isinstance(data["csrf"], str) and len(data["csrf"]) == 64
+
+    # New W2b fields
+    assert isinstance(data["capabilities"], dict) and data["capabilities"]
+    assert all(type(v) is bool for v in data["capabilities"].values())
+    assert data["capabilities"]["loopback"] is True
+    assert data["capabilities"]["use_env_keys"] is False
+    assert data["capabilities"]["bwrap"] is bool(sandbox_mod.bwrap_available())
+    for cap in ("cli_agents", "official_runs", "eval_upload", "job_list", "salt_manage", "regrade_apply"):
+        assert data["capabilities"][cap] is True
+
+    assert isinstance(data["env_keys"], dict)
+    assert sorted(data["env_keys"]) == sorted(ENDPOINTS)
+    assert all(type(v) is bool for v in data["env_keys"].values())
+    # Default server (use_env_keys=False) must report False even when host env vars are set
+    assert data["env_keys"] == {p: False for p in sorted(ENDPOINTS)}
+
+    assert data["isolation_mode"] == sandbox_mod.isolation_mode()
+    assert data["isolation_mode"] in ("bwrap+audit_hook", "unshare+audit_hook", "audit_hook")
+
+    raw = body.decode("utf-8")
+    assert ant_canary not in raw and oai_canary not in raw
+
+
+def test_session_env_keys_booleans_when_enabled(root, monkeypatch, capsys):
+    ant_canary = "sk-ant-CANARY-ENV-333"
+    oai_canary = "sk-CANARY-ENV-444"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", ant_canary)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    server = _start_server(root, use_env_keys=True)
+    try:
+        st, _, body = req(server, "GET", "/api/session")
+        assert st == 200
+        data = json.loads(body)
+        assert data["capabilities"]["use_env_keys"] is True
+        assert data["env_keys"] == {"anthropic": True, "openai": False}
+        assert all(type(v) is bool for v in data["env_keys"].values())
+        assert ant_canary not in body.decode("utf-8")
+
+        # Whitespace or non-printable/invalid keys report False
+        monkeypatch.setenv("OPENAI_API_KEY", "   ")
+        assert json.loads(req(server, "GET", "/api/session")[2])["env_keys"] == {"anthropic": True, "openai": False}
+        monkeypatch.setenv("OPENAI_API_KEY", "has space")
+        assert json.loads(req(server, "GET", "/api/session")[2])["env_keys"] == {"anthropic": True, "openai": False}
+
+        # Valid key reports True without leaking the value
+        monkeypatch.setenv("OPENAI_API_KEY", oai_canary)
+        _, _, body2 = req(server, "GET", "/api/session")
+        data2 = json.loads(body2)
+        assert data2["env_keys"] == {"anthropic": True, "openai": True}
+        assert all(type(v) is bool for v in data2["env_keys"].values())
+        assert ant_canary not in body2.decode("utf-8") and oai_canary not in body2.decode("utf-8")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    err = capsys.readouterr().err
+    assert ant_canary not in err and oai_canary not in err
+
+
+def test_session_non_loopback_disables_privileged_capabilities_and_refuses_env_keys(root, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-CANARY-NONLOOP")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-CANARY-NONLOOP")
+
+    with pytest.raises(ValueError):
+        make_server(root=root, port=0, allow_non_loopback=True, use_env_keys=True)
+
+    server = _start_server(root, allow_non_loopback=True)
+    try:
+        st, _, body = req(server, "GET", "/api/session")
+        assert st == 200
+        data = json.loads(body)
+        caps = data["capabilities"]
+        assert all(type(v) is bool for v in caps.values())
+        assert caps["loopback"] is False
+        assert caps["use_env_keys"] is False
+        for cap in ("cli_agents", "official_runs", "eval_upload", "job_list", "salt_manage", "regrade_apply"):
+            assert caps[cap] is False
+        assert data["env_keys"] == {p: False for p in sorted(ENDPOINTS)}
+        assert "CANARY-NONLOOP" not in body.decode("utf-8")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize(
+    "bwrap_ok,iso_str",
+    [
+        (True, "bwrap+audit_hook"),
+        (False, "unshare+audit_hook"),
+        (False, "audit_hook"),
+    ],
+)
+def test_session_reflects_isolation_mode_and_bwrap_flag(srv, monkeypatch, bwrap_ok, iso_str):
+    monkeypatch.setattr(sandbox_mod, "bwrap_available", lambda: bwrap_ok)
+    monkeypatch.setattr(sandbox_mod, "isolation_mode", lambda: iso_str)
+
+    st, _, body = req(srv, "GET", "/api/session")
+    assert st == 200
+    data = json.loads(body)
+    assert data["isolation_mode"] == iso_str
+    assert data["capabilities"]["bwrap"] is bwrap_ok
+

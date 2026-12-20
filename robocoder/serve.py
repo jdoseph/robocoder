@@ -64,6 +64,8 @@ class _Server(ThreadingHTTPServer):
         self.csrf = csrf
         self.keepalive_s = KEEPALIVE_S
         self.ip_literals_ok = False
+        self.allow_non_loopback = False
+        self.use_env_keys = False
         self.manager = None
         self.set_hosts(hosts)
 
@@ -96,15 +98,19 @@ class _Server(ThreadingHTTPServer):
 
 
 def make_server(root: Path | None = None, host: str = "127.0.0.1", port: int = 0, allow_non_loopback: bool = False,
-                transport=None, render: bool = False) -> _Server:
+                transport=None, render: bool = False, use_env_keys: bool = False) -> _Server:
     """transport is a test seam (a Python argument on purpose: there is no CLI flag or env var for it)."""
     from robocoder.runs import RunManager
     root = Path(root if root is not None else REPO_ROOT).resolve()
     if host not in LOOPBACK and not allow_non_loopback:
         raise ValueError(f"refusing to bind {host!r}: only loopback is allowed without allow_non_loopback")
+    if allow_non_loopback and use_env_keys:
+        raise ValueError("refusing use_env_keys with allow_non_loopback: server env keys cannot be exposed to non-loopback clients")
     bind = "127.0.0.1" if host == "localhost" else host
     family = socket.AF_INET6 if ":" in bind else socket.AF_INET
     server = _Server((bind, port), _Handler, root, set(), secrets.token_hex(32), family)
+    server.allow_non_loopback = bool(allow_non_loopback)
+    server.use_env_keys = bool(use_env_keys)
     actual = server.server_address[1]
     hosts = _host_header("127.0.0.1", actual) | _host_header("localhost", actual)
     if host == "::1":
@@ -221,10 +227,8 @@ class _Handler(BaseHTTPRequestHandler):
             if not self._origin_ok(required=False):
                 return self._fail(403)
             if path == "/api/session":
-                from robocoder.agents.http_llm import ENDPOINTS
-                from robocoder.tasks import TASKS
-                return self._json(200, {"csrf": self.server.csrf, "tasks": sorted(TASKS), "providers": sorted(ENDPOINTS),
-                                        "active_run_id": self.server.manager.active_id()})
+                from robocoder.webapi import session_payload
+                return self._json(200, session_payload(self.server))
             if path == "/api/tasks":
                 from robocoder.webapi import tasks_payload
                 return self._json(200, tasks_payload(self.server.root))
@@ -387,9 +391,9 @@ class _Handler(BaseHTTPRequestHandler):
                     left -= len(chunk)
 
 
-def serve(host: str = "127.0.0.1", port: int = 8000, allow_non_loopback: bool = False) -> int:
+def serve(host: str = "127.0.0.1", port: int = 8000, allow_non_loopback: bool = False, use_env_keys: bool = False) -> int:
     try:
-        server = make_server(host=host, port=port, allow_non_loopback=allow_non_loopback)
+        server = make_server(host=host, port=port, allow_non_loopback=allow_non_loopback, use_env_keys=use_env_keys)
     except ValueError as exc:
         print(f"robocoder serve: {exc}", file=sys.stderr)
         return 2
