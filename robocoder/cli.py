@@ -486,7 +486,17 @@ def cmd_leaderboard(args: argparse.Namespace) -> int:
         rows = run_audit()
         bad = sum(not r.ok for r in rows)
         audit_ok, detail = bool(rows) and bad == 0, f"{len(rows) - bad}/{len(rows)} audit controllers ok"
-    runs = generate(Path("results"), Path("LEADERBOARD.md"), Path("docs") / "index.html", audit_ok, detail, Path("README.md"), verify=not args.skip_verify)
+    runs = generate(
+        Path("results"),
+        Path("LEADERBOARD.md"),
+        Path("docs") / "index.html",
+        audit_ok,
+        detail,
+        Path("README.md"),
+        verify=not args.skip_verify,
+        submissions_dir=Path(args.submissions_dir) if args.submissions_dir else None,
+        verdicts_path=Path(args.verdicts) if args.verdicts else None,
+    )
     print(f"wrote LEADERBOARD.md, docs/index.html and results/index.json from {len(runs)} runs")
     return 0
 
@@ -886,6 +896,8 @@ def main(argv: list[str] | None = None) -> int:
     p_lb = sub.add_parser("leaderboard", help="regenerate LEADERBOARD.md and docs/index.html (runs the grader audit for the preview gate)")
     p_lb.add_argument("--skip-audit", action="store_true", help="do not run `robocoder audit`; the gate then reports the audit as not run (unmet)")
     p_lb.add_argument("--skip-verify", action="store_true", help="do not run `robocoder verify` over the published rows; the gate then reports verify as not run (unmet)")
+    p_lb.add_argument("--submissions-dir", default=None, help="optional outside submissions directory (submissions/<name>/) to cross-check verified submissions")
+    p_lb.add_argument("--verdicts", default=None, help="optional path to verdicts/index.json (or directory containing index.json) for outside submissions")
     p_lb.set_defaults(func=cmd_leaderboard)
 
     p_verify = sub.add_parser("verify", help="re-check a result's hash chain, provenance and replay its stored controller on its stored seeds (exit 0 VERIFIED, 2 MISMATCH/REJECTED)")

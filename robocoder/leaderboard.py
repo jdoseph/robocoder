@@ -74,16 +74,33 @@ Metric definitions (shared with web/app.js):
 from __future__ import annotations
 
 import html
+import json
 import math
 import statistics
 import warnings
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import asdict
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
+from typing import Sequence
 
+from robocoder.episode import MAX_UNSOLVED_SCORE
 from robocoder.integrity import verify_runs, MIN_TRIALS, Condition, banner_text, conditions, is_publishable, row_mode
 from robocoder.stats import mean_ci, pass_at_1, pass_hat_k, wilson_interval
+from robocoder.submissions import (
+    MAX_RESULT_BYTES,
+    RESULT_FILENAME,
+    STATUS_REJECTED,
+    RejectionReason,
+    SubmissionVerdict,
+    _find_private_metadata,
+    _find_symlinks,
+    _reject_json_constant,
+    can_rank,
+    discover_submissions,
+    load_verdicts_index,
+    validate_submission_name,
+)
 from robocoder.customtasks import find_task, is_custom_name, registry_for_results
 from robocoder.tasks import TASKS
 from robocoder.taskversion import task_hash
@@ -129,8 +146,12 @@ def load_results(results_dir: Path) -> list[RunResult]:
     return sorted(runs, key=lambda r: (r.started_at, r.run_id))
 
 
+def _agent_label(agent: str, model: str | None) -> str:
+    return agent if not model or model == "default" else f"{agent} ({model})"
+
+
 def label(run: RunResult) -> str:
-    return run.agent if not run.model or run.model == "default" else f"{run.agent} ({run.model})"
+    return _agent_label(run.agent, run.model)
 
 
 def fmt_duration(seconds: float | None) -> str:
@@ -360,22 +381,267 @@ def trials_note(k: int) -> str:
 RANKING_HEADER = ["rank", "agent", "tasks", "min trials / task", "pass rate (95% CI)", "mean score (95% CI)", "status"]
 
 
-def ranking_table(runs: list[RunResult]) -> tuple[list[str], list[list[str]]]:
-    """Ranking over ranking-eligible runs only (salted + provenance + chain); public-dev, legacy and leak-flagged rows are excluded.
+def _scores_match(a: float | None, b: float | None) -> bool:
+    if a is None and b is None:
+        return True
+    if a is None or b is None:
+        return False
+    if type(a) not in (int, float) or type(b) not in (int, float):
+        return False
+    return math.isfinite(float(a)) and math.isfinite(float(b)) and math.isclose(float(a), float(b), abs_tol=1e-9)
 
+
+def _verdict_ranking_fields_valid(verdict: SubmissionVerdict) -> bool:
+    """Validate that a rankable verdict carries complete, consistent fields for leaderboard pooling."""
+    if not isinstance(verdict.run_id, str) or not verdict.run_id.strip():
+        return False
+    if not isinstance(verdict.agent, str) or not verdict.agent.strip():
+        return False
+    if verdict.model is not None and not isinstance(verdict.model, str):
+        return False
+    if not isinstance(verdict.task, str) or not verdict.task.strip():
+        return False
+    if type(verdict.solved) is not bool:
+        return False
+    if verdict.score is not None:
+        if type(verdict.score) not in (int, float) or not math.isfinite(float(verdict.score)):
+            return False
+        sc = float(verdict.score)
+        if not (0.0 <= sc <= 1.0):
+            return False
+        if verdict.solved and not math.isclose(sc, 1.0, abs_tol=1e-6):
+            return False
+        if not verdict.solved and sc > MAX_UNSOLVED_SCORE + 1e-9:
+            return False
+    return True
+
+
+def _verdict_matches_run(run: RunResult, verdict: SubmissionVerdict, *, require_task_identity: bool = False) -> bool:
+    """True iff ``run`` agrees with ``verdict`` on every identity and outcome field."""
+    if run.run_id != verdict.run_id or run.agent != verdict.agent or run.task != verdict.task:
+        return False
+    if (run.model or "default") != (verdict.model or "default"):
+        return False
+    if type(run.solved) is not bool or run.solved is not verdict.solved:
+        return False
+    if not _scores_match(run.score, verdict.score):
+        return False
+    if run.heldout_mode != verdict.heldout_mode:
+        return False
+    if require_task_identity:
+        if run.task_version is None or run.task_version != verdict.task_version:
+            return False
+        if not run.task_hash or run.task_hash != verdict.task_hash:
+            return False
+    else:
+        if run.task_version is not None and verdict.task_version is not None and run.task_version != verdict.task_version:
+            return False
+        if run.task_hash and verdict.task_hash and run.task_hash != verdict.task_hash:
+            return False
+    return True
+
+
+def _partition_verdicts(
+    verdicts: Sequence[SubmissionVerdict],
+) -> tuple[set[str], set[str], dict[str, SubmissionVerdict]]:
+    """Classify verdicts into (conflicted_submissions, blocked_run_ids, clean_verdict_by_run_id).
+
+    Fail-closed: duplicate submission names or duplicate run_ids are disqualified, and any rejected
+    or non-ranking-eligible verdict vetoes its run_id so it can never appear ranked.
+    """
+    valid_objs = [v for v in verdicts if isinstance(v, SubmissionVerdict)]
+    sub_counts = Counter(v.submission for v in valid_objs)
+    rid_counts = Counter(v.run_id for v in valid_objs if isinstance(v.run_id, str) and v.run_id.strip())
+    conflicted_subs = {s for s, n in sub_counts.items() if n > 1}
+    blocked_rids = {rid for rid, n in rid_counts.items() if n > 1}
+    clean_by_rid: dict[str, SubmissionVerdict] = {}
+    for v in valid_objs:
+        rid = v.run_id if isinstance(v.run_id, str) and v.run_id.strip() else ""
+        rankable = v.submission not in conflicted_subs and can_rank(v) and _verdict_ranking_fields_valid(v)
+        if not rankable:
+            if rid:
+                blocked_rids.add(rid)
+            continue
+        if rid in blocked_rids:
+            continue
+        clean_by_rid[rid] = v
+    return conflicted_subs, blocked_rids, clean_by_rid
+
+
+def _load_submission_bundle_run(sub_dir: Path, verdict: SubmissionVerdict) -> RunResult | None:
+    """Load and cross-check ``submissions/<name>/result.json`` against ``verdict`` and its hash chain."""
+    name = sub_dir.name
+    if validate_submission_name(name) is not None or sub_dir.is_symlink() or not sub_dir.is_dir():
+        return None
+    try:
+        if _find_symlinks(sub_dir) or _find_private_metadata(sub_dir):
+            return None
+        result_path = sub_dir / RESULT_FILENAME
+        if result_path.is_symlink() or not result_path.is_file():
+            return None
+        if result_path.stat().st_size > MAX_RESULT_BYTES:
+            return None
+        raw_text = result_path.read_text(encoding="utf-8")
+        json.loads(raw_text, parse_constant=_reject_json_constant)
+        run = RunResult.from_json(raw_text)
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+    if run.regrades or is_incomplete(run):
+        return None
+    if not is_publishable(run, sub_dir):
+        return None
+    if not _verdict_matches_run(run, verdict, require_task_identity=True):
+        return None
+    return run
+
+
+def load_submission_verdicts(verdicts_path: Path | None) -> list[SubmissionVerdict]:
+    """Load verdicts from ``verdicts/index.json`` (or ``<dir>/index.json``); fail closed with a warning if corrupt."""
+    if verdicts_path is None:
+        return []
+    p = Path(verdicts_path)
+    if p.is_symlink():
+        warnings.warn(f"ignoring symlinked verdicts path {p}", stacklevel=2)
+        return []
+    idx = p / INDEX_NAME if p.is_dir() else p
+    if not idx.exists() and not idx.is_symlink():
+        return []
+    try:
+        return load_verdicts_index(idx)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+        warnings.warn(f"ignoring invalid verdicts index {idx}: {exc}", stacklevel=2)
+        return []
+
+
+def resolve_submission_verdicts(
+    submissions_dir: Path | None = None,
+    verdicts_path: Path | None = None,
+) -> tuple[list[SubmissionVerdict], int, int]:
+    """Resolve verified outside submission verdicts for ranking.
+
+    Returns ``(effective_verdicts, submissions_rejected, submissions_unverified)``.
+    Never reads any pre-committed ``submissions/<name>/verdict.json``. When ``submissions_dir`` is provided,
+    every ``VERIFIED`` + ``ranking_eligible`` verdict is also cross-checked against its on-disk bundle and hash chain.
+    """
+    if submissions_dir is None and verdicts_path is None:
+        return [], 0, 0
+    raw_verdicts = load_submission_verdicts(verdicts_path)
+    conflicted_subs, blocked_rids, _ = _partition_verdicts(raw_verdicts)
+
+    if submissions_dir is None:
+        rejected = 0
+        unverified = 0
+        for v in raw_verdicts:
+            if v.submission in conflicted_subs or v.status == STATUS_REJECTED:
+                rejected += 1
+            elif not can_rank(v) or not _verdict_ranking_fields_valid(v) or (v.run_id and v.run_id in blocked_rids):
+                unverified += 1
+        return raw_verdicts, rejected, unverified
+
+    by_sub = {v.submission: v for v in raw_verdicts if v.submission not in conflicted_subs}
+    effective: list[SubmissionVerdict] = []
+    rejected = 0
+    unverified = 0
+    seen_subs: set[str] = set()
+
+    # Keep all conflicting/rejected/non-rankable verdicts so they continue to veto matching run_ids in results/.
+    for v in raw_verdicts:
+        if v.submission in conflicted_subs or not can_rank(v) or not _verdict_ranking_fields_valid(v) or (v.run_id and v.run_id in blocked_rids):
+            effective.append(v)
+
+    for sub_dir in discover_submissions(submissions_dir):
+        name = sub_dir.name
+        seen_subs.add(name)
+        if name in conflicted_subs:
+            warnings.warn(f"ignoring submission {name!r}: conflicting duplicate verdicts in index", stacklevel=2)
+            rejected += 1
+            continue
+        v = by_sub.get(name)
+        if v is None:
+            unverified += 1
+            continue
+        if not can_rank(v):
+            if v.status == STATUS_REJECTED:
+                rejected += 1
+            else:
+                unverified += 1
+            continue
+        if not _verdict_ranking_fields_valid(v) or (v.run_id and v.run_id in blocked_rids):
+            warnings.warn(f"ignoring submission {name!r}: verdict failed ranking validation or has duplicate run_id", stacklevel=2)
+            rejected += 1
+            continue
+        if _load_submission_bundle_run(sub_dir, v) is None:
+            warnings.warn(f"ignoring submission {name!r}: bundle missing, tampered, or disagrees with verdict", stacklevel=2)
+            rejected += 1
+            effective.append(
+                SubmissionVerdict(
+                    submission=name,
+                    status=STATUS_REJECTED,
+                    reasons=[RejectionReason("bad_hash_chain", "submission bundle failed leaderboard cross-check")],
+                    run_id=v.run_id,
+                )
+            )
+            continue
+        effective.append(v)
+
+    # Account for verdicts whose bundles are not present under submissions_dir.
+    for v in raw_verdicts:
+        if v.submission in seen_subs:
+            continue
+        if v.submission in conflicted_subs or v.status == STATUS_REJECTED:
+            rejected += 1
+        elif can_rank(v) and _verdict_ranking_fields_valid(v) and v.run_id not in blocked_rids:
+            warnings.warn(f"ignoring submission verdict {v.submission!r}: bundle not found under {submissions_dir}", stacklevel=2)
+            unverified += 1
+        else:
+            unverified += 1
+
+    return effective, rejected, unverified
+
+
+def ranking_table(
+    runs: list[RunResult],
+    verdicts: Sequence[SubmissionVerdict] | None = None,
+) -> tuple[list[str], list[list[str]]]:
+    """Ranking over ranking-eligible runs and verified, ranking-eligible outside submissions only.
+
+    Public-dev, legacy, leak-flagged, rejected, and unverified/non-ranking-eligible submission rows are excluded.
     Pass rate = pooled solved / complete trials per agent, Wilson 95% CI. Mean score = mean over scored trials with the
     normal-approximation CI of robocoder.stats.mean_ci. Sorted by pass rate, then mean score, then label. An agent with
     fewer than MIN_TRIALS trials on any task is labelled preview."""
-    by_agent: dict[str, dict[str, list[RunResult]]] = defaultdict(lambda: defaultdict(list))
+    verdict_list = list(verdicts) if verdicts is not None else []
+    conflicted_subs, blocked_rids, clean_by_rid = _partition_verdicts(verdict_list)
+    run_ids_in_runs = {r.run_id for r in runs if r.run_id}
+
+    by_agent: dict[str, dict[str, list[tuple[bool, float | None]]]] = defaultdict(lambda: defaultdict(list))
+    seen_rids: set[str] = set()
     for r in runs:
+        if r.run_id and (r.run_id in blocked_rids or r.run_id in seen_rids):
+            continue
+        if r.run_id in clean_by_rid and not _verdict_matches_run(r, clean_by_rid[r.run_id]):
+            continue
         if not is_incomplete(r) and is_publishable(r):
-            by_agent[label(r)][r.task].append(r)
+            by_agent[label(r)][r.task].append((bool(r.solved), r.score))
+            if r.run_id:
+                seen_rids.add(r.run_id)
+
+    for v in verdict_list:
+        if not isinstance(v, SubmissionVerdict):
+            continue
+        if v.submission in conflicted_subs or not can_rank(v) or not _verdict_ranking_fields_valid(v):
+            continue
+        assert v.run_id is not None and v.agent is not None and v.task is not None and v.solved is not None
+        if v.run_id in blocked_rids or v.run_id in run_ids_in_runs or v.run_id in seen_rids:
+            continue
+        by_agent[_agent_label(v.agent, v.model)][v.task].append((v.solved, v.score))
+        seen_rids.add(v.run_id)
+
     entries = []
     for name, by_task in by_agent.items():
         rs = [r for t in by_task.values() for r in t]
-        n, c = len(rs), sum(1 for r in rs if r.solved)
+        n, c = len(rs), sum(1 for solved, _ in rs if solved)
         lo, hi = wilson_interval(c, n)
-        scores = [r.score for r in rs if r.score is not None and math.isfinite(r.score)]
+        scores = [sc for _, sc in rs if sc is not None and math.isfinite(sc)]
         sci = mean_ci(scores)
         mn = min(len(t) for t in by_task.values())
         score_txt = "-" if not scores else (f"{fmt_pct(sci[0])} [{fmt_pct(sci[1])}, {fmt_pct(sci[2])}]" if sci else f"{fmt_pct(scores[0])} (n=1)")
@@ -386,13 +652,21 @@ def ranking_table(runs: list[RunResult]) -> tuple[list[str], list[list[str]]]:
     return RANKING_HEADER, [[str(i + 1), *e[3]] for i, e in enumerate(entries)]
 
 
-def excluded_note(runs: list[RunResult], chain_failed: int = 0) -> str:
+def excluded_note(
+    runs: list[RunResult],
+    chain_failed: int = 0,
+    *,
+    submissions_rejected: int = 0,
+    submissions_unverified: int = 0,
+) -> str:
     pd = sum(1 for r in runs if row_mode(r) == "public-dev")
     legacy = sum(1 for r in runs if row_mode(r) == "legacy")
     leaked = sum(1 for r in runs if row_mode(r) == "leak-flagged")
     leak_part = f" {leaked} leak-flagged result(s) (the agent read or mentioned answer files) are excluded from the ranking too." if leaked else ""
     extra = f" {chain_failed} result(s) failed chain verification (tampered or missing replay files) and are excluded too." if chain_failed else ""
-    return f"{pd} public-dev and {legacy} legacy (salted, no provenance or chain) results are listed in the tables below but excluded from the ranking.{leak_part}{extra}"
+    sub_rej = f" {submissions_rejected} rejected outside submission(s) are excluded from the ranking." if submissions_rejected else ""
+    sub_unv = f" {submissions_unverified} unverified or non-ranking-eligible outside submission(s) are excluded from the ranking." if submissions_unverified else ""
+    return f"{pd} public-dev and {legacy} legacy (salted, no provenance or chain) results are listed in the tables below but excluded from the ranking.{leak_part}{extra}{sub_rej}{sub_unv}"
 
 
 def markdown_table(table: Table) -> str:
@@ -485,9 +759,21 @@ def update_readme(readme: Path, gate: list[Condition]) -> bool:
     return True
 
 
-def generate(results_dir: Path, markdown_path: Path, html_path: Path, audit_ok: bool | None = None, audit_detail: str = "", readme_path: Path | None = None, verify: bool = False) -> list[RunResult]:
+def generate(
+    results_dir: Path,
+    markdown_path: Path,
+    html_path: Path,
+    audit_ok: bool | None = None,
+    audit_detail: str = "",
+    readme_path: Path | None = None,
+    verify: bool = False,
+    *,
+    submissions_dir: Path | None = None,
+    verdicts_path: Path | None = None,
+) -> list[RunResult]:
     runs = load_results(results_dir)
     checked, chain_failed = verify_runs(runs, results_dir)  # tampered or missing replays drop out of the gate and ranking
+    sub_verdicts, sub_rejected, sub_unverified = resolve_submission_verdicts(submissions_dir, verdicts_path)
     verify_ok, verify_detail = None, ""
     if verify:  # re-run every published row (chain + replay); slow, so opt-in for library callers, default on in the CLI
         from robocoder.verify import verify_published
@@ -499,7 +785,22 @@ def generate(results_dir: Path, markdown_path: Path, html_path: Path, audit_ok: 
     if readme_path is not None and readme_path.is_file():
         update_readme(readme_path, gate)
     markdown_path.parent.mkdir(parents=True, exist_ok=True)
-    markdown_path.write_text(render_markdown(overall, matrix, stale_count=stale_runs_count(runs, registry_for_results(results_dir)), trials=trials, gate=gate, ranking=ranking_table(checked), note=excluded_note(checked, chain_failed)))
+    markdown_path.write_text(
+        render_markdown(
+            overall,
+            matrix,
+            stale_count=stale_runs_count(runs, registry_for_results(results_dir)),
+            trials=trials,
+            gate=gate,
+            ranking=ranking_table(checked, verdicts=sub_verdicts if sub_verdicts else None),
+            note=excluded_note(
+                checked,
+                chain_failed,
+                submissions_rejected=sub_rejected,
+                submissions_unverified=sub_unverified,
+            ),
+        )
+    )
     html_path.parent.mkdir(parents=True, exist_ok=True)
     html_path.write_text(render_html(overall, matrix, trials, banner_text(gate)))
     results_dir.mkdir(parents=True, exist_ok=True)

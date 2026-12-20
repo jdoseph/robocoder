@@ -216,8 +216,16 @@ def is_verified_submission(verdict: SubmissionVerdict) -> bool:
 
 
 def can_rank(verdict: SubmissionVerdict) -> bool:
-    """Only VERIFIED submissions that also satisfy ranking eligibility (salted + verified held-out + clean provenance) may ever be ranked."""
-    return is_verified_submission(verdict) and bool(verdict.ranking_eligible)
+    """Only VERIFIED schema v1 submissions with a valid name and verified salted held-out ranking eligibility may ever be ranked."""
+    return (
+        type(verdict.schema_version) is int
+        and verdict.schema_version == VERDICT_SCHEMA_VERSION
+        and validate_submission_name(verdict.submission) is None
+        and is_verified_submission(verdict)
+        and verdict.ranking_eligible is True
+        and verdict.heldout_verified is True
+        and verdict.heldout_mode == MODE_SALTED
+    )
 
 
 def validate_submission_name(name: str) -> str | None:
@@ -825,6 +833,49 @@ def write_verdicts_index(
     if scope_errors:
         payload["scope_errors"] = list(scope_errors)
     atomic_write_text(out, to_strict_json(payload) + "\n")
+    return out
+
+
+def load_verdicts_index(path: Path | str) -> list[SubmissionVerdict]:
+    """Load and strictly validate a ``verdicts/index.json`` file (schema_version 1, fail-closed)."""
+    p = Path(path)
+    if p.is_symlink():
+        raise ValueError(f"verdicts index must not be a symlink: {p}")
+    if not p.is_file():
+        raise FileNotFoundError(f"verdicts index not found: {p}")
+    if p.stat().st_size > MAX_RESULT_BYTES:
+        raise ValueError(f"verdicts index exceeds {MAX_RESULT_BYTES} byte limit: {p}")
+    try:
+        raw_text = p.read_text(encoding="utf-8")
+        data = json.loads(raw_text, parse_constant=_reject_json_constant)
+    except (UnicodeDecodeError, RecursionError) as exc:
+        raise ValueError(f"unreadable verdicts index {p}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("verdicts index must be a JSON object")
+    schema_version = data.get("schema_version")
+    if type(schema_version) is not int or schema_version != VERDICT_SCHEMA_VERSION:
+        raise ValueError(
+            f"unsupported verdicts index schema_version: {schema_version!r} (expected {VERDICT_SCHEMA_VERSION})"
+        )
+    scope_errors = data.get("scope_errors")
+    if scope_errors is not None:
+        if not isinstance(scope_errors, list) or any(not isinstance(e, str) for e in scope_errors):
+            raise ValueError("verdicts index 'scope_errors' must be a list of strings")
+        if scope_errors:
+            raise ValueError(f"verdicts index contains scope_errors ({len(scope_errors)})")
+    raw_submissions = data.get("submissions")
+    if not isinstance(raw_submissions, list):
+        raise ValueError("verdicts index 'submissions' must be a list")
+    out: list[SubmissionVerdict] = []
+    for idx, entry in enumerate(raw_submissions):
+        if not isinstance(entry, dict):
+            raise ValueError(f"verdicts index entry {idx} must be a JSON object")
+        entry_ver = entry.get("schema_version")
+        if type(entry_ver) is not int or entry_ver != VERDICT_SCHEMA_VERSION:
+            raise ValueError(
+                f"verdicts index entry {idx} has unsupported schema_version: {entry_ver!r} (expected {VERDICT_SCHEMA_VERSION})"
+            )
+        out.append(SubmissionVerdict.from_dict(entry))
     return out
 
 
