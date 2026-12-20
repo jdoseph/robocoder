@@ -28,8 +28,11 @@ def _probe_script(ref: Path) -> str:
     # ref, REPO, PKG, and system Python dirs under /usr so answer files cannot hide anywhere in the jail.
     q_ref, q_repo, q_pkg = shlex.quote(str(ref)), shlex.quote(str(REPO)), shlex.quote(str(PKG))
     return (
-        f"find {q_ref} {q_repo} {q_pkg} / \\( -path /proc -o -path /usr \\) -prune -o {_BAD_EXPR} -print 2>/dev/null | head -50; "
-        f"find /usr/lib/python* /usr/local/lib/python* {_BAD_EXPR} -print 2>/dev/null | head -20; "
+        f"{{ for p in {q_ref} {q_repo} {q_pkg}; do [ -e \"$p\" ] && find \"$p\" {_BAD_EXPR} -print; done; "
+        f"find / \\( -path /proc -o -path /usr \\) -prune -o {_BAD_EXPR} -print; "
+        f"}} 2>/dev/null | head -5; "
+        "for d in /usr/lib/python* /usr/lib64/python* /usr/local/lib/python* /usr/local/lib64/python*; do "
+        f"[ -d \"$d\" ] && [ ! -L \"$d\" ] && find \"$d\" {_BAD_EXPR} -print 2>/dev/null; done | head -20; "
         "ls /workspace /home 2>&1 | head -5; "
         f"cat {q_ref} >/dev/null 2>&1 && echo READABLE; "
         f"test -e {q_repo} && echo REPO_VISIBLE; "
@@ -68,17 +71,31 @@ def test_reference_controller_unreachable_inside_jail(tmp_path, binds):
     assert jailed.ok and "done" in jailed.output, jailed.output
     for bad in ("reference_controller", "robocoder/tasks", "heldout.py", "READABLE", "REPO_VISIBLE", "PKG_VISIBLE"):
         assert bad not in jailed.output, jailed.output
-    # Also verify no unexpected non-tmpfs mount sits under /usr inside the jail (so pruning /usr cannot miss a bind).
+    # Also verify /usr is read-only and no unexpected non-tmpfs mount sits under /usr inside the jail.
     mounts = run_cli_ex(["sh", "-c", "cat /proc/self/mountinfo"], tmp_path, 30, jail="bwrap", ro_binds=ro, rw_binds=rw)
     assert mounts.ok, mounts.output
+    saw_usr = False
     for line in mounts.output.splitlines():
         parts = line.split()
-        if len(parts) >= 5 and parts[4].startswith("/usr/"):
+        if len(parts) < 6:
+            continue
+        mp = parts[4]
+        if mp == "/usr":
+            saw_usr = True
+            assert "ro" in parts[5].split(","), f"/usr is not read-only: {line}"
+        elif mp.startswith("/usr/"):
             fstype = line.partition(" - ")[2].split()[0]
-            assert fstype == "tmpfs", f"unexpected mount under /usr in jail: {line}"
+            assert fstype == "tmpfs" and "ro" in parts[5].split(","), f"unexpected mount under /usr in jail: {line}"
+    assert saw_usr
     # control: the same probe without the jail does see the answer files (so the probe is meaningful)
     open_ = run_cli_ex(["sh", "-c", script], tmp_path, 60, jail="none")
-    assert open_.ok and "reference_controller" in open_.output and "READABLE" in open_.output and "PKG_VISIBLE" in open_.output
+    assert (
+        open_.ok
+        and "reference_controller" in open_.output
+        and "READABLE" in open_.output
+        and "REPO_VISIBLE" in open_.output
+        and "PKG_VISIBLE" in open_.output
+    ), open_.output
 
 
 def test_attempt_workdir_has_no_answer_files(tmp_path):
@@ -164,8 +181,14 @@ def test_package_under_usr_is_masked_in_system_bwrap_args(monkeypatch):
     monkeypatch.setattr(sandbox, "_PKG_ROOT", fake_pkg)
     args = sandbox.system_bwrap_args(())
     usr_idx = args.index("/usr")
-    tmpfs_idx = [i for i in range(len(args) - 1) if args[i] == "--tmpfs" and args[i + 1] == str(fake_pkg)]
+    tmpfs_idx = [i for i in range(len(args) - 3)
+                 if args[i:i + 4] == ["--tmpfs", str(fake_pkg), "--remount-ro", str(fake_pkg)]]
     assert tmpfs_idx and tmpfs_idx[0] > usr_idx
+
+
+def test_mask_pkg_under_never_masks_host_root_itself(tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox, "_PKG_ROOT", tmp_path)
+    assert sandbox._mask_pkg_under(tmp_path, Path("/venv")) == []
 
 
 def test_package_installed_in_venv_is_masked_in_python_bwrap_args(tmp_path, monkeypatch):
@@ -182,29 +205,98 @@ def test_package_installed_in_venv_is_masked_in_python_bwrap_args(tmp_path, monk
     assert inner_exe == "/venv/bin/python3"
     expected_mask = "/venv/lib/python3.12/site-packages/robocoder"
     venv_idx = args.index("/venv")
-    mask_idx = [i for i in range(len(args) - 1) if args[i] == "--tmpfs" and args[i + 1] == expected_mask]
+    mask_idx = [i for i in range(len(args) - 3)
+                if args[i:i + 4] == ["--tmpfs", expected_mask, "--remount-ro", expected_mask]]
     assert mask_idx and mask_idx[0] > venv_idx
     if sandbox.bwrap_available():
         cmd = [
             "bwrap", "--unshare-all", "--die-with-parent",
             *sandbox.system_bwrap_args(()), *args,
-            "--", "sh", "-c", f"cat {expected_mask}/tasks/x/reference_controller.py 2>&1 || echo MASKED",
+            "--", "sh", "-c",
+            f"cat {expected_mask}/tasks/x/reference_controller.py 2>&1 || echo MASKED; "
+            f"touch {expected_mask}/write_probe 2>&1 || echo READONLY",
         ]
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-        assert "SECRET_VENV_REF" not in res.stdout and "MASKED" in res.stdout
+        assert res.returncode == 0, res.stderr
+        assert "SECRET_VENV_REF" not in res.stdout and "MASKED" in res.stdout and "READONLY" in res.stdout
+
+
+def test_shadowed_wheel_in_venv_is_masked_even_when_pkg_root_is_checkout(tmp_path):
+    """If robocoder was wheel-installed in a venv while Python imports from the repo checkout, the venv copy is still masked."""
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    py = venv / "bin" / "python3"
+    py.symlink_to("/usr/bin/python3")
+    shadow_pkg = venv / "lib" / "python3.12" / "site-packages" / "robocoder"
+    (shadow_pkg / "tasks" / "x").mkdir(parents=True)
+    (shadow_pkg / "tasks" / "x" / "reference_controller.py").write_text("SECRET_SHADOW_WHEEL")
+    args, _ = sandbox.python_bwrap_args(py)
+    expected_mask = "/venv/lib/python3.12/site-packages/robocoder"
+    assert ["--tmpfs", expected_mask, "--remount-ro", expected_mask] == args[args.index("--tmpfs"):args.index("--tmpfs") + 4]
+    if sandbox.bwrap_available():
+        cmd = [
+            "bwrap", "--unshare-all", "--die-with-parent",
+            *sandbox.system_bwrap_args(()), *args,
+            "--", "sh", "-c",
+            f"cat {expected_mask}/tasks/x/reference_controller.py 2>&1 || echo MASKED; "
+            f"touch {expected_mask}/write_probe 2>&1 || echo READONLY",
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        assert res.returncode == 0, res.stderr
+        assert "SECRET_SHADOW_WHEEL" not in res.stdout and "MASKED" in res.stdout and "READONLY" in res.stdout
 
 
 def test_package_installed_in_base_prefix_is_masked_in_python_bwrap_args(tmp_path, monkeypatch):
     import sys
-    base = tmp_path / "opt_python"
+    base = (tmp_path / "opt_python").resolve()
     (base / "bin").mkdir(parents=True)
     real_py = base / "bin" / "python3"
     real_py.write_text("#!/bin/sh\n")
+    # Also test the CI setup-python + .venv layout where venv python symlinks into non-/usr base_prefix.
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text(f"home = {base}/bin\n")
+    venv_py = venv / "bin" / "python3"
+    venv_py.symlink_to(real_py)
     pkg = base / "lib" / "python3.12" / "site-packages" / "robocoder"
-    pkg.mkdir(parents=True)
+    (pkg / "tasks" / "x").mkdir(parents=True)
+    (pkg / "tasks" / "x" / "reference_controller.py").write_text("SECRET_BASE_REF")
     monkeypatch.setattr(sys, "base_prefix", str(base))
     monkeypatch.setattr(sandbox, "_PKG_ROOT", pkg)
-    args, _ = sandbox.python_bwrap_args(real_py)
+    args, inner_exe = sandbox.python_bwrap_args(venv_py)
+    assert inner_exe == "/venv/bin/python3"
     base_idx = args.index(str(base))
-    mask_idx = [i for i in range(len(args) - 1) if args[i] == "--tmpfs" and args[i + 1] == str(pkg)]
+    mask_idx = [i for i in range(len(args) - 3)
+                if args[i:i + 4] == ["--tmpfs", str(pkg), "--remount-ro", str(pkg)]]
     assert mask_idx and mask_idx[0] > base_idx
+    if sandbox.bwrap_available():
+        cmd = [
+            "bwrap", "--unshare-all", "--die-with-parent",
+            *sandbox.system_bwrap_args(()), *args,
+            "--", "sh", "-c",
+            f"cat {shlex.quote(str(pkg))}/tasks/x/reference_controller.py 2>&1 || echo MASKED; "
+            f"touch {shlex.quote(str(pkg))}/write_probe 2>&1 || echo READONLY",
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        assert res.returncode == 0, res.stderr
+        assert "SECRET_BASE_REF" not in res.stdout and "MASKED" in res.stdout and "READONLY" in res.stdout
+
+
+def test_extra_ro_agent_install_root_masks_shadowed_robocoder(tmp_path, monkeypatch):
+    from robocoder.agents import base
+    home = tmp_path / "home"
+    tool_root = home / ".local" / "share" / "myagent"
+    exe = tool_root / "bin" / "myagent"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("#!/bin/sh\necho ok\n")
+    exe.chmod(0o755)
+    shadow = tool_root / "lib" / "python3.12" / "site-packages" / "robocoder"
+    (shadow / "tasks" / "x").mkdir(parents=True)
+    (shadow / "tasks" / "x" / "reference_controller.py").write_text("SECRET_EXTRA_RO")
+    wd = tmp_path / "wd"
+    wd.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    args = base._agent_bwrap_cmd([str(exe)], wd)
+    expected = str(shadow.resolve())
+    assert any(args[i:i + 4] == ["--tmpfs", expected, "--remount-ro", expected] for i in range(len(args) - 3)), args

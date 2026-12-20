@@ -71,14 +71,41 @@ _PKG_ROOT = Path(__file__).resolve().parent
 
 
 def _mask_pkg_under(host_root: Path, jail_root: Path) -> list[str]:
-    """Hide the robocoder package with an empty tmpfs when it resides inside a bound host tree."""
+    """Hide robocoder package dirs with a read-only empty tmpfs when inside a bound host tree."""
+    resolved_root = host_root.resolve()
+    rels: list[Path] = []
+    seen: set[Path] = set()
+
+    def _add(rel: Path) -> None:
+        if rel.parts and rel not in seen:
+            seen.add(rel)
+            rels.append(rel)
+
     try:
-        rel = _PKG_ROOT.resolve().relative_to(host_root.resolve())
+        _add(_PKG_ROOT.resolve().relative_to(resolved_root))
     except ValueError:
-        return []
-    if not rel.parts:
-        return []
-    return ["--tmpfs", str(jail_root / rel)]
+        pass
+
+    # Also mask shadowed wheel installs (e.g. pip install . in a venv/base_prefix while importing from a checkout).
+    for lib_rel in ("lib", "lib64", "local/lib", "local/lib64"):
+        lib_dir = resolved_root / lib_rel
+        if not lib_dir.is_dir() or lib_dir.is_symlink():
+            continue
+        try:
+            py_dirs = sorted(p for p in lib_dir.iterdir() if p.name.startswith("python") and p.is_dir() and not p.is_symlink())
+        except OSError:
+            continue
+        for py_dir in py_dirs:
+            for pkgs in ("site-packages", "dist-packages"):
+                cand = py_dir / pkgs / "robocoder"
+                if cand.is_dir() and not cand.is_symlink():
+                    _add(cand.relative_to(resolved_root))
+
+    args: list[str] = []
+    for rel in rels:
+        dest = str(jail_root / rel)
+        args += ["--tmpfs", dest, "--remount-ro", dest]
+    return args
 
 
 def system_bwrap_args(etc_paths: Sequence[str]) -> list[str]:

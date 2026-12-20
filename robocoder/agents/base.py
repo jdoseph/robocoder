@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Protocol, Sequence
 
 from robocoder import egress
-from robocoder.sandbox import python_bwrap_args, resolve_jail_mode, system_bwrap_args
+from robocoder.sandbox import _PKG_ROOT, _mask_pkg_under, python_bwrap_args, resolve_jail_mode, system_bwrap_args
 
 _AGENT_ETC = (
     "/etc/ld.so.cache",
@@ -157,8 +157,8 @@ def _roots_for(exe_path: Path, real_exe: Path, home: Path) -> list[Path]:
         if _under_system_dir(c):
             continue
         root = _install_root(c, home)
-        if root is not None and _REPO_ROOT.is_relative_to(root):
-            root = None  # never expose a tree that contains the harness checkout (task sources, reference controllers)
+        if root is not None and (_REPO_ROOT.is_relative_to(root) or _PKG_ROOT.is_relative_to(root)):
+            root = None  # never expose a tree that contains the harness checkout or package (task sources, reference controllers)
         if root is not None and root not in roots:
             roots.append(root)
     return roots
@@ -256,10 +256,14 @@ def _agent_bwrap_cmd(
             if dest not in seen_dests:
                 seen_dests.add(dest)
                 args += ["--ro-bind", dest, dest]
+                if p.is_dir():
+                    args += _mask_pkg_under(p, p)
     for src, dest in extra_ro:
         if src.exists() and dest not in seen_dests and not any(_is_within(Path(dest), Path(d)) for d in seen_dests):
             seen_dests.add(dest)
             args += ["--ro-bind", str(src), dest]
+            if src.is_dir():
+                args += _mask_pkg_under(src, Path(dest))
     if exe_symlink is not None:
         args += ["--symlink", str(exe_symlink[0]), exe_symlink[1]]
     for p in rw_binds:
