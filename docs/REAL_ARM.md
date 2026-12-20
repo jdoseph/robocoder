@@ -29,7 +29,9 @@ Robocoder keeps its core dependencies minimal and does not install `lerobot` or 
 pip install lerobot
 ```
 
-Without `pyarrow`, `robocoder export-lerobot --format auto` falls back to `.jsonl` episode files with the same column schema. With `pyarrow` installed, `--format auto` writes standard `.parquet` episode files; `--format lerobot` delegates directly to `LeRobotDataset.create(...)`.
+Without `pyarrow`, `robocoder export-lerobot --format auto` falls back to `.jsonl` episode files with the same column schema. With `pyarrow` installed, `--format auto` writes standard LeRobot v2.1 `.parquet` episode files (`codebase_version: "v2.1"`).
+
+**LeRobot v2.1 vs v3.0 compatibility:** the built-in `--format auto|parquet|jsonl` writers emit the documented LeRobot v2.1 layout. If your hardware machine runs a newer `lerobot` release that expects dataset `v3.0`, pass `--format lerobot` so `robocoder` delegates directly to your installed `LeRobotDataset.create(...)` (supporting both modern `lerobot.datasets.lerobot_dataset` v3.0 with `finalize()` and legacy `lerobot.common.datasets.lerobot_dataset` v2.1) and records the actual `codebase_version` in `meta/robocoder_export.json`. Alternatively, convert a v2.1 export using LeRobot's v2.1-to-v3.0 migration script before replaying.
 
 ### Step 2: Export passing `so101_reach` episodes
 
@@ -52,7 +54,7 @@ robocoder export-lerobot runs/eval_so101_reach/report.json \
   --units normalized
 ```
 
-Pass `--units degrees` if your LeRobot follower config sets `use_degrees=True`. Before touching hardware, inspect `so101_reach_ds/meta/robocoder_export.json` and confirm `passed: true`, `clamped_steps: 0`, and `trip_reason: null`.
+Pass `--units degrees` if your LeRobot follower config sets `use_degrees=True` (and pass `--robot.use_degrees=true` to `lerobot-replay` below so units match). Before touching hardware, inspect `so101_reach_ds/meta/robocoder_export.json` and confirm `passed: true`, `clamped_steps: 0`, and `trip_reason: null`.
 
 ### Step 3: Calibrate the physical follower arm
 
@@ -81,7 +83,7 @@ lerobot-replay \
   --robot.max_relative_target=5
 ```
 
-Note that `so101_reach` exports at `fps = 50` (matching the 50 Hz sim control rate). Verify your USB-TTL bus sustains 50 Hz reliably or downsample before running on hardware.
+If you exported with `--units degrees`, add `--robot.use_degrees=true` to the `lerobot-replay` command above (and never mix `--units degrees` with `use_degrees=false`, or `--units normalized` with `use_degrees=true`). Note that `so101_reach` exports at `fps = 50` (matching the 50 Hz sim control rate). Verify your USB-TTL bus sustains 50 Hz reliably or downsample before running on hardware.
 
 ## 3. Safety Limits
 

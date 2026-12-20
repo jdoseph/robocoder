@@ -318,28 +318,45 @@ def test_optional_parquet_and_lerobot_backends_without_heavy_deps(tmp_path: Path
     assert summary.data_format == "jsonl"
     assert validate_dataset(auto_dir) == []
 
-    # Optional lerobot writer path tested via a lightweight mock LeRobotDataset.
-    recorded: dict = {"frames": [], "saved": 0}
+    # Optional lerobot writer path tested via a strict mock matching real LeRobotDataset v3.0:
+    # - create() enforces exist_ok=False (fails with FileExistsError if root was pre-created)
+    # - add_frame(frame) expects "task" inside frame (no task= kwarg)
+    # - finalize() must be called to flush metadata
+    recorded: dict = {"frames": [], "saved": 0, "finalized": 0}
 
     class FakeLeRobotDataset:
+        def __init__(self, root: Path):
+            self.root = root
+
         @classmethod
         def create(cls, *, repo_id, fps, features, root=None, robot_type=None, use_videos=False):
+            root_path = Path(root)
+            root_path.mkdir(parents=True, exist_ok=False)  # matches upstream LeRobotDataset.create
             recorded["create"] = {
                 "repo_id": repo_id,
                 "fps": fps,
                 "features": features,
-                "root": Path(root),
+                "root": root_path,
                 "robot_type": robot_type,
                 "use_videos": use_videos,
             }
-            Path(root).mkdir(parents=True, exist_ok=True)
-            return cls()
+            return cls(root_path)
 
-        def add_frame(self, frame, task=None):
-            recorded["frames"].append((frame, task))
+        def add_frame(self, frame):
+            assert "task" in frame, "v3.0 add_frame requires task inside frame dict"
+            recorded["frames"].append(frame)
 
         def save_episode(self):
             recorded["saved"] += 1
+
+        def finalize(self):
+            recorded["finalized"] += 1
+            meta = self.root / "meta"
+            meta.mkdir(parents=True, exist_ok=True)
+            (meta / "info.json").write_text(
+                json.dumps({"codebase_version": "v3.0", "robot_type": ROBOT_TYPE}),
+                encoding="utf-8",
+            )
 
     fake_pkg = types.ModuleType("lerobot")
     fake_ds_pkg = types.ModuleType("lerobot.datasets")
@@ -352,6 +369,7 @@ def test_optional_parquet_and_lerobot_backends_without_heavy_deps(tmp_path: Path
     lr_out = tmp_path / "out_lr"
     lr_summary = export_report(eval_dir, lr_out, data_format="lerobot", repo_id="tester/so101_reach_demo")
     assert lr_summary.data_format == "lerobot"
+    assert lr_summary.codebase_version == "v3.0"
     assert recorded["create"]["repo_id"] == "tester/so101_reach_demo"
     assert recorded["create"]["fps"] == 50
     assert recorded["create"]["robot_type"] == "so101_follower"
@@ -359,14 +377,65 @@ def test_optional_parquet_and_lerobot_backends_without_heavy_deps(tmp_path: Path
     assert recorded["create"]["features"]["observation.state"]["names"] == list(EXPECTED_MOTOR_FEATURES)
     assert recorded["create"]["features"]["action"]["names"] == list(EXPECTED_MOTOR_FEATURES)
     assert recorded["saved"] == 1
+    assert recorded["finalized"] == 1
     assert len(recorded["frames"]) == lr_summary.total_frames
-    first_frame, first_task = recorded["frames"][0]
-    assert first_task == TASK.goal
+    first_frame = recorded["frames"][0]
+    assert first_frame["task"] == TASK.goal
     assert isinstance(first_frame["observation.state"], np.ndarray)
     assert first_frame["observation.state"].dtype == np.float32
     assert first_frame["observation.state"].shape == (6,)
     assert first_frame["action"].dtype == np.float32
     assert first_frame["action"].shape == (6,)
+    prov = json.loads((lr_out / "meta" / "robocoder_export.json").read_text(encoding="utf-8"))
+    assert prov["codebase_version"] == "v3.0"
+
+    # --overwrite with --format lerobot also removes the previous dataset root cleanly before create().
+    lr_summary2 = export_report(
+        eval_dir, lr_out, data_format="lerobot", repo_id="tester/so101_reach_demo", overwrite=True
+    )
+    assert lr_summary2.total_episodes == 1
+    assert recorded["finalized"] == 2
+
+    # Legacy v2.1 module path (lerobot.common.datasets.lerobot_dataset) with add_frame(frame, task=...) kwarg.
+    legacy_rec: dict = {"frames": [], "saved": 0}
+
+    class LegacyLeRobotDataset:
+        def __init__(self, root: Path):
+            self.root = root
+
+        @classmethod
+        def create(cls, *, repo_id, fps, features, root=None, robot_type=None, use_videos=False):
+            root_path = Path(root)
+            root_path.mkdir(parents=True, exist_ok=False)
+            return cls(root_path)
+
+        def add_frame(self, frame, task):
+            legacy_rec["frames"].append((frame, task))
+
+        def save_episode(self):
+            legacy_rec["saved"] += 1
+            meta = self.root / "meta"
+            meta.mkdir(parents=True, exist_ok=True)
+            (meta / "info.json").write_text(
+                json.dumps({"codebase_version": "v2.1", "robot_type": ROBOT_TYPE}),
+                encoding="utf-8",
+            )
+
+    monkeypatch.setitem(sys.modules, "lerobot.datasets", None)
+    monkeypatch.setitem(sys.modules, "lerobot.datasets.lerobot_dataset", None)
+    fake_common = types.ModuleType("lerobot.common")
+    fake_common_ds = types.ModuleType("lerobot.common.datasets")
+    fake_common_mod = types.ModuleType("lerobot.common.datasets.lerobot_dataset")
+    fake_common_mod.LeRobotDataset = LegacyLeRobotDataset
+    monkeypatch.setitem(sys.modules, "lerobot.common", fake_common)
+    monkeypatch.setitem(sys.modules, "lerobot.common.datasets", fake_common_ds)
+    monkeypatch.setitem(sys.modules, "lerobot.common.datasets.lerobot_dataset", fake_common_mod)
+
+    legacy_out = tmp_path / "out_lr_v21"
+    legacy_summary = export_report(eval_dir, legacy_out, data_format="lerobot")
+    assert legacy_summary.codebase_version == "v2.1"
+    assert legacy_rec["saved"] == 1
+    assert legacy_rec["frames"][0][1] == TASK.goal
 
 
 def test_validate_dataset_catches_schema_corruption(tmp_path: Path) -> None:
@@ -540,9 +609,10 @@ def test_overwrite_guard_refuses_non_dataset_and_symlinks(tmp_path: Path) -> Non
 
 def test_parquet_writer_schema_via_mock_pyarrow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     eval_dir = tmp_path / "eval_out"
-    evaluate(TASK, TASK.reference_path, [0], eval_dir, render=False)
+    evaluate(TASK, TASK.reference_path, [0, 1], eval_dir, render=False)
 
-    captured: dict = {}
+    written_paths: list[Path] = []
+    captured_types: dict = {}
 
     class FakeTable:
         def __init__(self, columns):
@@ -563,13 +633,17 @@ def test_parquet_writer_schema_via_mock_pyarrow(tmp_path: Path, monkeypatch: pyt
     fake_pq = types.ModuleType("pyarrow.parquet")
 
     def write_table(table, path):
-        captured["path"] = Path(path)
-        captured["types"] = {k: v["type"] for k, v in table.columns.items()}
-        captured["table"] = table
-        Path(path).write_bytes(b"FAKEPARQUET")
+        p = Path(path)
+        written_paths.append(p)
+        captured_types[p.name] = {k: v["type"] for k, v in table.columns.items()}
+        p.write_text(json.dumps(table.columns), encoding="utf-8")
+
+    def read_table(path):
+        cols = json.loads(Path(path).read_text(encoding="utf-8"))
+        return FakeTable(cols)
 
     fake_pq.write_table = write_table
-    fake_pq.read_table = lambda path: captured["table"]
+    fake_pq.read_table = read_table
 
     monkeypatch.setitem(sys.modules, "pyarrow", fake_pa)
     monkeypatch.setitem(sys.modules, "pyarrow.parquet", fake_pq)
@@ -577,8 +651,11 @@ def test_parquet_writer_schema_via_mock_pyarrow(tmp_path: Path, monkeypatch: pyt
     out_dir = tmp_path / "ds_pq"
     summary = export_report(eval_dir, out_dir, data_format="auto")
     assert summary.data_format == "parquet"
-    assert captured["path"] == out_dir / "data" / "chunk-000" / "episode_000000.parquet"
-    assert captured["types"] == {
+    assert written_paths == [
+        out_dir / "data" / "chunk-000" / "episode_000000.parquet",
+        out_dir / "data" / "chunk-000" / "episode_000001.parquet",
+    ]
+    want_types = {
         "observation.state": "fixed_size_list<float32>[6]",
         "action": "fixed_size_list<float32>[6]",
         "timestamp": "float32",
@@ -587,7 +664,208 @@ def test_parquet_writer_schema_via_mock_pyarrow(tmp_path: Path, monkeypatch: pyt
         "index": "int64",
         "task_index": "int64",
     }
+    assert captured_types["episode_000000.parquet"] == want_types
+    assert captured_types["episode_000001.parquet"] == want_types
     info = json.loads((out_dir / "meta" / "info.json").read_text(encoding="utf-8"))
     assert info["data_path"] == "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet"
     assert validate_dataset(out_dir) == []
+
+
+def test_review_filesystem_and_security_guards(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    eval_dir = tmp_path / "eval_out"
+    evaluate(TASK, TASK.reference_path, [0], eval_dir, render=False)
+
+    # 1. Symlinked data/ inside an existing dataset must NOT delete meta/ before raising ExportError.
+    ds_sym = tmp_path / "ds_sym_data"
+    export_report(eval_dir, ds_sym, data_format="jsonl")
+    outside_dir = tmp_path / "outside_keep"
+    outside_dir.mkdir()
+    import shutil
+
+    shutil.rmtree(ds_sym / "data")
+    (ds_sym / "data").symlink_to(outside_dir)
+    with pytest.raises(ExportError, match="symlink"):
+        export_report(eval_dir, ds_sym, overwrite=True, data_format="jsonl")
+    assert (ds_sym / "meta" / "info.json").is_file(), "meta/ was destroyed before symlink check"
+
+    # 2. Symlinked meta/info.json pointing outside a non-dataset dir must NOT pass overwrite guard.
+    non_ds = tmp_path / "non_ds_tricky"
+    (non_ds / "meta").mkdir(parents=True)
+    outside_info = tmp_path / "outside_info.json"
+    outside_info.write_text((ds_sym / "meta" / "info.json").read_text(encoding="utf-8"), encoding="utf-8")
+    (non_ds / "meta" / "info.json").symlink_to(outside_info)
+    (non_ds / "keep.txt").write_text("important", encoding="utf-8")
+    with pytest.raises(ExportError):
+        export_report(eval_dir, non_ds, overwrite=True, data_format="jsonl")
+    assert (non_ds / "keep.txt").is_file()
+
+    # 3. Malicious data_path format string and chunks_size=0 in meta/info.json must raise ExportError (no OOM/KeyError).
+    ds_dos = tmp_path / "ds_dos"
+    export_report(eval_dir, ds_dos, data_format="jsonl")
+    info_path = ds_dos / "meta" / "info.json"
+    orig_info = json.loads(info_path.read_text(encoding="utf-8"))
+
+    for bad_patch in (
+        {"data_path": "{episode_chunk:10000000000d}"},
+        {"data_path": "{bad_key}"},
+        {"data_path": "{episode_chunk.__class__}"},
+        {"chunks_size": 0},
+        {"chunks_size": True},
+    ):
+        patched = {**orig_info, **bad_patch}
+        info_path.write_text(json.dumps(patched), encoding="utf-8")
+        with pytest.raises(ExportError):
+            load_episode_rows(ds_dos, 0)
+
+    # 4. Symlinked meta/tasks.jsonl escaping dataset_dir must be caught by validate_dataset.
+    info_path.write_text(json.dumps(orig_info), encoding="utf-8")
+    outside_tasks = tmp_path / "outside_tasks.jsonl"
+    outside_tasks.write_text((ds_dos / "meta" / "tasks.jsonl").read_text(encoding="utf-8"), encoding="utf-8")
+    (ds_dos / "meta" / "tasks.jsonl").unlink()
+    (ds_dos / "meta" / "tasks.jsonl").symlink_to(outside_tasks)
+    errs = validate_dataset(ds_dos)
+    assert errs and any("symlink" in e or "outside" in e for e in errs), errs
+
+    # 5. Empty --out "" and hostile --repo-id rejected cleanly with exit 2.
+    rc_empty_out = cli_main(["export-lerobot", str(eval_dir), "--out", ""])
+    assert rc_empty_out == 2
+    assert "error:" in capsys.readouterr().err
+
+    for bad_repo in ("", "../evil", "a/b/c", "bad space"):
+        rc_repo = cli_main(
+            ["export-lerobot", str(eval_dir), "--out", str(tmp_path / "bad_repo_out"), "--repo-id", bad_repo]
+        )
+        assert rc_repo == 2
+        assert "error:" in capsys.readouterr().err
+
+    # 6. OSError (file used as parent dir of --out) exits 2 with clean stderr error instead of traceback.
+    reg_file = tmp_path / "not_a_dir"
+    reg_file.write_text("x", encoding="utf-8")
+    rc_os = cli_main(["export-lerobot", str(eval_dir), "--out", str(reg_file / "sub")])
+    assert rc_os == 2
+    assert "error:" in capsys.readouterr().err
+
+
+def test_review_validate_dataset_hardening(tmp_path: Path) -> None:
+    eval_dir = tmp_path / "eval_two"
+    evaluate(TASK, TASK.reference_path, [0, 1], eval_dir, render=False)
+    ds = tmp_path / "ds_hard"
+    export_report(eval_dir, ds, data_format="jsonl")
+    assert validate_dataset(ds) == []
+
+    # Helper to copy ds for isolated mutation checks.
+    import shutil
+
+    def fresh_copy(name: str) -> Path:
+        dst = tmp_path / name
+        shutil.copytree(ds, dst)
+        return dst
+
+    # Malformed / non-dict JSON in metadata files returns errors (never crashes).
+    c1 = fresh_copy("c_info_list")
+    (c1 / "meta" / "info.json").write_text("[]", encoding="utf-8")
+    assert validate_dataset(c1)
+
+    c2 = fresh_copy("c_tasks_bad_json")
+    (c2 / "meta" / "tasks.jsonl").write_bytes(b"\xff\xfe{not json")
+    assert validate_dataset(c2)
+
+    c3 = fresh_copy("c_episodes_null")
+    (c3 / "meta" / "episodes.jsonl").write_text("null\nnull\n", encoding="utf-8")
+    assert validate_dataset(c3)
+
+    c4 = fresh_copy("c_stats_null")
+    (c4 / "meta" / "episodes_stats.jsonl").write_text('{"episode_index": 0, "stats": null}\n{"episode_index": 1, "stats": null}\n', encoding="utf-8")
+    assert validate_dataset(c4)
+
+    # 0-episode / 0-frame dataset must NOT pass validation.
+    c5 = fresh_copy("c_empty_ds")
+    info5 = json.loads((c5 / "meta" / "info.json").read_text(encoding="utf-8"))
+    info5.update({"total_episodes": 0, "total_frames": 0, "total_tasks": 0, "splits": {"train": "0:0"}})
+    (c5 / "meta" / "info.json").write_text(json.dumps(info5), encoding="utf-8")
+    (c5 / "meta" / "tasks.jsonl").write_text("", encoding="utf-8")
+    (c5 / "meta" / "episodes.jsonl").write_text("", encoding="utf-8")
+    (c5 / "meta" / "episodes_stats.jsonl").write_text("", encoding="utf-8")
+    assert any("total_episodes" in e or "empty" in e for e in validate_dataset(c5))
+
+    # NaN timestamp, bool indices, bad task_index must be caught.
+    c6 = fresh_copy("c_bad_row_fields")
+    ep0_path = c6 / "data" / "chunk-000" / "episode_000000.jsonl"
+    rows0 = [json.loads(line) for line in ep0_path.read_text(encoding="utf-8").splitlines()]
+    rows0[0]["timestamp"] = float("nan")
+    rows0[1]["frame_index"] = True
+    rows0[2]["task_index"] = 999
+    ep0_path.write_text("\n".join(json.dumps(r) for r in rows0) + "\n", encoding="utf-8")
+    errs6 = validate_dataset(c6)
+    assert any("timestamp" in e for e in errs6), errs6
+    assert any("index" in e for e in errs6), errs6
+    assert any("task_index" in e for e in errs6), errs6
+    # Episode 1 must NOT suffer spurious global_idx poisoning from errors in episode 0.
+    assert not any("episode 1" in e for e in errs6), errs6
+
+    # Invalid units in robocoder_export.json must report an error instead of silently skipping bounds check.
+    c7 = fresh_copy("c_bad_units")
+    prov_path = c7 / "meta" / "robocoder_export.json"
+    prov = json.loads(prov_path.read_text(encoding="utf-8"))
+    prov["units"] = "bogus_units"
+    prov_path.write_text(json.dumps(prov), encoding="utf-8")
+    errs7 = validate_dataset(c7)
+    assert any("units" in e for e in errs7), errs7
+
+
+def test_review_zero_action_skip_warning_and_int_stats(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Step-0 crash on seed 0 (0 actions), normal episode on seed 1 -> warns about skipped seed 0.
+    ctrl = tmp_path / "seed0_crash.py"
+    ctrl.write_text(
+        "SEED = None\n"
+        "def reset(seed):\n    global SEED\n    SEED = seed\n"
+        "def control(obs, t):\n"
+        "    if SEED == 0:\n        raise RuntimeError('boom at step 0')\n"
+        "    return obs['q']\n",
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "ds_partial_skip"
+    summary = export_controller(ctrl, out_dir, seeds=[0, 1], data_format="jsonl")
+    assert summary.total_episodes == 1
+    assert summary.episodes[0]["seed"] == 1
+    assert any("seed 0" in w and "0 recorded actions" in w for w in summary.warnings), summary.warnings
+    assert validate_dataset(out_dir) == []
+
+    # Integer columns in episodes_stats.jsonl have integer min/max (not floats).
+    st0 = json.loads((out_dir / "meta" / "episodes_stats.jsonl").read_text(encoding="utf-8").splitlines()[0])["stats"]
+    for col in ("frame_index", "episode_index", "index", "task_index"):
+        assert isinstance(st0[col]["min"][0], int) and not isinstance(st0[col]["min"][0], bool)
+        assert isinstance(st0[col]["max"][0], int) and not isinstance(st0[col]["max"][0], bool)
+
+    # All-0-action crash raises ExportError without leaving an empty output dir.
+    crash_all = tmp_path / "crash_all.py"
+    crash_all.write_text("def control(obs, t):\n    raise RuntimeError('boom')\n", encoding="utf-8")
+    never_dir = tmp_path / "ds_crash_all"
+    with pytest.raises(ExportError, match="no episodes"):
+        export_controller(crash_all, never_dir, seeds=[0], data_format="jsonl")
+    assert not never_dir.exists()
+
+    # CLI non-JSON output prints summary + warning, and accepts --units degrees and uppercase .PY.
+    upper_ctrl = tmp_path / "UPPER.PY"
+    upper_ctrl.write_text(TASK.reference_path.read_text(encoding="utf-8"), encoding="utf-8")
+    rc = cli_main(
+        [
+            "export-lerobot",
+            str(upper_ctrl),
+            "--out",
+            str(tmp_path / "ds_upper_deg"),
+            "--seeds",
+            "0",
+            "--units",
+            "degrees",
+            "--only-passed",
+            "--format",
+            "jsonl",
+        ]
+    )
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert "units=degrees" in captured.out
+    assert "warning:" in captured.err
+
 

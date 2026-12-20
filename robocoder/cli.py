@@ -719,12 +719,18 @@ def cmd_verify(args: argparse.Namespace) -> int:
 def cmd_export_lerobot(args: argparse.Namespace) -> int:
     from robocoder.export_lerobot import ExportError, export_controller, export_report
 
+    if not str(args.source).strip():
+        print("error: source path must not be empty", file=sys.stderr)
+        return 2
+    if not str(args.out).strip():
+        print("error: output path (--out) must not be empty", file=sys.stderr)
+        return 2
     source = Path(args.source)
     if not source.exists():
         print(f"error: source not found: {source}", file=sys.stderr)
         return 2
     try:
-        if source.is_file() and source.suffix == ".py":
+        if source.is_file() and source.suffix.lower() == ".py":
             seeds = parse_seeds(args.seeds) if args.seeds is not None else parse_seeds(DEFAULT_SEEDS)
             summary = export_controller(
                 source,
@@ -748,7 +754,7 @@ def cmd_export_lerobot(args: argparse.Namespace) -> int:
                 only_passed=args.only_passed,
                 overwrite=args.overwrite,
             )
-    except ExportError as exc:
+    except (ExportError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     if args.json:

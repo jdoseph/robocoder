@@ -18,9 +18,12 @@ nothing here has been tested on physical hardware. See `docs/REAL_ARM.md`.
 from __future__ import annotations
 
 import importlib
+import inspect
 import json
 import math
+import re
 import shutil
+import string
 import tempfile
 from collections import deque
 from dataclasses import asdict, dataclass
@@ -191,11 +194,53 @@ def _unit_bounds(lo: np.ndarray, hi: np.ndarray, units: str) -> tuple[np.ndarray
     return low, high
 
 
+_REPO_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+_SAFE_INT_FMT_RE = re.compile(r"^(?:0?[1-9]\d?)?d$")
+_LEROBOT_MODULE_CANDIDATES: tuple[str, ...] = (
+    "lerobot.datasets.lerobot_dataset",
+    "lerobot.common.datasets.lerobot_dataset",
+)
+
+
+def _is_strict_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _is_finite_number(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
+
+
 def _optional_module(name: str) -> Any | None:
     try:
         return importlib.import_module(name)
     except ImportError:
         return None
+
+
+def _resolve_lerobot_dataset_cls() -> Any | None:
+    for mod_name in _LEROBOT_MODULE_CANDIDATES:
+        mod = _optional_module(mod_name)
+        cls = getattr(mod, "LeRobotDataset", None) if mod is not None else None
+        if cls is not None:
+            return cls
+    return None
+
+
+def _validate_repo_id(repo_id: str) -> str:
+    if not isinstance(repo_id, str) or not repo_id or any(ch.isspace() for ch in repo_id):
+        raise ExportError(f"invalid repo_id {repo_id!r}: expected '<owner>/<name>' without spaces")
+    parts = repo_id.split("/")
+    if len(parts) != 2 or any(not _REPO_SEGMENT_RE.fullmatch(p) or ".." in p for p in parts):
+        raise ExportError(
+            f"invalid repo_id {repo_id!r}: expected '<owner>/<name>' with alphanumeric, '.', '_', or '-' characters"
+        )
+    return repo_id
+
+
+def _validate_out_dir_arg(out_dir: Path | str) -> Path:
+    if isinstance(out_dir, str) and not out_dir.strip():
+        raise ExportError("output path (--out) must not be empty")
+    return Path(out_dir)
 
 
 def _resolve_data_format(requested: str) -> str:
@@ -212,12 +257,37 @@ def _resolve_data_format(requested: str) -> str:
                 "(install with `pip install pyarrow` or use `--format jsonl`)"
             )
     if requested == "lerobot":
-        if _optional_module("lerobot.datasets.lerobot_dataset") is None:
+        if _resolve_lerobot_dataset_cls() is None:
             raise ExportError(
                 "format 'lerobot' requires optional dependency 'lerobot' "
                 "(install with `pip install lerobot` or use `--format auto` / `--format jsonl`)"
             )
     return requested
+
+
+def _is_valid_dataset_marker(out_dir: Path) -> bool:
+    meta_dir = out_dir / "meta"
+    if meta_dir.is_symlink() or not meta_dir.is_dir():
+        return False
+    info_path = meta_dir / "info.json"
+    if not info_path.is_symlink() and info_path.is_file():
+        try:
+            data = json.loads(info_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("codebase_version"), str) and (
+                "robot_type" in data or "features" in data
+            ):
+                return True
+        except Exception:
+            pass
+    prov_path = meta_dir / "robocoder_export.json"
+    if not prov_path.is_symlink() and prov_path.is_file():
+        try:
+            data = json.loads(prov_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("schema_version") == 1 and "robot_type" in data:
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def _check_out_dir(out_dir: Path, overwrite: bool) -> None:
@@ -232,28 +302,38 @@ def _check_out_dir(out_dir: Path, overwrite: bool) -> None:
                 raise ExportError(
                     f"output directory already exists and is not empty: {out_dir} (pass --overwrite to replace)"
                 )
-            looks_like_dataset = (out_dir / "meta" / "info.json").is_file() or (
-                out_dir / "meta" / "robocoder_export.json"
-            ).is_file()
-            if not looks_like_dataset:
+            if not _is_valid_dataset_marker(out_dir):
                 raise ExportError(
-                    f"refusing to overwrite non-dataset directory {out_dir} (no meta/info.json found)"
+                    f"refusing to overwrite non-dataset directory {out_dir} (no valid meta/info.json found)"
                 )
 
 
-def _prepare_out_dir(out_dir: Path, overwrite: bool) -> None:
+def _prepare_out_dir(out_dir: Path, overwrite: bool, *, resolved_format: str) -> None:
     _check_out_dir(out_dir, overwrite=overwrite)
+    managed_subs = ("meta", "data", "videos", "images") if resolved_format == "lerobot" else ("meta", "data")
     if out_dir.exists():
         if list(out_dir.iterdir()):
-            for sub in ("meta", "data"):
+            # Validate all managed entries before deleting anything so a failure never leaves partial deletion.
+            for sub in managed_subs:
                 target = out_dir / sub
                 if target.is_symlink():
                     raise ExportError(f"refusing to remove symlink inside output directory: {target}")
+            if resolved_format == "lerobot":
+                leftovers = [p.name for p in out_dir.iterdir() if p.name not in managed_subs]
+                if leftovers:
+                    raise ExportError(
+                        f"refusing to overwrite {out_dir} for --format lerobot: unexpected non-dataset entries {leftovers}"
+                    )
+            for sub in managed_subs:
+                target = out_dir / sub
                 if target.is_dir():
                     shutil.rmtree(target)
                 elif target.exists():
                     target.unlink()
-    else:
+        if resolved_format == "lerobot":
+            # Upstream LeRobotDataset.create() calls root.mkdir(parents=True, exist_ok=False).
+            out_dir.rmdir()
+    elif resolved_format != "lerobot":
         out_dir.mkdir(parents=True, exist_ok=True)
 
 
@@ -371,9 +451,10 @@ def _episode_stats(rows: list[dict[str, Any]]) -> dict[str, dict[str, list[Any]]
         }
     for key in ("timestamp", "frame_index", "episode_index", "index", "task_index"):
         arr = np.asarray([r[key] for r in rows], dtype=np.float64)
+        is_int_col = key != "timestamp"
         stats[key] = {
-            "min": [float(arr.min())],
-            "max": [float(arr.max())],
+            "min": [int(arr.min())] if is_int_col else [float(arr.min())],
+            "max": [int(arr.max())] if is_int_col else [float(arr.max())],
             "mean": [float(arr.mean())],
             "std": [float(arr.std())],
             "count": [n],
@@ -447,6 +528,8 @@ def _write_provenance(
     data_format: str,
     episodes_meta: list[dict[str, Any]],
     warnings: list[str],
+    *,
+    codebase_version: str = LEROBOT_CODEBASE_VERSION,
 ) -> None:
     cfg = task_safety_config(task)
     safety_limits = (
@@ -473,7 +556,7 @@ def _write_provenance(
         "source_kind": source_kind,
         "repo_id": repo_id,
         "robot_type": ROBOT_TYPE,
-        "codebase_version": LEROBOT_CODEBASE_VERSION,
+        "codebase_version": codebase_version,
         "fps": task.control_hz,
         "units": units,
         "use_degrees": units == "degrees",
@@ -495,6 +578,27 @@ def _write_provenance(
     (meta_dir / "robocoder_export.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
+def _add_frame_accepts_task_kwarg(add_frame: Any) -> bool:
+    try:
+        sig = inspect.signature(add_frame)
+    except (TypeError, ValueError):
+        return False
+    return "task" in sig.parameters
+
+
+def _detect_codebase_version(out_dir: Path) -> str:
+    info_path = out_dir / "meta" / "info.json"
+    if not info_path.is_symlink() and info_path.is_file():
+        try:
+            data = json.loads(info_path.read_text(encoding="utf-8"))
+            ver = data.get("codebase_version") if isinstance(data, dict) else None
+            if isinstance(ver, str) and ver.strip():
+                return ver
+        except Exception:
+            pass
+    return LEROBOT_CODEBASE_VERSION
+
+
 def _write_dataset(
     out_dir: Path,
     task: TaskSpec,
@@ -506,8 +610,10 @@ def _write_dataset(
     data_format: str,
     repo_id: str,
     overwrite: bool,
+    extra_warnings: Sequence[str] = (),
 ) -> ExportSummary:
     resolved_format = _resolve_data_format(data_format)
+    _validate_repo_id(repo_id)
     if units not in UNITS:
         raise ExportError(f"unsupported units {units!r}; choose from {', '.join(UNITS)}")
 
@@ -518,7 +624,7 @@ def _write_dataset(
     if total_episodes == 0 or total_frames == 0:
         raise ExportError("no frames to export")
 
-    warnings: list[str] = []
+    warnings: list[str] = list(extra_warnings)
     if resolved_format == "jsonl":
         warnings.append(
             "wrote JSONL episode files because pyarrow is not installed (or --format jsonl was chosen); "
@@ -545,11 +651,16 @@ def _write_dataset(
         for idx, ep in enumerate(episodes)
     ]
 
-    _prepare_out_dir(out_dir, overwrite=overwrite)
+    _prepare_out_dir(out_dir, overwrite=overwrite, resolved_format=resolved_format)
+    codebase_version = LEROBOT_CODEBASE_VERSION
 
     if resolved_format == "lerobot":
-        lr_mod = importlib.import_module("lerobot.datasets.lerobot_dataset")
-        ds_cls = lr_mod.LeRobotDataset
+        ds_cls = _resolve_lerobot_dataset_cls()
+        if ds_cls is None:
+            raise ExportError(
+                "format 'lerobot' requires optional dependency 'lerobot' "
+                "(install with `pip install lerobot` or use `--format auto` / `--format jsonl`)"
+            )
         lr_features = {
             "observation.state": {
                 "dtype": "float32",
@@ -570,15 +681,35 @@ def _write_dataset(
             robot_type=ROBOT_TYPE,
             use_videos=False,
         )
+        use_task_kwarg = _add_frame_accepts_task_kwarg(ds.add_frame)
         for ep_rows in all_rows:
             for row in ep_rows:
-                frame = {
+                frame: dict[str, Any] = {
                     "observation.state": np.asarray(row["observation.state"], dtype=np.float32),
                     "action": np.asarray(row["action"], dtype=np.float32),
                 }
-                ds.add_frame(frame, task=task.goal)
+                if use_task_kwarg:
+                    ds.add_frame(frame, task=task.goal)
+                else:
+                    frame["task"] = task.goal
+                    ds.add_frame(frame)
             ds.save_episode()
-        _write_provenance(out_dir, task, report, source_kind, repo_id, units, resolved_format, episodes_meta, warnings)
+        finalize_fn = getattr(ds, "finalize", None)
+        if callable(finalize_fn):
+            finalize_fn()
+        codebase_version = _detect_codebase_version(out_dir)
+        _write_provenance(
+            out_dir,
+            task,
+            report,
+            source_kind,
+            repo_id,
+            units,
+            resolved_format,
+            episodes_meta,
+            warnings,
+            codebase_version=codebase_version,
+        )
     else:
         ext = "parquet" if resolved_format == "parquet" else "jsonl"
         data_path_tpl = f"data/chunk-{{episode_chunk:03d}}/episode_{{episode_index:06d}}.{ext}"
@@ -624,13 +755,24 @@ def _write_dataset(
 
         (meta_dir / "episodes.jsonl").write_text("\n".join(ep_lines) + "\n", encoding="utf-8")
         (meta_dir / "episodes_stats.jsonl").write_text("\n".join(stat_lines) + "\n", encoding="utf-8")
-        _write_provenance(out_dir, task, report, source_kind, repo_id, units, resolved_format, episodes_meta, warnings)
+        _write_provenance(
+            out_dir,
+            task,
+            report,
+            source_kind,
+            repo_id,
+            units,
+            resolved_format,
+            episodes_meta,
+            warnings,
+            codebase_version=codebase_version,
+        )
 
     return ExportSummary(
         out_dir=str(out_dir),
         task=task.name,
         robot_type=ROBOT_TYPE,
-        codebase_version=LEROBOT_CODEBASE_VERSION,
+        codebase_version=codebase_version,
         data_format=resolved_format,
         units=units,
         fps=task.control_hz,
@@ -674,11 +816,13 @@ def export_report(
             f"export-lerobot only supports {', '.join(SUPPORTED_TASKS)}; report is for task {report.task!r}"
         )
 
+    out_path = _validate_out_dir_arg(out_dir)
     task = _so101_task()
     _resolve_data_format(data_format)
+    _validate_repo_id(repo_id)
     if units not in UNITS:
         raise ExportError(f"unsupported units {units!r}; choose from {', '.join(UNITS)}")
-    _check_out_dir(Path(out_dir), overwrite=overwrite)
+    _check_out_dir(out_path, overwrite=overwrite)
     selected = list(report.seeds)
     if seeds is not None:
         wanted = _validate_seeds(seeds)
@@ -694,16 +838,19 @@ def export_report(
             raise ExportError("no passing episodes available to export (--only-passed)")
 
     episodes: list[_ExtractedEpisode] = []
+    extra_warnings: list[str] = []
     for sr in selected:
         ep = _extract_episode_from_seed(report, src.parent, sr, task)
         if ep.actions_norm:
             episodes.append(ep)
+        else:
+            extra_warnings.append(f"skipped seed {ep.seed} because it had 0 recorded actions")
 
     if not episodes:
         raise ExportError("no episodes with recorded actions to export")
 
     return _write_dataset(
-        Path(out_dir),
+        out_path,
         task,
         report,
         episodes,
@@ -712,6 +859,7 @@ def export_report(
         data_format=data_format,
         repo_id=repo_id,
         overwrite=overwrite,
+        extra_warnings=extra_warnings,
     )
 
 
@@ -731,12 +879,14 @@ def export_controller(
     if not ctrl.is_file():
         raise ExportError(f"controller file not found: {ctrl}")
     seed_list = _validate_seeds(seeds)
+    out_path = _validate_out_dir_arg(out_dir)
 
-    # Validate format/units/out_dir early before spending time running episodes.
+    # Validate format/units/repo_id/out_dir early before spending time running episodes.
     _resolve_data_format(data_format)
+    _validate_repo_id(repo_id)
     if units not in UNITS:
         raise ExportError(f"unsupported units {units!r}; choose from {', '.join(UNITS)}")
-    _check_out_dir(Path(out_dir), overwrite=overwrite)
+    _check_out_dir(out_path, overwrite=overwrite)
 
     task = _so101_task()
     with tempfile.TemporaryDirectory(prefix="robocoder_export_lerobot_") as tmp:
@@ -745,15 +895,18 @@ def export_controller(
         selected = [s for s in report.seeds if s.passed] if only_passed else list(report.seeds)
         if only_passed and not selected:
             raise ExportError("no passing episodes available to export (--only-passed)")
-        episodes = []
+        episodes: list[_ExtractedEpisode] = []
+        extra_warnings: list[str] = []
         for sr in selected:
             ep = _extract_episode_from_seed(report, eval_dir, sr, task)
             if ep.actions_norm:
                 episodes.append(ep)
+            else:
+                extra_warnings.append(f"skipped seed {ep.seed} because it had 0 recorded actions")
         if not episodes:
             raise ExportError("no episodes with recorded actions to export")
         return _write_dataset(
-            Path(out_dir),
+            out_path,
             task,
             report,
             episodes,
@@ -762,29 +915,110 @@ def export_controller(
             data_format=data_format,
             repo_id=repo_id,
             overwrite=overwrite,
+            extra_warnings=extra_warnings,
         )
+
+
+def _format_data_path_safe(template: Any, *, episode_chunk: int, episode_index: int) -> str:
+    if not isinstance(template, str) or not template or len(template) > 256:
+        raise ExportError(f"invalid data_path template in meta/info.json: {template!r}")
+    values = {"episode_chunk": episode_chunk, "episode_index": episode_index}
+    out_parts: list[str] = []
+    try:
+        parsed = list(string.Formatter().parse(template))
+    except ValueError as exc:
+        raise ExportError(f"malformed data_path template in meta/info.json: {exc}") from exc
+    for literal, field_name, format_spec, conversion in parsed:
+        out_parts.append(literal)
+        if field_name is None:
+            continue
+        if conversion is not None:
+            raise ExportError(f"data_path template conversion !{conversion} is not allowed")
+        if field_name not in values:
+            raise ExportError(f"unsupported placeholder {{{field_name}}} in meta/info.json data_path")
+        spec = format_spec or ""
+        if spec:
+            if not _SAFE_INT_FMT_RE.fullmatch(spec):
+                raise ExportError(f"unsupported format spec {spec!r} in meta/info.json data_path")
+            width_digits = spec[:-1].lstrip("0")
+            if width_digits and int(width_digits) > 16:
+                raise ExportError(f"format width too large in meta/info.json data_path: {spec!r}")
+            out_parts.append(format(values[field_name], spec))
+        else:
+            out_parts.append(str(values[field_name]))
+    return "".join(out_parts)
 
 
 def load_episode_rows(dataset_dir: Path | str, episode_index: int) -> list[dict[str, Any]]:
     """Load one exported episode's rows (works for both `.jsonl` and `.parquet`)."""
+    if not _is_strict_int(episode_index) or episode_index < 0:
+        raise ExportError(f"invalid episode_index: {episode_index!r}")
     root = Path(dataset_dir)
-    info = json.loads((root / "meta" / "info.json").read_text(encoding="utf-8"))
-    chunks_size = int(info["chunks_size"])
-    data_path_tpl = str(info["data_path"])
-    rel = data_path_tpl.format(episode_chunk=episode_index // chunks_size, episode_index=episode_index)
+    info_path = root / "meta" / "info.json"
+    if (root / "meta").is_symlink() or info_path.is_symlink():
+        raise ExportError("meta/info.json must not be a symlink")
+    try:
+        info = json.loads(info_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise ExportError(f"meta/info.json unreadable: {exc}") from exc
+    if not isinstance(info, dict):
+        raise ExportError("meta/info.json must be a JSON object")
+    chunks_size = info.get("chunks_size")
+    if not _is_strict_int(chunks_size) or chunks_size < 1:
+        raise ExportError(f"invalid chunks_size in meta/info.json: {chunks_size!r}")
+    rel = _format_data_path_safe(
+        info.get("data_path"),
+        episode_chunk=episode_index // chunks_size,
+        episode_index=episode_index,
+    )
     file_path = _within(root, rel)
     if file_path is None or not file_path.is_file():
         raise ExportError(f"episode {episode_index} data file missing: {rel}")
+    candidate = root / rel
+    if candidate.is_symlink():
+        raise ExportError(f"episode {episode_index} data file must not be a symlink: {rel}")
 
     if file_path.suffix == ".jsonl":
-        return [json.loads(line) for line in file_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        try:
+            text = file_path.read_text(encoding="utf-8")
+            return [json.loads(line) for line in text.splitlines() if line.strip()]
+        except Exception as exc:
+            raise ExportError(f"episode {episode_index} JSONL unreadable: {exc}") from exc
     if file_path.suffix == ".parquet":
         pq = _optional_module("pyarrow.parquet")
         if pq is None:
             raise ExportError("reading .parquet episode files requires pyarrow")
-        table = pq.read_table(file_path)
-        return table.to_pylist()
+        try:
+            table = pq.read_table(file_path)
+            return table.to_pylist()
+        except Exception as exc:
+            raise ExportError(f"episode {episode_index} Parquet unreadable: {exc}") from exc
     raise ExportError(f"unsupported episode data extension: {file_path.suffix}")
+
+
+def _read_jsonl_dicts(path: Path, label: str, errors: list[str]) -> list[dict[str, Any]] | None:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except Exception as exc:
+        errors.append(f"{label} unreadable: {exc}")
+        return None
+    out: list[dict[str, Any]] = []
+    bad = False
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except Exception as exc:
+            errors.append(f"{label} line {lineno} is not valid JSON: {exc}")
+            bad = True
+            continue
+        if not isinstance(obj, dict):
+            errors.append(f"{label} line {lineno} must be a JSON object, got {type(obj).__name__}")
+            bad = True
+            continue
+        out.append(obj)
+    return None if bad else out
 
 
 def validate_dataset(dataset_dir: Path | str) -> list[str]:
@@ -795,15 +1029,26 @@ def validate_dataset(dataset_dir: Path | str) -> list[str]:
     root = Path(dataset_dir)
     errors: list[str] = []
 
+    if root.is_symlink():
+        return [f"dataset root must not be a symlink: {root}"]
+
     meta_dir = root / "meta"
+    if meta_dir.is_symlink():
+        return ["meta directory must not be a symlink"]
+
     info_path = meta_dir / "info.json"
     tasks_path = meta_dir / "tasks.jsonl"
     episodes_path = meta_dir / "episodes.jsonl"
     stats_path = meta_dir / "episodes_stats.jsonl"
 
     for req in (info_path, tasks_path, episodes_path, stats_path):
-        if not req.is_file():
-            errors.append(f"missing required metadata file: {req.relative_to(root)}")
+        rel = req.relative_to(root)
+        if req.is_symlink():
+            errors.append(f"metadata file must not be a symlink: {rel}")
+        elif not req.is_file():
+            errors.append(f"missing required metadata file: {rel}")
+        elif _within(root, str(rel)) is None:
+            errors.append(f"metadata file resolves outside dataset root: {rel}")
     if errors:
         return errors
 
@@ -811,16 +1056,30 @@ def validate_dataset(dataset_dir: Path | str) -> list[str]:
         info = json.loads(info_path.read_text(encoding="utf-8"))
     except Exception as exc:
         return [f"meta/info.json is not valid JSON: {exc}"]
+    if not isinstance(info, dict):
+        return [f"meta/info.json must be a JSON object, got {type(info).__name__}"]
 
     if info.get("codebase_version") != LEROBOT_CODEBASE_VERSION:
         errors.append(f"codebase_version must be {LEROBOT_CODEBASE_VERSION!r}, got {info.get('codebase_version')!r}")
     if info.get("robot_type") != ROBOT_TYPE:
         errors.append(f"robot_type must be {ROBOT_TYPE!r}, got {info.get('robot_type')!r}")
     fps = info.get("fps")
-    if fps != _so101_task().control_hz:
-        errors.append(f"fps must be {_so101_task().control_hz}, got {fps!r}")
-    if not isinstance(info.get("chunks_size"), int) or info["chunks_size"] < 1:
-        errors.append(f"invalid chunks_size: {info.get('chunks_size')!r}")
+    want_fps = _so101_task().control_hz
+    if not _is_strict_int(fps) or fps != want_fps:
+        errors.append(f"fps must be {want_fps}, got {fps!r}")
+    chunks_size = info.get("chunks_size")
+    if not _is_strict_int(chunks_size) or chunks_size < 1:
+        errors.append(f"invalid chunks_size: {chunks_size!r}")
+
+    info_total_episodes = info.get("total_episodes")
+    if not _is_strict_int(info_total_episodes) or info_total_episodes < 1:
+        errors.append(f"total_episodes must be >= 1 (non-empty dataset), got {info_total_episodes!r}")
+    info_total_frames = info.get("total_frames")
+    if not _is_strict_int(info_total_frames) or info_total_frames < 1:
+        errors.append(f"total_frames must be >= 1 (non-empty dataset), got {info_total_frames!r}")
+    info_total_tasks = info.get("total_tasks")
+    if not _is_strict_int(info_total_tasks) or info_total_tasks < 1:
+        errors.append(f"total_tasks must be >= 1, got {info_total_tasks!r}")
 
     expected_features = _lerobot_features_spec()
     features = info.get("features")
@@ -839,83 +1098,153 @@ def validate_dataset(dataset_dir: Path | str) -> list[str]:
             if got.get("names") != want["names"]:
                 errors.append(f"feature {feat_name!r} names {got.get('names')!r} != {want['names']!r}")
 
-    tasks = [json.loads(line) for line in tasks_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    if len(tasks) != info.get("total_tasks"):
-        errors.append(f"meta/tasks.jsonl has {len(tasks)} entries, info.json says {info.get('total_tasks')}")
+    tasks = _read_jsonl_dicts(tasks_path, "meta/tasks.jsonl", errors)
+    valid_task_indices: set[int] = set()
+    if tasks is not None:
+        if len(tasks) != info_total_tasks:
+            errors.append(f"meta/tasks.jsonl has {len(tasks)} entries, info.json says {info_total_tasks}")
+        for idx, t_entry in enumerate(tasks):
+            t_idx = t_entry.get("task_index")
+            t_desc = t_entry.get("task")
+            if not _is_strict_int(t_idx) or t_idx < 0:
+                errors.append(f"meta/tasks.jsonl row {idx} has invalid task_index {t_idx!r}")
+            else:
+                valid_task_indices.add(t_idx)
+            if not isinstance(t_desc, str) or not t_desc:
+                errors.append(f"meta/tasks.jsonl row {idx} has invalid task description")
 
-    episodes = [json.loads(line) for line in episodes_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    if len(episodes) != info.get("total_episodes"):
-        errors.append(f"meta/episodes.jsonl has {len(episodes)} entries, info.json says {info.get('total_episodes')}")
+    episodes = _read_jsonl_dicts(episodes_path, "meta/episodes.jsonl", errors)
+    if episodes is not None and len(episodes) != info_total_episodes:
+        errors.append(f"meta/episodes.jsonl has {len(episodes)} entries, info.json says {info_total_episodes}")
 
-    stats_list = [json.loads(line) for line in stats_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    if len(stats_list) != len(episodes):
+    stats_list = _read_jsonl_dicts(stats_path, "meta/episodes_stats.jsonl", errors)
+    if stats_list is not None and episodes is not None and len(stats_list) != len(episodes):
         errors.append(f"meta/episodes_stats.jsonl has {len(stats_list)} entries for {len(episodes)} episodes")
 
     # Optional provenance unit check against SO-101 MJCF limits.
     units: str | None = None
     prov_path = meta_dir / "robocoder_export.json"
-    if prov_path.is_file():
+    if prov_path.is_symlink():
+        errors.append("metadata file must not be a symlink: meta/robocoder_export.json")
+    elif prov_path.is_file():
         try:
             prov = json.loads(prov_path.read_text(encoding="utf-8"))
-            if prov.get("units") in UNITS:
-                units = prov["units"]
         except Exception as exc:
             errors.append(f"meta/robocoder_export.json invalid JSON: {exc}")
+            prov = None
+        if prov is not None:
+            if not isinstance(prov, dict):
+                errors.append("meta/robocoder_export.json must be a JSON object")
+            else:
+                prov_units = prov.get("units")
+                if prov_units in UNITS:
+                    units = prov_units
+                else:
+                    errors.append(f"meta/robocoder_export.json has invalid units: {prov_units!r}")
     lo, hi = _so101_model_ranges()
     unit_lo, unit_hi = _unit_bounds(lo, hi, units) if units else (None, None)
+
+    if episodes is None:
+        return errors
 
     total_frames = 0
     global_idx = 0
     for ep_idx, ep_meta in enumerate(episodes):
-        if ep_meta.get("episode_index") != ep_idx:
-            errors.append(f"episodes.jsonl row {ep_idx} has episode_index={ep_meta.get('episode_index')!r}")
+        ep_meta_idx = ep_meta.get("episode_index")
+        if not _is_strict_int(ep_meta_idx) or ep_meta_idx != ep_idx:
+            errors.append(f"episodes.jsonl row {ep_idx} has episode_index={ep_meta_idx!r}")
         expected_len = ep_meta.get("length")
+        if not _is_strict_int(expected_len) or expected_len < 1:
+            errors.append(f"episodes.jsonl row {ep_idx} has invalid length={expected_len!r}")
         try:
             rows = load_episode_rows(root, ep_idx)
         except Exception as exc:
             errors.append(f"episode {ep_idx} unreadable: {exc}")
+            if _is_strict_int(expected_len) and expected_len > 0:
+                global_idx += expected_len
             continue
         if len(rows) != expected_len:
             errors.append(f"episode {ep_idx} has {len(rows)} rows, episodes.jsonl says {expected_len}")
         total_frames += len(rows)
+
+        ep_start_global_idx = global_idx
+        seen_kinds: set[str] = set()
+
+        def _record(kind: str, msg: str) -> None:
+            if kind not in seen_kinds:
+                seen_kinds.add(kind)
+                errors.append(msg)
+
         for frame_idx, row in enumerate(rows):
+            expected_gidx = ep_start_global_idx + frame_idx
+            if not isinstance(row, dict):
+                _record("non_dict", f"episode {ep_idx} frame {frame_idx} row must be a JSON object")
+                continue
             missing_cols = [c for c in REQUIRED_COLUMNS if c not in row]
             if missing_cols:
-                errors.append(f"episode {ep_idx} frame {frame_idx} missing columns {missing_cols}")
-                break
-            if row["episode_index"] != ep_idx or row["frame_index"] != frame_idx or row["index"] != global_idx:
-                errors.append(f"episode {ep_idx} frame {frame_idx} index mismatch")
-                break
-            if isinstance(fps, int) and fps > 0 and abs(float(row["timestamp"]) - frame_idx / float(fps)) > 1e-4:
-                errors.append(f"episode {ep_idx} frame {frame_idx} timestamp {row['timestamp']} != {frame_idx / fps}")
-                break
+                _record("missing_cols", f"episode {ep_idx} frame {frame_idx} missing columns {missing_cols}")
+                continue
+            if (
+                not _is_strict_int(row["episode_index"])
+                or not _is_strict_int(row["frame_index"])
+                or not _is_strict_int(row["index"])
+                or row["episode_index"] != ep_idx
+                or row["frame_index"] != frame_idx
+                or row["index"] != expected_gidx
+            ):
+                _record("index", f"episode {ep_idx} frame {frame_idx} index mismatch")
+            t_idx = row["task_index"]
+            if not _is_strict_int(t_idx) or (valid_task_indices and t_idx not in valid_task_indices) or t_idx < 0:
+                _record("task_index", f"episode {ep_idx} frame {frame_idx} invalid task_index {t_idx!r}")
+            ts = row["timestamp"]
+            if not _is_finite_number(ts) or (
+                _is_strict_int(fps) and fps > 0 and abs(float(ts) - frame_idx / float(fps)) > 1e-4
+            ):
+                _record("timestamp", f"episode {ep_idx} frame {frame_idx} invalid timestamp {ts!r}")
             for vec_key in ("observation.state", "action"):
                 vec = row[vec_key]
                 if not isinstance(vec, list) or len(vec) != len(JOINT_NAMES) or not all(
-                    isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in vec
+                    _is_finite_number(x) for x in vec
                 ):
-                    errors.append(f"episode {ep_idx} frame {frame_idx} invalid {vec_key}")
-                    break
+                    _record(vec_key, f"episode {ep_idx} frame {frame_idx} invalid {vec_key}")
+                    continue
                 if vec_key == "action" and unit_lo is not None and unit_hi is not None:
                     span = unit_hi - unit_lo
                     tol = np.maximum(1e-3, 1e-4 * span)
                     if any(v < lo_i - t_i or v > hi_i + t_i for v, lo_i, hi_i, t_i in zip(vec, unit_lo, unit_hi, tol)):
-                        errors.append(f"episode {ep_idx} frame {frame_idx} action outside SO-101 {units} limits")
-                        break
-            global_idx += 1
+                        _record("action_bounds", f"episode {ep_idx} frame {frame_idx} action outside SO-101 {units} limits")
 
-        if ep_idx < len(stats_list):
+        global_idx = ep_start_global_idx + len(rows)
+
+        if stats_list is not None and ep_idx < len(stats_list):
             st_entry = stats_list[ep_idx]
-            if st_entry.get("episode_index") != ep_idx:
+            st_ep_idx = st_entry.get("episode_index")
+            if not _is_strict_int(st_ep_idx) or st_ep_idx != ep_idx:
                 errors.append(f"episodes_stats.jsonl row {ep_idx} has wrong episode_index")
-            st = st_entry.get("stats", {})
-            for col in REQUIRED_COLUMNS:
-                if col not in st:
-                    errors.append(f"episodes_stats.jsonl episode {ep_idx} missing stats for {col!r}")
-                elif st[col].get("count") != [len(rows)]:
-                    errors.append(f"episodes_stats.jsonl episode {ep_idx} {col!r} count != [{len(rows)}]")
+            st = st_entry.get("stats")
+            if not isinstance(st, dict):
+                errors.append(f"episodes_stats.jsonl episode {ep_idx} stats must be an object")
+            else:
+                for col in REQUIRED_COLUMNS:
+                    col_st = st.get(col)
+                    if not isinstance(col_st, dict):
+                        errors.append(f"episodes_stats.jsonl episode {ep_idx} missing stats for {col!r}")
+                        continue
+                    if col_st.get("count") != [len(rows)]:
+                        errors.append(f"episodes_stats.jsonl episode {ep_idx} {col!r} count != [{len(rows)}]")
+                    want_dim = len(JOINT_NAMES) if col in ("observation.state", "action") else 1
+                    for stat_key in ("min", "max", "mean", "std"):
+                        vals = col_st.get(stat_key)
+                        if (
+                            not isinstance(vals, list)
+                            or len(vals) != want_dim
+                            or not all(_is_finite_number(v) for v in vals)
+                        ):
+                            errors.append(
+                                f"episodes_stats.jsonl episode {ep_idx} {col!r} invalid {stat_key!r} stats"
+                            )
 
-    if total_frames != info.get("total_frames"):
-        errors.append(f"total_frames {total_frames} != meta/info.json total_frames {info.get('total_frames')}")
+    if total_frames != info_total_frames:
+        errors.append(f"total_frames {total_frames} != meta/info.json total_frames {info_total_frames}")
 
     return errors
