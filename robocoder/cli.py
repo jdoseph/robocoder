@@ -659,8 +659,18 @@ def cmd_leak_audit(args: argparse.Namespace) -> int:
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
+    from robocoder.types import RunResult
+    from robocoder.verify import resolve_result, verify_result
+
     target_path = Path(args.target)
-    if args.submission or args.verdict_out is not None or args.json or target_path.is_dir():
+    results_dir = Path(args.results_dir)
+    is_submission = bool(args.submission or args.verdict_out is not None)
+    if not is_submission and target_path.is_dir():
+        # Prefer submission mode when target contains result.json or does not match a result under --results-dir.
+        if (target_path / "result.json").is_file() or resolve_result(args.target, results_dir) is None:
+            is_submission = True
+
+    if is_submission:
         from robocoder.submissions import STATUS_VERIFIED, format_verdict, validate_submission
 
         verdict = validate_submission(
@@ -674,10 +684,6 @@ def cmd_verify(args: argparse.Namespace) -> int:
             print(format_verdict(verdict))
         return 0 if verdict.status == STATUS_VERIFIED else 2
 
-    from robocoder.types import RunResult
-    from robocoder.verify import resolve_result, verify_result
-
-    results_dir = Path(args.results_dir)
     path = resolve_result(args.target, results_dir)
     if path is None:
         print(f"MISMATCH: no result found for {args.target!r} (path or run id under {results_dir})", file=sys.stderr)
@@ -690,11 +696,23 @@ def cmd_verify(args: argparse.Namespace) -> int:
         print(f"MISMATCH: {path}: not a readable result ({type(exc).__name__}: {exc})", file=sys.stderr)
         return 2
     rep = verify_result(run, results_dir, replay=not args.no_replay)
-    print(f"{rep.status} {run.run_id} ({run.agent}, {run.task}); {rep.seeds_replayed} seeds re-run")
-    for p in rep.problems:
-        print(f"  problem: {p}")
-    for n in rep.notes:
-        print(f"  note: {n}")
+    if args.json:
+        print(json.dumps({
+            "run_id": run.run_id,
+            "agent": run.agent,
+            "task": run.task,
+            "status": rep.status,
+            "ok": rep.ok,
+            "seeds_replayed": rep.seeds_replayed,
+            "problems": rep.problems,
+            "notes": rep.notes,
+        }, indent=2))
+    else:
+        print(f"{rep.status} {run.run_id} ({run.agent}, {run.task}); {rep.seeds_replayed} seeds re-run")
+        for p in rep.problems:
+            print(f"  problem: {p}")
+        for n in rep.notes:
+            print(f"  note: {n}")
     return 0 if rep.ok else 2
 
 

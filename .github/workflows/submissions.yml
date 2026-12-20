@@ -28,6 +28,92 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Enforce PR scope before installing PR code
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 - <<'PY'
+          # Stdlib-only pre-install scope gate: never import or install PR code before proving
+          # the PR only modifies files under submissions/<name>/.
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path, PurePosixPath
+
+          out_dir = Path("submission-verdicts")
+          out_dir.mkdir(parents=True, exist_ok=True)
+          allowed_root = {"README.md", ".gitkeep"}
+
+          # On pull_request merge commits, HEAD^1 is the exact merged base (immune to base-branch drift).
+          parents = subprocess.run(
+              ["git", "rev-list", "--parents", "-n", "1", "HEAD"],
+              check=True,
+              capture_output=True,
+              text=True,
+          ).stdout.strip().split()
+          base = parents[1] if len(parents) >= 3 else os.environ.get("BASE_SHA", "").strip()
+          if not base:
+              print("REJECTED: could not determine pull_request base commit", file=sys.stderr)
+              sys.exit(2)
+
+          raw = subprocess.run(
+              ["git", "diff", "--no-renames", "-z", "--name-only", base, "HEAD"],
+              check=True,
+              capture_output=True,
+          ).stdout
+          changed = [p.decode("utf-8", "replace") for p in raw.split(b"\x00") if p]
+
+          outside, stray, symlinks = [], [], []
+          root = Path("submissions")
+          if root.is_symlink():
+              symlinks.append("submissions/ must not be a symlink")
+          for rel in changed:
+              if "\x00" in rel or "\\" in rel or rel.startswith("/"):
+                  outside.append(rel)
+                  continue
+              parts = PurePosixPath(rel).parts
+              if not parts or ".." in parts or parts[0] != "submissions":
+                  outside.append(rel)
+                  continue
+              if len(parts) == 1:
+                  stray.append(rel)
+                  continue
+              if len(parts) == 2:
+                  if parts[1] not in allowed_root:
+                      stray.append(rel)
+                  elif (root / parts[1]).is_symlink():
+                      symlinks.append(f"symlinks are not allowed under submissions/: {rel}")
+
+          errors = list(symlinks)
+          if outside:
+              shown = ", ".join(outside[:10]) + ("..." if len(outside) > 10 else "")
+              errors.append(
+                  "submission PRs may only add or modify files under submissions/<name>/; "
+                  f"unexpected changes outside submissions/: {shown}"
+              )
+          if stray:
+              shown = ", ".join(stray[:10]) + ("..." if len(stray) > 10 else "")
+              errors.append(f"files under submissions/ must be placed inside submissions/<name>/: {shown}")
+
+          if errors:
+              (out_dir / "index.json").write_text(
+                  json.dumps({"schema_version": 1, "submissions": [], "scope_errors": errors}, indent=2) + "\n",
+                  encoding="utf-8",
+              )
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  lines = ["## Submission Verification", "", "**Rejected before verification:**", ""]
+                  for err in errors:
+                      safe = " ".join(err.replace("\r", " ").replace("\n", " ").split()).replace("|", "\\|").replace("`", "'")
+                      lines.append(f"- {safe}")
+                  Path(summary_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+              for err in errors:
+                  print(f"REJECTED: {err}", file=sys.stderr)
+              sys.exit(2)
+          PY
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -88,56 +174,75 @@ jobs:
           from pathlib import Path
 
           from robocoder.submissions import (
+              STATUS_REJECTED,
               STATUS_VERIFIED,
+              RejectionReason,
               SubmissionVerdict,
               discover_submissions,
               plan_pr_verification,
+              render_summary_markdown,
               validate_submission_name,
+              write_verdict,
               write_verdicts_index,
           )
 
           out_dir = Path("submission-verdicts")
-          out_dir.mkdir(parents=True, exist_ok=True)
+          verdicts_dir = out_dir / "verdicts"
+          verdicts_dir.mkdir(parents=True, exist_ok=True)
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
           event = os.environ.get("EVENT_NAME", "")
           targets: list[str] = []
+          scope_errors: list[str] = []
 
           if event == "pull_request":
-              base_sha = os.environ.get("BASE_SHA", "").strip()
-              if not base_sha:
-                  print("REJECTED: missing pull_request base SHA", file=sys.stderr)
-                  sys.exit(2)
-              changed_raw = subprocess.run(
-                  ["git", "diff", "-z", "--name-only", base_sha, "HEAD"],
+              parents = subprocess.run(
+                  ["git", "rev-list", "--parents", "-n", "1", "HEAD"],
                   check=True,
                   capture_output=True,
-              ).stdout
-              changed = [p.decode("utf-8", "replace") for p in changed_raw.split(b"\x00") if p]
-              targets, scope_errors = plan_pr_verification(changed, Path("submissions"))
-              if scope_errors:
-                  for err in scope_errors:
-                      print(f"REJECTED: {err}", file=sys.stderr)
-                  sys.exit(2)
+                  text=True,
+              ).stdout.strip().split()
+              base = parents[1] if len(parents) >= 3 else os.environ.get("BASE_SHA", "").strip()
+              if not base:
+                  scope_errors = ["missing pull_request base commit"]
+              else:
+                  changed_raw = subprocess.run(
+                      ["git", "diff", "--no-renames", "-z", "--name-only", base, "HEAD"],
+                      check=True,
+                      capture_output=True,
+                  ).stdout
+                  changed = [p.decode("utf-8", "replace") for p in changed_raw.split(b"\x00") if p]
+                  targets, scope_errors = plan_pr_verification(changed, Path("submissions"))
           else:
               single = os.environ.get("INPUT_SUBMISSION", "").strip()
               if single:
                   err = validate_submission_name(single)
                   if err is not None:
-                      print(f"REJECTED: {err}", file=sys.stderr)
-                      sys.exit(2)
-                  targets = [single]
+                      scope_errors = [err]
+                  else:
+                      targets = [single]
               else:
                   targets = [p.name for p in discover_submissions(Path("submissions"))]
+
+          if scope_errors:
+              write_verdicts_index([], out_dir / "index.json")
+              if summary_path:
+                  Path(summary_path).write_text(render_summary_markdown([], scope_errors), encoding="utf-8")
+              for err in scope_errors:
+                  print(f"REJECTED: {err}", file=sys.stderr)
+              sys.exit(2)
 
           if not targets:
               print("No submission bundles to verify.")
               write_verdicts_index([], out_dir / "index.json")
+              if summary_path:
+                  Path(summary_path).write_text(render_summary_markdown([]), encoding="utf-8")
               sys.exit(0)
 
           verdicts: list[SubmissionVerdict] = []
           any_rejected = False
           for name in targets:
               sub_dir = Path("submissions") / name
-              verdict_file = out_dir / f"{name}.json"
+              verdict_file = verdicts_dir / f"{name}.json"
               proc = subprocess.run(
                   [
                       ".venv/bin/robocoder",
@@ -151,31 +256,25 @@ jobs:
               )
               if verdict_file.is_file():
                   verdict = SubmissionVerdict.from_json(verdict_file.read_text(encoding="utf-8"))
-                  verdicts.append(verdict)
-                  if verdict.status != STATUS_VERIFIED:
-                      any_rejected = True
               else:
-                  any_rejected = True
-              if proc.returncode != 0:
+                  verdict = SubmissionVerdict(
+                      submission=name,
+                      status=STATUS_REJECTED,
+                      reasons=[
+                          RejectionReason(
+                              "verify_error",
+                              f"robocoder verify exited with code {proc.returncode} without writing a verdict",
+                          )
+                      ],
+                  )
+                  write_verdict(verdict, verdict_file)
+              verdicts.append(verdict)
+              if verdict.status != STATUS_VERIFIED or proc.returncode != 0:
                   any_rejected = True
 
           write_verdicts_index(verdicts, out_dir / "index.json")
-
-          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
           if summary_path:
-              lines = [
-                  "## Submission Verification",
-                  "",
-                  "| Submission | Status | Task | Run ID | Ranking Eligible | Reasons |",
-                  "|---|---|---|---|---|---|",
-              ]
-              for v in verdicts:
-                  reasons_txt = "; ".join(f"`{r.code}`: {r.message}" for r in v.reasons) or "-"
-                  lines.append(
-                      f"| `{v.submission}` | **{v.status}** | `{v.task or '-'}` | `{v.run_id or '-'}` | "
-                      f"{'yes' if v.ranking_eligible else 'no'} | {reasons_txt} |"
-                  )
-              Path(summary_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+              Path(summary_path).write_text(render_summary_markdown(verdicts), encoding="utf-8")
 
           if any_rejected:
               sys.exit(1)

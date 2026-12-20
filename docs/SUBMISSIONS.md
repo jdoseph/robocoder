@@ -58,7 +58,7 @@ Rules for `<name>` and bundle contents:
 
 ## What CI Checks (`.github/workflows/submissions.yml`)
 
-When a PR touches `submissions/**`, `.github/workflows/submissions.yml` runs on `ubuntu-latest` with read-only permissions (`contents: read`), installs the locked dependency set from `requirements.lock`, verifies the environment with `robocoder env-check`, enables the `bwrap` sandbox jail, and runs `robocoder verify --submission` on every added or updated `submissions/<name>/` directory.
+When a PR touches `submissions/**`, `.github/workflows/submissions.yml` runs on `ubuntu-latest` with read-only permissions (`contents: read`). **Before** installing or importing any code from the PR checkout, a stdlib-only pre-install scope check diffs the PR with `git diff --no-renames` against the merged base (`HEAD^1`) and rejects any PR that modifies files outside `submissions/`, adds stray files directly under `submissions/`, or uses symlinks. Only after the PR passes the scope check does the workflow install the locked dependency set from `requirements.lock`, verify the environment with `robocoder env-check`, enable the `bwrap` sandbox jail, and run `robocoder verify --submission` on every added or updated `submissions/<name>/` directory.
 
 A submission is **VERIFIED** only if every check passes:
 
@@ -66,14 +66,14 @@ A submission is **VERIFIED** only if every check passes:
 |---|---|---|
 | Submission folder name | `invalid_submission_name` | Empty, hidden (`.` prefix), spaces, path separators, or disallowed characters |
 | Required files & containment | `missing_files` | Missing folder, missing `result.json`, missing `replays/...` bundle, symlinks anywhere in the bundle, or `replay_file` escaping `submissions/<name>/` |
-| Result schema | `invalid_result` | Malformed JSON, invalid `RunResult` structure, missing `run_id`, or `result.json` exceeding 16 MiB |
-| Task & version match | `unknown_task`, `task_version_mismatch` | Unknown or non-official (custom) task name, missing/wrong `task_version`, or missing/mismatched `task_hash` against the current repo |
+| Result schema & size caps | `invalid_result` | Malformed/deeply nested JSON, invalid `RunResult` structure, missing `run_id`, `result.json` > 16 MiB, or compressed replay bundle > 8 MiB |
+| Task & version match | `unknown_task`, `task_version_mismatch` | Unknown or non-official (custom) task name, regraded run (`regrades` non-empty), missing/wrong `task_version`, or missing/mismatched `task_hash` against the current repo |
 | Leak audit | `leak_flag` | Missing `leak_audit` or any `status != "clean"` (including `flagged`) on the run summary, any attempt, or any agent error |
 | Hash chain | `bad_hash_chain` | Missing/malformed chain, older `digest_version`, modified `result.json` fields (`result_sha256` mismatch), broken attempt link/head hashes, or modified replay bytes |
 | Provenance | `incomplete_provenance` | Missing provenance, unresolved model, missing CLI version or `max_attempts`, dirty harness checkout (`harness_dirty != false`), or non-40-hex `harness_git_sha` |
-| Deterministic replay | `replay_mismatch` | Re-running each stored controller inside the sandbox on the official visible seeds (`0, 1, 2`) disagrees with stored pass/fail, `action_log_sha256`, `trajectory_sha256`, score consistency, or held-out bundle digests |
+| Deterministic replay & held-out consistency | `replay_mismatch` | Re-running each stored controller inside the sandbox on the official visible seeds (`0, 1, 2`) disagrees with stored pass/fail, `action_log_sha256`, `trajectory_sha256`, score consistency, or held-out bundle digests (including `passed=True` / `solved=True` without `heldout_passed=True` and a matching bundle held-out digest) |
 
-Any pre-committed `verdict.json` inside `submissions/<name>/` is ignored; CI always computes verdicts fresh from `result.json` + `replays/` and uploads them in the `submission-verdicts` workflow artifact (`<name>.json` per submission plus `index.json`).
+Any pre-committed `verdict.json` inside `submissions/<name>/` is ignored; CI always computes verdicts fresh from `result.json` + `replays/` and uploads them in the `submission-verdicts` workflow artifact (`verdicts/<name>.json` per submission plus `index.json`).
 
 ## Machine-Readable Verdict JSON
 
@@ -98,16 +98,17 @@ Any pre-committed `verdict.json` inside `submissions/<name>/` is ignored; CI alw
   "solved": true,
   "score": 1.0,
   "heldout_mode": "public-dev",
+  "heldout_verified": false,
   "ranking_eligible": false,
   "seeds_replayed": 3,
   "verified_at": "2026-12-20T00:30:00Z"
 }
 ```
 
-When rejected, `status` is `"REJECTED"`, `ranking_eligible` is always `false`, and `reasons` contains one or more `{"code": "...", "message": "..."}` entries explaining every failure in plain English.
+When rejected, `status` is `"REJECTED"`, `heldout_verified` and `ranking_eligible` are always `false`, and `reasons` contains one or more `{"code": "...", "message": "..."}` entries explaining every failure in plain English.
 
 ## Ranking Rule
 
-**Only `VERIFIED` submissions may ever be ranked.** `robocoder.submissions.is_verified_submission(verdict)` checks `status == "VERIFIED"` with no rejection reasons, and `robocoder.submissions.can_rank(verdict)` additionally requires `ranking_eligible == true` (salted held-out seeds, complete provenance, clean leak audit, and a complete run).
+**Only `VERIFIED` submissions may ever be ranked.** `robocoder.submissions.is_verified_submission(verdict)` checks `status == "VERIFIED"` with no rejection reasons, and `robocoder.submissions.can_rank(verdict)` additionally requires `ranking_eligible == true` (salted held-out seeds verified against a matching local salt so `heldout_verified == true`, complete provenance, clean leak audit, and a complete run).
 
-Because outside submitters do not have the maintainer's private held-out salt, self-submitted PR runs using `public-dev` seeds can achieve `status: "VERIFIED"` (confirming hash chain, leak audit, provenance, and visible-seed replay) with `ranking_eligible: false`. Official leaderboard ranking requires salted held-out grading; integrating verified submissions into `robocoder/leaderboard.py` and the web viewer is planned for the follow-up slice.
+Because outside submitters and public PR CI runners do not hold the maintainer's private held-out salt, self-submitted PR runs (even ones claiming `heldout_mode: "salted"`) always receive `heldout_verified: false` and `ranking_eligible: false` in PR CI. Official leaderboard ranking requires maintainer-side verification with the official held-out salt; integrating verified submissions into `robocoder/leaderboard.py` and the web viewer is planned for the follow-up slice.

@@ -6,12 +6,14 @@ A submission directory under ``submissions/<name>/`` must contain:
 
 Validation is fail-closed and never trusts any pre-existing ``verdict.json`` inside the bundle. Only submissions whose
 verdict has ``status == "VERIFIED"`` (and empty ``reasons``) may ever be considered for leaderboard ranking; ranking
-additionally requires ``ranking_eligible`` (salted held-out seeds, complete provenance, no leak flags, complete run).
+additionally requires ``ranking_eligible`` (salted held-out seeds verified against a matching local salt, complete
+provenance, no leak flags, and a complete run).
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -19,7 +21,8 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Sequence
 
-from robocoder.chain import verify_chain
+from robocoder.chain import _gunzip_capped, verify_chain
+from robocoder.heldout import MODE_SALTED, resolve_heldout_config
 from robocoder.integrity import is_publishable, provenance_complete
 from robocoder.loop import atomic_write_text
 from robocoder.tasks import TASKS
@@ -36,9 +39,45 @@ STATUS_VERIFIED = "VERIFIED"
 STATUS_REJECTED = "REJECTED"
 
 MAX_RESULT_BYTES = 16 * 1024 * 1024  # cap result.json size before reading into memory
+MAX_REPLAY_COMPRESSED_BYTES = 8 * 1024 * 1024  # cap compressed attempt bundle before reading into memory
 _SUBMISSION_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
 _IGNORED_ROOT_ENTRIES = {"README.md", ".gitkeep", "verdicts.json", "index.json"}
+PR_ALLOWED_ROOT_FILES = frozenset({"README.md", ".gitkeep"})
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"non-finite JSON constant not allowed: {token!r}")
+
+
+def _opt_str(data: dict[str, Any], key: str) -> str | None:
+    val = data.get(key)
+    if val is not None and not isinstance(val, str):
+        raise ValueError(f"verdict {key!r} must be a string or null")
+    return val
+
+
+def _opt_bool(data: dict[str, Any], key: str) -> bool | None:
+    val = data.get(key)
+    if val is not None and type(val) is not bool:
+        raise ValueError(f"verdict {key!r} must be a boolean or null")
+    return val
+
+
+def _opt_int(data: dict[str, Any], key: str) -> int | None:
+    val = data.get(key)
+    if val is not None and type(val) is not int:
+        raise ValueError(f"verdict {key!r} must be an integer or null")
+    return val
+
+
+def _opt_finite_float(data: dict[str, Any], key: str) -> float | None:
+    val = data.get(key)
+    if val is None:
+        return None
+    if type(val) not in (int, float) or not math.isfinite(float(val)):
+        raise ValueError(f"verdict {key!r} must be a finite number or null")
+    return float(val)
 
 
 @dataclass(frozen=True)
@@ -71,6 +110,7 @@ class SubmissionVerdict:
     solved: bool | None = None
     score: float | None = None
     heldout_mode: str | None = None
+    heldout_verified: bool = False
     ranking_eligible: bool = False
     seeds_replayed: int = 0
     verified_at: str = ""
@@ -96,6 +136,7 @@ class SubmissionVerdict:
             "solved": self.solved,
             "score": self.score,
             "heldout_mode": self.heldout_mode,
+            "heldout_verified": self.heldout_verified,
             "ranking_eligible": self.ranking_eligible,
             "seeds_replayed": self.seeds_replayed,
             "verified_at": self.verified_at,
@@ -131,30 +172,40 @@ class SubmissionVerdict:
         seeds_replayed = data.get("seeds_replayed", 0)
         if type(seeds_replayed) is not int or seeds_replayed < 0:
             raise ValueError(f"invalid seeds_replayed: {seeds_replayed!r}")
-        ranking_eligible = bool(data.get("ranking_eligible", False)) and status == STATUS_VERIFIED and not reasons
+        raw_ho_verified = data.get("heldout_verified", False)
+        if type(raw_ho_verified) is not bool:
+            raise ValueError(f"verdict 'heldout_verified' must be a boolean, got {raw_ho_verified!r}")
+        raw_eligible = data.get("ranking_eligible", False)
+        if type(raw_eligible) is not bool:
+            raise ValueError(f"verdict 'ranking_eligible' must be a boolean, got {raw_eligible!r}")
+        verified_at = data.get("verified_at", "")
+        if not isinstance(verified_at, str):
+            raise ValueError("verdict 'verified_at' must be a string")
+        ranking_eligible = raw_eligible and status == STATUS_VERIFIED and not reasons
         return SubmissionVerdict(
             schema_version=schema_version,
             submission=submission,
             status=status,
             reasons=reasons,
             notes=list(raw_notes),
-            run_id=data.get("run_id"),
-            agent=data.get("agent"),
-            model=data.get("model"),
-            task=data.get("task"),
-            task_version=data.get("task_version"),
-            task_hash=data.get("task_hash"),
-            solved=data.get("solved"),
-            score=data.get("score"),
-            heldout_mode=data.get("heldout_mode"),
+            run_id=_opt_str(data, "run_id"),
+            agent=_opt_str(data, "agent"),
+            model=_opt_str(data, "model"),
+            task=_opt_str(data, "task"),
+            task_version=_opt_int(data, "task_version"),
+            task_hash=_opt_str(data, "task_hash"),
+            solved=_opt_bool(data, "solved"),
+            score=_opt_finite_float(data, "score"),
+            heldout_mode=_opt_str(data, "heldout_mode"),
+            heldout_verified=raw_ho_verified and status == STATUS_VERIFIED and not reasons,
             ranking_eligible=ranking_eligible,
             seeds_replayed=seeds_replayed,
-            verified_at=str(data.get("verified_at", "")),
+            verified_at=verified_at,
         )
 
     @staticmethod
     def from_json(text: str) -> SubmissionVerdict:
-        return SubmissionVerdict.from_dict(json.loads(text))
+        return SubmissionVerdict.from_dict(json.loads(text, parse_constant=_reject_json_constant))
 
 
 def is_verified_submission(verdict: SubmissionVerdict) -> bool:
@@ -163,7 +214,7 @@ def is_verified_submission(verdict: SubmissionVerdict) -> bool:
 
 
 def can_rank(verdict: SubmissionVerdict) -> bool:
-    """Only VERIFIED submissions that also satisfy ranking eligibility (salted + clean provenance) may ever be ranked."""
+    """Only VERIFIED submissions that also satisfy ranking eligibility (salted + verified held-out + clean provenance) may ever be ranked."""
     return is_verified_submission(verdict) and bool(verdict.ranking_eligible)
 
 
@@ -171,7 +222,7 @@ def validate_submission_name(name: str) -> str | None:
     """Return an error string if ``name`` is not a safe submission folder slug, else None."""
     if not name or name in (".", ".."):
         return f"invalid submission name {name!r}"
-    if "/" in name or "\\" in name:
+    if "/" in name or "\\" in name or "\x00" in name:
         return f"submission name must not contain path separators: {name!r}"
     if not _SUBMISSION_NAME_RE.fullmatch(name):
         return (
@@ -201,16 +252,16 @@ def _find_symlinks(root: Path) -> list[str]:
     return links
 
 
-def _check_replay_files(run: RunResult, root: Path) -> tuple[list[RejectionReason], set[Any]]:
+def _check_replay_files(run: RunResult, root: Path) -> tuple[list[RejectionReason], set[str]]:
     """Verify every replay_file referenced by ``run.chain`` exists inside ``root`` without path traversal."""
     reasons: list[RejectionReason] = []
-    missing_attempts: set[Any] = set()
+    missing_tags: set[str] = set()
     chain = run.chain
     if not isinstance(chain, dict):
-        return [RejectionReason("bad_hash_chain", "result.json has no hash chain")], missing_attempts
+        return [RejectionReason("bad_hash_chain", "result.json has no hash chain")], missing_tags
     attempts = chain.get("attempts")
     if not isinstance(attempts, list) or not attempts or not all(isinstance(e, dict) for e in attempts):
-        return [RejectionReason("bad_hash_chain", "result.json has an empty or malformed hash chain")], missing_attempts
+        return [RejectionReason("bad_hash_chain", "result.json has an empty or malformed hash chain")], missing_tags
     resolved_root = root.resolve()
     for e in attempts:
         n = e.get("attempt")
@@ -218,27 +269,45 @@ def _check_replay_files(run: RunResult, root: Path) -> tuple[list[RejectionReaso
         rel = e.get("replay_file")
         if not isinstance(rel, str) or not rel:
             reasons.append(RejectionReason("missing_files", f"{tag}: missing replay_file path in hash chain"))
-            missing_attempts.add(n)
+            missing_tags.add(tag)
             continue
-        if rel.startswith("/") or "\\" in rel or ".." in PurePosixPath(rel).parts:
+        if "\x00" in rel or rel.startswith("/") or "\\" in rel or ".." in PurePosixPath(rel).parts:
             reasons.append(RejectionReason("missing_files", f"{tag}: replay_file {rel!r} escapes submission directory"))
-            missing_attempts.add(n)
+            missing_tags.add(tag)
             continue
-        candidate = (resolved_root / rel).resolve()
         try:
+            candidate = (resolved_root / rel).resolve()
             candidate.relative_to(resolved_root)
-        except ValueError:
-            reasons.append(RejectionReason("missing_files", f"{tag}: replay_file {rel!r} escapes submission directory"))
-            missing_attempts.add(n)
+            is_file = candidate.is_file()
+            size = candidate.stat().st_size if is_file else 0
+        except (ValueError, OSError):
+            reasons.append(RejectionReason("missing_files", f"{tag}: replay_file {rel!r} is invalid or escapes submission directory"))
+            missing_tags.add(tag)
             continue
-        if not candidate.is_file():
+        if not is_file:
             reasons.append(RejectionReason("missing_files", f"{tag}: missing replay file {rel!r}"))
-            missing_attempts.add(n)
-    return reasons, missing_attempts
+            missing_tags.add(tag)
+            continue
+        if size > MAX_REPLAY_COMPRESSED_BYTES:
+            reasons.append(
+                RejectionReason(
+                    "invalid_result",
+                    f"{tag}: replay file {rel!r} exceeds {MAX_REPLAY_COMPRESSED_BYTES} byte compressed limit",
+                )
+            )
+            missing_tags.add(tag)
+    return reasons, missing_tags
 
 
 def _check_task_and_version(run: RunResult) -> list[RejectionReason]:
     reasons: list[RejectionReason] = []
+    if run.regrades:
+        reasons.append(
+            RejectionReason(
+                "task_version_mismatch",
+                "regraded runs are not accepted as outside submissions; submit a fresh run graded under the current task version",
+            )
+        )
     task = TASKS.get(run.task)
     if task is None:
         known = ", ".join(sorted(TASKS))
@@ -309,6 +378,51 @@ def _check_leak_flags(run: RunResult) -> list[RejectionReason]:
     return reasons
 
 
+def _check_heldout_consistency(run: RunResult, root: Path) -> list[RejectionReason]:
+    """Reject attempts/rows whose held-out verdict contradicts ``passed``/``solved`` or omits a bundle held-out digest."""
+    reasons: list[RejectionReason] = []
+    if run.solved and run.heldout_passed is not True:
+        reasons.append(
+            RejectionReason(
+                "replay_mismatch",
+                f"row records solved=True but heldout_passed={run.heldout_passed!r} (must be True)",
+            )
+        )
+    by_n = {e.get("attempt"): e for e in (run.chain or {}).get("attempts", []) if isinstance(e, dict) and type(e.get("attempt")) is int}
+    resolved_root = root.resolve()
+    for a in run.attempts:
+        if a.passed and a.heldout_passed is not True:
+            reasons.append(
+                RejectionReason(
+                    "replay_mismatch",
+                    f"attempt {a.attempt}: records passed=True but heldout_passed={a.heldout_passed!r} (must be True)",
+                )
+            )
+        if a.passed or a.heldout_passed is not None:
+            entry = by_n.get(a.attempt)
+            if entry is not None and isinstance(entry.get("replay_file"), str):
+                try:
+                    bundle = json.loads(_gunzip_capped((resolved_root / entry["replay_file"]).read_bytes()))
+                except Exception:
+                    continue
+                ho = bundle.get("heldout")
+                if not isinstance(ho, dict) or type(ho.get("failed")) is not int or type(ho.get("total")) is not int or ho["total"] < 1:
+                    reasons.append(
+                        RejectionReason(
+                            "replay_mismatch",
+                            f"attempt {a.attempt}: records a held-out verdict but replay bundle has no held-out digest",
+                        )
+                    )
+                elif a.heldout_passed is not None and (ho["failed"] == 0) != bool(a.heldout_passed):
+                    reasons.append(
+                        RejectionReason(
+                            "replay_mismatch",
+                            f"attempt {a.attempt}: row says heldout_passed={a.heldout_passed} but bundle records {ho['failed']}/{ho['total']} held-out failures",
+                        )
+                    )
+    return reasons
+
+
 def _provenance_problems(run: RunResult) -> list[str]:
     p = run.provenance
     if p is None:
@@ -327,6 +441,14 @@ def _provenance_problems(run: RunResult) -> list[str]:
     return issues
 
 
+def _heldout_salt_matches(run: RunResult) -> bool:
+    """True iff this verifier holds the matching salted held-out config for ``run``."""
+    if run.heldout_mode != MODE_SALTED or not run.heldout_salt_fingerprint:
+        return False
+    cfg = resolve_heldout_config(round_id=run.heldout_round)
+    return cfg.mode == MODE_SALTED and cfg.salt_fingerprint == run.heldout_salt_fingerprint
+
+
 def validate_submission(
     submission_dir: Path | str,
     *,
@@ -335,7 +457,7 @@ def validate_submission(
 ) -> SubmissionVerdict:
     """Validate a single submission directory ``submissions/<name>/`` and optionally write its JSON verdict."""
     sub_path = Path(submission_dir)
-    name = sub_path.name
+    name = Path.cwd().name if sub_path == Path(".") else sub_path.name
     reasons: list[RejectionReason] = []
     notes: list[str] = []
 
@@ -343,15 +465,27 @@ def validate_submission(
         run: RunResult | None = None,
         *,
         seeds_replayed: int = 0,
+        heldout_verified: bool = False,
     ) -> SubmissionVerdict:
         status = STATUS_VERIFIED if not reasons else STATUS_REJECTED
         incomplete = bool(run and run.stopped_reason and not run.solved)
-        eligible = bool(run is not None and status == STATUS_VERIFIED and is_publishable(run) and not incomplete)
+        eligible = bool(
+            run is not None
+            and status == STATUS_VERIFIED
+            and heldout_verified
+            and is_publishable(run)
+            and not incomplete
+        )
         if status == STATUS_VERIFIED and run is not None:
-            if run.heldout_mode != "salted":
+            if run.heldout_mode != MODE_SALTED:
                 notes.append(
                     f"verified on visible seeds (heldout_mode={run.heldout_mode!r}); "
                     "not ranking-eligible until graded with salted held-out seeds"
+                )
+            elif not heldout_verified:
+                notes.append(
+                    "held-out seeds were not verified (matching held-out salt unavailable or --no-replay); "
+                    "not ranking-eligible until verified with the official held-out salt"
                 )
             elif incomplete:
                 notes.append(f"verified incomplete run (stopped_reason={run.stopped_reason!r}); not ranking-eligible")
@@ -369,6 +503,7 @@ def validate_submission(
             solved=run.solved if run else None,
             score=run.score if run else None,
             heldout_mode=run.heldout_mode if run else None,
+            heldout_verified=heldout_verified and status == STATUS_VERIFIED,
             ranking_eligible=eligible,
             seeds_replayed=seeds_replayed,
             verified_at=_utc_now(),
@@ -405,14 +540,14 @@ def validate_submission(
             reasons.append(RejectionReason("invalid_result", f"{RESULT_FILENAME} exceeds {MAX_RESULT_BYTES} byte limit"))
             return _finish()
         run = RunResult.from_json(result_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, RecursionError) as exc:
         reasons.append(RejectionReason("invalid_result", f"unreadable or invalid {RESULT_FILENAME}: {type(exc).__name__}: {exc}"))
         return _finish()
 
     if not isinstance(run.run_id, str) or not run.run_id.strip():
         reasons.append(RejectionReason("invalid_result", f"{RESULT_FILENAME} has an empty or invalid run_id"))
 
-    file_reasons, missing_attempts = _check_replay_files(run, sub_path)
+    file_reasons, missing_tags = _check_replay_files(run, sub_path)
     reasons.extend(file_reasons)
     reasons.extend(_check_task_and_version(run))
     reasons.extend(_check_leak_flags(run))
@@ -421,7 +556,7 @@ def validate_submission(
     if isinstance(run.chain, dict) and isinstance(run.chain.get("attempts"), list) and run.chain["attempts"]:
         for prob in verify_chain(run, sub_path):
             if "replay file missing or outside results dir" in prob and any(
-                prob.startswith(f"attempt {n}:") for n in missing_attempts
+                prob.startswith(f"{tag}:") for tag in missing_tags
             ):
                 continue
             reasons.append(RejectionReason("bad_hash_chain", prob))
@@ -433,15 +568,22 @@ def validate_submission(
         elif not any(r.code == "bad_hash_chain" for r in reasons):
             reasons.append(RejectionReason("incomplete_provenance", "provenance incomplete"))
 
-    # Only run full replay when structural, task, leak, chain, and provenance checks all pass.
+    # Only run held-out consistency + replay when structural, task, leak, chain, and provenance checks all pass.
     if reasons:
+        return _finish(run)
+
+    ho_reasons = _check_heldout_consistency(run, sub_path)
+    reasons.extend(ho_reasons)
+    if ho_reasons and replay:
         return _finish(run)
 
     rep = verify_result(run, sub_path, replay=replay)
     notes.extend(rep.notes)
     for prob in rep.problems:
         reasons.append(RejectionReason("replay_mismatch", prob))
-    return _finish(run, seeds_replayed=rep.seeds_replayed)
+
+    heldout_verified = bool(replay and not reasons and rep.ok and _heldout_salt_matches(run))
+    return _finish(run, seeds_replayed=rep.seeds_replayed, heldout_verified=heldout_verified)
 
 
 def discover_submissions(submissions_root: Path | str) -> list[Path]:
@@ -458,38 +600,49 @@ def discover_submissions(submissions_root: Path | str) -> list[Path]:
     return out
 
 
-PR_ALLOWED_ROOT_FILES = frozenset({"README.md", ".gitkeep"})
-
-
 def plan_pr_verification(
     changed_paths: Sequence[str],
     submissions_root: Path | str = SUBMISSIONS_DIR,
 ) -> tuple[list[str], list[str]]:
     """Determine which ``submissions/<name>/`` folders to verify from a PR's changed file list.
 
-    Returns ``(targets, errors)``. Rejects PRs that modify files outside ``submissions/`` or add stray files directly
-    under ``submissions/``. Includes a submission folder whenever any file inside it was added, modified, or deleted
+    Returns ``(targets, errors)``. Rejects PRs that modify files outside ``submissions/``, use path traversal,
+    replace ``submissions`` with a symlink/file, symlink allowed root files, or add stray files directly under
+    ``submissions/``. Includes a submission folder whenever any file inside it was added, modified, or deleted
     and the folder still exists on disk (so deleting a replay file inside an existing submission still triggers verify).
     """
     root = Path(submissions_root)
     outside: list[str] = []
     stray: list[str] = []
+    symlink_errs: list[str] = []
     touched: set[str] = set()
+
+    if root.is_symlink():
+        symlink_errs.append(f"{SUBMISSIONS_DIR}/ must not be a symlink")
+
     for raw in changed_paths:
         rel = raw.strip()
         if not rel:
             continue
-        parts = PurePosixPath(rel).parts
-        if not parts or parts[0] != SUBMISSIONS_DIR:
+        if "\x00" in rel or "\\" in rel or rel.startswith("/"):
             outside.append(rel)
+            continue
+        parts = PurePosixPath(rel).parts
+        if not parts or ".." in parts or parts[0] != SUBMISSIONS_DIR:
+            outside.append(rel)
+            continue
+        if len(parts) == 1:
+            stray.append(rel)
             continue
         if len(parts) == 2:
             if parts[1] not in PR_ALLOWED_ROOT_FILES:
                 stray.append(rel)
+            elif (root / parts[1]).is_symlink():
+                symlink_errs.append(f"symlinks are not allowed under {SUBMISSIONS_DIR}/: {rel}")
             continue
         touched.add(parts[1])
 
-    errors: list[str] = []
+    errors: list[str] = list(symlink_errs)
     if outside:
         shown = ", ".join(outside[:10]) + ("..." if len(outside) > 10 else "")
         errors.append(
@@ -520,6 +673,43 @@ def write_verdicts_index(verdicts: Sequence[SubmissionVerdict], path: Path | str
     }
     atomic_write_text(out, to_strict_json(payload) + "\n")
     return out
+
+
+def _md_cell(text: str, *, max_len: int = 240) -> str:
+    clean = " ".join(text.replace("\r", " ").replace("\n", " ").split())
+    clean = clean.replace("|", "\\|").replace("`", "'")
+    if len(clean) > max_len:
+        clean = clean[: max_len - 3] + "..."
+    return clean
+
+
+def render_summary_markdown(
+    verdicts: Sequence[SubmissionVerdict],
+    scope_errors: Sequence[str] = (),
+) -> str:
+    """Render a Markdown summary table safe for ``$GITHUB_STEP_SUMMARY`` (escapes untrusted fields)."""
+    lines = ["## Submission Verification", ""]
+    if scope_errors:
+        lines.append("**Rejected before verification:**")
+        lines.append("")
+        for err in scope_errors:
+            lines.append(f"- {_md_cell(err, max_len=400)}")
+        lines.append("")
+    if verdicts:
+        lines += [
+            "| Submission | Status | Task | Run ID | Ranking Eligible | Reasons |",
+            "|---|---|---|---|---|---|",
+        ]
+        for v in verdicts:
+            reasons_txt = "; ".join(f"{_md_cell(r.code, max_len=64)}: {_md_cell(r.message)}" for r in v.reasons) or "-"
+            lines.append(
+                f"| `{_md_cell(v.submission, max_len=128)}` | **{_md_cell(v.status, max_len=32)}** | "
+                f"`{_md_cell(v.task or '-', max_len=64)}` | `{_md_cell(v.run_id or '-', max_len=64)}` | "
+                f"{'yes' if v.ranking_eligible else 'no'} | {reasons_txt} |"
+            )
+    elif not scope_errors:
+        lines.append("No submission bundles to verify.")
+    return "\n".join(lines) + "\n"
 
 
 def format_verdict(verdict: SubmissionVerdict) -> str:
