@@ -225,6 +225,12 @@ class _Handler(BaseHTTPRequestHandler):
                 from robocoder.tasks import TASKS
                 return self._json(200, {"csrf": self.server.csrf, "tasks": sorted(TASKS), "providers": sorted(ENDPOINTS),
                                         "active_run_id": self.server.manager.active_id()})
+            if path == "/api/tasks":
+                from robocoder.webapi import tasks_payload
+                return self._json(200, tasks_payload(self.server.root))
+            if path == "/api/agents":
+                from robocoder.webapi import agents_payload
+                return self._json(200, agents_payload())
             m = re.fullmatch(r"/api/runs/([0-9a-f]{48})(/events)?", path)
             if m:
                 run = self.server.manager.get(m.group(1))
