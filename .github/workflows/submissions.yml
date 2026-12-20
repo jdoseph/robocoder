@@ -32,6 +32,7 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           python3 - <<'PY'
           # Stdlib-only pre-install scope gate: never import or install PR code before proving
@@ -46,14 +47,22 @@ jobs:
           out_dir.mkdir(parents=True, exist_ok=True)
           allowed_root = {"README.md", ".gitkeep"}
 
-          # On pull_request merge commits, HEAD^1 is the exact merged base (immune to base-branch drift).
+          # On pull_request merge commits (refs/pull/N/merge), HEAD^2 == HEAD_SHA so HEAD^1 is the exact merged base.
           parents = subprocess.run(
               ["git", "rev-list", "--parents", "-n", "1", "HEAD"],
               check=True,
               capture_output=True,
               text=True,
           ).stdout.strip().split()
-          base = parents[1] if len(parents) >= 3 else os.environ.get("BASE_SHA", "").strip()
+          head_sha = os.environ.get("HEAD_SHA", "").strip()
+          base_sha = os.environ.get("BASE_SHA", "").strip()
+          if len(parents) >= 3 and (not head_sha or parents[2] == head_sha):
+              base = parents[1]
+          elif base_sha:
+              mb = subprocess.run(["git", "merge-base", base_sha, "HEAD"], capture_output=True, text=True)
+              base = mb.stdout.strip() if mb.returncode == 0 and mb.stdout.strip() else base_sha
+          else:
+              base = ""
           if not base:
               print("REJECTED: could not determine pull_request base commit", file=sys.stderr)
               sys.exit(2)
@@ -106,7 +115,13 @@ jobs:
               if summary_path:
                   lines = ["## Submission Verification", "", "**Rejected before verification:**", ""]
                   for err in errors:
-                      safe = " ".join(err.replace("\r", " ").replace("\n", " ").split()).replace("|", "\\|").replace("`", "'")
+                      safe = (
+                          " ".join(err.replace("\r", " ").replace("\n", " ").split())
+                          .replace("|", "\\|")
+                          .replace("`", "'")
+                          .replace("[", "\\[")
+                          .replace("]", "\\]")
+                      )
                       lines.append(f"- {safe}")
                   Path(summary_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
               for err in errors:
@@ -165,6 +180,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           INPUT_SUBMISSION: ${{ inputs.submission }}
         run: |
           .venv/bin/python - <<'PY'
@@ -182,6 +198,7 @@ jobs:
               plan_pr_verification,
               render_summary_markdown,
               validate_submission_name,
+              verdict_filename_for,
               write_verdict,
               write_verdicts_index,
           )
@@ -201,7 +218,15 @@ jobs:
                   capture_output=True,
                   text=True,
               ).stdout.strip().split()
-              base = parents[1] if len(parents) >= 3 else os.environ.get("BASE_SHA", "").strip()
+              head_sha = os.environ.get("HEAD_SHA", "").strip()
+              base_sha = os.environ.get("BASE_SHA", "").strip()
+              if len(parents) >= 3 and (not head_sha or parents[2] == head_sha):
+                  base = parents[1]
+              elif base_sha:
+                  mb = subprocess.run(["git", "merge-base", base_sha, "HEAD"], capture_output=True, text=True)
+                  base = mb.stdout.strip() if mb.returncode == 0 and mb.stdout.strip() else base_sha
+              else:
+                  base = ""
               if not base:
                   scope_errors = ["missing pull_request base commit"]
               else:
@@ -224,7 +249,7 @@ jobs:
                   targets = [p.name for p in discover_submissions(Path("submissions"))]
 
           if scope_errors:
-              write_verdicts_index([], out_dir / "index.json")
+              write_verdicts_index([], out_dir / "index.json", scope_errors=scope_errors)
               if summary_path:
                   Path(summary_path).write_text(render_summary_markdown([], scope_errors), encoding="utf-8")
               for err in scope_errors:
@@ -242,7 +267,7 @@ jobs:
           any_rejected = False
           for name in targets:
               sub_dir = Path("submissions") / name
-              verdict_file = verdicts_dir / f"{name}.json"
+              verdict_file = verdicts_dir / verdict_filename_for(name)
               proc = subprocess.run(
                   [
                       ".venv/bin/robocoder",

@@ -19,13 +19,13 @@ submissions/
 
 Rules for `<name>` and bundle contents:
 
-- `<name>` must start with an ASCII letter or digit and contain only letters, digits, `.`, `_`, or `-` (max 128 characters). Example: `2026-12-20_alice_cartpole_balance_a1b2c3d4`.
+- `<name>` must start with an ASCII letter or digit and contain only letters, digits, `.`, `_`, or `-` (max 128 characters), and must not use reserved root names (`README.md`, `.gitkeep`, `index.json`, `verdicts.json`). Example: `2026-12-20_alice_cartpole_balance_a1b2c3d4`.
 - `result.json` is the `RunResult` JSON file written by `robocoder run` (copied from `results/<date>_<agent>_<task>_<run_id>.json`).
 - `replays/<run_id>/attempt_<n>.json.gz` are the compressed attempt replay bundles written by `robocoder run` under `results/replays/<run_id>/`. Every `replay_file` path listed in `result.json`'s `chain.attempts` must exist under `submissions/<name>/`.
 - Symlinks and path traversal (`..`, absolute paths, backslashes) are rejected.
 - Do not edit `result.json` or any `.json.gz` bundle after `robocoder run`; the hash chain binds all verdicts, scores, costs, tokens, wall time, leak audits, provenance, and replay bytes.
-- Never commit `.robocoder/heldout_salt` or `.robocoder/heldout_reports/`. Replay bundles contain visible-seed trajectories and held-out outcome digests only, never held-out seed values or salts.
-- Do not modify files outside `submissions/<name>/` in a submission PR. The CI workflow rejects submission PRs that also touch harness, task, or workflow files.
+- Never commit `.robocoder/` (including `.robocoder/heldout_salt` or `.robocoder/heldout_reports/`); bundles containing `.robocoder/` are rejected with `leak_flag`. Replay bundles contain visible-seed trajectories and held-out outcome digests only, never held-out seed values or salts.
+- Do not modify files outside `submissions/<name>/` (other than non-symlink `submissions/README.md` or `submissions/.gitkeep`) in a submission PR. The CI workflow rejects submission PRs that also touch harness, task, or workflow files.
 
 ## Creating and Checking a Submission Locally
 
@@ -44,10 +44,10 @@ Rules for `<name>` and bundle contents:
    cp -r "results/replays/<run_id>" "submissions/$NAME/replays/<run_id>"
    ```
 
-3. Validate locally before opening your PR:
+3. Validate locally before opening your PR (`--submission` is a boolean mode flag alongside the positional bundle path):
 
    ```bash
-   robocoder verify --submission "submissions/$NAME" --verdict-out "verdict.json"
+   robocoder verify "submissions/$NAME" --submission --verdict-out "verdict.json"
    ```
 
    - Exit `0`: `VERIFIED` (human-readable summary printed, JSON verdict written to `verdict.json`).
@@ -68,10 +68,10 @@ A submission is **VERIFIED** only if every check passes:
 | Required files & containment | `missing_files` | Missing folder, missing `result.json`, missing `replays/...` bundle, symlinks anywhere in the bundle, or `replay_file` escaping `submissions/<name>/` |
 | Result schema & size caps | `invalid_result` | Malformed/deeply nested JSON, invalid `RunResult` structure, missing `run_id`, `result.json` > 16 MiB, or compressed replay bundle > 8 MiB |
 | Task & version match | `unknown_task`, `task_version_mismatch` | Unknown or non-official (custom) task name, regraded run (`regrades` non-empty), missing/wrong `task_version`, or missing/mismatched `task_hash` against the current repo |
-| Leak audit | `leak_flag` | Missing `leak_audit` or any `status != "clean"` (including `flagged`) on the run summary, any attempt, or any agent error |
+| Leak audit | `leak_flag` | Missing `leak_audit`, any `status != "clean"` (including `flagged`) on the run summary, any attempt, or any agent error, or private `.robocoder/` files bundled inside `submissions/<name>/` |
 | Hash chain | `bad_hash_chain` | Missing/malformed chain, older `digest_version`, modified `result.json` fields (`result_sha256` mismatch), broken attempt link/head hashes, or modified replay bytes |
 | Provenance | `incomplete_provenance` | Missing provenance, unresolved model, missing CLI version or `max_attempts`, dirty harness checkout (`harness_dirty != false`), or non-40-hex `harness_git_sha` |
-| Deterministic replay & held-out consistency | `replay_mismatch` | Re-running each stored controller inside the sandbox on the official visible seeds (`0, 1, 2`) disagrees with stored pass/fail, `action_log_sha256`, `trajectory_sha256`, score consistency, or held-out bundle digests (including `passed=True` / `solved=True` without `heldout_passed=True` and a matching bundle held-out digest) |
+| Deterministic replay & held-out consistency | `replay_mismatch` | Re-running each stored controller inside the sandbox on the official visible seeds (`0, 1, 2`) disagrees with stored pass/fail, `action_log_sha256`, `trajectory_sha256`, score consistency (including unsolved visible-only score recomputation), or held-out bundle digests (`heldout_passed`, `heldout_pass_rate`, and row-to-last-attempt consistency) |
 
 Any pre-committed `verdict.json` inside `submissions/<name>/` is ignored; CI always computes verdicts fresh from `result.json` + `replays/` and uploads them in the `submission-verdicts` workflow artifact (`verdicts/<name>.json` per submission plus `index.json`).
 

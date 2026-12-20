@@ -12,6 +12,7 @@ provenance, no leak flags, and a complete run).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -22,6 +23,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Sequence
 
 from robocoder.chain import _gunzip_capped, verify_chain
+from robocoder.episode import MAX_UNSOLVED_SCORE
 from robocoder.heldout import MODE_SALTED, resolve_heldout_config
 from robocoder.integrity import is_publishable, provenance_complete
 from robocoder.loop import atomic_write_text
@@ -224,12 +226,23 @@ def validate_submission_name(name: str) -> str | None:
         return f"invalid submission name {name!r}"
     if "/" in name or "\\" in name or "\x00" in name:
         return f"submission name must not contain path separators: {name!r}"
+    if name in _IGNORED_ROOT_ENTRIES:
+        return f"invalid submission name {name!r}: reserved submissions/ root entry"
     if not _SUBMISSION_NAME_RE.fullmatch(name):
         return (
             f"invalid submission name {name!r}: must start with an ASCII letter or digit and contain only "
             "letters, digits, '.', '_' or '-' (max 128 chars)"
         )
     return None
+
+
+def verdict_filename_for(name: str) -> str:
+    """Return a filesystem- and artifact-safe ``<stem>.json`` filename for any submission name."""
+    if validate_submission_name(name) is None:
+        return f"{name}.json"
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", name).lstrip(".")[:80] or "invalid"
+    digest = hashlib.sha256(name.encode("utf-8", "surrogateescape")).hexdigest()[:12]
+    return f"{safe}_{digest}.json"
 
 
 def _utc_now() -> str:
@@ -250,6 +263,20 @@ def _find_symlinks(root: Path) -> list[str]:
             if p.is_symlink():
                 links.append(p.relative_to(root).as_posix())
     return links
+
+
+def _find_private_metadata(root: Path) -> list[str]:
+    found: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dp = Path(dirpath)
+        for name in sorted(dirnames):
+            if name == ".robocoder":
+                found.append((dp / name).relative_to(root).as_posix())
+        dirnames[:] = [d for d in dirnames if d != ".robocoder"]
+        for name in sorted(filenames):
+            if name == ".robocoder":
+                found.append((dp / name).relative_to(root).as_posix())
+    return found
 
 
 def _check_replay_files(run: RunResult, root: Path) -> tuple[list[RejectionReason], set[str]]:
@@ -378,8 +405,28 @@ def _check_leak_flags(run: RunResult) -> list[RejectionReason]:
     return reasons
 
 
+def _check_attempt_types(run: RunResult) -> list[RejectionReason]:
+    reasons: list[RejectionReason] = []
+    if run.heldout_passed is not None and type(run.heldout_passed) is not bool:
+        reasons.append(RejectionReason("invalid_result", "result.json heldout_passed must be a boolean or null"))
+    if run.heldout_pass_rate is not None:
+        if type(run.heldout_pass_rate) not in (int, float) or not math.isfinite(float(run.heldout_pass_rate)) or not (0.0 <= float(run.heldout_pass_rate) <= 1.0):
+            reasons.append(RejectionReason("invalid_result", "result.json heldout_pass_rate must be a finite number in [0, 1] or null"))
+    for idx, a in enumerate(run.attempts, 1):
+        if type(a.attempt) is not int or a.attempt != idx:
+            reasons.append(RejectionReason("invalid_result", f"attempt entry {idx} has invalid attempt number {a.attempt!r}"))
+        if type(a.passed) is not bool:
+            reasons.append(RejectionReason("invalid_result", f"attempt {idx}: passed must be a boolean"))
+        if a.heldout_passed is not None and type(a.heldout_passed) is not bool:
+            reasons.append(RejectionReason("invalid_result", f"attempt {idx}: heldout_passed must be a boolean or null"))
+        if a.heldout_pass_rate is not None:
+            if type(a.heldout_pass_rate) not in (int, float) or not math.isfinite(float(a.heldout_pass_rate)) or not (0.0 <= float(a.heldout_pass_rate) <= 1.0):
+                reasons.append(RejectionReason("invalid_result", f"attempt {idx}: heldout_pass_rate must be a finite number in [0, 1] or null"))
+    return reasons
+
+
 def _check_heldout_consistency(run: RunResult, root: Path) -> list[RejectionReason]:
-    """Reject attempts/rows whose held-out verdict contradicts ``passed``/``solved`` or omits a bundle held-out digest."""
+    """Reject attempts/rows whose held-out verdict, pass rate, or visible-only score contradicts the replay bundle."""
     reasons: list[RejectionReason] = []
     if run.solved and run.heldout_passed is not True:
         reasons.append(
@@ -388,6 +435,25 @@ def _check_heldout_consistency(run: RunResult, root: Path) -> list[RejectionReas
                 f"row records solved=True but heldout_passed={run.heldout_passed!r} (must be True)",
             )
         )
+    if run.attempts:
+        last = run.attempts[-1]
+        if run.heldout_passed is not last.heldout_passed:
+            reasons.append(
+                RejectionReason(
+                    "replay_mismatch",
+                    f"row records heldout_passed={run.heldout_passed!r} but last attempt records {last.heldout_passed!r}",
+                )
+            )
+        if (run.heldout_pass_rate is None) != (last.heldout_pass_rate is None) or (
+            run.heldout_pass_rate is not None
+            and not math.isclose(float(run.heldout_pass_rate), float(last.heldout_pass_rate), abs_tol=1e-9)
+        ):
+            reasons.append(
+                RejectionReason(
+                    "replay_mismatch",
+                    f"row records heldout_pass_rate={run.heldout_pass_rate!r} but last attempt records {last.heldout_pass_rate!r}",
+                )
+            )
     by_n = {e.get("attempt"): e for e in (run.chain or {}).get("attempts", []) if isinstance(e, dict) and type(e.get("attempt")) is int}
     resolved_root = root.resolve()
     for a in run.attempts:
@@ -398,28 +464,84 @@ def _check_heldout_consistency(run: RunResult, root: Path) -> list[RejectionReas
                     f"attempt {a.attempt}: records passed=True but heldout_passed={a.heldout_passed!r} (must be True)",
                 )
             )
-        if a.passed or a.heldout_passed is not None:
-            entry = by_n.get(a.attempt)
-            if entry is not None and isinstance(entry.get("replay_file"), str):
-                try:
-                    bundle = json.loads(_gunzip_capped((resolved_root / entry["replay_file"]).read_bytes()))
-                except Exception:
-                    continue
-                ho = bundle.get("heldout")
-                if not isinstance(ho, dict) or type(ho.get("failed")) is not int or type(ho.get("total")) is not int or ho["total"] < 1:
+        entry = by_n.get(a.attempt) if type(a.attempt) is int else None
+        if entry is None or not isinstance(entry.get("replay_file"), str):
+            continue
+        try:
+            bundle = json.loads(_gunzip_capped((resolved_root / entry["replay_file"]).read_bytes()))
+        except Exception:
+            continue
+        ho = bundle.get("heldout")
+        report = bundle.get("report") if isinstance(bundle.get("report"), dict) else {}
+        vis_seeds = report.get("seeds") if isinstance(report.get("seeds"), list) else []
+        vis_passed = bool(vis_seeds) and all(isinstance(s, dict) and bool(s.get("passed")) for s in vis_seeds)
+        if ho is None:
+            if a.passed or a.heldout_passed is not None or a.heldout_pass_rate is not None:
+                reasons.append(
+                    RejectionReason(
+                        "replay_mismatch",
+                        f"attempt {a.attempt}: records a held-out verdict/rate but replay bundle has no held-out digest",
+                    )
+                )
+            elif vis_passed:
+                reasons.append(
+                    RejectionReason(
+                        "replay_mismatch",
+                        f"attempt {a.attempt}: visible seeds passed in bundle but held-out digest is missing",
+                    )
+                )
+            vis_scores = [
+                float(s["score"])
+                for s in vis_seeds
+                if isinstance(s, dict) and type(s.get("score")) in (int, float) and math.isfinite(float(s["score"]))
+            ]
+            if vis_scores:
+                expected_score = min(MAX_UNSOLVED_SCORE, max(0.0, sum(vis_scores) / len(vis_scores)))
+                if a.score is None or not math.isclose(float(a.score), expected_score, abs_tol=1e-6):
                     reasons.append(
                         RejectionReason(
                             "replay_mismatch",
-                            f"attempt {a.attempt}: records a held-out verdict but replay bundle has no held-out digest",
+                            f"attempt {a.attempt}: recorded score {a.score!r} disagrees with visible seed report score {expected_score:.6f}",
                         )
                     )
-                elif a.heldout_passed is not None and (ho["failed"] == 0) != bool(a.heldout_passed):
-                    reasons.append(
-                        RejectionReason(
-                            "replay_mismatch",
-                            f"attempt {a.attempt}: row says heldout_passed={a.heldout_passed} but bundle records {ho['failed']}/{ho['total']} held-out failures",
-                        )
+        else:
+            if (
+                not isinstance(ho, dict)
+                or type(ho.get("failed")) is not int
+                or type(ho.get("total")) is not int
+                or ho["total"] < 1
+                or not (0 <= ho["failed"] <= ho["total"])
+            ):
+                reasons.append(
+                    RejectionReason(
+                        "replay_mismatch",
+                        f"attempt {a.attempt}: replay bundle has a malformed held-out digest",
                     )
+                )
+                continue
+            expected_ho_passed = ho["failed"] == 0
+            expected_ho_rate = round((ho["total"] - ho["failed"]) / ho["total"], 4)
+            if a.heldout_passed is not expected_ho_passed:
+                reasons.append(
+                    RejectionReason(
+                        "replay_mismatch",
+                        f"attempt {a.attempt}: row says heldout_passed={a.heldout_passed!r} but bundle records {ho['failed']}/{ho['total']} held-out failures",
+                    )
+                )
+            if a.heldout_pass_rate is None or not math.isclose(float(a.heldout_pass_rate), expected_ho_rate, abs_tol=1e-4):
+                reasons.append(
+                    RejectionReason(
+                        "replay_mismatch",
+                        f"attempt {a.attempt}: row says heldout_pass_rate={a.heldout_pass_rate!r} but bundle records {expected_ho_rate}",
+                    )
+                )
+            if not a.passed and a.score is not None and float(a.score) > MAX_UNSOLVED_SCORE + 1e-9:
+                reasons.append(
+                    RejectionReason(
+                        "replay_mismatch",
+                        f"attempt {a.attempt}: unsolved attempt score {a.score!r} exceeds maximum unsolved score {MAX_UNSOLVED_SCORE}",
+                    )
+                )
     return reasons
 
 
@@ -445,7 +567,10 @@ def _heldout_salt_matches(run: RunResult) -> bool:
     """True iff this verifier holds the matching salted held-out config for ``run``."""
     if run.heldout_mode != MODE_SALTED or not run.heldout_salt_fingerprint:
         return False
-    cfg = resolve_heldout_config(round_id=run.heldout_round)
+    try:
+        cfg = resolve_heldout_config(round_id=run.heldout_round)
+    except (ValueError, OSError):
+        return False
     return cfg.mode == MODE_SALTED and cfg.salt_fingerprint == run.heldout_salt_fingerprint
 
 
@@ -456,8 +581,9 @@ def validate_submission(
     verdict_out: Path | str | None = None,
 ) -> SubmissionVerdict:
     """Validate a single submission directory ``submissions/<name>/`` and optionally write its JSON verdict."""
+    raw_empty = isinstance(submission_dir, str) and not submission_dir.strip()
     sub_path = Path(submission_dir)
-    name = Path.cwd().name if sub_path == Path(".") else sub_path.name
+    name = "" if raw_empty else (Path.cwd().name if sub_path == Path(".") else sub_path.name)
     reasons: list[RejectionReason] = []
     notes: list[str] = []
 
@@ -515,18 +641,35 @@ def validate_submission(
     name_err = validate_submission_name(name)
     if name_err is not None:
         reasons.append(RejectionReason("invalid_submission_name", name_err))
+        if raw_empty:
+            return _finish()
 
-    if sub_path.is_symlink():
-        reasons.append(RejectionReason("missing_files", f"submission path must not be a symlink: {sub_path}"))
-        return _finish()
-    if not sub_path.is_dir():
-        reasons.append(RejectionReason("missing_files", f"submission directory not found: {sub_path}"))
+    try:
+        if sub_path.is_symlink():
+            reasons.append(RejectionReason("missing_files", f"submission path must not be a symlink: {sub_path}"))
+            return _finish()
+        if not sub_path.is_dir():
+            reasons.append(RejectionReason("missing_files", f"submission directory not found: {sub_path}"))
+            return _finish()
+        symlinks = _find_symlinks(sub_path)
+        private_meta = _find_private_metadata(sub_path)
+    except OSError as exc:
+        reasons.append(RejectionReason("missing_files", f"cannot inspect submission directory {sub_path}: {exc}"))
         return _finish()
 
-    symlinks = _find_symlinks(sub_path)
     if symlinks:
         shown = ", ".join(symlinks[:5]) + ("..." if len(symlinks) > 5 else "")
         reasons.append(RejectionReason("missing_files", f"symlinks are not allowed in submission bundles: {shown}"))
+        return _finish()
+
+    if private_meta:
+        shown = ", ".join(private_meta[:5]) + ("..." if len(private_meta) > 5 else "")
+        reasons.append(
+            RejectionReason(
+                "leak_flag",
+                f"forbidden private harness metadata (.robocoder/) found inside submission bundle: {shown}",
+            )
+        )
         return _finish()
 
     result_path = sub_path / RESULT_FILENAME
@@ -539,13 +682,16 @@ def validate_submission(
         if size > MAX_RESULT_BYTES:
             reasons.append(RejectionReason("invalid_result", f"{RESULT_FILENAME} exceeds {MAX_RESULT_BYTES} byte limit"))
             return _finish()
-        run = RunResult.from_json(result_path.read_text(encoding="utf-8"))
+        raw_text = result_path.read_text(encoding="utf-8")
+        json.loads(raw_text, parse_constant=_reject_json_constant)
+        run = RunResult.from_json(raw_text)
     except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, RecursionError) as exc:
         reasons.append(RejectionReason("invalid_result", f"unreadable or invalid {RESULT_FILENAME}: {type(exc).__name__}: {exc}"))
         return _finish()
 
     if not isinstance(run.run_id, str) or not run.run_id.strip():
         reasons.append(RejectionReason("invalid_result", f"{RESULT_FILENAME} has an empty or invalid run_id"))
+    reasons.extend(_check_attempt_types(run))
 
     file_reasons, missing_tags = _check_replay_files(run, sub_path)
     reasons.extend(file_reasons)
@@ -621,9 +767,9 @@ def plan_pr_verification(
         symlink_errs.append(f"{SUBMISSIONS_DIR}/ must not be a symlink")
 
     for raw in changed_paths:
-        rel = raw.strip()
-        if not rel:
+        if not raw:
             continue
+        rel = raw
         if "\x00" in rel or "\\" in rel or rel.startswith("/"):
             outside.append(rel)
             continue
@@ -664,20 +810,27 @@ def write_verdict(verdict: SubmissionVerdict, path: Path | str) -> Path:
     return out
 
 
-def write_verdicts_index(verdicts: Sequence[SubmissionVerdict], path: Path | str) -> Path:
+def write_verdicts_index(
+    verdicts: Sequence[SubmissionVerdict],
+    path: Path | str,
+    *,
+    scope_errors: Sequence[str] = (),
+) -> Path:
     """Atomically write a combined machine-readable JSON index of verdicts for static web consumers."""
     out = Path(path)
-    payload = {
+    payload: dict[str, Any] = {
         "schema_version": VERDICT_SCHEMA_VERSION,
         "submissions": [v.to_dict() for v in verdicts],
     }
+    if scope_errors:
+        payload["scope_errors"] = list(scope_errors)
     atomic_write_text(out, to_strict_json(payload) + "\n")
     return out
 
 
 def _md_cell(text: str, *, max_len: int = 240) -> str:
     clean = " ".join(text.replace("\r", " ").replace("\n", " ").split())
-    clean = clean.replace("|", "\\|").replace("`", "'")
+    clean = clean.replace("|", "\\|").replace("`", "'").replace("[", "\\[").replace("]", "\\]")
     if len(clean) > max_len:
         clean = clean[: max_len - 3] + "..."
     return clean

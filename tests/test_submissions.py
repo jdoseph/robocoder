@@ -642,7 +642,7 @@ def test_review_workflow_hardening_and_markdown_escaping():
     pip_pos = wf_text.index("pip install -e .")
     assert scope_pos < pip_pos, "PR scope check must run before installing untrusted PR code"
     assert 'verdicts_dir = out_dir / "verdicts"' in wf_text
-    assert 'verdict_file = verdicts_dir / f"{name}.json"' in wf_text
+    assert 'verdict_file = verdicts_dir / verdict_filename_for(name)' in wf_text
 
     # Markdown summary escapes pipes, backticks, and newlines in untrusted fields
     evil = SubmissionVerdict(
@@ -761,6 +761,200 @@ def test_solved_salted_submission_requires_matching_salt_for_ranking(tmp_path, m
     assert v_without.heldout_verified is False
     assert v_without.ranking_eligible is False
     assert can_rank(v_without) is False
+
+
+def test_review2_bundled_dot_robocoder_salt_rejected_and_cannot_spoof_ranking(tmp_path, monkeypatch):
+    """A submission containing .robocoder/heldout_salt must be rejected and never spoof heldout_verified from cwd."""
+    from robocoder.submissions import STATUS_REJECTED, can_rank, validate_submission
+
+    monkeypatch.setenv("ROBOCODER_HELDOUT_SALT", "attacker-chosen-salt")
+    monkeypatch.setenv("ROBOCODER_HELDOUT_ROUND", "round-spoof")
+    orig_git_info = P.harness_git_info
+    P.harness_git_info = lambda: ("d" * 40, False)
+    try:
+        run = solve(get_task("cartpole_balance"), ScriptedAgent(), 1, tmp_path / "runs", tmp_path / "results", render=False)
+    finally:
+        P.harness_git_info = orig_git_info
+
+    res_dir = tmp_path / "results"
+    res_json = next(p for p in res_dir.glob("*.json") if p.name != "index.json")
+    sub_dir = tmp_path / "submissions" / "spoof-salt"
+    sub_dir.mkdir(parents=True)
+    shutil.copy2(res_json, sub_dir / "result.json")
+    shutil.copytree(res_dir / "replays", sub_dir / "replays")
+    (sub_dir / ".robocoder").mkdir()
+    (sub_dir / ".robocoder" / "heldout_salt").write_text("attacker-chosen-salt\n", encoding="utf-8")
+
+    monkeypatch.delenv("ROBOCODER_HELDOUT_SALT")
+    monkeypatch.chdir(sub_dir)
+    verdict = validate_submission(Path("."))
+    assert verdict.status == STATUS_REJECTED
+    assert any(r.code == "leak_flag" and ".robocoder" in r.message for r in verdict.reasons)
+    assert verdict.heldout_verified is False
+    assert verdict.ranking_eligible is False
+    assert can_rank(verdict) is False
+
+
+def test_review2_forged_heldout_pass_rate_and_row_mismatch_rejected(valid_run, tmp_path, monkeypatch):
+    """Forging run.heldout_passed or heldout_pass_rate (even re-chained) must be rejected."""
+    from robocoder.agents.base import AgentCallResult
+    from robocoder.submissions import STATUS_REJECTED, validate_submission
+
+    class RefAgent:
+        name = "scripted"
+        model = "default"
+        jail = "none"
+
+        def __init__(self, ref_code: str):
+            self.ref_code = ref_code
+
+        def write_controller(self, workdir: Path, prompt: str) -> AgentCallResult:
+            (workdir / "controller.py").write_text(self.ref_code, encoding="utf-8")
+            log = workdir / "agent.log"
+            log.write_text("wrote controller\n", encoding="utf-8")
+            return AgentCallResult(ok=True, seconds=0.1, log_path=log)
+
+    task = get_task("cartpole_balance")
+    ref_code = task.reference_path.read_text(encoding="utf-8")
+    orig_git_info = P.harness_git_info
+    P.harness_git_info = lambda: ("e" * 40, False)
+    try:
+        run = solve(task, RefAgent(ref_code), 1, tmp_path / "runs", tmp_path / "results", render=False)
+    finally:
+        P.harness_git_info = orig_git_info
+    res_dir = tmp_path / "results"
+
+    # Forge attempt heldout_pass_rate to disagree with bundle's heldout digest (10/10 -> 0.5)
+    forged_att = replace(run.attempts[0], heldout_pass_rate=0.5)
+    forged_run = rechain_run(replace(run, heldout_pass_rate=0.5, attempts=[forged_att]))
+    sub_a = tmp_path / "submissions" / "forged-ho-rate"
+    sub_a.mkdir(parents=True)
+    shutil.copytree(res_dir / "replays", sub_a / "replays")
+    (sub_a / "result.json").write_text(forged_run.to_json(), encoding="utf-8")
+    v_a = validate_submission(sub_a, replay=False)
+    assert v_a.status == STATUS_REJECTED
+    assert any(r.code == "replay_mismatch" and "heldout_pass_rate" in r.message for r in v_a.reasons)
+
+    # Forge top-level run.heldout_passed to disagree with last attempt on an unsolved run
+    run_fail, _, _ = valid_run
+    forged_row = rechain_run(replace(run_fail, heldout_passed=True, heldout_pass_rate=1.0))
+    sub_b = make_bundle(valid_run, tmp_path, "forged-row-ho", run_override=forged_row)
+    v_b = validate_submission(sub_b, replay=False)
+    assert v_b.status == STATUS_REJECTED
+    assert any(r.code == "replay_mismatch" and "heldout" in r.message.lower() for r in v_b.reasons)
+
+
+def test_review2_forged_unsolved_score_inflation_rejected(valid_run, tmp_path):
+    """Inflating score on an unsolved run (re-chaining result_sha256) must be rejected."""
+    from robocoder.submissions import STATUS_REJECTED, validate_submission
+
+    run, _, _ = valid_run
+    assert run.solved is False
+    inflated_att = replace(run.attempts[-1], score=0.99)
+    inflated = rechain_run(replace(run, score=0.99, attempts=[*run.attempts[:-1], inflated_att]))
+    sub_dir = make_bundle(valid_run, tmp_path, "inflated-score", run_override=inflated)
+
+    verdict = validate_submission(sub_dir, replay=False)
+    assert verdict.status == STATUS_REJECTED
+    assert any(r.code == "replay_mismatch" and "score" in r.message.lower() for r in verdict.reasons)
+
+
+def test_review2_malformed_inputs_never_crash_validator(valid_run, tmp_path):
+    """Non-int attempt id, NaN JSON, empty path, >255-byte name, and reserved names must cleanly return REJECTED."""
+    from robocoder.submissions import STATUS_REJECTED, validate_submission, validate_submission_name
+
+    # Empty path must NOT validate cwd
+    v_empty = validate_submission("")
+    assert v_empty.status == STATUS_REJECTED
+    assert any(r.code == "invalid_submission_name" for r in v_empty.reasons)
+
+    # Excessively long folder name (>255 bytes triggers ENAMETOOLONG on stat) must not raise OSError
+    v_long = validate_submission(tmp_path / "submissions" / ("a" * 300))
+    assert v_long.status == STATUS_REJECTED
+    assert any(r.code == "invalid_submission_name" for r in v_long.reasons)
+
+    # Reserved root names rejected as submission names
+    for reserved in ("README.md", ".gitkeep", "index.json", "verdicts.json"):
+        assert validate_submission_name(reserved) is not None
+
+    # Unhashable attempt.attempt ([1]) in result.json must not raise TypeError
+    run, _, _ = valid_run
+    bad_att = replace(run.attempts[0], attempt=[1])  # type: ignore[arg-type]
+    bad_run = rechain_run(replace(run, attempts=[bad_att]))
+    sub_att = make_bundle(valid_run, tmp_path, "list-attempt", run_override=bad_run)
+    v_att = validate_submission(sub_att)
+    assert v_att.status == STATUS_REJECTED
+    assert any(r.code == "invalid_result" for r in v_att.reasons)
+
+    # Non-finite JSON constant (NaN) in result.json must be rejected as invalid_result
+    sub_nan = make_bundle(valid_run, tmp_path, "nan-json")
+    raw = (sub_nan / "result.json").read_text(encoding="utf-8")
+    (sub_nan / "result.json").write_text(raw.replace('"total_wall_seconds":', '"total_wall_seconds": NaN, "_orig_wall":'), encoding="utf-8")
+    v_nan = validate_submission(sub_nan)
+    assert v_nan.status == STATUS_REJECTED
+    assert any(r.code == "invalid_result" for r in v_nan.reasons)
+
+
+def test_review2_empty_local_salt_file_does_not_crash_validate_submission(valid_run, tmp_path, monkeypatch):
+    """A broken/empty .robocoder/heldout_salt in cwd must not crash validate_submission with ValueError."""
+    from robocoder.submissions import STATUS_VERIFIED, validate_submission
+
+    run, _, _ = valid_run
+    salted = rechain_run(replace(run, heldout_mode="salted", heldout_round="r1", heldout_salt_fingerprint="01234567"))
+    sub_dir = make_bundle(valid_run, tmp_path, "salted-broken-env", run_override=salted)
+
+    work = tmp_path / "work"
+    (work / ".robocoder").mkdir(parents=True)
+    (work / ".robocoder" / "heldout_salt").write_text("", encoding="utf-8")
+    monkeypatch.delenv("ROBOCODER_HELDOUT_SALT", raising=False)
+    monkeypatch.chdir(work)
+
+    verdict = validate_submission(sub_dir)
+    assert verdict.status == STATUS_VERIFIED, verdict.reasons
+    assert verdict.heldout_verified is False
+    assert verdict.ranking_eligible is False
+
+
+def test_review2_verdict_filename_sanitization_and_index_scope_errors_and_md_links(tmp_path):
+    """Artifact-unsafe submission names get safe verdict filenames; index.json preserves scope_errors; markdown escapes links."""
+    from robocoder.submissions import (
+        STATUS_REJECTED,
+        RejectionReason,
+        SubmissionVerdict,
+        plan_pr_verification,
+        render_summary_markdown,
+        verdict_filename_for,
+        write_verdicts_index,
+    )
+
+    # Artifact-unsafe characters (: * ? " < > | \n) must never appear in verdict filenames
+    bad_name = 'evil:name*?<>"|\n'
+    fname = verdict_filename_for(bad_name)
+    assert fname.endswith(".json")
+    assert all(ch not in fname for ch in ':*?"<>|\n\r/\\')
+    assert verdict_filename_for("valid-sub_1.0") == "valid-sub_1.0.json"
+
+    # plan_pr_verification must not strip leading whitespace into a valid submissions/ path
+    targets, errs = plan_pr_verification([" submissions/demo/result.json"], tmp_path / "submissions")
+    assert targets == []
+    assert errs
+
+    # write_verdicts_index preserves scope_errors when provided
+    idx_path = tmp_path / "index.json"
+    write_verdicts_index([], idx_path, scope_errors=["bad scope"])
+    idx = json.loads(idx_path.read_text(encoding="utf-8"))
+    assert idx["scope_errors"] == ["bad scope"]
+
+    # Markdown summary escapes link/image syntax brackets
+    v = SubmissionVerdict(
+        submission="demo",
+        status=STATUS_REJECTED,
+        reasons=[RejectionReason("unknown_task", "![img](https://evil.example/x)")],
+    )
+    md = render_summary_markdown([v])
+    assert "![img](" not in md
+    assert "verdict_filename_for" in (REPO_ROOT / ".github" / "workflows" / "submissions.yml").read_text(encoding="utf-8")
+
 
 
 
