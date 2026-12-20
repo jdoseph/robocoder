@@ -1,6 +1,6 @@
 # Architecture
 
-Status: everything in the component table below exists on main: the core harness (types, sandbox, episode, render, tasks), the agent adapters (`claude`, `agy`, `scripted`, TOML-configured generic adapters, and `HttpLlmAgent` used by `robocoder serve` and `spec draft`), the attempt loop (`loop.py`), the leaderboard generator, the static web app under `web/` and the local `robocoder serve` server. The CLI has `list`, `eval`, `reference`, `run`, `suite`, `agents`, `spec` (`check`, `draft`), `serve`, `heldout`, `heldout-salt`, `leaderboard`, `verify`, `env-check`, `audit`, `leak-audit`, `replay` and `regrade`. Individual sections say where a feature is still planned (for example the mascot in FRONTEND.md).
+Status: everything in the component table below exists on main: the core harness (types, sandbox, episode, render, tasks), the agent adapters (`claude`, `agy`, `scripted`, TOML-configured generic adapters, and `HttpLlmAgent` used by `robocoder serve` and `spec draft`), the attempt loop (`loop.py`), the leaderboard generator, the static web app under `web/` and the local `robocoder serve` server. The CLI has `list`, `eval`, `reference`, `run`, `suite`, `agents`, `spec` (`check`, `draft`), `serve`, `heldout`, `heldout-salt`, `leaderboard`, `verify`, `env-check`, `audit`, `leak-audit`, `replay`, `regrade` and `export-lerobot`. Individual sections say where a feature is still planned (for example the mascot in FRONTEND.md).
 
 ## Components
 
@@ -20,6 +20,7 @@ Status: everything in the component table below exists on main: the core harness
 | `stats.py` | `pass_at_1`, `pass_hat_k`, `pass_at_k`, `wilson_interval` (pure math, mirrored in `web/app.js`). | exists |
 | `envlock.py` | Parses `requirements.lock` (exact PEP 440 pins) and compares against `importlib.metadata` for `robocoder env-check`. | exists |
 | `audit.py` + `audit/<task>/` | Grader audit suite: committed per-task controllers (reference variant, near-miss, exploit) with an `audit.toml` of expected verdicts; `run_audit(tasks, seeds)` evaluates them through `evaluate` and `robocoder audit` prints the table (exit 1 on any mismatch). Lives outside `tasks/<task>/`, so `task_hash` is unaffected. | exists |
+| `export_lerobot.py` | Software-only SO-101 exporter (`robocoder export-lerobot`): exports a `so101_reach` controller (run through the sandbox + safety envelope) or verified eval `report.json` to the documented LeRobot v2.1 `so101_follower` dataset format (`meta/info.json`, `tasks.jsonl`, `episodes.jsonl`, `episodes_stats.jsonl`, plus `meta/robocoder_export.json` provenance). Optional `pyarrow` writes `.parquet` and optional `lerobot` calls `LeRobotDataset.create`; defaults to stdlib `.jsonl` when absent. Supports `normalized`, `degrees` (`use_degrees=True`, gripper `0..100`) and `radians` units. Sim only; see [REAL_ARM.md](REAL_ARM.md). | exists |
 | `web/` | Static viewer, see FRONTEND.md. | exists |
 
 ## Data flow

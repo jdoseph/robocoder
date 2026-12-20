@@ -716,6 +716,59 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 0 if rep.ok else 2
 
 
+def cmd_export_lerobot(args: argparse.Namespace) -> int:
+    from robocoder.export_lerobot import ExportError, export_controller, export_report
+
+    source = Path(args.source)
+    if not source.exists():
+        print(f"error: source not found: {source}", file=sys.stderr)
+        return 2
+    try:
+        if source.is_file() and source.suffix == ".py":
+            seeds = parse_seeds(args.seeds) if args.seeds is not None else parse_seeds(DEFAULT_SEEDS)
+            summary = export_controller(
+                source,
+                args.out,
+                seeds=seeds,
+                units=args.units,
+                data_format=args.format,
+                repo_id=args.repo_id,
+                only_passed=args.only_passed,
+                overwrite=args.overwrite,
+            )
+        else:
+            seeds = parse_seeds(args.seeds) if args.seeds is not None else None
+            summary = export_report(
+                source,
+                args.out,
+                seeds=seeds,
+                units=args.units,
+                data_format=args.format,
+                repo_id=args.repo_id,
+                only_passed=args.only_passed,
+                overwrite=args.overwrite,
+            )
+    except ExportError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(summary.to_dict(), indent=2))
+    else:
+        print(
+            f"exported {summary.total_episodes} episode(s) ({summary.total_frames} frames @ {summary.fps} Hz) "
+            f"to {summary.out_dir} [format={summary.data_format}, units={summary.units}, robot={summary.robot_type}]"
+        )
+        for ep in summary.episodes:
+            status = "PASS" if ep["passed"] else f"FAIL({ep['failure_reason']})"
+            print(
+                f"  episode {ep['episode_index']}: seed={ep['seed']} {status} "
+                f"frames={ep['frames']} clamped={ep['clamped_steps']}"
+            )
+        for warning in summary.warnings:
+            print(f"warning: {warning}", file=sys.stderr)
+    return 0
+
+
 def cmd_replay(args: argparse.Namespace) -> int:
     from robocoder.replay import discover_reports, replay
 
@@ -872,6 +925,43 @@ def main(argv: list[str] | None = None) -> int:
     p_regrade.add_argument("--dry-run", action="store_true", help="print what would change without writing files")
     p_regrade.add_argument("--heldout-round", default=None, help="rescore held-out seeds under an explicit round identifier (requires a configured salt)")
     p_regrade.set_defaults(func=cmd_regrade)
+
+    p_export = sub.add_parser(
+        "export-lerobot",
+        help="export a so101_reach controller (.py) or eval report (report.json / dir) to LeRobot v2.1 dataset format",
+    )
+    p_export.add_argument(
+        "source",
+        help="path to a controller .py file (evaluated on so101_reach) or an eval report.json / eval directory",
+    )
+    p_export.add_argument("--out", required=True, help="output dataset directory")
+    p_export.add_argument(
+        "--seeds",
+        type=parse_seeds,
+        default=None,
+        help=f"comma-separated seeds to run (controller source, default {DEFAULT_SEEDS}) or select (report source, default all)",
+    )
+    p_export.add_argument(
+        "--units",
+        default="normalized",
+        choices=["normalized", "degrees", "radians"],
+        help="joint units: normalized (LeRobot use_degrees=False: arm -100..100, gripper 0..100; default), degrees (LeRobot use_degrees=True: arm deg from midpoint, gripper 0..100), or radians (raw MJCF)",
+    )
+    p_export.add_argument(
+        "--format",
+        default="auto",
+        choices=["auto", "jsonl", "parquet", "lerobot"],
+        help="episode writer: auto (parquet if pyarrow is installed, else jsonl), jsonl, parquet, or lerobot",
+    )
+    p_export.add_argument(
+        "--repo-id",
+        default="local/robocoder_so101_reach",
+        help="dataset repo_id metadata (also passed to LeRobotDataset.create when --format lerobot)",
+    )
+    p_export.add_argument("--only-passed", action="store_true", help="export only episodes that passed so101_reach")
+    p_export.add_argument("--overwrite", action="store_true", help="replace an existing exported dataset directory")
+    p_export.add_argument("--json", action="store_true", help="print machine-readable export summary")
+    p_export.set_defaults(func=cmd_export_lerobot)
 
     args = parser.parse_args(argv)
     if args.command == "eval":
