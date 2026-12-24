@@ -268,6 +268,53 @@ def test_tampered_chain_gets_mismatch_in_runs_csv(tmp_path: Path, monkeypatch) -
     assert "failed hash-chain verification" in md_path.read_text(encoding="utf-8")
 
 
+def test_preview_removed_only_when_all_gates_pass_and_legacy_only_known_issue(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ROBOCODER_HELDOUT_SALT", "0123456789abcdef" * 4)
+    # 1) Legacy-only results keep preview on and emit a data-driven Known issues note
+    leg_res = tmp_path / "leg_results"
+    leg_res.mkdir()
+    leg_run = _sample_run(
+        "leg1",
+        agent="claude",
+        heldout_mode="public-dev",
+        heldout_round=None,
+        heldout_salt_fingerprint=None,
+        provenance=None,
+        chain=None,
+    )
+    (leg_res / "leg1.json").write_text(leg_run.to_json(), encoding="utf-8")
+    leg_md, leg_html = tmp_path / "leg" / "LEADERBOARD.md", tmp_path / "leg" / "docs" / "index.html"
+    generate(leg_res, leg_md, leg_html, audit_ok=True, verify=False)
+    leg_text = leg_md.read_text(encoding="utf-8")
+    assert "PREVIEW" in leg_text
+    assert "All 1 current row(s) in results/ are legacy/public-dev" in leg_text
+
+    # 2) k=5 salted, provenanced, chained, verified trials with audit_ok=True remove the preview banner
+    res = tmp_path / "results"
+    task = get_task("cartpole_balance")
+    for trial in range(5):
+        solve(task, ScriptedAgent(), 1, tmp_path / f"runs_{trial}", res, heldout_round="r20261220", trial=trial, render=False)
+    # Ensure clean provenance in case worktree has uncommitted edits during test run
+    from robocoder.chain import result_digest
+    for p in sorted(res.glob("*.json")):
+        if p.name in ("index.json", "gate.json"):
+            continue
+        r = RunResult.from_json(p.read_text(encoding="utf-8"))
+        if r.provenance and r.provenance.harness_dirty:
+            fixed = replace(r, provenance=replace(r.provenance, harness_dirty=False, harness_git_sha="a" * 40))
+            fixed = replace(fixed, chain={**fixed.chain, "result_sha256": result_digest(fixed)})
+            p.write_text(fixed.to_json(), encoding="utf-8")
+    md_path, html_path, csv_path = tmp_path / "ok" / "LEADERBOARD.md", tmp_path / "ok" / "docs" / "index.html", tmp_path / "ok" / "runs.csv"
+    generate(res, md_path, html_path, audit_ok=True, audit_detail="21/21 ok", verify=True, csv_path=csv_path)
+    md_ok = md_path.read_text(encoding="utf-8")
+    html_ok = html_path.read_text(encoding="utf-8")
+    assert "PREVIEW" not in md_ok
+    assert "PREVIEW" not in html_ok
+    assert "scripted only" in md_ok and "scripted only" in html_ok
+    rows = list(csv.DictReader(csv_path.read_text(encoding="utf-8").splitlines()))
+    assert len(rows) == 5 and all(row["verify_status"] == "VERIFIED" for row in rows)
+
+
 def test_committed_board_has_no_stale_verify_not_implemented_text() -> None:
     for rel in ("LEADERBOARD.md", "docs/index.html"):
         text = (REPO / rel).read_text(encoding="utf-8").lower()

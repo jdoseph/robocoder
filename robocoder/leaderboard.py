@@ -760,6 +760,11 @@ def known_issues_list(
             f"{pd + legacy} legacy/public-dev row(s) remain in results/ (excluded from the Ranking table) "
             "and keep the scoring-integrity preview gate active until retired."
         )
+    elif pd or legacy:
+        items.append(
+            f"All {pd + legacy} current row(s) in results/ are legacy/public-dev runs (pre-provenance, single-trial) "
+            "and are excluded from the Ranking table; the preview banner remains active until a verified k>=5 salted round is published."
+        )
     incomp = sum(1 for r in runs if is_incomplete(r))
     if incomp:
         items.append(

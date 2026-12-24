@@ -56,4 +56,6 @@ _10 run(s) were graded under older or unknown task rules; run `robocoder regrade
 
 ## Known issues
 
-- Gemini CLI agent was not run (board scope is claude only): `gemini` 0.73.0 is installed at `~/.npm-global/bin/gemini` but has no authentication configured on this host (exits with code 41: no `~/.gemini/settings.json` and none of `GEMINI_API_KEY`, `GOOGLE_API_KEY`, or `GOOGLE_GENAI_USE_VERTEXAI` are set).
+- Public round `r20261220` (`k=5`, salted seeds) is blocked on agent quota/auth on this host and has not yet produced ranked trials: `claude` hit its weekly usage limit (`HTTP 429 usage_limit_reached`, resets Dec 24, 2am Asia/Seoul, on both default and haiku models; also filed #110 because `claude_limit_text` classified weekly-limit 429s as `agent_error`), and `gemini` 0.73.0 (`~/.npm-global/bin/gemini`) has no authentication configured (exit code 41: no `~/.gemini/settings.json` and none of `GEMINI_API_KEY`, `GOOGLE_API_KEY`, or `GOOGLE_GENAI_USE_VERTEXAI` are set).
+- Re-run `ROUND_ID=r20261220 ROUND_AGENT=claude ROUND_TASKS=all ROUND_TRIALS=5 scripts/run_round.sh` once the Claude weekly limit resets (and run `ROUND_AGENT=gemini` once Gemini CLI auth is configured); the preview label stays on until every gate condition passes.
+- All 10 current row(s) in results/ are legacy/public-dev runs (pre-provenance, single-trial) and are excluded from the Ranking table; the preview banner remains active until a verified k>=5 salted round is published.
