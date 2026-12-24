@@ -288,7 +288,8 @@ class _Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(length)
             if len(body) != length:
                 return self._fail(400)
-            payload = json.loads(body.decode("utf-8"))
+            # spec check: leave ints unconverted, so an over-long one gets the spec parser's reason, not a bare 400
+            payload = json.loads(body.decode("utf-8"), parse_int=str if path == "/api/spec/check" else None)
         except (ValueError, RecursionError):
             return self._fail(400)
         if not isinstance(payload, dict):

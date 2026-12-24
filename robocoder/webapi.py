@@ -327,7 +327,7 @@ def spec_check_response(text: str) -> tuple[int, dict[str, Any]]:
     (key-shaped strings redacted). A string is spec JSON, never a path; nothing is registered or saved.
     `text` must already be known to be a JSON object (the server's guard chain checks that).
     """
-    members = json.loads(text, object_pairs_hook=list)
+    members = json.loads(text, object_pairs_hook=list, parse_int=str)
     names = [k for k, _ in members]
     if set(names) - {"spec"}:
         return 400, {"error": "unknown field"}
@@ -335,11 +335,11 @@ def spec_check_response(text: str) -> tuple[int, dict[str, Any]]:
         return 400, {"error": "missing spec"}
     if len(names) > 1:
         return 400, {"error": "bad request"}
-    spec_text = json.loads(text)["spec"]
-    if not isinstance(spec_text, str):
-        # Exactly one member, so its source text is what lies between the first ":" and the last "}". Passing the
-        # source on (not a re-dump) keeps duplicate keys and NaN visible to the spec parser.
-        spec_text = text[text.index(":") + 1:text.rindex("}")]
+    # Exactly one member, so its source text is what lies between the first ":" and the last "}". Passing the source
+    # on (not a re-dump) keeps duplicate keys, NaN and over-long integers visible to the spec parser.
+    spec_text = text[text.index(":") + 1:text.rindex("}")].strip()
+    if spec_text.startswith('"'):
+        spec_text = json.loads(spec_text)
     try:
         spec = CustomTaskSpec.from_json(spec_text)
         with _SPEC_CHECK_LOCK:

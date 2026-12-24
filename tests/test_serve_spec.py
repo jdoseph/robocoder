@@ -171,6 +171,10 @@ INVALID_SPEC_TEXTS = [
         '{"rig":"arm_reach","goal":"reach","target":[0.5,0,0.3],"tolerance":0.03,"time_limit":1' + "0" * 400 + "}",
         id="huge_int_overflow",
     ),
+    pytest.param(
+        '{"rig":"arm_reach","goal":"reach","target":[0.5,0,0.3],"tolerance":0.03,"time_limit":1' + "0" * 5000 + "}",
+        id="int_over_digit_limit",
+    ),
     pytest.param("[1, 2, 3]", id="non_object_list"),
     pytest.param("null", id="non_object_null"),
 ]
