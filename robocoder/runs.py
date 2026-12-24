@@ -4,10 +4,15 @@ One worker at a time (MuJoCo/EGL and hide_salt_env are process-wide), backed by 
 then 429). The API key lives only on the HttpLlmAgent instance until its run completes or is cancelled: it is never
 written to disk by this module, never logged, and every event/snapshot/error that leaves the manager goes through
 redact_obj. Events are buffered (bounded) so an SSE client can resume with Last-Event-ID. Runs write to
-.robocoder/playground_runs/<run_id>/ only, never to results/index.json."""
+.robocoder/playground_runs/<run_id>/ only, never to results/index.json.
+
+Cleanup: a new manager deletes run dirs left by an earlier process, unless another live server holds the flock on
+playground_runs/. After that expiry is lazy: there is no timer, so a finished run stays listed and on disk past
+FINISHED_TTL_S until the next get() or start()."""
 from __future__ import annotations
 
 from collections import deque
+import fcntl
 import math
 import os
 import re
@@ -15,6 +20,7 @@ import secrets
 import shutil
 import threading
 import time
+import weakref
 from pathlib import Path
 from typing import Any, Callable
 
@@ -25,6 +31,7 @@ MAX_ATTEMPTS = 8
 MAX_QUEUE = 5
 FINISHED_TTL_S = 3600.0
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$")
+RUN_ID_RE = re.compile(r"[0-9a-f]{48}")  # secrets.token_hex(24)
 BODY_KEYS = {"task_id", "provider", "model", "max_attempts"}
 # event type -> fields that may leave the server (solve()'s own run_id stays internal; ids here are server-minted)
 EVENT_FIELDS: dict[str, tuple[str, ...]] = {
@@ -116,11 +123,41 @@ class RunManager:
         self.active: Run | None = None
         self._queue: deque[tuple[Run, Any]] = deque()
         self._worker: threading.Thread | None = None
+        self._base = self.root / ".robocoder" / "playground_runs"
+        self._base_fd: int | None = None  # holds a shared flock on _base while this manager lives
+        self._sweep_leftovers()
+
+    # --- cleanup
+    def _hold_base(self, fd: int) -> None:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH)
+        except OSError:  # no flock on this filesystem: every sweep there fails its own lock and deletes nothing
+            pass
+        self._base_fd = fd
+        weakref.finalize(self, os.close, fd)
+
+    def _sweep_leftovers(self) -> None:
+        """Delete run dirs of earlier processes. Skipped when the base is a symlink or another live server uses it."""
+        if self._base.parent.is_symlink():
+            return
+        try:
+            fd = os.open(self._base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:  # nothing there yet, or not a real directory
+            return
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with os.scandir(fd) as entries:
+                stale = [e.name for e in entries if RUN_ID_RE.fullmatch(e.name) and e.is_dir(follow_symlinks=False)]
+            for name in stale:
+                shutil.rmtree(name, ignore_errors=True, dir_fd=fd)
+        except OSError:  # locked by a live server, or unreadable: leave everything alone
+            pass
+        self._hold_base(fd)
 
     # --- lookup
     def get(self, run_id: str) -> Run | None:
+        self._expire()
         with self._lock:
-            self._expire()
             return self.runs.get(run_id)
 
     def active_id(self) -> str | None:
@@ -129,8 +166,11 @@ class RunManager:
 
     def _expire(self) -> None:
         now = time.monotonic()
-        for rid in [r.id for r in self.runs.values() if r.finished_at is not None and now - r.finished_at > FINISHED_TTL_S]:
-            run = self.runs.pop(rid)
+        with self._lock:
+            expired = [r for r in self.runs.values() if r.finished_at is not None and now - r.finished_at > FINISHED_TTL_S]
+            for run in expired:
+                del self.runs[run.id]
+        for run in expired:  # outside the lock: a big delete must not stall the queue
             shutil.rmtree(run.dir, ignore_errors=True)  # controller code, bundles and work/ must not pile up on disk
 
     def _update_positions_locked(self) -> None:
@@ -165,8 +205,8 @@ class RunManager:
             agent = HttpLlmAgent(provider, model, api_key or "", transport=self.transport)
         except ValueError:
             raise RunError(400, "missing or malformed api key") from None
+        self._expire()
         with self._lock:
-            self._expire()
             if self.active is None:
                 status, pos = "running", None
             elif len(self._queue) < MAX_QUEUE:
@@ -174,12 +214,14 @@ class RunManager:
             else:
                 raise RunError(429, "queue is full")
             run_id = secrets.token_hex(24)
-            run = Run(run_id, secrets.token_hex(24), self.root / ".robocoder" / "playground_runs" / run_id,
+            run = Run(run_id, secrets.token_hex(24), self._base / run_id,
                       task_id, provider, model, attempts, kind="run", status=status, position=pos)
             try:
                 for d in (run.dir.parent.parent, run.dir.parent):  # .robocoder/ and playground_runs/: run ids are capabilities
                     d.mkdir(exist_ok=True, mode=0o700)
                     os.chmod(d, 0o700)
+                if self._base_fd is None:
+                    self._hold_base(os.open(self._base, os.O_RDONLY | os.O_DIRECTORY))
                 run.dir.mkdir(mode=0o700)
             except BaseException:
                 shutil.rmtree(run.dir, ignore_errors=True)

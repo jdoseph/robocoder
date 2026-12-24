@@ -4,6 +4,7 @@ from __future__ import annotations
 import gzip
 import json
 import logging
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -11,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from robocoder.runs import RunManager
+from robocoder.runs import FINISHED_TTL_S, Run, RunManager
 from robocoder.serve import make_server
 from tests.fake_llm import BAD, REF, FakeTransport
 from tests.test_serve import post, req
@@ -557,3 +558,98 @@ def test_canary_key_grep_clean_across_queue_cancel_and_429(mk_real, tmp_path: Pa
             except OSError:
                 pass
     assert hits == []
+
+
+# --- W3b: startup sweep and lazy expiry
+def _stale_dir(tmp_path: Path, name: str = "ab" * 24) -> Path:
+    d = tmp_path / ".robocoder" / "playground_runs" / name
+    (d / "work").mkdir(parents=True)
+    (d / "work" / "controller.py").write_text("x = 1\n")
+    return d
+
+
+def test_startup_removes_leftover_run_dirs(tmp_path: Path):
+    stale = _stale_dir(tmp_path)
+    RunManager(tmp_path)
+    assert not stale.exists()
+    assert stale.parent.is_dir()
+
+
+def test_startup_sweep_only_removes_run_dirs_and_never_follows_symlinks(tmp_path: Path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    stale = _stale_dir(tmp_path)
+    (stale / "link").symlink_to(outside)
+    base = stale.parent
+    (base / ("cd" * 24)).symlink_to(outside)
+    (base / "notes").mkdir()
+    (base / ("ef" * 24)).write_text("a file, not a run dir")
+    RunManager(tmp_path)
+    assert not stale.exists()
+    assert (outside / "keep.txt").read_text() == "keep"
+    assert sorted(p.name for p in base.iterdir()) == ["cd" * 24, "ef" * 24, "notes"]
+
+
+@pytest.mark.parametrize("linked", [".robocoder", ".robocoder/playground_runs"])
+def test_startup_sweep_skips_a_symlinked_base(tmp_path: Path, linked: str):
+    elsewhere, root = tmp_path / "elsewhere", tmp_path / "root"
+    root.mkdir()
+    stale = _stale_dir(elsewhere)
+    link = root / linked
+    link.parent.mkdir(exist_ok=True)
+    link.symlink_to(elsewhere / linked)
+    RunManager(root)
+    assert stale.is_dir()
+
+
+def test_startup_sweep_leaves_a_live_servers_run_alone(tmp_path: Path):
+    solve_fn, _, get_gate, get_entered = _make_gated_solver()
+    live = RunManager(tmp_path, transport=FakeTransport(), solve_fn=solve_fn)
+    run = live.start({**BODY, "model": "live"}, CANARY_1)
+    try:
+        assert get_entered("live").wait(5)
+        RunManager(tmp_path)  # e.g. a second `robocoder serve` on another port
+        assert run.dir.is_dir()
+    finally:
+        get_gate("live").set()
+        run.thread.join(5)
+    RunManager(tmp_path)
+    assert run.dir.is_dir()  # finished, but the live server still serves it
+
+
+def _finished_past_ttl(mgr: RunManager) -> Run:
+    run = mgr.start(dict(BODY), CANARY_1)
+    run.thread.join(5)
+    assert run.done
+    run.finished_at -= FINISHED_TTL_S + 1
+    return run
+
+
+@pytest.mark.parametrize("trigger", ["get", "start"])
+def test_expiry_is_lazy_until_next_get_or_start(tmp_path: Path, trigger: str):
+    mgr = RunManager(tmp_path, transport=FakeTransport(), solve_fn=lambda *a, **k: SimpleNamespace(
+        solved=True, attempts_used=1, stopped_reason=None))
+    run = _finished_past_ttl(mgr)
+    mgr.active_id()
+    assert run.id in mgr.runs and run.dir.is_dir()  # no timer: past its TTL but still listed
+    if trigger == "get":
+        assert mgr.get(run.id) is None
+    else:
+        mgr.start(dict(BODY), CANARY_1).thread.join(5)
+    assert run.id not in mgr.runs and not run.dir.exists()
+
+
+def test_expired_dir_is_deleted_outside_the_manager_lock(tmp_path: Path, monkeypatch):
+    mgr = RunManager(tmp_path, transport=FakeTransport(), solve_fn=lambda *a, **k: SimpleNamespace(
+        solved=True, attempts_used=1, stopped_reason=None))
+    run = _finished_past_ttl(mgr)
+    locked, rmtree = [], shutil.rmtree
+
+    def spy(*args, **kwargs):
+        locked.append(mgr._lock.locked())
+        return rmtree(*args, **kwargs)
+
+    monkeypatch.setattr("robocoder.runs.shutil.rmtree", spy)
+    assert mgr.get(run.id) is None
+    assert locked == [False]  # a big cleanup must not stall the queue
