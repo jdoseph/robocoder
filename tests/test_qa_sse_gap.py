@@ -49,8 +49,10 @@ def test_head_events_has_no_body(mk):
     head, _, body = buf.partition(b"\r\n\r\n")
     assert head.startswith(b"HTTP/1.0 200") or head.startswith(b"HTTP/1.1 200")
     assert body == b""
-    srv.manager.close()  # nothing above waits for the run: do not leave its worker simulating (#121)
-    assert srv.manager.active_id() is None
+    run = srv.manager.runs[d["run_id"]]  # nothing above waits for the run: do not leave its worker simulating (#121)
+    run.cancel.set()
+    run.thread.join(30)
+    assert not run.thread.is_alive()
 
 
 def test_expired_run_dir_is_deleted(tmp_path):
