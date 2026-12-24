@@ -9,9 +9,12 @@ Last-Event-ID. Runs write to .robocoder/playground_runs/<run_id>/ only, never to
 
 Cleanup: a new manager deletes run dirs left by an earlier process, unless another live server holds the flock on
 playground_runs/. After that expiry is lazy: there is no timer, so a finished run stays listed and on disk past
-FINISHED_TTL_S until the next get() or start()."""
+FINISHED_TTL_S until the next get() or start().
+
+Exit: every manager is closed by an atexit hook, see RunManager.close()."""
 from __future__ import annotations
 
+import atexit
 from collections import deque
 import fcntl
 import math
@@ -31,6 +34,7 @@ MAX_EVENTS = 2000
 MAX_ATTEMPTS = 8
 MAX_QUEUE = 5
 FINISHED_TTL_S = 3600.0
+CLOSE_WAIT_S = 30.0  # an evaluation sees a cancel within a step or one MuJoCo call; this only bounds a hang
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$")
 RUN_ID_RE = re.compile(r"[0-9a-f]{48}")  # secrets.token_hex(24)
 BODY_KEYS = {"task_id", "provider", "model", "max_attempts"}
@@ -84,6 +88,7 @@ class Run:
         self.next_id = 1
         self.finished_at: float | None = None
         self.thread: threading.Thread | None = None
+        self.in_agent_call = False  # solve() is waiting for the model, not simulating
 
     def push(self, event: dict) -> None:
         event = _finite(event)
@@ -127,7 +132,28 @@ class RunManager:
         self._worker: threading.Thread | None = None
         self._base = self.root / ".robocoder" / "playground_runs"
         self._base_fd: int | None = None  # holds a shared flock on _base while this manager lives
+        self._closed = False
         self._sweep_leftovers()
+        _MANAGERS.add(self)
+
+    def close(self, timeout: float = CLOSE_WAIT_S) -> None:
+        """Refuse new runs, cancel all current ones and wait until the worker is out of MuJoCo.
+
+        Needed before the interpreter finalizes: CPython then ends a daemon thread with pthread_exit() when it asks for
+        the GIL, and unwinding MuJoCo's C++ frames that way segfaults (#121, #122). A pending model call is not waited
+        for: it can take minutes, has no such frames, and solve() checks the cancel before it evaluates the reply."""
+        with self._lock:
+            self._closed = True
+            pending, worker = list(self.runs.values()), self._worker
+        for run in pending:
+            if not run.done:
+                self.cancel(run, run.cancel_token)
+        deadline = time.monotonic() + timeout
+        while worker is not None and worker.is_alive() and time.monotonic() < deadline:
+            active = self.active  # read each time: a queued run may have been promoted just before the cancels
+            if active is not None and active.in_agent_call:
+                return
+            worker.join(0.02)
 
     # --- cleanup
     def _hold_base(self, fd: int) -> None:
@@ -220,6 +246,8 @@ class RunManager:
                 raise RunError(400, "missing or malformed api key") from None
         self._expire()
         with self._lock:
+            if self._closed:
+                raise RunError(503, "server is shutting down")
             if self.active is None:
                 status, pos = "running", None
             elif len(self._queue) < MAX_QUEUE:
@@ -287,6 +315,8 @@ class RunManager:
         final: list[dict] = []
 
         def on_event(ev: dict) -> None:
+            if ev.get("type") in ("attempt_started", "agent_done"):  # solve() sends these right around the model call
+                run.in_agent_call = ev["type"] == "attempt_started"
             fields = EVENT_FIELDS.get(ev.get("type", ""))
             if fields is None:
                 return
@@ -335,3 +365,12 @@ class RunManager:
                     self._update_positions_locked()
                 else:
                     cur = self.active = self._worker = None
+
+
+_MANAGERS: weakref.WeakSet[RunManager] = weakref.WeakSet()
+
+
+@atexit.register
+def _close_managers() -> None:
+    for manager in list(_MANAGERS):
+        manager.close()
