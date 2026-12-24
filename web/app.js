@@ -807,10 +807,21 @@ async function main() {
     h1.focus();
   };
   const doc = (nodes) => app.replaceChildren(el("div", { class: "doc" }, ...nodes.filter((n) => n != null)));
+  // Runs drawer. On a phone it covers the page (style.css, same 700px), so the page behind it is inert until it closes.
+  const drawerToggle = document.getElementById("drawer-toggle");
+  const phone = matchMedia("(max-width: 700px)");
+  const setDrawer = (open) => {
+    const list = document.getElementById("runlist");
+    list?.classList.toggle("open", open);
+    drawerToggle?.setAttribute("aria-expanded", String(open));
+    const covers = open && phone.matches;
+    for (const n of [...document.getElementById("top").children, ...app.children]) n.inert = covers && n !== drawerToggle && n !== list;
+    if (covers) scrollTo(0, 0); // keeps the Runs button, which closes the drawer, above it
+  };
+  const drawerOpen = () => Boolean(document.getElementById("runlist")?.classList.contains("open"));
   const render = async (moveFocus = true) => {
     const my = ++gen;
-    document.getElementById("runlist")?.classList.remove("open");
-    document.getElementById("drawer-toggle")?.setAttribute("aria-expanded", "false");
+    setDrawer(false);
     try {
       const routes = await routesReady;
       if (my !== gen) return;
@@ -839,11 +850,12 @@ async function main() {
       }
     }
   };
-  document.getElementById("drawer-toggle")?.addEventListener("click", () => {
-    const list = document.getElementById("runlist");
-    if (!list) return;
-    const open = list.classList.toggle("open");
-    document.getElementById("drawer-toggle").setAttribute("aria-expanded", String(open));
+  drawerToggle?.addEventListener("click", () => { if (document.getElementById("runlist")) setDrawer(!drawerOpen()); });
+  phone.addEventListener("change", () => setDrawer(drawerOpen()));
+  document.addEventListener("keydown", (e) => {
+    if (!phone.matches || !drawerOpen()) return;
+    if (e.key === "Escape") { setDrawer(false); drawerToggle.focus(); }
+    else if (e.key === "ArrowLeft" || e.key === "ArrowRight") e.stopPropagation(); // they switch attempts on the page behind
   });
   addEventListener("hashchange", () => render(true));
   render(true);

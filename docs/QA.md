@@ -17,6 +17,11 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 | Real agent rounds | `robocoder run --agent claude` and `--agent agy`, results in `results/` | see LEADERBOARD.md |
 | Verification skill | `.cursor/skills/verify-robocoder/scripts/doctor.sh` | mujoco, 7 tasks (doctor fixed 2026-12-13 16:20 JST, it still expected 5), EGL render, Playwright and Chrome all OK |
 
+## Runs drawer on a phone 2026-12-24 (lane stray1)
+
+- Bug: at 390 px the open Runs drawer was a 280 px box over a 390 px page, so parts of the run card behind it (attempt tile numbers, text, buttons) showed on its right. At 700 px and below it now covers everything under the header's first row, the page behind is inert and does not scroll, and Escape closes the drawer and puts focus back on the Runs button. From 701 px up the drawer and the run list are unchanged.
+- Tests: `web/tests/runs-drawer.spec.mjs` at 390 and 320 px (a grid over the whole viewport finds only the drawer and the header row, also after a scroll; Tab stays in the drawer and its button), plus 768 and 1280 px. Six of its seven specs failed before the change.
+
 ## Docs page fit and favicon 2026-12-24 (lane docsfit)
 
 - Bug: `docs/index.html` was 1117 px wide at 390, 375 and 320 px, because its tables overflowed the page. It also had no viewport meta tag, so a real phone would lay it out at desktop width. Now each table scrolls in its own named, focusable box and the page stays at the screen width. At 1280 px the Overall table still shows every column.

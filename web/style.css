@@ -270,6 +270,9 @@ img, video { max-width:100% }
   #top { height:auto; flex-wrap:wrap; gap:8px 12px; padding:10px 12px }
   #top .spacer { display:none }
   #app { flex-direction:column; flex-wrap:nowrap; padding:0 8px 8px }
+  /* the open Runs drawer covers everything below the header's first row; app.js makes the page behind it inert */
+  #runlist { left:0; right:0; top:62px; bottom:0; width:auto; border-radius:0; box-shadow:none }
+  body:has(#runlist.open) { overflow:hidden }
   #runcard, #sim, #agentpanel, #lb, .doc, #newrun { width:auto; max-width:100% }
   #run-foreman { width:40px }
   #run-foreman, #run-foreman * { animation:none } /* small mascots keep still (docs/MASCOT.md) */
