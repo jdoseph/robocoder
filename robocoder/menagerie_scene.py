@@ -1,6 +1,7 @@
 """Wrapper scene around a cached Menagerie robot (docs/TASKGEN.md section 2, "Wrapper scene").
 
-The scene reaches the robot through a relative ``robot`` symlink, so task_hash does not depend on where the cache is.
+The scene names only paths relative to itself (``robot/...``, a symlink to the cached robot), so task_hash does not
+depend on where the cache is.
 task_hash does not follow that link; ``manifest_pin.json`` ties it to the robot's pinned archive SHA-256 instead.
 """
 

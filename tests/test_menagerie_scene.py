@@ -78,7 +78,9 @@ def magenta_pixels(xml: Path) -> int:
 def test_two_cache_paths_give_one_hash_and_both_render(tmp_path):
     a = build(tmp_path, "a", make_robot(tmp_path / "cache-one"), target=(0.5, 0.0, 1.0))
     b = build(tmp_path, "b", make_robot(tmp_path / "elsewhere" / "deep" / "cache"), target=(0.5, 0.0, 1.0))
-    assert (a.parent / "robot").resolve() != (b.parent / "robot").resolve()
+    links = [xml.parent / "robot" for xml in (a, b)]
+    assert all(link.is_symlink() for link in links)  # never a copy: robots are up to 30 MB
+    assert links[0].resolve() != links[1].resolve()
     assert hash_of(a) == hash_of(b)
     assert str(tmp_path) not in a.read_text()
     assert magenta_pixels(a) > 500 and magenta_pixels(b) > 500  # the cube is drawn, with its PNG on it
