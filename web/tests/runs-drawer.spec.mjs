@@ -51,10 +51,13 @@ test("390px: the page behind the open drawer is inert, focus stays in the drawer
   for (let i = 0; i < 14; i++) {
     await page.keyboard.press("Tab");
     const at = await page.evaluate(() => { const n = document.activeElement; return n.closest("#runlist") ? "drawer" : n.id || n.tagName; });
-    expect(["drawer", "drawer-toggle", "BODY"]).toContain(at);
+    expect(["drawer", "drawer-toggle"]).toContain(at);
     if (at === "drawer") inDrawer += 1;
   }
   expect(inDrawer).toBeGreaterThan(4);
+  await toggle.focus();
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.locator("#runlist a.all")).toBeFocused();
   await page.locator("#runlist a").first().focus();
   await page.keyboard.press("ArrowRight"); // moves between attempts of the run behind when the drawer is closed
   await expect(page).toHaveURL(/a=1$/);
@@ -65,6 +68,14 @@ test("390px: the page behind the open drawer is inert, focus stays in the drawer
   expect(await inertCount(page)).toBe(0);
   await page.keyboard.press("ArrowRight");
   await expect(page).toHaveURL(/a=2$/);
+});
+
+test("390px: opening the drawer takes focus off the page behind (Safari does not focus a clicked button)", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(url("/run/wb-claude-cartpole?a=1"));
+  await page.locator("#strip a").first().focus();
+  await page.locator("#drawer-toggle").evaluate((b) => b.click());
+  await expect(page.locator("#drawer-toggle")).toBeFocused();
 });
 
 test("390px: choosing a run closes the drawer and frees the page", async ({ page }) => {
