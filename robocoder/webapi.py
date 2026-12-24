@@ -1,4 +1,4 @@
-"""Payloads for `robocoder serve`: `/api/tasks`, `/api/agents`, session capabilities, `POST /api/spec/check`,
+"""Payloads for `robocoder serve`: `/api/tasks`, `/api/agents`, `/api/health`, session capabilities, `POST /api/spec/check`,
 `POST /api/spec/draft` and `POST /api/export/lerobot`.
 
 Everything returned here is safe to send to a same-origin browser page: no secret values, no environment variable
@@ -30,6 +30,8 @@ from robocoder.customtasks import (
     _read_entry,
     custom_name,
 )
+from robocoder.envlock import LockFileError, all_locked_ok, check_lock
+from robocoder.heldout import resolve_heldout_config
 from robocoder.redact import redact, redact_bytes
 from robocoder.runs import MODEL_RE
 from robocoder.spec import CustomTaskSpec, SpecError, render_english, spec_hash, validate_gate
@@ -323,6 +325,34 @@ def session_payload(server: Any) -> dict[str, Any]:
         "isolation_mode": str(sandbox.isolation_mode()),
         "env_keys": provider_env_keys(use_env_keys=use_env_keys, allow_non_loopback=allow_non_loopback),
         "capabilities": session_capabilities(allow_non_loopback=allow_non_loopback, use_env_keys=use_env_keys),
+    }
+
+
+def _env_check() -> dict[str, Any]:
+    """Result of `robocoder env-check`. A lock error is fixed text: the real one quotes the file and its path."""
+    try:
+        entries = check_lock()
+    except (FileNotFoundError, LockFileError):
+        return {"ok": False, "packages": [],
+                "error": "requirements.lock is missing or invalid; run `robocoder env-check` to see why"}
+    return {"ok": all_locked_ok(entries), "packages": [e.to_dict() for e in entries], "error": None}
+
+
+def _salt_status() -> dict[str, str | None]:
+    """Fingerprint of the held-out salt that runs of this server use (None: no salt), never the salt itself."""
+    try:
+        return {"fingerprint": resolve_heldout_config().salt_fingerprint, "error": None}
+    except ValueError:  # fixed text: the real one has the file's path
+        return {"fingerprint": None, "error": "the held-out salt file is empty or cannot be read; fix or remove it"}
+
+
+def health_payload(*, allow_non_loopback: bool = False) -> dict[str, Any]:
+    """Payload for `GET /api/health`: agents (as `/api/agents`), env-check result, isolation mode, salt fingerprint."""
+    return {
+        **agents_payload(allow_non_loopback=allow_non_loopback),
+        "env_check": _env_check(),
+        "isolation_mode": str(sandbox.isolation_mode()),
+        "salt": _salt_status(),
     }
 
 
