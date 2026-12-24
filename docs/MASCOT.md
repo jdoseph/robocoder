@@ -111,7 +111,7 @@ At most one foreman per view in the web app. The brand mark in the header is the
 - An unknown address now says "Page not found"; before, it silently showed the latest run. Old `#/play` links still open the runs page.
 - The brand's hat tips on hover and on keyboard focus. The mark is one picture, so `web/style.css` draws a second copy of it cut to the hat and rotates that. Off under reduced motion.
 
-Save a new picture at 2x the size it is shown at: a test caps every file in `web/mascot/` at 50 KB, and the 1024 px kit pictures at 600 KB.
+Save a new picture at 2x the size it is shown at: a test caps the pictures in `web/mascot/` at 50 KB each, and the big ones from the kit at 600 KB.
 
 Tests: `web/tests/mascot-site.spec.mjs`.
 

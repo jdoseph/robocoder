@@ -50,7 +50,7 @@ function watch(page) {
 const visibleForemans = (page) => page.evaluate(() => [...document.querySelectorAll('#app svg.foreman, #app img[src*="mascot/"], #app canvas')]
   .filter((n) => n.checkVisibility({ visibilityProperty: true })).map((n) => n.id || n.parentElement.id || n.tagName));
 
-// A new picture must be saved at 2x the size it is shown at. The 1024 px pictures from the kit are the only bigger ones.
+// A new picture must be saved at 2x the size it is shown at. The big pictures from the kit are the only exceptions.
 const KIT = /^(foreman-default|expr-\w+|chest-\w+|pose-(front|three-quarter|cube)|favicon-512)\.png$/;
 test("mascot pictures stay small", () => {
   const dir = resolve(import.meta.dirname, "..", "mascot");
