@@ -93,3 +93,15 @@ test("a static server says the export needs robocoder serve", async ({ page }) =
   await button(page).click();
   await expect(status(page)).toContainText("needs robocoder serve");
 });
+
+test("a non-loopback server gets a plain reason, not just \"forbidden\"", async ({ page }) => {
+  await page.route("**/api/session", async (r) => {
+    const res = await r.fetch();
+    const sess = await res.json();
+    await r.fulfill({ response: res, json: { ...sess, capabilities: { ...sess.capabilities, loopback: false } } });
+  });
+  await page.route("**/api/export/lerobot", (r) => r.fulfill({ status: 403, json: { error: "forbidden" } }));
+  await open(page);
+  await button(page).click();
+  await expect(status(page)).toContainText("Export failed: not available with --allow-non-loopback");
+});

@@ -7,6 +7,7 @@ const TASKS = ["so101_reach"]; // SUPPORTED_TASKS in robocoder/export_lerobot.py
 async function requestExport(runId) {
   const sess = await sessionInfo();
   if (!sess) throw new Error("this page is read-only; exporting needs robocoder serve on this computer");
+  if (sess.capabilities?.loopback === false) throw new Error("not available with --allow-non-loopback, because it runs saved controller code");
   const res = await fetch("/api/export/lerobot", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-CSRF-Token": sess.csrf },
