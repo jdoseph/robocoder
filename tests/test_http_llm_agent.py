@@ -78,6 +78,16 @@ def test_transport_exception_is_agent_error(tmp_path: Path) -> None:
     assert not res.ok and KEY not in res.log_path.read_text()
 
 
+@pytest.mark.parametrize("pad", [0, 276, 285, 299, 300])
+def test_complete_http_error_never_shows_part_of_the_key(pad) -> None:
+    """#120: the error body was cut at 300 characters before redaction, so a key across the cut lost its tail and matched nothing."""
+    key = "CANARYDRAFTKEY0123456789"  # made up, and not key-shaped: only the exact match can redact it
+    agent = HttpLlmAgent("openai", "m", key, transport=lambda *a: (401, ("x" * pad + key + " tail").encode()))
+    with pytest.raises(RuntimeError) as exc:
+        agent.complete("s", "u")
+    assert str(exc.value) == "RuntimeError: HTTP 401: " + ("x" * pad + "[REDACTED] tail")[:300]
+
+
 def test_allowlist_and_no_base_url() -> None:
     assert set(ALLOWED_HOSTS) == {"api.anthropic.com", "api.openai.com"}
     with pytest.raises(ValueError):

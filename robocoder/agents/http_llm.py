@@ -116,7 +116,7 @@ class HttpLlmAgent:
             status, raw = self._transport(url, headers, body, self._timeout)
             text = raw.decode("utf-8", errors="replace")
             if status != 200:
-                raise RuntimeError(f"HTTP {status}: {text[:300]}")
+                raise RuntimeError(f"HTTP {status}: {redact(text, self.secrets)[:300]}")  # redact first: a cut key matches nothing
             return self._parse(json.loads(text))[0]
         except Exception as exc:
             raise RuntimeError(redact(f"{type(exc).__name__}: {exc}", self.secrets)) from None
