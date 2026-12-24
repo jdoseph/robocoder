@@ -27,6 +27,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
+from robocoder.redact import redact_obj
+
 _BAD_HEADER = (_eerr.MissingHeaderBodySeparatorDefect, _eerr.MalformedHeaderDefect, _eerr.FirstHeaderLineIsContinuationDefect)
 MAX_BODY = 64 * 1024
 DRAIN_LIMIT = 1024 * 1024
@@ -270,7 +272,9 @@ class _Handler(BaseHTTPRequestHandler):
                 run = self.server.manager.get(m.group(1))
                 if run is None:
                     return self._fail(404)
-                return self._events(run) if m.group(2) else self._json(200, run.snapshot())
+                if m.group(2):
+                    return self._events(run)
+                return self._json(200, redact_obj(run.snapshot()))  # the model name may be a pasted key
             return self._fail(404)
         if self.command != "POST":
             return self._fail(405)

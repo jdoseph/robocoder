@@ -688,7 +688,7 @@ def test_job_list_shows_every_job_newest_first_without_cancel_tokens(mk_stub):
     wait_terminal(srv, d2["run_id"])
 
 
-def test_job_list_redacts_a_key_pasted_as_the_model(mk_stub):
+def test_job_list_and_snapshot_redact_a_key_pasted_as_the_model(mk_stub):
     solve_fn, _, get_gate, _ = _make_gated_solver()
     srv = mk_stub(solve_fn)
     get_gate(CANARY_2).set()
@@ -697,6 +697,7 @@ def test_job_list_redacts_a_key_pasted_as_the_model(mk_stub):
     wait_terminal(srv, d["run_id"])
     (row,) = _list(srv)
     assert row["model"] == "[REDACTED]" and row["run_id"] == d["run_id"]
+    assert snap(srv, d["run_id"]) == row  # GET /api/runs/<id> redacts it too
 
 
 def test_job_list_keeps_the_get_guards(mk_stub):
