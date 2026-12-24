@@ -49,7 +49,10 @@ test("the section is last on the leaderboard, states the ranking rule and asks f
 test("verified and rejected submissions: name, agent, model, task, status and reasons", async ({ page }) => {
   const errs = watch(page);
   await publish(page, index([verdict(), rejected(), eligible()]));
-  await open(page);
+  await page.goto(PAGE);
+  await expect(button(page)).toBeVisible();
+  const ranking = await page.locator("#agents").innerHTML();
+  await button(page).click();
   await expect(items(page)).toHaveCount(3);
   await expect(status(page)).toHaveText("3 submissions: 2 verified, 1 rejected.");
   const [a, b, c] = [items(page).nth(0), items(page).nth(1), items(page).nth(2)];
@@ -63,7 +66,7 @@ test("verified and rejected submissions: name, agent, model, task, status and re
     "The leak audit is missing or not clean: attempt 1: missing leak_audit record",
   ]);
   await expect(c.locator(".job-status")).toHaveText("Verified, ranking-eligible");
-  await expect(page.locator("#agents tbody tr")).toHaveCount(2); // the ranking is unchanged
+  expect(await page.locator("#agents").innerHTML()).toBe(ranking);
   expect(errs).toEqual([]);
 });
 
@@ -86,18 +89,28 @@ test("malformed entries are left out and counted; the rest are shown", async ({ 
   const bad = [
     null, 7, "x", [], {}, verdict({ submission: "" }), verdict({ submission: { a: 1 } }), verdict({ status: "verified" }), verdict({ schema_version: 2 }),
     verdict({ reasons: "no" }), verdict({ reasons: [{ code: "leak_flag", message: "x" }] }), rejected({ reasons: [] }), rejected({ reasons: [null] }), rejected({ reasons: [{ code: 1, message: "x" }] }),
+    // each of these is otherwise ranking-eligible, and SubmissionVerdict.from_dict refuses it
+    ...[{ reasons: null }, { notes: "x" }, { notes: null }, { notes: [1] }, { seeds_replayed: -1 }, { seeds_replayed: null }, { verified_at: 3 }, { agent: { a: 1 } }, { model: 5 }, { task: [] }, { run_id: 1 }, { task_hash: 1 },
+      { heldout_mode: 1 }, { score: "1" }, { solved: "yes" }, { task_version: "4" }, { heldout_verified: null }, { ranking_eligible: "true" }].map(eligible),
   ];
-  await publish(page, index([...bad, verdict({ agent: { a: 1 }, model: null, task: 5 })]));
+  await publish(page, index([...bad, verdict({ agent: null, model: undefined, task: "" })]));
   await open(page);
   await expect(items(page)).toHaveCount(1);
   await expect(items(page)).toContainText("agent not recorded, model not recorded, task not recorded");
-  await expect(status(page)).toHaveText("1 submission: 1 verified, 0 rejected. 14 entries could not be read and are left out.");
+  await expect(status(page)).toHaveText("1 submission: 1 verified, 0 rejected. 32 entries could not be read and are left out, so nothing in this index can rank.");
   expect(errs).toEqual([]);
+});
+
+test("one malformed entry blocks ranking for the whole index, like load_verdicts_index", async ({ page }) => {
+  await publish(page, index([eligible(), null]));
+  await open(page);
+  await expect(items(page).locator(".job-status")).toHaveText("Verified, not ranking-eligible");
+  await expect(status(page)).toHaveText("1 submission: 1 verified, 0 rejected. 1 entry could not be read and is left out, so nothing in this index can rank.");
 });
 
 test("ranking-eligible is shown only when every rule of can_rank holds", async ({ page }) => {
   await publish(page, index([
-    eligible({ ranking_eligible: "true" }), eligible({ heldout_verified: false }), eligible({ heldout_mode: "public-dev" }), eligible({ submission: "../x" }), eligible({ submission: "index.json" }), rejected({ ranking_eligible: true, heldout_verified: true, heldout_mode: "salted" }),
+    eligible({ ranking_eligible: false }), eligible({ heldout_verified: false }), eligible({ heldout_mode: "public-dev" }), eligible({ submission: "../x" }), eligible({ submission: "index.json" }), rejected({ ranking_eligible: true, heldout_verified: true, heldout_mode: "salted" }),
   ]));
   await open(page);
   await expect(items(page).locator(".job-status")).toHaveText([...Array(5).fill("Verified, not ranking-eligible"), "Rejected"]);

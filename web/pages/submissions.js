@@ -26,7 +26,11 @@ const field = (x, name) => (typeof x === "string" && clean(x)) || `${name} not r
 // The same checks as SubmissionVerdict.from_dict in robocoder/submissions.py.
 function readable(v) {
   if (!isObject(v) || v.schema_version !== 1 || typeof v.submission !== "string" || !clean(v.submission)) return false;
-  const reasons = v.reasons ?? [];
+  const { reasons = [], notes = [], seeds_replayed = 0, verified_at = "", heldout_verified = false, ranking_eligible = false } = v; // absent is fine, null is not
+  if (!Array.isArray(notes) || !notes.every((n) => typeof n === "string") || !Number.isInteger(seeds_replayed) || seeds_replayed < 0) return false;
+  if (typeof verified_at !== "string" || typeof heldout_verified !== "boolean" || typeof ranking_eligible !== "boolean") return false;
+  if (!["run_id", "agent", "model", "task", "task_hash", "heldout_mode"].every((k) => v[k] == null || typeof v[k] === "string")) return false;
+  if (!(v.solved == null || typeof v.solved === "boolean") || !(v.task_version == null || Number.isInteger(v.task_version)) || !(v.score == null || Number.isFinite(v.score))) return false;
   if (!Array.isArray(reasons) || !reasons.every((r) => isObject(r) && typeof r.code === "string" && typeof r.message === "string")) return false;
   return v.status === "VERIFIED" ? !reasons.length : v.status === "REJECTED" && reasons.length > 0;
 }
@@ -56,13 +60,14 @@ async function load(url) {
   const index = await res.json();
   if (!isObject(index) || index.schema_version !== 1 || !Array.isArray(index.submissions)) throw new Error("format");
   const scope = index.scope_errors ?? [];
-  const blocked = !Array.isArray(scope) || scope.length > 0;
+  const badScope = !Array.isArray(scope) || scope.length > 0;
   const good = index.submissions.filter(readable);
   const left = index.submissions.length - good.length;
+  const blocked = badScope || left > 0; // load_verdicts_index refuses the whole index in both cases
   if (!index.submissions.length && !blocked) return none;
   const ok = good.filter((v) => v.status === "VERIFIED").length;
   const nodes = [];
-  if (blocked) {
+  if (badScope) {
     const errors = Array.isArray(scope) ? scope.filter((e) => typeof e === "string") : [];
     nodes.push(el("div", { id: "submissions-scope" },
       el("p", {}, "This index comes from a check that found changes a submission may not make, so nothing in it can rank."),
@@ -70,7 +75,7 @@ async function load(url) {
   }
   if (good.length) nodes.push(el("ul", { id: "submissions-list" }, ...good.map((v) => row(v, blocked))));
   return {
-    status: `${good.length} submission${good.length === 1 ? "" : "s"}: ${ok} verified, ${good.length - ok} rejected.${left ? ` ${left} ${left === 1 ? "entry" : "entries"} could not be read and ${left === 1 ? "is" : "are"} left out.` : ""}`,
+    status: `${good.length} submission${good.length === 1 ? "" : "s"}: ${ok} verified, ${good.length - ok} rejected.${left ? ` ${left} ${left === 1 ? "entry" : "entries"} could not be read and ${left === 1 ? "is" : "are"} left out, so nothing in this index can rank.` : ""}`,
     nodes,
   };
 }
