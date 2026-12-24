@@ -108,6 +108,7 @@ class _Server(ThreadingHTTPServer):
 def make_server(root: Path | None = None, host: str = "127.0.0.1", port: int = 0, allow_non_loopback: bool = False,
                 transport=None, render: bool = False, use_env_keys: bool = False) -> _Server:
     """transport is a test seam (a Python argument on purpose: there is no CLI flag or env var for it)."""
+    from robocoder import webapi  # noqa: F401  loads MuJoCo here: an exit while a handler thread imports it segfaults (#125)
     from robocoder.runs import RunManager
     root = Path(root if root is not None else REPO_ROOT).resolve()
     if host not in LOOPBACK and not allow_non_loopback:
@@ -241,9 +242,11 @@ class _Handler(BaseHTTPRequestHandler):
                 except Exception:
                     return self._fail(500)
             if path == "/api/tasks":
-                from robocoder.webapi import tasks_payload
+                from robocoder.webapi import NATIVE_WORK, tasks_payload
                 try:
-                    return self._json(200, tasks_payload(self.server.root))
+                    with NATIVE_WORK:  # custom arm_reach specs load the scene
+                        payload = tasks_payload(self.server.root)
+                    return self._json(200, payload)
                 except Exception:
                     return self._fail(500)
             if path == "/api/agents":
@@ -365,7 +368,8 @@ class _Handler(BaseHTTPRequestHandler):
         from robocoder import webapi
         with tempfile.TemporaryFile() as fh:
             try:
-                status, reply = webapi.lerobot_export_response(self.server.root, payload, fh)
+                with webapi.NATIVE_WORK:
+                    status, reply = webapi.lerobot_export_response(self.server.root, payload, fh)
             except Exception:
                 return self._fail(500)
             if status != 200:

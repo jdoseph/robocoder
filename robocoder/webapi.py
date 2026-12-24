@@ -6,6 +6,7 @@ contents, and no host filesystem paths (binary paths, TOML file paths, or spec r
 """
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import re
@@ -48,6 +49,55 @@ MAX_KEY_LEN = 4096
 PROVIDER_KEY_ENV: dict[str, str] = dict(KEY_ENV)
 _SPEC_CHECK_LOCK = threading.Lock()  # the gate simulates episodes: one at a time, whatever the number of requests
 _EXPORT_LOCK = threading.Lock()  # an export simulates episodes too: one at a time, a second request gets 429
+EXIT_WAIT_S = 30.0  # a spec check or export normally takes about a second; this only bounds a hang
+
+
+class ShuttingDown(Exception):
+    """The process is exiting, so no new native work may start."""
+
+
+class NativeWork:
+    """Counts the request handlers that are in MuJoCo (`with NATIVE_WORK:`), so that the process can wait for them at exit.
+
+    Handler threads are daemons. When the interpreter finalizes, CPython 3.12 ends a daemon thread with pthread_exit() as
+    soon as it asks for the GIL, and unwinding MuJoCo's C++ frames that way segfaults (#125; #121 for the run worker).
+    Take it after any lock, so that a request still waiting for its turn at exit is refused instead of run."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._count = 0
+        self._closed = False
+
+    def __enter__(self) -> None:
+        with self._cond:
+            if self._closed:
+                raise ShuttingDown
+            self._count += 1
+
+    def __exit__(self, *exc: object) -> None:
+        self.pause()
+
+    def pause(self) -> None:
+        """Inside the `with`: exit need not wait for what follows (a model call: minutes, and no C++ frames)."""
+        with self._cond:
+            self._count -= 1
+            self._cond.notify_all()
+
+    def resume(self) -> None:
+        with self._cond:
+            self._count += 1  # even when refused: the `with` that this belongs to still counts down
+            if self._closed:
+                raise ShuttingDown
+
+    def close(self, timeout: float = EXIT_WAIT_S) -> None:
+        """Refuse new work and wait for the current work, at most `timeout` seconds."""
+        with self._cond:
+            self._closed = True
+            self._cond.wait_for(lambda: self._count == 0, timeout)
+
+
+NATIVE_WORK = NativeWork()
+atexit.register(NATIVE_WORK.close)
 
 _BUILTIN_AGENT_META: dict[str, tuple[str, str | None]] = {
     "claude": ("Claude Code CLI (claude -p)", "claude"),
@@ -394,8 +444,9 @@ def spec_check_response(text: str) -> tuple[int, dict[str, Any]]:
     if spec_text.startswith('"'):
         spec_text = json.loads(spec_text)
     try:
-        spec = CustomTaskSpec.from_json(spec_text)
-        with _SPEC_CHECK_LOCK:
+        with NATIVE_WORK:  # the first arm_reach spec loads the scene
+            spec = CustomTaskSpec.from_json(spec_text)
+        with _SPEC_CHECK_LOCK, NATIVE_WORK:
             validate_gate(spec)
     except SpecError as exc:
         return 400, {"valid": False, "error": redact(str(exc))}
@@ -437,6 +488,7 @@ def spec_draft_response(payload: dict[str, Any], keys: list[str], transport: Tra
             return 400, {"error": "missing or malformed api key"}
 
         def completer(system: str, user: str) -> str:
+            NATIVE_WORK.pause()
             _SPEC_CHECK_LOCK.release()  # held by the `with` below for the gate; do not hold it while the model answers
             try:
                 reply = complete_text(agent, system, user, timeout=60.0)
@@ -445,9 +497,10 @@ def spec_draft_response(payload: dict[str, Any], keys: list[str], transport: Tra
                 return reply
             finally:
                 _SPEC_CHECK_LOCK.acquire()
+                NATIVE_WORK.resume()
 
     try:
-        with _SPEC_CHECK_LOCK:
+        with _SPEC_CHECK_LOCK, NATIVE_WORK:
             d = draft(goal, completer=completer, rig=rig)
     except DraftError as exc:
         return 400, {"error": redact(str(exc), keys)}
