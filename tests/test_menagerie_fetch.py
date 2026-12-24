@@ -10,6 +10,7 @@ import socket
 import stat
 import tarfile
 import threading
+import time
 import urllib.request
 import urllib.response
 from email.message import Message
@@ -243,8 +244,23 @@ def test_tree_without_a_matching_complete_marker_is_replaced(cache, serve):
     assert len(fake.seen) == 6
 
 
+def test_publish_is_one_atomic_rename(cache, serve, monkeypatch):
+    store, _ = serve(tar_xz(GOOD))
+
+    def crash(src, dst):
+        assert (Path(src) / ".complete").is_file() and not Path(dst).exists()
+        raise OSError("crash before the rename")
+
+    monkeypatch.setattr(os, "replace", crash)
+    with pytest.raises(menagerie.MenagerieError, match="crash before the rename"):
+        store.ensure(RID)
+    assert_nothing_published(cache, store)
+
+
 def test_concurrent_callers_download_once(serve):
     store, fake = serve(tar_xz(GOOD))
+    fetch = store._fetch
+    store._fetch = lambda url: (time.sleep(0.3), fetch(url))[1]  # long enough for every thread to reach the lock
     got = []
     threads = [threading.Thread(target=lambda: got.append(store.ensure(RID))) for _ in range(6)]
     for t in threads:
