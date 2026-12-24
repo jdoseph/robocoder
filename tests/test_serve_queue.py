@@ -653,3 +653,78 @@ def test_expired_dir_is_deleted_outside_the_manager_lock(tmp_path: Path, monkeyp
     monkeypatch.setattr("robocoder.runs.shutil.rmtree", spy)
     assert mgr.get(run.id) is None
     assert locked == [False]  # a big cleanup must not stall the queue
+
+
+# --- W3c: job list
+def _list(srv) -> list[dict]:
+    status, _, data = req(srv, "GET", "/api/runs")
+    assert status == 200
+    body = json.loads(data)
+    assert set(body) == {"runs"}
+    return body["runs"]
+
+
+def test_job_list_shows_every_job_newest_first_without_cancel_tokens(mk_stub):
+    solve_fn, _, get_gate, get_entered = _make_gated_solver()
+    srv = mk_stub(solve_fn)
+    assert _list(srv) == []
+    jobs = []
+    for name, key in (("job-1", CANARY_1), ("job-2", CANARY_2), ("job-3", CANARY_3)):
+        jobs.append(start_run(srv, body={**BODY, "model": name}, key=key)[1])
+    d1, d2, d3 = jobs
+    assert get_entered("job-1").wait(5)
+    rows = _list(srv)
+    assert [(r["run_id"], r["status"], r["position"]) for r in rows] == [
+        (d3["run_id"], "queued", 2), (d2["run_id"], "queued", 1), (d1["run_id"], "running", None)]
+    assert rows == [snap(srv, r["run_id"]) for r in rows]  # same fields as GET /api/runs/<id>
+    assert post(srv, path=f"/api/runs/{d3['run_id']}/cancel", extra={"X-Cancel-Token": d3["cancel_token"]})[0] == 204
+    get_gate("job-1").set()
+    wait_terminal(srv, d1["run_id"])
+    assert get_entered("job-2").wait(5)
+    assert [r["status"] for r in _list(srv)] == ["cancelled", "running", "finished"]
+    raw = req(srv, "GET", "/api/runs")[2].decode()
+    assert "QUEUECANARY" not in raw and not any(d["cancel_token"] in raw for d in jobs)
+    get_gate("job-2").set()
+    wait_terminal(srv, d2["run_id"])
+
+
+def test_job_list_redacts_a_key_pasted_as_the_model(mk_stub):
+    solve_fn, _, get_gate, _ = _make_gated_solver()
+    srv = mk_stub(solve_fn)
+    get_gate(CANARY_2).set()
+    st, d = start_run(srv, body={**BODY, "model": CANARY_2}, key=CANARY_1)
+    assert st == 202  # a key matches the model name pattern
+    wait_terminal(srv, d["run_id"])
+    (row,) = _list(srv)
+    assert row["model"] == "[REDACTED]" and row["run_id"] == d["run_id"]
+
+
+def test_job_list_keeps_the_get_guards(mk_stub):
+    srv = mk_stub(_make_gated_solver()[0])
+    assert req(srv, "GET", "/api/runs", host="evil.example")[0] == 403
+    assert req(srv, "GET", "/api/runs", {"Origin": "http://evil.example"})[0] == 403
+    status, _, body = req(srv, "HEAD", "/api/runs")
+    assert (status, body) == (200, b"")
+    assert req(srv, "GET", "/api/runs/")[0] == 404
+
+
+def test_non_loopback_clients_never_learn_run_ids(tmp_path: Path):
+    solve_fn, _, get_gate, get_entered = _make_gated_solver()
+    (tmp_path / "web").mkdir()
+    srv = make_server(root=tmp_path, host="0.0.0.0", port=0, allow_non_loopback=True)
+    srv.manager = RunManager(tmp_path, transport=FakeTransport(), solve_fn=solve_fn)
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+    try:
+        st, d = start_run(srv, body={**BODY, "model": "remote"}, key=CANARY_1)
+        assert st == 202 and get_entered("remote").wait(5)
+        for host in ("default", f"192.168.1.10:{srv.server_address[1]}"):
+            status, _, body = req(srv, "GET", "/api/runs", host=host)
+            assert (status, json.loads(body)) == (403, {"error": "forbidden"})
+            session = json.loads(req(srv, "GET", "/api/session", host=host)[2])
+            assert session["active_run_id"] is None
+        assert snap(srv, d["run_id"])["status"] == "running"  # the starter still has its own id
+    finally:
+        get_gate("remote").set()
+        srv.manager.runs[d["run_id"]].thread.join(5)
+        srv.shutdown()
+        srv.server_close()

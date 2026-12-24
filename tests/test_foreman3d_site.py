@@ -29,8 +29,9 @@ def test_vendored_three_is_pinned_and_complete() -> None:
         assert all(i.startswith("./") and i[2:] in SHA256 for i in imports), (p.name, imports)
 
 
-def test_serve_sends_the_modules_as_script_and_the_model() -> None:
-    server = make_server(port=0)
+def test_serve_sends_the_modules_as_script_and_the_model(tmp_path: Path) -> None:
+    (tmp_path / "web").symlink_to(REPO / "web")  # a temp root: a new server deletes its root's leftover playground runs
+    server = make_server(root=tmp_path, port=0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         base = f"http://127.0.0.1:{server.server_address[1]}/web/"

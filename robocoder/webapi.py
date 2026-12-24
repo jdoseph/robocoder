@@ -32,7 +32,7 @@ from robocoder.customtasks import (
 )
 from robocoder.envlock import LockFileError, all_locked_ok, check_lock
 from robocoder.heldout import resolve_heldout_config
-from robocoder.redact import redact, redact_bytes
+from robocoder.redact import redact, redact_bytes, redact_obj
 from robocoder.runs import MODEL_RE
 from robocoder.spec import CustomTaskSpec, SpecError, render_english, spec_hash, validate_gate
 from robocoder.specdraft import DEFAULT_MODELS, KEY_ENV, DraftError, draft
@@ -321,11 +321,18 @@ def session_payload(server: Any) -> dict[str, Any]:
         "csrf": server.csrf,
         "tasks": sorted(TASKS),
         "providers": sorted(ENDPOINTS),
-        "active_run_id": server.manager.active_id(),
+        "active_run_id": None if allow_non_loopback else server.manager.active_id(),  # ids are capabilities
         "isolation_mode": str(sandbox.isolation_mode()),
         "env_keys": provider_env_keys(use_env_keys=use_env_keys, allow_non_loopback=allow_non_loopback),
         "capabilities": session_capabilities(allow_non_loopback=allow_non_loopback, use_env_keys=use_env_keys),
     }
+
+
+def runs_payload(manager: Any) -> dict[str, Any]:
+    """Payload for `GET /api/runs`: a snapshot of every job the server still holds, newest first, without cancel tokens."""
+    with manager._lock:  # one consistent view: the worker moves the queue under this lock
+        rows = [run.snapshot() for run in reversed(manager.runs.values())]
+    return {"runs": redact_obj(rows)}  # a key pasted as the model name passes the model pattern
 
 
 def _env_check() -> dict[str, Any]:

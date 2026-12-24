@@ -6,7 +6,7 @@ present; for mutating routes: exact Origin, application/json, per-process CSRF t
 headers are ever sent. Static files come only from web/, results/ and docs/ (no dotfiles, no symlinks out, no
 backslash/NUL/".."). Errors carry fixed text and never echo request data; the access log has method, path (no query)
 and status only. Runs: POST /api/runs (key only in the X-Api-Key header; one run at a time, up to 5 wait),
-GET /api/runs/<id> (snapshot), GET /api/runs/<id>/events (SSE with Last-Event-ID), POST /api/runs/<id>/cancel (X-Cancel-Token); see robocoder/runs.py.
+GET /api/runs (job list, loopback servers only), GET /api/runs/<id> (snapshot), GET /api/runs/<id>/events (SSE with Last-Event-ID), POST /api/runs/<id>/cancel (X-Cancel-Token); see robocoder/runs.py.
 POST /api/spec/check validates a custom task spec sent in the body (robocoder/webapi.py).
 POST /api/spec/draft drafts such a spec from a plain-English goal; it calls a model only with the request's X-Api-Key.
 POST /api/export/lerobot returns a saved so101_reach run as a LeRobot dataset zip (loopback servers only)."""
@@ -255,6 +255,14 @@ class _Handler(BaseHTTPRequestHandler):
                 try:
                     non_loop = bool(self.server.allow_non_loopback or self.server.ip_literals_ok)
                     return self._json(200, health_payload(allow_non_loopback=non_loop))
+                except Exception:
+                    return self._fail(500)
+            if path == "/api/runs":
+                if self.server.allow_non_loopback or self.server.ip_literals_ok:
+                    return self._fail(403)  # a run id is the capability for GET /api/runs/<id>
+                from robocoder.webapi import runs_payload
+                try:
+                    return self._json(200, runs_payload(self.server.manager))
                 except Exception:
                     return self._fail(500)
             m = re.fullmatch(r"/api/runs/([0-9a-f]{48})(/events)?", path)

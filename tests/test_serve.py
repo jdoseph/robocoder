@@ -207,7 +207,6 @@ def test_unknown_post_path_and_methods(srv):
     assert post(srv, path="/web/index.html")[0] == 405
     assert req(srv, "PUT", "/api/runs")[0] in (405, 404)
     assert req(srv, "DELETE", "/api/runs")[0] in (405, 404)
-    assert req(srv, "GET", "/api/runs")[0] in (404, 405)
 
 
 def test_error_bodies_do_not_echo_input(srv):
