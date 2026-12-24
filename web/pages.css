@@ -1,12 +1,13 @@
 /* Shared styles for web-first pages and UI kit (docs/WEB_FIRST.md W0). Strict CSP: no inline styles anywhere. */
 
-h1[tabindex="-1"]:focus-visible,
-[tabindex="-1"]:focus-visible {
+[tabindex="-1"]:focus-visible,
+h1.kbd-focus:focus {
   outline: 3px solid var(--ink);
   outline-offset: 2px;
 }
 
-h1[tabindex="-1"]:focus:not(:focus-visible) {
+/* app.js focuses the h1 on every route change and sets .kbd-focus only when the keyboard caused it. */
+h1[tabindex="-1"]:not(.kbd-focus):focus {
   outline: none;
 }
 

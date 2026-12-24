@@ -795,10 +795,15 @@ async function main() {
       else a.removeAttribute("aria-current");
     }
   };
+  // Chrome matches :focus-visible on a scripted focus at page load, so the heading ring follows the last real input instead.
+  let keyboard = false;
+  addEventListener("keydown", () => { keyboard = true; }, true);
+  addEventListener("pointerdown", () => { keyboard = false; }, true);
   const focusH1 = () => {
     const h1 = app.querySelector("h1");
     if (!h1) return;
     if (!h1.hasAttribute("tabindex")) h1.setAttribute("tabindex", "-1");
+    h1.classList.toggle("kbd-focus", keyboard);
     h1.focus();
   };
   const doc = (nodes) => app.replaceChildren(el("div", { class: "doc" }, ...nodes.filter((n) => n != null)));

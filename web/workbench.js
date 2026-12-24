@@ -552,6 +552,6 @@ export async function route(hash, ctx) {
     return await renderPage(ctx, r, stale);
   }
   if (r.name === "leaderboard") return leaderboardScreen(ctx, r.params);
-  if (r.entry && r.entry.placeholder) return renderPlaceholder(ctx, r);
+  if (r.entry && r.entry.placeholder) return renderPlaceholder(ctx, r, sessionInfo);
   return runScreen(ctx, r.name === "run" ? r.id : null, r.params);
 }

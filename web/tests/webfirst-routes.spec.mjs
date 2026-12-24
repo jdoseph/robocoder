@@ -26,7 +26,7 @@ function watch(page, { allowStaticSessionProbe = false } = {}) {
   const errs = [];
   page.on("console", (m) => {
     if (m.type() !== "error") return;
-    // Static web/server.mjs intentionally has no /api/session endpoint; #/new probes it to show the read-only fallback.
+    // Static web/server.mjs intentionally has no /api/session endpoint; #/new and the placeholder pages probe it to show their read-only note.
     if (allowStaticSessionProbe && /\/api\/session$/.test(m.location()?.url || "") && /404/.test(m.text())) return;
     errs.push(`console: ${m.text()} (${m.location()?.url || ""})`);
   });
@@ -103,7 +103,7 @@ test.describe("W0a routes under web/server.mjs", () => {
   });
 
   test("edge routes: #/run/live, #/tasks?from=nav, unknown hash, 48-hex job ID reflow at 390px and 320px", async ({ page }) => {
-    const errs = watch(page);
+    const errs = watch(page, { allowStaticSessionProbe: true });
     await page.setViewportSize({ width: 390, height: 844 });
     // #/run/live renders one h1, focuses it, sets Live run title.
     await page.goto(staticUrl("#/run/live"));
@@ -217,7 +217,7 @@ test.describe("W0a routes under web/server.mjs", () => {
   test("prefers-reduced-motion: reduce keeps routes usable with zero console errors", async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.setViewportSize({ width: 1440, height: 900 });
-    const errs = watch(page);
+    const errs = watch(page, { allowStaticSessionProbe: true });
     for (const hash of ["#/start", "#/jobs", "#/leaderboard", "#/settings", "#/tasks"]) {
       await page.goto(staticUrl(hash));
       await expect(page.locator("#app h1")).toHaveCount(1);

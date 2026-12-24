@@ -17,7 +17,7 @@ export const ROUTES = [
     load: null,
     placeholder: {
       heading: "First run",
-      body: "Try a demo run with no API key, or launch a run with your own model.",
+      body: "This page will offer a demo run that needs no API key. Until then, start a run with your own model and key, or view the saved runs.",
       actionHref: "#/new",
       actionLabel: "Start a run",
       secondaryHref: "#/",
@@ -46,7 +46,7 @@ export const ROUTES = [
     load: null,
     placeholder: {
       heading: "Jobs",
-      body: "No jobs yet. Queue and follow live runs, evaluations, audits and regrades here.",
+      body: "This page will list live and queued runs, evaluations, audits and regrades. Until then, a run you start from New run shows its progress on its own page.",
       needsServer: true,
       actionHref: "#/new",
       actionLabel: "New run",
@@ -60,7 +60,7 @@ export const ROUTES = [
     load: null,
     placeholder: {
       heading: ({ id }) => `Job ${id}`,
-      body: "Live job status, progress and stop controls will appear here.",
+      body: "This page will show the job's status, progress and stop control. Until then, a run you start from New run shows them on its own page.",
       needsServer: true,
       actionHref: "#/jobs",
       actionLabel: "Back to jobs",
@@ -74,7 +74,7 @@ export const ROUTES = [
     load: null,
     placeholder: {
       heading: "New task",
-      body: "Describe a task in plain English, preview the check in words and confirm to save a custom spec.",
+      body: "This page will turn a plain-English goal into a custom task. Until then, use the robocoder spec draft command.",
       needsServer: true,
       actionHref: "#/tasks",
       actionLabel: "Back to tasks",
@@ -103,7 +103,7 @@ export const ROUTES = [
     load: null,
     placeholder: {
       heading: "Try a controller",
-      body: "Paste or upload controller.py, pick a task and seeds, and evaluate it in the sandbox.",
+      body: "This page will evaluate a controller.py you paste or upload. Until then, use the robocoder eval command.",
       needsServer: true,
       actionHref: "#/leaderboard",
       actionLabel: "View leaderboard",
@@ -117,7 +117,7 @@ export const ROUTES = [
     load: null,
     placeholder: {
       heading: "Suites",
-      body: "Pick a suite from suites/*.toml to preview a dry run or resume a benchmark suite.",
+      body: "This page will preview and run the suites in suites/*.toml. Until then, use the robocoder suite command.",
       needsServer: true,
       actionHref: "#/leaderboard",
       actionLabel: "View leaderboard",
@@ -138,7 +138,7 @@ export const ROUTES = [
     load: null,
     placeholder: {
       heading: "Integrity",
-      body: "Run full verification, deterministic replay, grader audits, leak scans and regrades.",
+      body: "This page will run verification, replay, grader audits, leak scans and regrades. Until then, use the robocoder verify, replay, audit, leak-audit and regrade commands.",
       needsServer: true,
       actionHref: "#/leaderboard",
       actionLabel: "View leaderboard",
@@ -152,7 +152,7 @@ export const ROUTES = [
     load: null,
     placeholder: {
       heading: "Setup and health",
-      body: "Check agents on PATH, environment lock, sandbox jail and held-out salt status.",
+      body: "This page will check agents, the environment lock, the sandbox jail and the held-out salt. Until then, use the robocoder agents and env-check commands.",
       needsServer: true,
       actionHref: "#/",
       actionLabel: "Back to runs",
@@ -193,7 +193,8 @@ export function parseHash(hash) {
   return { name: "runs", id: null, params, path, match: null, entry: fallback, title: fallback.title };
 }
 
-export function renderPlaceholder(ctx, parsed) {
+// `sessionInfo` (web/workbench.js) is null when the page is not served by `robocoder serve`.
+export function renderPlaceholder(ctx, parsed, sessionInfo) {
   const { el } = ctx;
   const p = parsed.entry.placeholder;
   const heading = typeof p.heading === "function" ? p.heading(parsed) : p.heading;
@@ -201,13 +202,15 @@ export function renderPlaceholder(ctx, parsed) {
     el("h1", {}, heading),
     el("p", { class: "wf-placeholder-body" }, p.body),
   ];
-  if (p.needsServer) {
-    kids.push(el("p", { class: "notice wf-serve-note" }, "Interactive actions on this page require ", el("code", {}, "robocoder serve"), "."));
-  }
   const actions = el("div", { class: "wf-actions" },
     el("a", { class: "btn primary", href: p.actionHref }, p.actionLabel),
     p.secondaryHref ? el("a", { class: "btn", href: p.secondaryHref }, p.secondaryLabel) : null,
   );
   kids.push(actions);
   ctx.app.replaceChildren(el("section", { class: "card solo wf-placeholder", "data-route": parsed.name }, ...kids));
+  if (p.needsServer) {
+    sessionInfo().then((sess) => {
+      if (!sess) actions.before(el("p", { class: "notice wf-serve-note" }, "Interactive actions on this page require ", el("code", {}, "robocoder serve"), "."));
+    });
+  }
 }
