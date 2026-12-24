@@ -73,7 +73,7 @@ for (const v of VIEWS) {
     await page.goto(v.url);
     await is3d(page, v.sel);
     const eyes = async () => (await pixels(page, v.sel, "r > 230 && g > 150 && g < 215 && b < 105")).hits;
-    await frames(page, 0.5);
+    await frames(page, 0.7); // eyes wide open: at 0.5 s they are still changing shape
     expect(await eyes()).toBeGreaterThan(10);
     const box = await page.locator(`${v.sel} canvas`).boundingBox();
     const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];

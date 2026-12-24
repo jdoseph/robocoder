@@ -17,6 +17,12 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 | Real agent rounds | `robocoder run --agent claude` and `--agent agy`, results in `results/` | see LEADERBOARD.md |
 | Verification skill | `.cursor/skills/verify-robocoder/scripts/doctor.sh` | mujoco, 7 tasks (doctor fixed 2026-12-13 16:20 JST, it still expected 5), EGL render, Playwright and Chrome all OK |
 
+## Flaky foreman specs and mascot picture sizes 2026-12-25 (lane flakeimg)
+
+- Cause of the flaky specs in #118 and #119: without a GPU, the 3D foreman loads and draws on the CPU. With two pages loading him on 2 cores, a page could stop answering for 3 to 12 s even with the 64 px light map, so key presses, screenshots and 5 s checks timed out. The light map alone did not fix it: the named specs still failed 29 of 140 runs on main (52 of 140 before it).
+- Fix, in the tests only: `docs-page.spec.mjs` keeps the PNG foreman (reduced motion), and every spec in `foreman3d.spec.mjs` that reads pixels steps the frames by hand. No timeout was raised and nothing is retried. A page without a GPU still loads the 3D foreman slowly.
+- `web/mascot/pose-waving.png` is 208 px and 41 KB (was 1024 px and 544 KB, shown at 104 px). `mascot-site.spec.mjs` caps the picture sizes.
+
 ## Runs drawer on a phone 2026-12-24 (lane stray1)
 
 - Bug: at 390 px the open Runs drawer was a 280 px box over a 390 px page, so parts of the run card behind it (attempt tile numbers, text, buttons) showed on its right. At 700 px and below it now covers everything under the header's first row, the page behind is inert and does not scroll, and Escape closes the drawer and puts focus back on the Runs button. From 701 px up the drawer and the run list are unchanged.
