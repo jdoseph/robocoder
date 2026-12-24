@@ -111,4 +111,17 @@ When rejected, `status` is `"REJECTED"`, `heldout_verified` and `ranking_eligibl
 
 **Only `VERIFIED` submissions may ever be ranked.** `robocoder.submissions.is_verified_submission(verdict)` checks `status == "VERIFIED"` with no rejection reasons, and `robocoder.submissions.can_rank(verdict)` additionally requires `ranking_eligible == true` (salted held-out seeds verified against a matching local salt so `heldout_verified == true`, complete provenance, clean leak audit, and a complete run).
 
-Because outside submitters and public PR CI runners do not hold the maintainer's private held-out salt, self-submitted PR runs (even ones claiming `heldout_mode: "salted"`) always receive `heldout_verified: false` and `ranking_eligible: false` in PR CI. Official leaderboard ranking requires maintainer-side verification with the official held-out salt; integrating verified submissions into `robocoder/leaderboard.py` and the web viewer is planned for the follow-up slice.
+Because outside submitters and public PR CI runners do not hold the maintainer's private held-out salt, self-submitted PR runs (even ones claiming `heldout_mode: "salted"`) always receive `heldout_verified: false` and `ranking_eligible: false` in PR CI. Official leaderboard ranking requires maintainer-side verification with the official held-out salt.
+
+A maintainer adds verified submissions to the ranking in `LEADERBOARD.md` with:
+
+```bash
+robocoder leaderboard --submissions-dir submissions --verdicts verdicts/index.json
+```
+
+- `--verdicts` is the `index.json` written by the maintainer's own verification run. A missing, malformed, or non-`schema_version: 1` index, or one with `scope_errors`, ranks nothing.
+- `--submissions-dir` re-checks each bundle's hash chain and fields against its verdict. Without it, the verdicts index is trusted as is.
+- Rejected and unverified submissions are never ranked; the ranking note only counts them.
+- `run_id` is chosen by the submitter, so a rejected submission never affects another row. A submission reusing the `run_id` of a row in `results/` is ignored, identical verified copies count once, and verified submissions that share a `run_id` but disagree on the outcome are all left out.
+
+The web viewer does not show submission verdicts yet.

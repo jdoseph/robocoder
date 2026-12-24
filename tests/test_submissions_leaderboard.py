@@ -141,18 +141,18 @@ def test_load_verdicts_index_roundtrip_and_strict_schema_v1(tmp_path: Path) -> N
         load_verdicts_index(link)
 
 
-def test_ranking_table_ranks_only_verified_eligible_verdicts_and_blocks_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ranking_table_ranks_only_verified_eligible_verdicts(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(integrity, "provenance_complete", lambda run: True)
 
-    # A local run that looks publishable, plus a rejected verdict targeting its run_id
-    vetoed_run = replace(make_run("vetoed-agent", "cartpole_balance", True, 1, 5.0, "run_vetoed", "m1"), heldout_mode="salted", score=1.0)
+    # A publishable local run whose public run_id was copied by a rejected outside submission: the local run must survive
+    copied_run = replace(make_run("copied-agent", "cartpole_balance", True, 1, 5.0, "run_copied", "m1"), heldout_mode="salted", score=1.0)
     local_ok = replace(make_run("local-agent", "cartpole_balance", True, 1, 5.0, "run_local", "m1"), heldout_mode="salted", score=1.0)
 
-    v_vetoed = _verdict(
-        "sub_vetoed",
+    v_copy = _verdict(
+        "sub_copy",
         status=STATUS_REJECTED,
-        run_id="run_vetoed",
-        agent="vetoed-agent",
+        run_id="run_copied",
+        agent="copied-agent",
         model="m1",
         ranking_eligible=False,
         heldout_verified=False,
@@ -179,13 +179,13 @@ def test_ranking_table_ranks_only_verified_eligible_verdicts_and_blocks_rejected
     )
 
     _, rows = leaderboard.ranking_table(
-        [local_ok, vetoed_run],
-        verdicts=[v_vetoed, v_eligible_solved, v_eligible_unsolved, v_public_dev, v_rejected],
+        [local_ok, copied_run],
+        verdicts=[v_copy, v_eligible_solved, v_eligible_unsolved, v_public_dev, v_rejected],
     )
     agents = [r[1] for r in rows]
     assert "local-agent (m1)" in agents
     assert "ext-alice (claude-x)" in agents
-    assert "vetoed-agent (m1)" not in agents
+    assert "copied-agent (m1)" in agents
     assert "ext-pubdev (m1)" not in agents
     assert "ext-rejected (m1)" not in agents
 
@@ -205,9 +205,9 @@ def test_ranking_table_dedupes_and_disqualifies_conflicting_or_malformed_verdict
     dup_sub_rej = _verdict("same_sub", status=STATUS_REJECTED, run_id="r_dup1", agent="dup-sub-agent", ranking_eligible=False, heldout_verified=False)
     dup_sub_ok = _verdict("same_sub", status=STATUS_VERIFIED, run_id="r_dup2", agent="dup-sub-agent", ranking_eligible=True, heldout_verified=True)
 
-    # 2. Duplicate run_id across two submission names -> disqualified (cannot double-count or launder)
+    # 2. Verified verdicts sharing a run_id but disagreeing on the outcome -> neither ranks
     dup_rid_1 = _verdict("sub_rid_a", run_id="shared_rid", agent="dup-rid-agent")
-    dup_rid_2 = _verdict("sub_rid_b", run_id="shared_rid", agent="dup-rid-agent")
+    dup_rid_2 = _verdict("sub_rid_b", run_id="shared_rid", agent="dup-rid-agent", solved=False, score=0.2)
 
     # 3. Same run_id in both runs and verdicts -> counted once, not twice
     shared_run = replace(make_run("once-agent", "cartpole_balance", True, 1, 5.0, "run_once", "m1"), heldout_mode="salted", score=1.0)
@@ -222,7 +222,7 @@ def test_ranking_table_dedupes_and_disqualifies_conflicting_or_malformed_verdict
     )
     leaked_verdict = _verdict("sub_leaked", run_id="run_leaked", agent="leaked-agent", model="m1", solved=True, score=1.0)
 
-    # 5. Mismatched verdict fields against run in runs -> disqualified
+    # 5. Verdict disagreeing with the local run of the same run_id -> verdict ignored, local run stands
     mismatch_run = replace(make_run("mismatch-agent", "cartpole_balance", False, 1, 5.0, "run_mm", "m1"), heldout_mode="salted", score=0.2)
     mismatch_verdict = _verdict("sub_mm", run_id="run_mm", agent="mismatch-agent", model="m1", solved=True, score=1.0)
 
@@ -242,9 +242,51 @@ def test_ranking_table_dedupes_and_disqualifies_conflicting_or_malformed_verdict
             bad_score_solved, bad_score_unsolved, empty_rid,
         ],
     )
-    assert len(rows) == 1
-    assert rows[0][1] == "once-agent (m1)"
+    assert [r[1] for r in rows] == ["once-agent (m1)", "mismatch-agent (m1)"]
     assert rows[0][3] == "1"  # counted once, not twice
+    assert rows[1][3] == "1" and rows[1][4].startswith("0% ")
+
+
+def test_copied_run_id_cannot_knock_out_a_verified_submission() -> None:
+    victim = _verdict("sub_victim", run_id="r_victim", agent="victim")
+    copy_ok = _verdict("a_copy", run_id="r_victim", agent="victim")
+    copy_rejected = _verdict("b_copy", status=STATUS_REJECTED, run_id="r_victim", agent="victim", ranking_eligible=False, heldout_verified=False)
+    _, rows = leaderboard.ranking_table([], verdicts=[copy_ok, copy_rejected, victim])
+    assert [(r[1], r[3]) for r in rows] == [("victim (m1)", "1")]
+
+
+def test_lookalike_agent_is_not_pooled_with_another_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(integrity, "provenance_complete", lambda run: True)
+    local = replace(make_run("claude", "cartpole_balance", True, 1, 5.0, "r_local", "opus"), heldout_mode="salted", score=1.0)
+    lookalike = _verdict("sub_look", run_id="r_look", agent="claude (opus)", model="", solved=False, score=0.0)
+    _, rows = leaderboard.ranking_table([local], verdicts=[lookalike])
+    assert len(rows) == 2
+    assert rows[0][3] == "1" and rows[0][4].startswith("100% ")
+
+
+def test_untrusted_agent_strings_cannot_inject_markdown() -> None:
+    evil = _verdict("sub_evil", run_id="r_evil", agent="x\\|y<img src=x>[a](http://b)`")
+    lines = leaderboard.markdown_table(leaderboard.ranking_table([], verdicts=[evil])).splitlines()
+    assert len(lines) == 3
+    assert lines[2].count("|") == lines[0].count("|")
+    assert not set("<[`") & set(lines[2].split("|")[2])
+
+
+@pytest.mark.parametrize("bad", ["a\nb", "a\x00b", "a\ud800b", "a" * 500])
+def test_unprintable_or_oversized_agent_strings_never_rank(bad: str) -> None:
+    # A lone surrogate would otherwise crash the UTF-8 write of LEADERBOARD.md
+    assert leaderboard.ranking_table([], verdicts=[_verdict(agent=bad)])[1] == []
+    assert leaderboard.ranking_table([], verdicts=[_verdict(model=bad)])[1] == []
+
+
+def test_submission_counts_are_per_submission_with_or_without_bundles(tmp_path: Path) -> None:
+    idx = tmp_path / "index.json"
+    write_verdicts_index([_verdict("dup", run_id="r1"), _verdict("dup", run_id="r2")], idx)
+    subs = tmp_path / "submissions"
+    (subs / "dup").mkdir(parents=True)
+    for d in (None, subs):
+        with pytest.warns(UserWarning, match="duplicate"):
+            assert leaderboard.resolve_submission_verdicts(d, idx) == ([], 1, 0)
 
 
 def test_five_verified_submissions_reach_ranked_status(monkeypatch: pytest.MonkeyPatch) -> None:

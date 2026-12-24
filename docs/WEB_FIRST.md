@@ -48,7 +48,7 @@ Method: `robocoder --help` and every subcommand's `--help` (17 top-level command
 | Run a suite | `suite SUITE.toml [--status] [--dry-run] [--no-attempt-memory]` | none | Whole flow. |
 | List agents | `agents [--json]` | `/api/session` lists providers only | No "is this binary on PATH" view. |
 | Held-out salt | `heldout init-salt`, `heldout-salt [--new] [--force] [--path]` | none (the gate condition "Only salted held-out seeds are used" counts public-dev results; the tables do not label rows per mode) | Status (fingerprint), create, rotate. |
-| Regenerate leaderboard | `leaderboard [--skip-audit] [--skip-verify]` | reads `results/index.json` and `gate.json` read-only; downloads index | Cannot regenerate; the "Regrade" button only shows "run `robocoder regrade` in your terminal". |
+| Regenerate leaderboard | `leaderboard [--skip-audit] [--skip-verify] [--submissions-dir] [--verdicts]` | reads `results/index.json` and `gate.json` read-only; downloads index | Cannot regenerate; the "Regrade" button only shows "run `robocoder regrade` in your terminal". |
 | Verify a result | `verify TARGET [--results-dir] [--no-replay]` | `#chain-badge` recomputed in the browser (hashes, links, bundle sha); replay not re-run | No full verify (replay, `result_sha256`); no trigger button. |
 | Replay | `replay PATH [--seed] [--tolerance] [--json]` | `#replay-badge` from stored data | No trigger; no tolerance control. |
 | Regrade | `regrade [--results-dir] [--task] [--agent] [--all] [--dry-run] [--heldout-round]` | note "N runs graded under older rules" + terminal hint | Dry run, apply. |

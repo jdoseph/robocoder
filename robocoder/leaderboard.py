@@ -76,6 +76,7 @@ from __future__ import annotations
 import html
 import json
 import math
+import re
 import statistics
 import warnings
 from collections import Counter, defaultdict
@@ -91,7 +92,6 @@ from robocoder.submissions import (
     MAX_RESULT_BYTES,
     RESULT_FILENAME,
     STATUS_REJECTED,
-    RejectionReason,
     SubmissionVerdict,
     _find_private_metadata,
     _find_symlinks,
@@ -381,6 +381,9 @@ def trials_note(k: int) -> str:
 RANKING_HEADER = ["rank", "agent", "tasks", "min trials / task", "pass rate (95% CI)", "mean score (95% CI)", "status"]
 
 
+MAX_LABEL_CHARS = 200  # cap on submitter-controlled agent/model/task/run_id strings that may reach the ranking
+
+
 def _scores_match(a: float | None, b: float | None) -> bool:
     if a is None and b is None:
         return True
@@ -393,13 +396,11 @@ def _scores_match(a: float | None, b: float | None) -> bool:
 
 def _verdict_ranking_fields_valid(verdict: SubmissionVerdict) -> bool:
     """Validate that a rankable verdict carries complete, consistent fields for leaderboard pooling."""
-    if not isinstance(verdict.run_id, str) or not verdict.run_id.strip():
-        return False
-    if not isinstance(verdict.agent, str) or not verdict.agent.strip():
-        return False
-    if verdict.model is not None and not isinstance(verdict.model, str):
-        return False
-    if not isinstance(verdict.task, str) or not verdict.task.strip():
+    # Submitter-controlled strings: isprintable() also refuses newlines, control/bidi characters and lone surrogates.
+    for text in (verdict.run_id, verdict.agent, verdict.task):
+        if not isinstance(text, str) or not text.strip() or not text.isprintable() or len(text) > MAX_LABEL_CHARS:
+            return False
+    if verdict.model is not None and (not isinstance(verdict.model, str) or not verdict.model.isprintable() or len(verdict.model) > MAX_LABEL_CHARS):
         return False
     if type(verdict.solved) is not bool:
         return False
@@ -416,7 +417,7 @@ def _verdict_ranking_fields_valid(verdict: SubmissionVerdict) -> bool:
     return True
 
 
-def _verdict_matches_run(run: RunResult, verdict: SubmissionVerdict, *, require_task_identity: bool = False) -> bool:
+def _verdict_matches_run(run: RunResult, verdict: SubmissionVerdict) -> bool:
     """True iff ``run`` agrees with ``verdict`` on every identity and outcome field."""
     if run.run_id != verdict.run_id or run.agent != verdict.agent or run.task != verdict.task:
         return False
@@ -428,44 +429,28 @@ def _verdict_matches_run(run: RunResult, verdict: SubmissionVerdict, *, require_
         return False
     if run.heldout_mode != verdict.heldout_mode:
         return False
-    if require_task_identity:
-        if run.task_version is None or run.task_version != verdict.task_version:
-            return False
-        if not run.task_hash or run.task_hash != verdict.task_hash:
-            return False
-    else:
-        if run.task_version is not None and verdict.task_version is not None and run.task_version != verdict.task_version:
-            return False
-        if run.task_hash and verdict.task_hash and run.task_hash != verdict.task_hash:
-            return False
-    return True
+    if run.task_version is None or run.task_version != verdict.task_version:
+        return False
+    return bool(run.task_hash) and run.task_hash == verdict.task_hash
 
 
-def _partition_verdicts(
-    verdicts: Sequence[SubmissionVerdict],
-) -> tuple[set[str], set[str], dict[str, SubmissionVerdict]]:
-    """Classify verdicts into (conflicted_submissions, blocked_run_ids, clean_verdict_by_run_id).
+def _agent_key(agent: str, model: str | None) -> tuple[str, str]:
+    """Grouping key matching ``label``: an empty model and ``"default"`` are the same agent."""
+    return agent, "" if not model or model == "default" else model
 
-    Fail-closed: duplicate submission names or duplicate run_ids are disqualified, and any rejected
-    or non-ranking-eligible verdict vetoes its run_id so it can never appear ranked.
+
+def _rankable_verdicts(verdicts: Sequence[SubmissionVerdict]) -> list[SubmissionVerdict]:
+    """Verdicts that may be ranked: VERIFIED + ranking_eligible, one per submission name and one per run_id.
+
+    ``run_id`` is chosen by the submitter, so a rejected or unverified verdict never affects another submission. Verified
+    verdicts sharing a run_id count once when they agree (a copied bundle) and not at all when they disagree.
     """
-    valid_objs = [v for v in verdicts if isinstance(v, SubmissionVerdict)]
-    sub_counts = Counter(v.submission for v in valid_objs)
-    rid_counts = Counter(v.run_id for v in valid_objs if isinstance(v.run_id, str) and v.run_id.strip())
-    conflicted_subs = {s for s, n in sub_counts.items() if n > 1}
-    blocked_rids = {rid for rid, n in rid_counts.items() if n > 1}
-    clean_by_rid: dict[str, SubmissionVerdict] = {}
-    for v in valid_objs:
-        rid = v.run_id if isinstance(v.run_id, str) and v.run_id.strip() else ""
-        rankable = v.submission not in conflicted_subs and can_rank(v) and _verdict_ranking_fields_valid(v)
-        if not rankable:
-            if rid:
-                blocked_rids.add(rid)
-            continue
-        if rid in blocked_rids:
-            continue
-        clean_by_rid[rid] = v
-    return conflicted_subs, blocked_rids, clean_by_rid
+    names = Counter(v.submission for v in verdicts)
+    by_rid: dict[str | None, list[SubmissionVerdict]] = defaultdict(list)
+    for v in verdicts:
+        if names[v.submission] == 1 and can_rank(v) and _verdict_ranking_fields_valid(v):
+            by_rid[v.run_id].append(v)
+    return [vs[0] for vs in by_rid.values() if len({(_agent_key(v.agent or "", v.model), v.task, v.solved, v.score) for v in vs}) == 1]
 
 
 def _load_submission_bundle_run(sub_dir: Path, verdict: SubmissionVerdict) -> RunResult | None:
@@ -490,7 +475,7 @@ def _load_submission_bundle_run(sub_dir: Path, verdict: SubmissionVerdict) -> Ru
         return None
     if not is_publishable(run, sub_dir):
         return None
-    if not _verdict_matches_run(run, verdict, require_task_identity=True):
+    if not _verdict_matches_run(run, verdict):
         return None
     return run
 
@@ -519,84 +504,45 @@ def resolve_submission_verdicts(
 ) -> tuple[list[SubmissionVerdict], int, int]:
     """Resolve verified outside submission verdicts for ranking.
 
-    Returns ``(effective_verdicts, submissions_rejected, submissions_unverified)``.
+    Returns ``(rankable_verdicts, submissions_rejected, submissions_unverified)``, counting each submission name once.
     Never reads any pre-committed ``submissions/<name>/verdict.json``. When ``submissions_dir`` is provided,
     every ``VERIFIED`` + ``ranking_eligible`` verdict is also cross-checked against its on-disk bundle and hash chain.
     """
-    if submissions_dir is None and verdicts_path is None:
-        return [], 0, 0
     raw_verdicts = load_submission_verdicts(verdicts_path)
-    conflicted_subs, blocked_rids, _ = _partition_verdicts(raw_verdicts)
-
-    if submissions_dir is None:
-        rejected = 0
-        unverified = 0
-        for v in raw_verdicts:
-            if v.submission in conflicted_subs or v.status == STATUS_REJECTED:
-                rejected += 1
-            elif not can_rank(v) or not _verdict_ranking_fields_valid(v) or (v.run_id and v.run_id in blocked_rids):
-                unverified += 1
-        return raw_verdicts, rejected, unverified
-
-    by_sub = {v.submission: v for v in raw_verdicts if v.submission not in conflicted_subs}
-    effective: list[SubmissionVerdict] = []
+    bundles = {d.name: d for d in discover_submissions(submissions_dir)} if submissions_dir is not None else None
+    names = Counter(v.submission for v in raw_verdicts)
+    checked: list[SubmissionVerdict] = []
     rejected = 0
-    unverified = 0
-    seen_subs: set[str] = set()
-
-    # Keep all conflicting/rejected/non-rankable verdicts so they continue to veto matching run_ids in results/.
-    for v in raw_verdicts:
-        if v.submission in conflicted_subs or not can_rank(v) or not _verdict_ranking_fields_valid(v) or (v.run_id and v.run_id in blocked_rids):
-            effective.append(v)
-
-    for sub_dir in discover_submissions(submissions_dir):
-        name = sub_dir.name
-        seen_subs.add(name)
-        if name in conflicted_subs:
+    unverified = len(bundles.keys() - names.keys()) if bundles else 0
+    for name, v in {v.submission: v for v in raw_verdicts}.items():
+        if names[name] > 1:
             warnings.warn(f"ignoring submission {name!r}: conflicting duplicate verdicts in index", stacklevel=2)
             rejected += 1
-            continue
-        v = by_sub.get(name)
-        if v is None:
+        elif v.status == STATUS_REJECTED:
+            rejected += 1
+        elif not can_rank(v) or not _verdict_ranking_fields_valid(v):
             unverified += 1
-            continue
-        if not can_rank(v):
-            if v.status == STATUS_REJECTED:
-                rejected += 1
-            else:
-                unverified += 1
-            continue
-        if not _verdict_ranking_fields_valid(v) or (v.run_id and v.run_id in blocked_rids):
-            warnings.warn(f"ignoring submission {name!r}: verdict failed ranking validation or has duplicate run_id", stacklevel=2)
-            rejected += 1
-            continue
-        if _load_submission_bundle_run(sub_dir, v) is None:
-            warnings.warn(f"ignoring submission {name!r}: bundle missing, tampered, or disagrees with verdict", stacklevel=2)
-            rejected += 1
-            effective.append(
-                SubmissionVerdict(
-                    submission=name,
-                    status=STATUS_REJECTED,
-                    reasons=[RejectionReason("bad_hash_chain", "submission bundle failed leaderboard cross-check")],
-                    run_id=v.run_id,
-                )
-            )
-            continue
-        effective.append(v)
-
-    # Account for verdicts whose bundles are not present under submissions_dir.
-    for v in raw_verdicts:
-        if v.submission in seen_subs:
-            continue
-        if v.submission in conflicted_subs or v.status == STATUS_REJECTED:
-            rejected += 1
-        elif can_rank(v) and _verdict_ranking_fields_valid(v) and v.run_id not in blocked_rids:
-            warnings.warn(f"ignoring submission verdict {v.submission!r}: bundle not found under {submissions_dir}", stacklevel=2)
+        elif bundles is not None and name not in bundles:
+            warnings.warn(f"ignoring submission verdict {name!r}: bundle not found under {submissions_dir}", stacklevel=2)
             unverified += 1
+        elif bundles is not None and _load_submission_bundle_run(bundles[name], v) is None:
+            warnings.warn(f"ignoring submission {name!r}: bundle tampered or disagrees with verdict", stacklevel=2)
+            rejected += 1
         else:
-            unverified += 1
+            checked.append(v)
 
-    return effective, rejected, unverified
+    rankable = _rankable_verdicts(checked)
+    kept = {v.run_id for v in rankable}
+    for v in checked:
+        if v.run_id not in kept:
+            warnings.warn(f"ignoring submission {v.submission!r}: another verified submission has the same run_id but a different outcome", stacklevel=2)
+            unverified += 1
+    return rankable, rejected, unverified
+
+
+def _md_label(text: str) -> str:
+    """Escape a label for a Markdown table cell with HTML entities (backslash escapes can be undone by the text itself)."""
+    return re.sub(r"[|\[\]`\\]", lambda m: f"&#{ord(m.group())};", html.escape(text, quote=False))
 
 
 def ranking_table(
@@ -609,35 +555,18 @@ def ranking_table(
     Pass rate = pooled solved / complete trials per agent, Wilson 95% CI. Mean score = mean over scored trials with the
     normal-approximation CI of robocoder.stats.mean_ci. Sorted by pass rate, then mean score, then label. An agent with
     fewer than MIN_TRIALS trials on any task is labelled preview."""
-    verdict_list = list(verdicts) if verdicts is not None else []
-    conflicted_subs, blocked_rids, clean_by_rid = _partition_verdicts(verdict_list)
-    run_ids_in_runs = {r.run_id for r in runs if r.run_id}
-
-    by_agent: dict[str, dict[str, list[tuple[bool, float | None]]]] = defaultdict(lambda: defaultdict(list))
-    seen_rids: set[str] = set()
+    by_agent: dict[tuple[str, str], dict[str, list[tuple[bool, float | None]]]] = defaultdict(lambda: defaultdict(list))
     for r in runs:
-        if r.run_id and (r.run_id in blocked_rids or r.run_id in seen_rids):
-            continue
-        if r.run_id in clean_by_rid and not _verdict_matches_run(r, clean_by_rid[r.run_id]):
-            continue
         if not is_incomplete(r) and is_publishable(r):
-            by_agent[label(r)][r.task].append((bool(r.solved), r.score))
-            if r.run_id:
-                seen_rids.add(r.run_id)
-
-    for v in verdict_list:
-        if not isinstance(v, SubmissionVerdict):
-            continue
-        if v.submission in conflicted_subs or not can_rank(v) or not _verdict_ranking_fields_valid(v):
-            continue
-        assert v.run_id is not None and v.agent is not None and v.task is not None and v.solved is not None
-        if v.run_id in blocked_rids or v.run_id in run_ids_in_runs or v.run_id in seen_rids:
-            continue
-        by_agent[_agent_label(v.agent, v.model)][v.task].append((v.solved, v.score))
-        seen_rids.add(v.run_id)
+            by_agent[_agent_key(r.agent, r.model)][r.task].append((r.solved, r.score))
+    local_rids = {r.run_id for r in runs}  # our own row (ranked or not) always wins over a submission reusing its run_id
+    for v in _rankable_verdicts(verdicts or []):
+        if v.run_id not in local_rids:
+            by_agent[_agent_key(v.agent or "", v.model)][v.task or ""].append((v.solved is True, v.score))
 
     entries = []
-    for name, by_task in by_agent.items():
+    for key, by_task in by_agent.items():
+        name = _md_label(_agent_label(*key))
         rs = [r for t in by_task.values() for r in t]
         n, c = len(rs), sum(1 for solved, _ in rs if solved)
         lo, hi = wilson_interval(c, n)
