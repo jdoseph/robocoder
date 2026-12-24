@@ -15,13 +15,13 @@ const noScroll = async (page) => {
   expect(o.w).toBeLessThanOrEqual(o.iw);
 };
 
-test("arrow keys do not leak from the Run screen into the Playground", async ({ page }) => {
+test("arrow keys do not leak from the Run screen into another page", async ({ page }) => {
   await page.goto(url("/run/wb-claude-cartpole?a=1"));
   await page.locator("#strip a[aria-current=step]").waitFor();
-  await page.goto(url("/play"));
-  await page.waitForSelector("#app .doc");
+  await page.goto(url("/tasks"));
+  await page.waitForSelector('[data-route="tasks"]');
   await page.keyboard.press("ArrowRight");
-  await expect(page).toHaveURL(/#\/play/);
+  await expect(page).toHaveURL(/#\/tasks$/);
 });
 
 test.describe("1440x900", () => {
@@ -115,11 +115,11 @@ test.describe("1440x900", () => {
     expect(errs).toEqual([]);
   });
 
-  test("New run without a server links to the Playground preview", async ({ page }) => {
+  test("New run without a server links to the saved runs", async ({ page }) => {
     await page.goto(url("/new?agent=claude"));
     await expect(page.locator("#newrun-static")).toContainText("robocoder serve");
-    await page.locator("#to-playground").click();
-    await expect(page.locator("#play")).toBeVisible();
+    await page.locator("#to-runs").click();
+    await expect(page.locator("#runcard")).toBeVisible();
   });
 
   test("keyboard focus ring is 3px ink", async ({ page }) => {

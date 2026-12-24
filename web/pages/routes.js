@@ -5,7 +5,7 @@
 export const NAV_ENTRIES = [
   { id: "nav-runs", nav: "runs", href: "#/", label: "Runs" },
   { id: "nav-leaderboard", nav: "leaderboard", href: "#/leaderboard", label: "Leaderboard" },
-  { id: "play-link", nav: "tasks", href: "#/play", label: "Tasks" },
+  { id: "nav-tasks", nav: "tasks", href: "#/tasks", label: "Tasks" },
 ];
 
 export const ROUTES = [
@@ -20,8 +20,8 @@ export const ROUTES = [
       body: "Try a demo run with no API key, or launch a run with your own model.",
       actionHref: "#/new",
       actionLabel: "Start a run",
-      secondaryHref: "#/play",
-      secondaryLabel: "Open the Playground preview",
+      secondaryHref: "#/",
+      secondaryLabel: "View saved runs",
     },
   },
   {
@@ -88,9 +88,9 @@ export const ROUTES = [
     load: null,
     placeholder: {
       heading: "Tasks",
-      body: "Browse built-in and custom tasks, or preview saved runs in the Playground.",
-      actionHref: "#/play",
-      actionLabel: "Open the Playground preview",
+      body: "This page will list built-in and custom tasks. Until then, the leaderboard shows results by task.",
+      actionHref: "#/leaderboard",
+      actionLabel: "View leaderboard",
       secondaryHref: "#/tasks/new",
       secondaryLabel: "Create a task",
     },
@@ -105,8 +105,8 @@ export const ROUTES = [
       heading: "Try a controller",
       body: "Paste or upload controller.py, pick a task and seeds, and evaluate it in the sandbox.",
       needsServer: true,
-      actionHref: "#/play",
-      actionLabel: "Open the Playground preview",
+      actionHref: "#/leaderboard",
+      actionLabel: "View leaderboard",
     },
   },
   {
@@ -157,13 +157,6 @@ export const ROUTES = [
       actionHref: "#/",
       actionLabel: "Back to runs",
     },
-  },
-  {
-    name: "play",
-    pattern: /^\/play(?:\/.*)?$/,
-    nav: "tasks",
-    title: "Playground preview — robocoder",
-    load: null,
   },
   {
     name: "details",

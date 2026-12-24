@@ -10,12 +10,6 @@ h1[tabindex="-1"]:focus:not(:focus-visible) {
   outline: none;
 }
 
-.page-h1 {
-  margin: 0 0 12px;
-  font: 700 24px/1.2 var(--font);
-  color: var(--ink);
-}
-
 .wf-placeholder,
 .wf-empty {
   padding: 32px 24px;

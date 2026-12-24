@@ -447,7 +447,7 @@ function physicsEl(rows) {
     table);
 }
 
-// Reason codes plus the one-sentence message; shared by the run viewer and #/play.
+// Reason codes plus the one-sentence message.
 function failureP(at) {
   return el("p", { id: "failure" },
     el("span", { class: "num" }, at.failure_reasons.join(", ") || (at.passed ? "" : "unknown")),
@@ -774,7 +774,7 @@ async function main() {
   let navEntries = [
     { id: "nav-runs", nav: "runs" },
     { id: "nav-leaderboard", nav: "leaderboard" },
-    { id: "play-link", nav: "tasks" },
+    { id: "nav-tasks", nav: "tasks" },
   ];
   // Lazy import: keeps app.js free of static imports (tests evaluate its source directly).
   const routesReady = import("./pages/routes.js");
@@ -810,18 +810,7 @@ async function main() {
       const parsed = routes.parseHash(location.hash);
       document.title = parsed.title;
       setNav(parsed.entry ? parsed.entry.nav : null);
-      const shouldFocus = moveFocus && (lastPath === null || parsed.path !== lastPath || parsed.name === "play");
-      if (parsed.name === "play") {
-        wbMod?.leave?.();
-        const { playView, parsePlayHash } = await import("./play.js");
-        if (my !== gen) return;
-        const play = parsePlayHash(`#${parsed.path}`);
-        if (play) doc([el("h1", { class: "page-h1" }, "Playground preview"), ...playView(runs, { el, diffView, clipEl, failureP, fmtDur, agentKey, pct }, play)]);
-        else doc([el("h1", { class: "page-h1" }, "Invalid playground link"), el("p", { class: "error" }, "Invalid playground link: expected #/play, #/play/<run id> or #/play/<run id>/<attempt number>."), el("p", {}, el("a", { href: "#/play" }, "Open the playground"))]);
-        lastPath = parsed.path;
-        if (shouldFocus) focusH1();
-        return;
-      }
+      const shouldFocus = moveFocus && (lastPath === null || parsed.path !== lastPath);
       if (parsed.name === "details") {
         wbMod?.leave?.();
         doc(parsed.id != null ? runView(runs, parsed.id) : [el("p", {}, el("a", { href: "#/leaderboard" }, "← Leaderboard")), ...leaderboard(runs)]);

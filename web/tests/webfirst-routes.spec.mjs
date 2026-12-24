@@ -20,7 +20,6 @@ const SECTION3_ROUTES = [
   { hash: "#/leaderboard", titleRe: /Leaderboard/i, h1Re: /Leaderboard/i, nav: "Leaderboard" },
   { hash: "#/integrity", titleRe: /Integrity/i, h1Re: /Integrity/i, nav: null },
   { hash: "#/settings", titleRe: /Setup and health/i, h1Re: /Setup and health/i, nav: null },
-  { hash: "#/play", titleRe: /Playground/i, h1Re: /Playground/i, nav: "Tasks" },
 ];
 
 function watch(page, { allowStaticSessionProbe = false } = {}) {
@@ -76,7 +75,7 @@ test.describe("W0a routes under web/server.mjs", () => {
     const info = await page.evaluate(async () => {
       const mod = await import("/web/pages/routes.js");
       return {
-        hasRoutes: Array.isArray(mod.ROUTES) && mod.ROUTES.length >= 14,
+        hasRoutes: Array.isArray(mod.ROUTES) && mod.ROUTES.length >= 13,
         hasNav: Array.isArray(mod.NAV_ENTRIES) && mod.NAV_ENTRIES.length >= 3,
         hasParse: typeof mod.parseHash === "function",
         allHaveShape: mod.ROUTES.every((r) => typeof r.name === "string" && r.pattern instanceof RegExp && "nav" in r && "load" in r),
@@ -103,7 +102,7 @@ test.describe("W0a routes under web/server.mjs", () => {
     expect(errs).toEqual([]);
   });
 
-  test("edge routes: #/run/live, #/play?from=nav, unknown hash, 48-hex job ID reflow at 390px and 320px", async ({ page }) => {
+  test("edge routes: #/run/live, #/tasks?from=nav, unknown hash, 48-hex job ID reflow at 390px and 320px", async ({ page }) => {
     const errs = watch(page);
     await page.setViewportSize({ width: 390, height: 844 });
     // #/run/live renders one h1, focuses it, sets Live run title.
@@ -111,9 +110,9 @@ test.describe("W0a routes under web/server.mjs", () => {
     await expect(page.locator("#app h1")).toHaveCount(1);
     await expect(page.locator("#app h1")).toBeFocused();
     await expect(page).toHaveTitle(/Live run/i);
-    // #/play with query string renders #play (not invalid link).
-    await page.goto(staticUrl("#/play?from=nav"));
-    await expect(page.locator("#play")).toBeVisible();
+    // A query string does not stop #/tasks from matching.
+    await page.goto(staticUrl("#/tasks?from=nav"));
+    await expect(page.locator('[data-route="tasks"]')).toBeVisible();
     await expect(page.locator("#app h1")).toBeFocused();
     // Unknown route degrades to runs view with zero console errors.
     await page.goto(staticUrl("#/unknown-route-xyz"));
@@ -145,7 +144,7 @@ test.describe("W0a routes under web/server.mjs", () => {
     expect(errs).toEqual([]);
   });
 
-  test("stale async #/new render does not overwrite #/play", async ({ page }) => {
+  test("stale async #/new render does not overwrite #/tasks", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const errs = watch(page);
     let releaseSession;
@@ -159,15 +158,38 @@ test.describe("W0a routes under web/server.mjs", () => {
       });
     });
     await page.goto(staticUrl("#/new"));
-    // Leave #/new for #/play before /api/session resolves.
-    await page.locator("#play-link").click();
-    await expect(page.locator("#play")).toBeVisible();
+    // Leave #/new for #/tasks before /api/session resolves.
+    await page.locator("#nav-tasks").click();
+    await expect(page.locator('[data-route="tasks"]')).toBeVisible();
     releaseSession();
-    // Allow microtasks/network callbacks to flush, then verify #/play was not overwritten by #newrun.
+    // Allow microtasks/network callbacks to flush, then verify #/tasks was not overwritten by #newrun.
     await page.waitForTimeout(100);
-    await expect(page.locator("#play")).toBeVisible();
+    await expect(page.locator('[data-route="tasks"]')).toBeVisible();
     await expect(page.locator("#newrun")).toHaveCount(0);
     expect(errs).toEqual([]);
+  });
+
+  test("#/play is gone: old links open the runs workbench, no page links to it, play.js is not served", async ({ page, request }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const errs = watch(page, { allowStaticSessionProbe: true });
+    for (const old of ["#/play", "#/play/wb-claude-arm/1", "#/play/a/b/c"]) {
+      await page.goto(staticUrl(old));
+      await expect(page.locator("#runcard h1"), old).toBeFocused();
+      await expect(page, old).toHaveTitle(/^Runs/);
+      await expect(page.locator("#play"), old).toHaveCount(0);
+    }
+    for (const r of SECTION3_ROUTES) {
+      await assertRoute(page, `/web/index.html?data=${DATA}`, r);
+      await expect(page.locator('a[href^="#/play"]'), `${r.hash} links to #/play`).toHaveCount(0);
+      await expect(page.locator("body"), r.hash).not.toContainText(/playground/i);
+    }
+    // The Tasks nav entry still works from the keyboard.
+    await page.locator("#nav-tasks").focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/#\/tasks$/);
+    await expect(page.locator("#app h1")).toBeFocused();
+    expect(errs).toEqual([]);
+    expect((await request.get("/web/play.js")).status()).toBe(404);
   });
 
   test("keyboard-only path navigates across routes and moves focus to each h1", async ({ page }) => {
@@ -196,7 +218,7 @@ test.describe("W0a routes under web/server.mjs", () => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.setViewportSize({ width: 1440, height: 900 });
     const errs = watch(page);
-    for (const hash of ["#/start", "#/jobs", "#/leaderboard", "#/settings", "#/play"]) {
+    for (const hash of ["#/start", "#/jobs", "#/leaderboard", "#/settings", "#/tasks"]) {
       await page.goto(staticUrl(hash));
       await expect(page.locator("#app h1")).toHaveCount(1);
       await expect(page.locator("#app h1")).toBeFocused();

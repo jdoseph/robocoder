@@ -11,8 +11,8 @@ export async function render(ctx, parsed, stale) {
   if (!sess) {
     ctx.app.replaceChildren(el("section", { class: "card", id: "newrun" }, el("div", { id: "newrun-static" }, el("h1", {}, "Start a run"),
       el("p", { class: "notice" }, "Starting a run needs ", el("code", {}, "robocoder serve"), ". This page is read-only."),
-      el("p", { class: "hint" }, "Run ", el("code", {}, "robocoder serve"), " and open this page from there, or look at the read-only preview."),
-      el("a", { class: "btn primary", id: "to-playground", href: "#/play" }, "Open the Playground preview"))));
+      el("p", { class: "hint" }, "Run ", el("code", {}, "robocoder serve"), " and open this page from there, or look at the saved runs."),
+      el("a", { class: "btn primary", id: "to-runs", href: "#/" }, "View saved runs"))));
     return;
   }
   const agent = params.get("agent") || "", task = params.get("task") || "";

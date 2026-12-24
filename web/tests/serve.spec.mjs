@@ -40,8 +40,8 @@ test("viewer loads through robocoder serve with no console errors or CSP violati
   await expect(page.locator(".attempts button")).toHaveCount(2);
   await page.locator('button[data-attempt="2"]').click();
   await expect(page.locator("#diff .add")).toContainText("pole_angle");
-  await page.goto(`${origin}/web/index.html#/play`);
-  await expect(page.locator("#play-banner")).toBeVisible();
+  await page.goto(`${origin}/web/index.html#/leaderboard`);
+  await expect(page.locator("#lb")).toBeVisible();
   expect(problems).toEqual([]);
 });
 
