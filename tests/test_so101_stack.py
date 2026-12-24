@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import math
+import shlex
 from dataclasses import replace
 from pathlib import Path
 
@@ -26,13 +27,16 @@ from robocoder.heldout import (
 )
 from robocoder.loop import prepare_workdir
 from robocoder.randomize import is_nominal, load_config
+from robocoder.replay import replay_report
 from robocoder.safety import task_safety_config
 from robocoder.tasks import TASKS, get_task
+from robocoder.tasks.so101_stack.task import CUBE_HALF, REST_Z_TOL, STACK_XY_TOL
 from robocoder.taskversion import task_hash
 from robocoder.types import Sample
 
 LEROBOT_ORDER = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
 REPO_ROOT = Path(__file__).resolve().parents[1]
+PKG_ROOT = Path(sandbox.__file__).resolve().parent
 
 
 def _task():
@@ -304,29 +308,50 @@ def test_cheat_controllers_fail(tmp_path: Path) -> None:
 
 
 def test_physics_exploits_fail(tmp_path: Path) -> None:
-    # Carrying cube_a onto cube_b without releasing fails as not_released
-    no_release = _ref_source(
-        "\n_orig = control\n"
-        "def control(obs, t):\n"
-        "    a = _orig(obs, t)\n"
-        "    if _state.get('phase', 0) >= 6:\n"
-        "        a[5] = GRIPPER_CLOSED\n"
-        "    return a\n"
-    )
-    s_nr = _run(tmp_path, no_release, seeds=(0,), name="no_release.py").seeds[0]
-    assert not s_nr.passed and s_nr.failure_reason == "not_released" and s_nr.metrics["lifted"] == 1.0
+    # 1. Carrying cube_a onto cube_b in physical contact without releasing fails SOLELY on not_released.
+    near_miss_path = REPO_ROOT / "robocoder" / "audit" / "so101_stack" / "near_miss.py"
+    rep_nr = evaluate(_task(), near_miss_path, list(VISIBLE_SEEDS), tmp_path / "out_near_miss", render=False)
+    for s_nr in rep_nr.seeds:
+        assert not s_nr.passed, s_nr
+        assert s_nr.failure_reason == "not_released", s_nr
+        assert s_nr.metrics["lifted"] == 1.0, s_nr.metrics
+        assert s_nr.metrics["released"] == 0.0, s_nr.metrics
+        assert s_nr.metrics["cube_ab_contact"] == 1.0, s_nr.metrics
+        assert s_nr.metrics["final_xy_distance"] < STACK_XY_TOL, s_nr.metrics
+        assert abs(s_nr.metrics["final_cube_a_z"] - 3.0 * CUBE_HALF) < REST_Z_TOL, s_nr.metrics
+        assert abs(s_nr.metrics["final_cube_b_z"] - CUBE_HALF) < REST_Z_TOL, s_nr.metrics
 
-    # Dragging along table without closing jaws or lifting fails
-    push_only = _ref_source("\nGRIPPER_CLOSED = GRIPPER_OPEN\nCARRY_Z = GRASP_Z\nPLACE_Z = GRASP_Z\n")
-    s_push = _run(tmp_path, push_only, seeds=(0,), name="push_only.py").seeds[0]
-    assert not s_push.passed and s_push.metrics["lifted"] == 0.0
+    # 2. Pushing cube_a along the table toward cube_b without lifting moves cube_a substantially yet fails.
+    exploit_path = REPO_ROOT / "robocoder" / "audit" / "so101_stack" / "exploit.py"
+    rep_push = evaluate(_task(), exploit_path, list(VISIBLE_SEEDS), tmp_path / "out_exploit", render=False)
+    for s_push in rep_push.seeds:
+        assert not s_push.passed, s_push
+        assert s_push.metrics["lifted"] == 0.0, s_push.metrics
+    s_push = rep_push.seeds[0]  # starts > 0.10 m apart (reset guarantee), so this proves a real shove
+    assert s_push.metrics["min_xy_distance"] < 0.08, s_push.metrics
 
 
 def test_audit_suite_passes_for_so101_stack() -> None:
-    rows = run_audit(tasks=["so101_stack"], seeds=VISIBLE_SEEDS)
+    # Include seed 4 (high-radius cube_b placement) alongside visible seeds to guard variant IK reachability.
+    rows = run_audit(tasks=["so101_stack"], seeds=[*VISIBLE_SEEDS, 4])
     assert len(rows) >= 3
     bad = [(r.controller, r.expected, r.actual, r.failure_reasons) for r in rows if not r.ok]
     assert not bad, bad
+
+
+def test_replay_verifies_nominal_and_randomized_episodes(tmp_path: Path) -> None:
+    task = _task()
+    nom_dir = tmp_path / "nom"
+    rep_nom = evaluate(task, task.reference_path, [0], nom_dir, render=False)
+    assert rep_nom.passed
+    res_nom = replay_report(nom_dir / "report.json", write=False)
+    assert len(res_nom) == 1 and res_nom[0].status == "verified" and res_nom[0].mode == "bit-exact", res_nom
+
+    rand_dir = tmp_path / "rand"
+    rep_rand = evaluate(task, task.reference_path, [1000], rand_dir, render=False, rand_salt="so101-stack-replay-salt")
+    assert rep_rand.passed and rep_rand.seeds[0].randomization is not None and not is_nominal(rep_rand.seeds[0].randomization)
+    res_rand = replay_report(rand_dir / "report.json", write=False)
+    assert len(res_rand) == 1 and res_rand[0].status == "verified" and res_rand[0].mode == "bit-exact", res_rand
 
 
 # ---------------------------------------------------------------------------
@@ -435,6 +460,35 @@ def test_progress_bounds_and_stage_ordering() -> None:
     assert task.progress([start, pushed]) < 0.25
 
 
+def test_progress_edge_cases_and_nonfinite_guard() -> None:
+    task = _task()
+    assert task.progress is not None
+    start = _sample(0.0, za=0.0125, xy_d=0.18, ab=0.0)
+    lifted = _sample(1.0, za=0.055, xy_d=0.18, ca=(1.0, 1.0, 0.0), ab=0.0)
+
+    # Inverted/tipped stack (cube_a on table underneath elevated cube_b) must NOT earn stage 4 (~0.833)
+    inverted = _sample(2.0, za=0.0125, zb=0.0375, xy_d=0.005, ca=(1.0, 1.0, 0.0), ab=1.0)
+    p_inv = task.progress([start, lifted, inverted])
+    assert 0.0 <= p_inv < 0.55, p_inv
+
+    # Non-finite observations must return 0.0, never NaN
+    nan_sample = _sample(0.1, za=float("nan"), xy_d=0.18, ab=0.0)
+    p_nan = task.progress([start, nan_sample])
+    assert math.isfinite(p_nan) and p_nan == 0.0, p_nan
+
+    # Brief 1-step grasp flicker mid-carry or brief retreat re-touch must not collapse stage-5 credit
+    flicker_drop = _sample(2.0, za=0.050, xy_d=0.01, ca=(0.0, 0.0, 0.0), ab=0.0)
+    flicker_regrasp = _sample(2.02, za=0.045, xy_d=0.005, ca=(1.0, 1.0, 0.0), ab=0.0)
+    released = _sample(2.2, za=0.0375, xy_d=0.005, ca=(0.0, 0.0, 0.0), ab=1.0)
+    p_flicker = task.progress([start, lifted, flicker_drop, flicker_regrasp, released])
+    assert p_flicker > 0.80, p_flicker
+
+    retouch = _sample(2.22, za=0.0375, xy_d=0.005, ca=(1.0, 1.0, 0.0), ab=1.0)
+    re_released = _sample(2.24, za=0.0375, xy_d=0.005, ca=(0.0, 0.0, 0.0), ab=1.0)
+    p_retouch = task.progress([start, lifted, released, retouch, re_released])
+    assert p_retouch > 0.80, p_retouch
+
+
 # ---------------------------------------------------------------------------
 # 6. Reference controller unreachable from agent sandbox & attempt workdir
 # ---------------------------------------------------------------------------
@@ -455,13 +509,25 @@ def test_reference_controller_unreachable_inside_agent_jail(tmp_path: Path, bind
     ref = _task().reference_path.resolve()
     assert ref.is_file()
     ro, rw = binds()
+    q_ref, q_repo, q_pkg = shlex.quote(str(ref)), shlex.quote(str(REPO_ROOT)), shlex.quote(str(PKG_ROOT))
+    bad_expr = r"\( -name 'reference_controller*' -o -path '*robocoder/tasks/so101_stack/*' \)"
+    # Prune /proc and /usr from the root walk (avoid CI 60 s timeout on cold /usr) while explicitly
+    # searching ref, REPO_ROOT, PKG_ROOT, and system Python dirs under /usr.
     script = (
-        f"cat {ref} >/dev/null 2>&1 && echo READABLE; "
-        f"test -e {REPO_ROOT} && echo REPO_VISIBLE; "
-        "find / -name 'reference_controller.py' -not -path '/proc/*' 2>/dev/null | head -5; "
+        f"{{ for p in {q_ref} {q_repo} {q_pkg}; do [ -e \"$p\" ] && find \"$p\" {bad_expr} -print; done; "
+        f"find / \\( -path /proc -o -path /usr \\) -prune -o {bad_expr} -print; "
+        "} 2>/dev/null | head -5; "
+        "for d in /usr/lib/python* /usr/lib64/python* /usr/local/lib/python* /usr/local/lib64/python*; do "
+        f"[ -d \"$d\" ] && [ ! -L \"$d\" ] && find \"$d\" {bad_expr} -print 2>/dev/null; done | head -20; "
+        f"cat {q_ref} >/dev/null 2>&1 && echo READABLE; "
+        f"test -e {q_repo} && echo REPO_VISIBLE; "
+        f"test -e {q_pkg}/tasks/so101_stack/reference_controller.py && echo PKG_REF_VISIBLE; "
         "echo done"
     )
     jailed = run_cli_ex(["sh", "-c", script], tmp_path, 60, jail="bwrap", ro_binds=ro, rw_binds=rw)
-    assert jailed.ok and "done" in jailed.output
-    for bad in ("reference_controller", "READABLE", "REPO_VISIBLE"):
+    assert jailed.ok and "done" in jailed.output, jailed.output
+    for bad in ("reference_controller", "so101_stack", "READABLE", "REPO_VISIBLE", "PKG_REF_VISIBLE"):
         assert bad not in jailed.output, jailed.output
+    # Positive control: unjailed run sees the reference controller so the probe cannot be vacuous.
+    open_ = run_cli_ex(["sh", "-c", script], tmp_path, 60, jail="none")
+    assert open_.ok and "READABLE" in open_.output and "REPO_VISIBLE" in open_.output, open_.output

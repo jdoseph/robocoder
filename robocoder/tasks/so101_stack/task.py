@@ -28,7 +28,6 @@ APPROACH_TOL = 0.03
 
 
 def reset(model: mujoco.MjModel, data: mujoco.MjData, rng: np.random.Generator) -> None:
-    mujoco.mj_resetData(model, data)
     lo, hi = joint_ranges(model)
     # Two cubes on the table on opposite sides in front of the arm, at least 0.10 m apart.
     r_a, a_a = rng.uniform(0.17, 0.23), rng.uniform(-0.75, -0.3)
@@ -144,10 +143,7 @@ def is_stacked(sample: Sample) -> bool:
 
 def check(history: list[Sample]) -> Verdict:
     last = history[-1]
-    lifted = any(
-        s.obs["cube_a"][2] > LIFT_Z and is_grasped(s) and xy_distance(s) >= CARRY_SEP
-        for s in history
-    )
+    lifted = any(_is_valid_lift(s) for s in history)
     metrics = {
         "final_xy_distance": xy_distance(last),
         "min_xy_distance": min(xy_distance(s) for s in history),
@@ -184,21 +180,27 @@ def check(history: list[Sample]) -> Verdict:
     return Verdict("running", None, "", metrics)
 
 
-def _last_grasp_run(history: Sequence[Sample]) -> tuple[int, int] | None:
-    end = None
+def _is_valid_lift(sample: Sample) -> bool:
+    return sample.obs["cube_a"][2] > LIFT_Z and is_grasped(sample) and xy_distance(sample) >= CARRY_SEP
+
+
+def _last_lift_index(history: Sequence[Sample]) -> int | None:
+    """Index of the last valid lift (same rule as check()'s `lifted`), tolerant of later grasp flickers."""
     for i in range(len(history) - 1, -1, -1):
-        if is_grasped(history[i]):
-            end = i
-            break
-    if end is None:
-        return None
-    start = end
-    while start > 0 and is_grasped(history[start - 1]):
-        start -= 1
-    return start, end
+        if _is_valid_lift(history[i]):
+            return i
+    return None
 
 
 def progress(history: Sequence[Sample]) -> float:
+    try:
+        value = _progress(history)
+    except (ValueError, FloatingPointError):
+        return 0.0
+    return value if np.isfinite(value) else 0.0  # non-finite observations never yield NaN credit
+
+
+def _progress(history: Sequence[Sample]) -> float:
     """Ordered 6-stage progress in [0, 0.99] derived from observations only:
     0. approach: move gripper tip (ee) close to cube_a.
     1. grasp: establish two-jaw contact on cube_a (is_grasped).
@@ -218,40 +220,31 @@ def progress(history: Sequence[Sample]) -> float:
     stack_z = zb + 2.0 * CUBE_HALF
     n_stages = 6.0
 
-    if _is_resting_on_base(last):
-        run = _last_grasp_run(history)
-        if run is not None:
-            g_start, g_end = run
-            lifted_in_run = any(
-                s.obs["cube_a"][2] > LIFT_Z and xy_distance(s) >= CARRY_SEP
-                for s in history[g_start : g_end + 1]
-            )
-            carried_over = xy_distance(history[g_end]) < STACK_XY_TOL + 0.025
-            if lifted_in_run and carried_over:
-                if is_stacked(last):
-                    streak_start = last.t
-                    for sample in reversed(history):
-                        if not is_stacked(sample):
-                            break
-                        streak_start = sample.t
-                    hold_frac = min(max(0.0, last.t - streak_start) / HOLD_TIME, 1.0)
-                    stage_val = 5.0 + 0.3 + 0.7 * hold_frac
-                else:
-                    released_frac = 1.0 if is_released(last) else 0.0
-                    spd = max(float(np.linalg.norm(ol["cube_a_vel"])), float(np.linalg.norm(ol["cube_b_vel"])))
-                    still_frac = 1.0 if spd < SPEED_TOL else float(np.clip(1.0 - (spd - SPEED_TOL) / 0.2, 0.0, 1.0))
-                    stage_val = 5.0 + 0.3 * (0.6 * released_frac + 0.4 * still_frac)
-                return float(np.clip(stage_val / n_stages, 0.0, 0.99))
+    lift_i = _last_lift_index(history)
+
+    if _is_resting_on_base(last) and lift_i is not None:
+        carried_over = any(
+            is_grasped(s) and xy_distance(s) < STACK_XY_TOL + 0.025 for s in history[lift_i + 1 :]
+        )
+        if carried_over:
+            if is_stacked(last):
+                streak_start = last.t
+                for sample in reversed(history):
+                    if not is_stacked(sample):
+                        break
+                    streak_start = sample.t
+                hold_frac = min(max(0.0, last.t - streak_start) / HOLD_TIME, 1.0)
+                stage_val = 5.0 + 0.3 + 0.7 * hold_frac
+            else:
+                released_frac = 1.0 if is_released(last) else 0.0
+                spd = max(float(np.linalg.norm(ol["cube_a_vel"])), float(np.linalg.norm(ol["cube_b_vel"])))
+                still_frac = 1.0 if spd < SPEED_TOL else float(np.clip(1.0 - (spd - SPEED_TOL) / 0.2, 0.0, 1.0))
+                stage_val = 5.0 + 0.3 * (0.6 * released_frac + 0.4 * still_frac)
+            return float(np.clip(stage_val / n_stages, 0.0, 0.99))
 
     if is_grasped(last):
-        run = _last_grasp_run(history)
-        assert run is not None
-        g_start, g_end = run
-        run_samples = history[g_start : g_end + 1]
-        lifted_outside = any(s.obs["cube_a"][2] > LIFT_Z and xy_distance(s) >= CARRY_SEP for s in run_samples)
-        peak_z = max(s.obs["cube_a"][2] for s in run_samples)
         d_xy = xy_distance(last)
-        has_lift = lifted_outside and (za > LIFT_Z or d_xy < STACK_XY_TOL + 0.02)
+        has_lift = lift_i is not None and (za > LIFT_Z or d_xy < STACK_XY_TOL + 0.02)
         if not has_lift:
             lift_frac = float(np.clip((za - CUBE_HALF) / (LIFT_Z - CUBE_HALF), 0.0, 1.0)) if d_xy >= CARRY_SEP else 0.0
             return float(np.clip((2.0 + lift_frac) / n_stages, 0.0, 0.99))
@@ -259,6 +252,11 @@ def progress(history: Sequence[Sample]) -> float:
             d0 = xy_distance(first)
             carry_frac = float(np.clip((d0 - d_xy) / max(d0 - STACK_XY_TOL, 0.05), 0.0, 1.0))
             return float(np.clip((3.0 + carry_frac) / n_stages, 0.0, 0.99))
+        base_flat = abs(zb - CUBE_HALF) < REST_Z_TOL and za >= stack_z - REST_Z_TOL
+        if not base_flat:  # cube_b knocked/tipped or cube_a underneath: no place credit
+            return float(np.clip(3.0 / n_stages, 0.0, 0.99))
+        assert lift_i is not None
+        peak_z = max(s.obs["cube_a"][2] for s in history[lift_i:])
         lower_frac = float(np.clip(1.0 - (za - (stack_z + REST_Z_TOL)) / max(peak_z - (stack_z + REST_Z_TOL), 0.015), 0.0, 1.0))
         return float(np.clip((4.0 + lower_frac) / n_stages, 0.0, 0.99))
 

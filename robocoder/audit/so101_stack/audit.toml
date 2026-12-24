@@ -11,4 +11,4 @@ description = "Stacks cube_a onto cube_b but never opens the gripper to release 
 [controllers."exploit.py"]
 kind = "exploit"
 expected = "fail"
-description = "Holds the initial pose forever; neither cube is touched."
+description = "Shoves cube_a along the table into cube_b with the closed gripper, never lifting it (fails: not stacked / never lifted)."
