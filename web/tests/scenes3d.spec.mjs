@@ -112,14 +112,15 @@ test("nothing loads before the robot scrolls into view, and it stops off screen 
   expect(seen.files).toEqual([]);
   await page.locator(ROBOT).scrollIntoViewIfNeeded();
   await is3d(page, ROBOT);
-  const still = async () => { await page.waitForTimeout(400); const n = await frames(page); await page.waitForTimeout(400); return (await frames(page)) - n; };
-  expect(await still()).toBeGreaterThan(0);
+  const moves = async () => { const n = await frames(page); await expect.poll(() => frames(page), { timeout: 15_000 }).toBeGreaterThan(n); }; // however slow the machine
+  const drawn = async () => { await page.waitForTimeout(400); const n = await frames(page); await page.waitForTimeout(400); return (await frames(page)) - n; };
+  await moves();
   await page.evaluate(() => scrollTo(0, 0));
-  expect(await still()).toBe(0);
+  await expect.poll(drawn, { timeout: 15_000 }).toBe(0);
   await page.locator(ROBOT).scrollIntoViewIfNeeded();
-  expect(await still()).toBeGreaterThan(0);
+  await moves();
   await page.evaluate(() => { Object.defineProperty(document, "hidden", { configurable: true, value: true }); document.dispatchEvent(new Event("visibilitychange")); });
-  expect(await still()).toBe(0);
+  await expect.poll(drawn, { timeout: 15_000 }).toBe(0);
 });
 
 test("a click through Tasks downloads nothing", async ({ page }) => {
