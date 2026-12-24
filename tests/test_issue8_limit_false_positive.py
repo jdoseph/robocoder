@@ -300,3 +300,29 @@ def test_claude_api_error_fields_of_non_error_result_are_ignored() -> None:
 
 def test_agy_ordinary_error_is_not_limit() -> None:
     assert limit_of(AGY, agy_doc("internal error: joint limit exceeded in weekly report", "ERROR")) is None
+
+
+# --- issue #113: partial claude stdout after a timeout is prose, not a limit error ---
+
+def test_claude_timeout_stdout_prose_is_not_limit() -> None:
+    assert limit_of(CLAUDE, PROSE + "\n--- timed out after 1s ---\n") is None
+
+
+def test_claude_timeout_stderr_limit_is_limit() -> None:
+    assert limit_of(CLAUDE, "partial\n--- stderr ---\n429 Too Many Requests\n--- timed out after 1s ---\n") is not None
+
+
+def test_claude_timeout_after_error_document_is_limit() -> None:
+    log = claude_doc("Claude AI usage limit reached|1700000000", True) + "\n--- timed out after 1s ---\n"
+    assert limit_of(CLAUDE, log) is not None
+
+
+def test_claude_e2e_timeout_with_prose_is_agent_failed(bin_dir: Path, tmp_path: Path) -> None:
+    write_cli(bin_dir, "claude", f"echo {shq(PROSE)}\nsleep 30\n")
+    agent = make_agent("claude", "default", 1.0, jail="none")
+    run = solve(get_task("arm_reach"), agent, max_attempts=1, out_dir=tmp_path / "runs",
+                results_dir=tmp_path / "results", render=False, max_consecutive_agent_errors=1)
+    log = next((tmp_path / "runs").rglob("agent.log")).read_text()
+    assert PROSE in log and "timed out after" in log  # the partial stdout really was captured
+    assert run.stopped_reason == "agent_error"
+    assert [e.reason for e in run.agent_errors] == ["agent_failed"]

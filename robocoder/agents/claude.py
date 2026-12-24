@@ -29,12 +29,14 @@ def claude_limit_text(log: str) -> str:
     """The part of a claude log that may be scanned for limit signatures: error results, stderr, robocoder markers.
 
     The result text of a non-error result is the model's own prose and is never scanned. Non-JSON stdout means
-    the CLI died before emitting a result, so its tail is an error message and is scanned."""
-    stdout, stderr, markers, _ = split_agent_log(log)
+    the CLI died before emitting a result, so its tail is an error message and is scanned, except after a timeout,
+    where partial stdout is ambiguous prose (only stderr and robocoder markers count)."""
+    stdout, stderr, markers, timed_out = split_agent_log(log)
     docs = result_documents(stdout)
     parts: list[str] = []
     if docs is None:
-        parts.append(stdout[-NON_JSON_SCAN_CHARS:])
+        if not timed_out:
+            parts.append(stdout[-NON_JSON_SCAN_CHARS:])
     else:
         for doc in docs:
             if doc.get("is_error"):
