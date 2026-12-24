@@ -191,7 +191,16 @@ export function parseHash(hash) {
     }
   }
   const fallback = ROUTES.find((r) => r.name === "runs");
-  return { name: "runs", id: null, params, path, match: null, entry: fallback, title: fallback.title };
+  if (/^\/play(\/|$)/.test(path)) return { name: "runs", id: null, params, path, match: null, entry: fallback, title: fallback.title }; // old links
+  return { name: "runs", id: null, params, path, match: null, entry: { ...fallback, nav: null }, title: "Page not found — robocoder", notFound: true };
+}
+
+export function renderNotFound({ el, app, figure }) {
+  app.replaceChildren(el("section", { class: "card solo", id: "not-found" },
+    figure("confused", "fail", 120),
+    el("h1", {}, "Page not found"),
+    el("p", { class: "wf-placeholder-body" }, "There is nothing at this address."),
+    el("a", { class: "btn", href: "#/" }, "Back to runs")));
 }
 
 // `sessionInfo` (web/workbench.js) is null when the page is not served by `robocoder serve`.
@@ -200,6 +209,7 @@ export function renderPlaceholder(ctx, parsed, sessionInfo) {
   const p = parsed.entry.placeholder;
   const heading = typeof p.heading === "function" ? p.heading(parsed) : p.heading;
   const kids = [
+    ctx.figure("neutral", "idle", 120),
     el("h1", {}, heading),
     el("p", { class: "wf-placeholder-body" }, p.body),
   ];
