@@ -266,6 +266,9 @@ def test_outside_submissions_count_in_scope_note_and_html_labels_are_escaped_onc
     md, page = tmp_path / "LEADERBOARD.md", tmp_path / "docs" / "index.html"
     generate(results, md, page, verdicts_path=idx)
     assert "out&#124;side &amp; &lt;co&gt; (m1)" in md.read_text(encoding="utf-8")
+    # the submitter chooses the agent name, so the scope note must escape it as well
+    assert "Board scope: out&#124;side &amp; &lt;co&gt; only" in md.read_text(encoding="utf-8")
+    assert "Board scope: out|side &amp; &lt;co&gt; only" in page.read_text(encoding="utf-8")
     assert "<td>out|side &amp; &lt;co&gt; (m1)</td>" in page.read_text(encoding="utf-8")
 
 

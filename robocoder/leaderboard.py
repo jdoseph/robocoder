@@ -792,7 +792,7 @@ def render_markdown(overall: Table, matrix: Table, stale_count: int = 0, trials:
             head += f"> **{banner}**\n\n"
             head += "\n".join(f"- {'met' if c.met else 'UNMET'}: {c.label} ({c.detail})" for c in gate) + "\n\n"
     if scope_note:
-        head += f"> **{scope_note}**\n\n"
+        head += f"> **{_md_label(scope_note)}**\n\n"
     if ranking is not None:
         head += "## Ranking (eligible results only)\n\n"
         head += markdown_table(ranking) + "\n" if ranking[1] else "_No ranking-eligible results yet (needs salted held-out seeds, provenance and a hash chain)._\n"
