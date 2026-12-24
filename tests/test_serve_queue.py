@@ -464,7 +464,16 @@ def test_import_failure_in_worker_errors_runs_and_drains_queue(tmp_path: Path, m
     import sys
     monkeypatch.setitem(sys.modules, "robocoder.loop", None)  # the worker's `from robocoder.loop import solve` raises
     mgr = RunManager(tmp_path, transport=FakeTransport())
+    gate, execute = threading.Event(), mgr._execute
+
+    def gated(run, agent):  # hold the first run until the second one is really queued behind it
+        gate.wait(5)
+        return execute(run, agent)
+
+    monkeypatch.setattr(mgr, "_execute", gated)
     runs = [mgr.start(dict(BODY), CANARY_1) for _ in range(2)]
+    assert [(r.status, r.position) for r in runs] == [("running", None), ("queued", 1)]
+    gate.set()
     deadline = time.time() + 5
     while time.time() < deadline and not all(r.done for r in runs):
         time.sleep(0.02)
