@@ -17,6 +17,13 @@ const VIEWS = [
   { name: "load error", hash: "#/", data: "missing", sel: "#load-error > .foreman", expr: "confused", chest: "fail", size: [120, 96], logs404: true },
   { name: "tasks", hash: "#/tasks", sel: '[data-route="tasks"] > .foreman', expr: "neutral", chest: "idle", size: [120, 96] },
   { name: "new task", hash: "#/tasks/new", sel: '[data-route="tasks-new"] > .foreman', expr: "neutral", chest: "idle", size: [120, 96] },
+  { name: "first run", hash: "#/start", sel: '[data-route="start"] > .foreman', expr: "neutral", chest: "idle", size: [120, 96] },
+  { name: "jobs", hash: "#/jobs", sel: '[data-route="jobs"] > .foreman', expr: "neutral", chest: "idle", size: [120, 96] },
+  { name: "job", hash: "#/job/x1", sel: '[data-route="job"] > .foreman', expr: "neutral", chest: "idle", size: [120, 96] },
+  { name: "try a controller", hash: "#/eval", sel: '[data-route="eval"] > .foreman', expr: "neutral", chest: "idle", size: [120, 96] },
+  { name: "suites", hash: "#/suites", sel: '[data-route="suites"] > .foreman', expr: "neutral", chest: "idle", size: [120, 96] },
+  { name: "integrity", hash: "#/integrity", sel: '[data-route="integrity"] > .foreman', expr: "neutral", chest: "idle", size: [120, 96] },
+  { name: "settings", hash: "#/settings", sel: '[data-route="settings"] > .foreman', expr: "neutral", chest: "idle", size: [120, 96] },
   { name: "New run form", hash: "#/new", session: true, sel: "#newrun-form img", png: "pose-waving.png", size: [104, 80] },
   { name: "New run, read-only", hash: "#/new", sel: "#newrun-static img", png: "pose-waving.png", size: [104, 80] },
 ];

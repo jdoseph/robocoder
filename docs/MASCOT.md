@@ -1,6 +1,6 @@
 # Mascot: foreman
 
-Status: Slices 1 (shared SVG component `web/mascot.js`, styles/motion `web/mascot.css`, and PNG assets in `web/mascot/`) and 3 (run viewer header) built, plus the interactive 3D foreman in the docs hero and on the workbench home ("3D on the site" below); slice 6 (favicon) and the README foreman are built too. Slice 5 (leaderboard header) is partly built: the docs leaderboard has the hero and the web app brand shows the foreman head; still open is the small `#lb-foreman` in the web app's `#/leaderboard` header, tied to the preview gate (`web/workbench.js`), and the brand's hover hat tip. Other site pages are not wired yet. Placement and test plan: `INTEGRATION.md` in the kit (`/workspace/robocoder-spec/mascot/INTEGRATION.md`).
+Status: all seven slices are built: the shared SVG component (1), the docs hero (2), the run viewer (3), loading and empty states (4), the leaderboard header and the brand hat tip (5), the favicon (6) and the not-found views (7), plus the interactive 3D foreman ("3D on the site" below) and the README foreman. "Where foreman is" below lists every place in the web app. Original slice brief: `INTEGRATION.md` in the kit (`/workspace/robocoder-spec/mascot/INTEGRATION.md`).
 
 ## Who foreman is
 
@@ -89,6 +89,28 @@ Hat timings are those of "Hat motion per state" below. In 3D the slump and the s
 
 Tests: `web/tests/foreman3d.spec.mjs`, `web/tests/foreman3d-nowebgl.spec.mjs`, `tests/test_foreman3d_site.py`.
 
+## Where foreman is
+
+One foreman per view in the web app. The brand mark in the header is the logo and does not count. Outside home and the run card he is decorative: `aria-hidden="true"` or an empty `alt`, never a Tab stop.
+
+| view | foreman | width, desktop / 700 px and below |
+|---|---|---|
+| `#/` | 3D or PNG above the runs list (`#home-foreman`); below 1200 px the list is a drawer, so the run card's 2D one shows until it is opened | see "3D on the site" |
+| `#/run/<id>` | `#run-foreman` in the run card, from `runState()` | 56 / 40 px |
+| `#/leaderboard` | `#lb-foreman` beside the heading, neutral; the chest shows the check only when every integrity check passes | 40 / 32 px |
+| `#/new` | `pose-waving.png` beside the heading, on the form and on the read-only notice | 104 / 80 px |
+| `#/tasks`, `#/tasks/new` and the other pages that are not built yet (`renderPlaceholder`) | neutral | 120 / 96 px |
+| `Loading…` | focused, chest running; fades in after 0.15 s so a fast load does not flash | 120 / 96 px |
+| `#no-runs`, `#no-results` | sleepy | 120 / 96 px |
+| `#ranking-empty` on `#/details` | sleepy, beside the sentence | 28 px |
+| unknown run, unknown page (`#not-found`), load or render error | confused, chest fail | 120 / 96 px |
+
+- `#no-clip` (an attempt without a video) has none: the run card beside it already shows one.
+- An unknown address now says "Page not found"; before, it silently showed the latest run. Old `#/play` links still open the runs page.
+- The brand's hat tips on hover and on keyboard focus. The mark is one picture, so `web/style.css` draws a second copy of it cut to the hat and rotates that. Off under reduced motion.
+
+Tests: `web/tests/mascot-site.spec.mjs`.
+
 ## Expressions
 
 An expression is a shape change on the amber eyes, set with `data-expr` on the face SVG. The chest light is set separately with `data-chest`.
@@ -163,7 +185,7 @@ All motion is off: no bob, roll, blink, scan, ring pulse, hop, droop, retry, no 
 ### 390 px behavior
 
 - The large hero foreman (docs page, `#/` empty state) scales with its container: `width: min(100%, 200px)` at 390 px (about 260 px on desktop). It sits above the text, centred, not beside it.
-- Small mascots (header, loading) are fixed at 28 px high and keep their place in the header, which already wraps under 700 px. The `Runs` drawer toggle and nav stay reachable, and the page must not scroll sideways (page `scrollWidth` <= 390).
+- Small mascots (header, `#ranking-empty`) are 28 to 40 px and keep their place in the header, which already wraps under 700 px. The `Runs` drawer toggle and nav stay reachable, and the page must not scroll sideways (page `scrollWidth` <= 390).
 - No mascot is allowed to push a result below the fold on a run page. At 390 px the run page shows one 40 px foreman, inline at the start of the run title and without motion (56 px on desktop); only the empty and error views, which have nothing else to show, may use a larger one.
 - Each state's hat motion must still read at 390 px wide, where the large hero is about 200 px: tilt (thinking), nod (running), pop with spin (pass), slump over the eyes (fail), brim tug (retry) and slide (sleepy) all move the hat by at least 3 px and are visible at that size; they stay inside the figure's box so nothing overflows (the pass pop rises 30px in SVG units, so leave headroom above the hat in the hero container). The 28 px and 40 px mascots do not play per-state hat motion.
 - Touch has no hover: the hat tip is hover/focus only, so it never gates anything. The per-state hat motions are not hover-gated and play on touch, subject to reduced motion.
