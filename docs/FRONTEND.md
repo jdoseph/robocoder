@@ -115,4 +115,10 @@ Built: the shared component (`web/mascot.js`, `web/mascot.css`, `web/mascot/` PN
 
 Nothing is downloaded until the foreman scrolls into view, and three.js only if WebGL 2 works and reduced motion is off. `web/vendor/three/README.md` has the rebuild commands; `tests/test_foreman3d_site.py` pins each file's SHA-256.
 
+### 3D scenes
+
+`web/scenes3d.js` plays Blender-built models on two views: foreman with a clipboard on `#/tasks`, and the robot of the task in `#no-clip` on run pages. It uses the vendored three.js and the renderer, lights and shadow of `web/foreman3d.js`, with one canvas and one WebGL context for all scenes. The models (`web/scenes/*.glb`, 199 KB together) and their PNG posters come from `scripts/scenes_blender.py` and `scripts/scene_posters.mjs`. Which scene shows where, loading and fallbacks: [MASCOT.md](MASCOT.md), "Scenes".
+
+### The docs page
+
 The docs page loads `../web/`, so serve the repo root with a static host (`python -m http.server`). Opened as a `file://` page it keeps the PNG. `robocoder serve` sends `docs/*.html` as plain text (only `web/` may run script on its origin), so there the 3D foreman is on the workbench home only.

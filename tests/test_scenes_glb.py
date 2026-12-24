@@ -111,6 +111,9 @@ def test_the_cart_stays_on_its_rail_and_leans_the_pole_into_every_move():
     turned = angle(at(curves["wheel_left", "rotation"], t0), at(curves["wheel_left", "rotation"], t1))
     moved = world(glb, curves, "cart", t1)[0] - world(glb, curves, "cart", t0)[0]
     assert math.radians(turned) * 0.06 == pytest.approx(abs(moved), abs=0.004)
+    up = lambda t: spin(at(curves["wheel_left", "rotation"], t), (0, 1, 0))  # noqa: E731
+    (x0, y0, _), (x1, y1, _) = up(t0), up(t1)
+    assert (x1 * y0 - x0 * y1) * moved > 0  # and forwards: clockwise from the front when the cart goes right
 
 
 TIP = (0, -0.24, 0)  # from the wrist_roll joint to between the fingertips
@@ -126,6 +129,8 @@ def test_the_arm_carries_the_cube_both_ways_and_leaves_it_still():
             t = start + 1.24 + k * 0.05
             off = [a - b for a, b in zip(centre(t), tip(t))]
             assert abs(off[1] - 0.027) < 0.01 and math.hypot(off[0], off[2]) < 0.02, (t, off)
+        jaw = [angle(at(curves["gripper", "rotation"], start + t), (0, 0, 0, 1)) for t in (0.5, 1.3, 2.4, 3.4, 4.6)]
+        assert jaw[0] > 15 and max(jaw[1:4]) < 1 and jaw[4] > 15, jaw  # open, closed on the cube, open
         a, b = centre(start + 3.6), centre(start + 4.7)
         assert math.dist(a, b) < 0.003 and a[1] == pytest.approx(0.055, abs=0.003)  # put down: flat and still
     assert math.dist(centre(0.5), centre(4.7)) > 0.7
@@ -138,10 +143,10 @@ def test_the_arm_reaches_every_target_and_holds():
     curves = glb.curves("reach")
     spots = set()
     for k in range(4):
-        for t in (1.5, 1.8):
-            t += k * 2.4
-            goal = world(glb, curves, "target", t)
-            assert math.dist(world(glb, curves, "wrist_roll", t, TIP), goal) < 0.075, t  # at its skin, radius 0.042
+        goal = world(glb, curves, "target", k * 2.4 + 1.5)
+        tips = [world(glb, curves, "wrist_roll", k * 2.4 + 1.5 + i * 0.05, TIP) for i in range(7)]  # 1.5 to 1.8 s
+        assert all(0.042 < math.dist(tip, goal) < 0.06 for tip in tips), k  # at its skin, radius 0.042
+        assert max(math.dist(tip, tips[0]) for tip in tips) < 0.005, k  # and still
         spots.add(tuple(round(v, 1) for v in goal))
     assert len(spots) == 4
 
@@ -157,15 +162,17 @@ def test_the_clipboard_clip_fits_foremans_own_skeleton():
 
 def test_foreman_watches_the_cart():
     prop, robot = FILES["clipboard"].curves("inspect"), FILES["cartpole"].curves("balance")
-    yaw = lambda t: spin(at(prop["head", "rotation"], t), (0, 0, 1))[0]  # noqa: E731
+    yaw = lambda t, bone="head": spin(at(prop[bone, "rotation"], t), (0, 0, 1))[0]  # noqa: E731
     assert at(robot["cart", "translation"], 1.9)[0] > 0.3 and at(robot["cart", "translation"], 4.4)[0] < -0.3
-    assert yaw(1.9) > yaw(4.4) + 0.1
+    assert yaw(1.9) > yaw(4.4) + 0.1 and yaw(1.9, "eyes") > yaw(4.4, "eyes") + 0.05
 
 
 def test_every_robot_scene_has_a_small_poster_and_every_model_exists():
     script = (SCENES.parent / "scenes3d.js").read_text(encoding="utf-8")
     scenes = set(re.findall(r'^  (\w+): \{(?: models|$)', script, re.M))
     assert scenes == {"cartpole", "reach", "pick_place", "inspect"}
+    assert set(re.findall(r'\["(\w+)", "(\w+)", \d\]', script)) == set(CLIPS)
+    assert set(re.findall(r'\["(\w+)", \[', script)) == {"cartpole", "arm", "foreman"}  # the models that show
     assert {p.stem for p in SCENES.glob("*.png")} == scenes - {"inspect"}  # there the 2D foreman and the cart-pole stand in
     for poster in SCENES.glob("*.png"):
         data = poster.read_bytes()

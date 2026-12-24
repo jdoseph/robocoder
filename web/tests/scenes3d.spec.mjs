@@ -124,11 +124,17 @@ test("nothing loads before the robot scrolls into view, and it stops off screen 
 
 test("a click through Tasks downloads nothing", async ({ page }) => {
   const seen = watch(page);
+  // The test holds the 1 s wait before a download, so a slow machine cannot run it out before the click.
+  await page.addInitScript(() => {
+    const [set, clear] = [window.setTimeout.bind(window), window.clearTimeout.bind(window)];
+    window.setTimeout = (f, ms, ...a) => { if (ms !== 1000) return set(f, ms, ...a); window.held = f; return 1e9; };
+    window.clearTimeout = (id) => { if (id === 1e9) window.held = null; else clear(id); };
+  });
   await page.goto(url("#/tasks"));
-  await expect(page.locator(TASKS)).toBeVisible();
+  await page.waitForFunction(() => window.held);
   await page.locator("#nav-leaderboard").click();
   await expect(page.locator("#lb")).toBeVisible();
-  await page.waitForTimeout(1500);
+  await page.waitForFunction(() => window.held === null);
   expect(seen.files).toEqual([]);
 });
 
@@ -146,6 +152,52 @@ test("pages share one canvas and one context, and going back does not load again
   expect(await page.evaluate(() => window.contexts.size)).toBe(1);
   expect(seen.files.length).toBe(new Set(seen.files).size);
   expect(seen.errors).toEqual([]);
+});
+
+test("shaders compile a few at a time, so loading never blocks the page for their sum", async ({ page }) => {
+  await page.addInitScript(() => {
+    let now = 0;
+    window.linked = { total: 0, most: 0 }; // most: in one task
+    const link = WebGL2RenderingContext.prototype.linkProgram;
+    WebGL2RenderingContext.prototype.linkProgram = function (p) {
+      if (!now) setTimeout(() => { now = 0; });
+      now += 1;
+      window.linked = { total: window.linked.total + 1, most: Math.max(window.linked.most, now) };
+      return link.call(this, p);
+    };
+  });
+  await page.goto(url("#/tasks"));
+  await is3d(page, TASKS);
+  const { total, most } = await page.evaluate(() => window.linked);
+  expect(total).toBeGreaterThan(8);
+  expect(most).toBeLessThanOrEqual(4);
+});
+
+test("a scene that hangs or fails does not take the other scenes with it", async ({ page }) => {
+  let release;
+  const held = new Promise((ok) => { release = ok; });
+  await page.route("**/clipboard.glb", async (r) => { await held; await r.fulfill({ status: 200, body: "not a model" }); });
+  const asked = page.waitForRequest("**/clipboard.glb");
+  await page.goto(url("#/tasks"));
+  await asked;
+  await page.evaluate(() => { location.hash = "#/run/wb-agy-cartpole"; });
+  await is3d(page, ROBOT);
+  release();
+  await page.evaluate(() => { location.hash = "#/tasks"; });
+  await page.waitForTimeout(1000);
+  await expectPng(page, TASKS);
+  await page.evaluate(() => { location.hash = "#/run/wb-agy-cartpole"; });
+  await is3d(page, ROBOT);
+});
+
+test("the drawing follows the canvas when only the window changes size", async ({ page }) => {
+  await page.goto(url("#/tasks"));
+  await is3d(page, TASKS);
+  const size = () => page.locator(`${TASKS} canvas`).evaluate((c) => [c.width - c.clientWidth, c.height - c.clientHeight]);
+  await expect.poll(size).toEqual([0, 0]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => page.locator(`${TASKS} canvas`).evaluate((c) => c.clientWidth)).toBe(342);
+  await expect.poll(size).toEqual([0, 0]);
 });
 
 test("Tasks shows one foreman: the 2D one gives way to the one with the clipboard", async ({ page }) => {

@@ -108,7 +108,7 @@ def balance():
     c = Clip(9.6, True)
     x = cart_path(c) + 0.012 * c.wave(7) + 0.007 * c.wave(11, 0.3)  # a controller never stands quite still
     w = 2 * pi * np.fft.rfftfreq(len(x) - 1, 1 / fb.FPS)
-    g, length = 9.81 * 0.24, 1.0  # weaker than the real thing, as a model on a desk looks calmer than the real thing
+    g, length = 9.81 * 0.24, 1.0  # weak gravity and a longer pole than the drawn one: a desk model looks better calm
     lean = np.fft.irfft(-np.fft.rfft(x[:-1]) * w**2 / (length * w**2 + g), len(x) - 1)
     lean = np.append(lean, lean[0])
     roll = -np.degrees(x / WHEEL_R)

@@ -90,6 +90,40 @@ Hat timings are those of "Hat motion per state" below. In 3D the slump and the s
 
 Tests: `web/tests/foreman3d.spec.mjs`, `web/tests/foreman3d-nowebgl.spec.mjs`, `tests/test_foreman3d_site.py`.
 
+## Scenes
+
+Small animated models built in Blender, shown by `web/scenes3d.js`. `show(host, name)` swaps the PNG in the host for a canvas, as the 3D foreman does.
+
+| scene | where | what happens (9.6 s loop) |
+|---|---|---|
+| `inspect` | `#/tasks` | foreman reads his clipboard, looks up, follows the cart with head and eyes, nods, reads on |
+| `cartpole` | `#no-clip` of `cartpole_balance` | the cart moves along its rail and the pole leans into every move |
+| `reach` | `#no-clip` of `arm_reach`, `so101_reach` | the arm springs after a target that hops between four places |
+| `pick_place` | `#no-clip` of `so101_pick_place`, `so101_stack` | the arm carries a cube to the other side and back |
+
+`#no-clip` is the stage of an attempt without a video. The caption says the robot illustrates the task, not the attempt. Other tasks have no model and keep their text.
+
+| file | KB | holds |
+|---|---|---|
+| `web/scenes/cartpole.glb` | 64 | cart-pole, clip `balance` |
+| `web/scenes/arm.glb` | 108 | desk arm with the SO-101's joints, a cube and a target; clips `reach` and `pick_place` |
+| `web/scenes/clipboard.glb` | 27 | clipboard on foreman's bones, clip `inspect`; it moves the body from `foreman.glb`, so his model is not stored twice |
+
+`scripts/scenes_blender.py` builds all three with the materials, rig and curve fitting of `scripts/foreman_blender.py`. The same script gives the same bytes. After a change, rebuild the models, retake the posters and test:
+
+```
+blender -b --factory-startup --python-exit-code 1 --python scripts/scenes_blender.py
+(cd web && npm ci && node ../scripts/scene_posters.mjs)
+pytest tests/test_scenes_glb.py
+```
+
+- **One WebGL context:** all scenes share one canvas, which moves to the view that needs it. On home the 3D foreman has a context, so the robot stays a PNG there.
+- **Loading:** nothing is downloaded until the picture has been in view for 1 s. Shaders compile one material at a time behind the PNG, so the page can respond in between.
+- **PNG instead of 3D:** as for the 3D foreman. A scene that fails to load leaves the other scenes working. On Tasks the PNG is the cart-pole under the 2D foreman, who hides while the 3D one shows.
+- **Still:** the loop stops off screen and in hidden tabs, and one frame never counts for more than 0.1 s.
+
+Tests: `tests/test_scenes_glb.py` (without Blender), `web/tests/scenes3d.spec.mjs`.
+
 ## Where foreman is
 
 At most one foreman per view in the web app. The brand mark in the header is the logo and does not count. Outside home and the run card he is decorative: `aria-hidden="true"` or an empty `alt`, never a Tab stop.
@@ -100,14 +134,15 @@ At most one foreman per view in the web app. The brand mark in the header is the
 | `#/run/<id>` | `#run-foreman` in the run card, from `runState()` | 56 / 40 px |
 | `#/leaderboard` | `#lb-foreman` beside the heading, neutral; the chest shows the check only when every integrity check passes | 40 / 32 px |
 | `#/new` | `pose-waving.png` beside the heading, on the form and on the read-only notice | 104 / 80 px |
-| `#/tasks`, `#/tasks/new` and the other pages that are not built yet (`renderPlaceholder`) | neutral | 120 / 96 px |
+| `#/tasks` | in the 3D scene `inspect`; with a PNG, the 2D one, neutral ("Scenes") | scene 480 px / page width less 48 px; 2D 120 / 96 px |
+| `#/tasks/new` and the other pages that are not built yet (`renderPlaceholder`) | neutral | 120 / 96 px |
 | `Loading…` | focused, chest running; fades in after 0.15 s so a fast load does not flash | 120 / 96 px |
 | `#no-runs`, `#no-results` | sleepy | 120 / 96 px |
 | `#ranking-empty` on `#/details` | sleepy, beside the sentence | 28 px |
 | unknown run, unknown page (`#not-found`), load or render error | confused, chest fail | 120 / 96 px |
 
 - The details tables have none when there is something to rank, and neither has a run's details page.
-- `#no-clip` (an attempt without a video) has none: the run card beside it already shows one.
+- `#no-clip` (an attempt without a video) has none, only the robot of the task ("Scenes"): the run card beside it already shows one.
 - An unknown address now says "Page not found"; before, it silently showed the latest run. Old `#/play` links still open the runs page.
 - The brand's hat tips on hover and on keyboard focus. The mark is one picture, so `web/style.css` draws a second copy of it cut to the hat and rotates that. Off under reduced motion.
 
@@ -143,7 +178,7 @@ Usual pairings: running = focused + `running`; pass = happy + `pass`; fail = con
 
 ## Motion spec
 
-Principles: springy but subtle, never in the way of reading results. Easing is `cubic-bezier(.34,1.56,.64,1)` (`--spring`) for movement and `ease-in-out` for loops. Only `transform` and `opacity` are animated (SVG elements use `transform-box: fill-box; transform-origin: center`). Plain CSS keyframes and transitions; no JS animation, no animation library (the 3D foreman is the exception: see "3D on the site"). State changes are one attribute write (`data-expr` / `data-chest`), and CSS does the rest.
+Principles: springy but subtle, never in the way of reading results. Easing is `cubic-bezier(.34,1.56,.64,1)` (`--spring`) for movement and `ease-in-out` for loops. Only `transform` and `opacity` are animated (SVG elements use `transform-box: fill-box; transform-origin: center`). Plain CSS keyframes and transitions; no JS animation, no animation library (the 3D foreman and the scenes are the exception: see "3D on the site" and "Scenes"). State changes are one attribute write (`data-expr` / `data-chest`), and CSS does the rest.
 
 | motion | trigger | keyframes | duration, easing |
 |---|---|---|---|

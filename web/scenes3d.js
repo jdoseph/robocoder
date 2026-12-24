@@ -17,7 +17,7 @@ const SCENES = {
   inspect: {
     models: [["foreman", [-0.92, 0, 0.1], [1.0, 0.72]], ["cartpole", [0.74, 0, -0.4], [2.3, 0.6]]],
     clips: [["clipboard", "inspect", 0], ["cartpole", "balance", 1]],
-    view: [[0.35, 1.55, 6], [0.1, 0.76, 0], 3.1, 1.8],
+    view: [[0.35, 1.55, 6], [0.1, 0.76, 0], 3.3, 1.8],
   },
 };
 const ROBOTS = { cartpole_balance: "cartpole", arm_reach: "reach", so101_reach: "reach", so101_pick_place: "pick_place", so101_stack: "pick_place" };
@@ -28,8 +28,8 @@ export const taskScene = (task) => (Object.hasOwn(ROBOTS, task) ? ROBOTS[task] :
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 let stage = null; // {canvas, renderer, ...} once built
 let building = null; // one build at a time, for one stage
-let broken = false; // no WebGL, a failed load or a lost context: PNGs from here on
-let current = null; // {host, name, view}
+let broken = false; // no WebGL, three.js did not load, or a lost context: PNGs from here on
+let current = null; // {host, name, view, failed}
 let visible = false;
 let settle = 0;
 let raf = 0;
@@ -41,6 +41,7 @@ async function open() {
   const context = canvas.getContext("webgl2", { alpha: true, antialias: true });
   if (!context) throw new Error("no WebGL"); // before any download
   canvas.addEventListener("webglcontextlost", fail);
+  sized.observe(canvas); // its size can change when its host does not
   const [THREE, { GLTFLoader }] = await Promise.all([import("./vendor/three/three.module.min.js"), import("./vendor/three/GLTFLoader.min.js")]);
   const camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 20);
   const parallel = Boolean(context.getExtension("KHR_parallel_shader_compile"));
@@ -88,14 +89,32 @@ async function compose(s, name) {
   for (const [n, clip, model] of spec.clips) mixer.clipAction(files[n].animations.find((c) => c.name === clip), group.children[model]).play();
   group.visible = false;
   s.scene.add(group);
-  const view = { group, mixer, spec };
   if (s.parallel) {
     group.visible = true;
     const compiled = s.renderer.compileAsync(group, s.camera, s.scene);
     group.visible = false;
     await compiled;
   }
-  return view;
+  const cold = new Map(); // material -> its meshes, until warm() has drawn them
+  group.traverse((m) => { if (m.isMesh) cold.set(m.material, [...(cold.get(m.material) || []), m]); });
+  return { group, mixer, spec, cold };
+}
+
+// A first draw waits for every new shader, without a GPU for seconds in all. So draw one material at a time behind the
+// PNG, and let the page breathe in between. Stops when `mine` is no longer the scene to show; the next show() goes on.
+async function warm(s, { group, cold }, mine) {
+  const meshes = [];
+  group.traverse((m) => { if (m.isMesh) meshes.push(m); });
+  for (const [material, some] of cold) {
+    if (broken || mine !== current) return;
+    for (const m of meshes) m.visible = some.includes(m);
+    group.visible = true;
+    s.renderer.render(s.scene, s.camera);
+    group.visible = false;
+    for (const m of meshes) m.visible = true;
+    cold.delete(material);
+    await new Promise((ok) => setTimeout(ok));
+  }
 }
 
 const sceneOf = (s, name) => {
@@ -148,7 +167,7 @@ function sync() {
     cancelAnimationFrame(raf);
     raf = 0;
   }
-  const wanted = !view && visible && !broken && !reduced.matches && !document.hidden;
+  const wanted = !view && !current.failed && visible && !broken && !reduced.matches && !document.hidden;
   if (!wanted) {
     clearTimeout(settle);
     settle = 0;
@@ -171,15 +190,21 @@ async function upgrade(mine) {
     if (mine !== current) return;
     const view = await sceneOf(s, mine.name);
     if (broken || mine !== current) return;
-    for (const v of await Promise.all(s.scenes.values())) v.group.visible = v === view;
-    if (mine !== current) return;
+    if (s.shown) s.shown.group.visible = false;
+    s.shown = null;
+    await warm(s, view, mine);
+    if (broken || mine !== current) return;
+    view.group.visible = true;
+    s.shown = view;
     mine.host.append(s.canvas);
     mine.view = view;
     resize();
     draw(0); // upload everything while the PNG still shows
     sync();
   } catch {
-    fail();
+    if (!stage) return fail();
+    Object.assign(mine, { view: null, failed: true }); // only this scene: the others may still load
+    sync();
   }
 }
 
@@ -199,11 +224,9 @@ export function show(host, name) {
   if (current) {
     current.host.dataset.view = "png";
     seen.unobserve(current.host);
-    sized.unobserve(current.host);
   }
   current = { host, name, view: null };
   visible = false; // the observer reports the new host
   seen.observe(host);
-  sized.observe(host);
   sync();
 }

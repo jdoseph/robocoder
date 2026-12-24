@@ -17,6 +17,21 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 | Real agent rounds | `robocoder run --agent claude` and `--agent agy`, results in `results/` | see LEADERBOARD.md |
 | Verification skill | `.cursor/skills/verify-robocoder/scripts/doctor.sh` | mujoco, 7 tasks (doctor fixed 2026-12-13 16:20 JST, it still expected 5), EGL render, Playwright and Chrome all OK |
 
+## 3D scenes 2026-12-25 (lane blenderscenes)
+
+- Animated robots on run pages without a clip, and foreman with a clipboard on Tasks ([MASCOT.md](MASCOT.md), "Scenes").
+- Measured on 2 cores of a shared box **without a GPU** (software WebGL, 1280 px, 3 loads each, load average 4 to 6). No machine with a GPU was measured.
+
+| page | longest main-thread block while loading, before | after | fps before | after |
+|---|---|---|---|---|
+| `#/tasks` | none over 50 ms | 696 to 717 ms | 60 | 8 to 9 |
+| run page without a clip | 62 to 73 ms | 435 to 584 ms | 60 | 20 to 24 |
+| home (3D foreman, unchanged) | 780 to 933 ms | 873 to 1015 ms | 12 to 16 | 13 to 15 |
+
+- Before the shaders were compiled one material at a time, Tasks blocked for 1.8 s in one piece. A spec now limits the shader programs per task.
+- Tests: `tests/test_scenes_glb.py` (size, names, seamless loops, no jumps, wheels that roll without slipping, a cube that stays in the closed jaws, targets reached and held) and `web/tests/scenes3d.spec.mjs` (one context, lazy loading, pausing, fallbacks, one foreman, 390 px).
+- Two haiku reviews found that the drawing did not follow a window that only got narrower, and that one failed scene stopped the others. Both were reproduced by a failing spec, then fixed.
+
 ## Flaky foreman specs and mascot picture sizes 2026-12-25 (lane flakeimg)
 
 - Cause of the flaky specs in #118 and #119: without a GPU, the 3D foreman loads and draws on the CPU. With two pages loading him on 2 cores, a page could stop answering for 3 to 12 s even with the 64 px light map, so key presses, screenshots and 5 s checks timed out. The light map alone did not fix it: the named specs still failed 29 of 140 runs on main (52 of 140 before it).

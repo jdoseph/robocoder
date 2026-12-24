@@ -69,7 +69,7 @@ h1[tabindex="-1"]:not(.kbd-focus):focus {
   inset: 0;
   width: 100%;
   height: 100%;
-  mask-image: linear-gradient(to right, transparent, #000 8%, #000 92%, transparent); /* long shadows fade out at the edge */
+  mask-image: linear-gradient(to right, transparent, #000 4%, #000 96%, transparent); /* long shadows fade out at the edge */
 }
 
 .scene3d[data-view="3d"] img,
