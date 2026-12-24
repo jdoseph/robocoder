@@ -82,12 +82,13 @@ function follow(r) {
   pollWaiting();
 }
 
-const waiting = () => live.runs.filter((r) => r.status === "queued" && !r.es);
+const waiting = () => live.runs.filter((r) => r.status === "queued" && !r.es && r.phase !== "lost");
 function pollWaiting() {
   if (live.timer || !waiting().length) return;
   live.timer = setTimeout(async () => {
     await Promise.all(waiting().map(async (r) => {
-      const { snap } = await snapshot(r.id);
+      const { snap, gone } = await snapshot(r.id);
+      if (gone && !r.es) r.phase = "lost"; // the server restarted: it will never start
       if (!snap || r.es) return; // no answer: the next poll asks again
       if (snap.status !== "queued") follow(r);
       else if (Number.isInteger(snap.position)) r.position = snap.position;
@@ -295,7 +296,7 @@ function runScreen(ctx, id, params) {
   const mark = (v) => v.status === "running" ? el("span", { class: "mark-run", role: "img", "aria-label": "Running" })
     : v.status === "queued" ? el("span", { class: "mark-wait", role: "img", "aria-label": v.position == null ? "Starting" : "Queued" })
     : v.status === "solved" ? el("span", { class: "mark-ok", role: "img", "aria-label": "Solved" }, "✓") : el("span", { class: "mark-bad", role: "img", "aria-label": "Failed" }, "×");
-  const stateText = (v) => v.status === "running" ? `attempt ${Math.max(1, v.attempts.length)} of ${v.max}` : v.status === "queued" ? queueText(v)
+  const stateText = (v) => v.live?.phase === "lost" && isActive(v) ? "connection lost" : v.status === "running" ? `attempt ${Math.max(1, v.attempts.length)} of ${v.max}` : v.status === "queued" ? queueText(v)
     : v.status === "solved" ? `solved in ${v.saved ? v.saved.attempts_used : v.attempts.length}` : v.status === "error" ? "stopped early" : v.status === "cancelled" ? "stopped" : "failed";
   const rows = (vs) => vs.map((v) => el("li", {}, el("a", { href: runHref(v.id), ...(v.id === cur.id ? { "aria-current": "true" } : {}) },
     mark(v), el("span", { class: "task" }, v.task), el("span", { class: "sub" }, `${label(v)}, ${stateText(v)}`))));
@@ -456,7 +457,7 @@ function runScreen(ctx, id, params) {
     if (block.node.parentNode !== card) card.append(block.node);
   }
   // The shown run redraws the screen; any other live run only changes its row in the list, so Stop, panels and the clip are left alone.
-  const runKey = (r) => [r.id, r.status, r.position, ...r.attempts.map((a) => a.state)].join();
+  const runKey = (r) => [r.id, r.status, r.position, r.phase === "lost", ...r.attempts.map((a) => a.state)].join();
   const ownKey = () => (cur.live ? runKey(cur.live) : "");
   const listKey = () => live.runs.map(runKey).join("|");
   const drawn = ownKey();

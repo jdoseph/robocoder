@@ -274,3 +274,25 @@ test("a full queue started from one tab leaves connections free: the last run ca
     await expect(page.locator("#runlist .sub", { hasText: "queued, position 4" })).toHaveCount(0);
   } finally { proc.kill(); }
 });
+
+test("a waiting run the server no longer knows reads connection lost and is not polled for ever", async ({ page }) => {
+  const { proc, origin } = await start("slow");
+  try {
+    await page.goto(newRun(origin));
+    for (const text of ["Attempt 1 is running.", "Queued, position 1."]) {
+      await page.evaluate(() => { location.hash = "#/new"; });
+      await fill(page, 8);
+      await page.locator("#nr-start").click();
+      await expect(page.locator("#live [role=status]")).toContainText(text);
+    }
+    const [a, b] = await page.evaluate(() => JSON.parse(sessionStorage.getItem("robocoder.live")).map((r) => r.id));
+    let polls = 0;
+    await page.route(`**/api/runs/${b}`, (r) => { polls += 1; return r.fulfill({ status: 404, body: "{}" }); }); // as after a server restart
+    await page.locator(`#runlist a[href="#/run/${a}"]`).click();
+    await expect(page.locator(`#runlist a[href="#/run/${b}"] .sub`)).toContainText("connection lost");
+    await page.waitForTimeout(3500); // two poll intervals
+    expect(polls).toBe(1);
+    await page.locator("#btn-stop").click();
+    await expect(page.locator("#runcard .line")).toContainText("was stopped", { timeout: 90000 });
+  } finally { proc.kill(); }
+});
