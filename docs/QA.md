@@ -24,8 +24,9 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 
 ## Foreman across the web app 2026-12-24 (lane mascotweb)
 
-- One foreman on every view of the web app; the list is in [MASCOT.md](MASCOT.md), "Where foreman is".
+- One foreman on each view of the web app except the details tables; the list is in [MASCOT.md](MASCOT.md), "Where foreman is".
 - Tests: `web/tests/mascot-site.spec.mjs` opens 19 views at 1440 and 390 px and checks that exactly one foreman shows, that he is decorative, that he touches no text or control, and that nothing scrolls sideways (also at 320 px). Further tests cover reduced motion, the keyboard, loading, unknown pages, the leaderboard check and the brand's hat tip. Seen failing before the change.
+- A haiku review found that a `mascot.js` that never answers would hold up the details page and the load error, and that "Page not found" was redrawn, losing focus, when a run started in the same tab was found again. Both reproduced by a failing test, then fixed.
 
 ## 3D foreman, rigged 2026-12-24 (lane foremanrig)
 

@@ -141,7 +141,8 @@ async function reattach(ctx, saved) {
   live.runs.unshift(...back);
   back.filter((r) => r.status !== "queued").forEach(follow);
   pollWaiting();
-  if (/^runs?$/.test(parseHash(location.hash).name)) ctx.rerender();
+  const now = parseHash(location.hash);
+  if (/^runs?$/.test(now.name) && !now.notFound) ctx.rerender();
 }
 
 // ---- helpers

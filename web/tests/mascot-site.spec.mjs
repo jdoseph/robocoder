@@ -179,6 +179,33 @@ test("without JavaScript the page still says Loading…, and mascot.js failing t
   await expect(page.locator("#ranking-empty")).toHaveText(/^No ranking-eligible results yet/);
 });
 
+test("mascot.js that never answers does not hold up the details page or a load error", async ({ page }) => {
+  await page.route("**/mascot.js", () => {}); // no answer at all
+  await page.goto(url("#/details", "index"), { waitUntil: "commit" });
+  await expect(page.locator("#ranking-empty")).toHaveText(/^No ranking-eligible results yet/);
+  await page.goto("about:blank");
+  await page.goto(url("#/", "missing"), { waitUntil: "commit" });
+  await expect(page.locator("#load-error")).toHaveText(/^Could not load results/);
+});
+
+test("Page not found is not redrawn when a run started in this tab is found again, so focus stays", async ({ page }) => {
+  const id = "a".repeat(48);
+  await page.addInitScript((i) => sessionStorage.setItem("robocoder.live", JSON.stringify([{ id: i, token: "t" }])), id);
+  let release;
+  const held = new Promise((r) => { release = r; });
+  let events = 0;
+  await page.route("**/api/session", (r) => r.fulfill({ json: SESSION }));
+  await page.route(`**/api/runs/${id}`, async (r) => { await held; await r.fulfill({ json: { status: "running", task: "cartpole_balance", provider: "anthropic", model: "m", max_attempts: 1 } }); });
+  await page.route(`**/api/runs/${id}/**`, (r) => { events += 1; return r.abort(); });
+  await page.goto(url("#/nope"));
+  const back = page.locator("#not-found a.btn");
+  await back.focus();
+  release();
+  await expect.poll(() => events).toBeGreaterThan(0); // the run was found and is followed
+  await page.waitForTimeout(200);
+  await expect(back).toBeFocused();
+});
+
 test("unknown pages say so; old #/play links and the runs page do not", async ({ page }) => {
   for (const hash of ["#/nope", "#/run", "#/leaderboard/x", "#/playful"]) {
     await page.goto(url(hash));

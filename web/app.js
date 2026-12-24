@@ -757,10 +757,11 @@ function clean(data) {
 
 async function main() {
   let runs;
-  const mascotReady = import("./mascot.js").then((m) => {
+  const mascotIn = import("./mascot.js").then((m) => {
     mascot = m;
     document.getElementById("loading")?.prepend(figure("focused", "running", 120)); // the first render replaces #loading
   }).catch(() => {}); // pages that do not need it still work
+  const mascotReady = Promise.race([mascotIn, new Promise((r) => setTimeout(r, 1000))]); // nor do they wait for it for long
   try {
     if (!dataUrl) throw new Error("data must be a same-origin relative path");
     const res = await fetch(dataUrl);
