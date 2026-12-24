@@ -76,6 +76,7 @@ def test_named_nodes_and_hierarchy(glb):
     assert len(parents) == len(nodes), "duplicate node names"
     for node in nodes:
         for child in node.get("children", []):
+            assert parents[nodes[child]["name"]] is None, "a node has two parents"
             parents[nodes[child]["name"]] = node["name"]
     assert parents == PARENTS
     scene = glb[0]["scenes"][glb[0]["scene"]]
@@ -97,6 +98,11 @@ def test_chest_light_and_eyes_have_their_own_material(glb):
     assert users["eyes"] == {"eye_left", "eye_right"}
     by_name = {node["name"]: node for node in gltf["nodes"]}
     assert materials_of(gltf, by_name["chest_light"]) == {"chest_light"}
+    # Lit from within: emission only, so setting `emissive` sets the visible colour.
+    for material in gltf["materials"]:
+        glows = material["name"] in {"chest_light", "eyes"}
+        assert (max(material.get("emissiveFactor", [0])) > 0.5) == glows
+        assert (material["pbrMetallicRoughness"]["baseColorFactor"][:3] == [0, 0, 0]) == glows
 
 
 def read(glb, index):
@@ -154,6 +160,14 @@ def test_geometry_is_well_formed(glb):
             assert max(tri) < len(positions)
             mean = [sum(c) for c in zip(*(normals[i] for i in tri))]
             assert dot(face_normal(*(positions[i] for i in tri)), mean) > 0, name
+
+
+def test_wheel_and_eyes_pivot_at_their_centre(glb):
+    """Otherwise a spinning wheel wobbles and a blink slides the eye."""
+    for name, material, positions, _, _ in primitives(glb):
+        if (name, material) == ("wheel", "rubber") or name in {"eye_left", "eye_right"}:
+            _, ys, _ = zip(*positions)
+            assert (min(ys) + max(ys)) / 2 == pytest.approx(0, abs=2e-3), name
 
 
 def test_every_part_faces_outward(glb):

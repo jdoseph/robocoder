@@ -417,7 +417,6 @@ def build_claw(side):
     ]  # fmt: skip
     line = spline(knots, 2)
     path = [add(WRIST, (side * x, y, 0.0)) for x, y, _ in line]
-    # Mirroring the depth direction too keeps the faces pointing outward.
     return {"graphite": [tube(path, [r for *_, r in line], [(0, 0, 1)] * len(line), 8, depth=1.15)]}
 
 
