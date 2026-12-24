@@ -4,6 +4,7 @@
 import { parseHash, renderNotFound, renderPlaceholder } from "./pages/routes.js";
 import { foreman, runState, setState as setForeman } from "./mascot.js";
 import { mount as mountForeman3d } from "./foreman3d.js";
+import { show as showScene, taskScene } from "./scenes3d.js";
 
 const ADAPTERS = { claude: "Claude Code", agy: "Antigravity CLI", generic: "Generic command", http_llm: "HTTP LLM", scripted: "Scripted baseline" };
 const FEEDBACK_RE = /^feedback\/[0-9A-Za-z_.-]+\.md$/;
@@ -269,6 +270,18 @@ function homeForeman(el, cur) {
   return home.host;
 }
 
+// The robot of a task, in place of a missing clip. The host is kept, so a live run's updates do not restart it. On home the
+// 3D foreman already has a WebGL context, so the robot stays a picture there.
+let robot = null; // {name, host}
+function taskRobot(el, task, moving) {
+  const name = taskScene(task);
+  if (!name) return [];
+  const make = () => el("div", { class: "scene3d", "aria-hidden": "true" }, el("img", { src: `scenes/${name}.png`, alt: "" }));
+  if (moving && robot?.name !== name) robot = { name, host: make() };
+  if (moving) showScene(robot.host, name);
+  return [moving ? robot.host : make(), el("p", { class: "muted" }, "Illustration of the task, not this attempt.")];
+}
+
 // Redrawing the run list must not drop keyboard focus from the row it is on.
 function keepRowFocus(root, redraw) {
   const href = document.activeElement?.closest("#runlist a")?.getAttribute("href");
@@ -377,7 +390,7 @@ function runScreen(ctx, id, params) {
     if (Number.isInteger(at.clip_seed)) stage.append(el("span", { class: "chip" }, `Clip shows seed ${at.clip_seed}`));
   } else {
     const metrics = at ? [dur2(at.agent_seconds) && `agent ${dur2(at.agent_seconds)}`, dur2(at.eval_seconds) && `eval ${dur2(at.eval_seconds)}`, Number.isFinite(at.score) ? `partial credit ${ctx.pct(at.score)}` : null, Number.isFinite(at.cost_usd) ? `$${at.cost_usd.toFixed(2)}` : null].filter(Boolean) : [];
-    stage.append(el("div", { class: "empty", id: "no-clip" }, el("p", {}, "No video for this attempt. Rendering needs EGL (", el("code", {}, "MUJOCO_GL=egl"), ")."), metrics.length ? el("p", { class: "metrics" }, metrics.join(" · ")) : null));
+    stage.append(el("div", { class: "empty", id: "no-clip" }, ...taskRobot(el, cur.task, id != null), el("p", {}, "No video for this attempt. Rendering needs EGL (", el("code", {}, "MUJOCO_GL=egl"), ")."), metrics.length ? el("p", { class: "metrics" }, metrics.join(" · ")) : null));
     playbtn.disabled = true;
     scrub.disabled = true;
   }

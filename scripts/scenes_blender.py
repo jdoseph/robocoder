@@ -1,0 +1,410 @@
+"""Build the task robots and foreman's clipboard (web/scenes/*.glb) with Blender 4.5 LTS.
+
+    blender -b --factory-startup --python-exit-code 1 --python scripts/scenes_blender.py
+
+Same axes, materials and curve fitting as scripts/foreman_blender.py, whose tools it uses. Blender is needed only to
+rebuild the files; the site, the tests and CI use the committed .glb files. The PNG posters are pictures of the first
+frame, taken from the site by scripts/scene_posters.mjs.
+"""
+
+import json
+import struct
+import sys
+from math import cos, pi, sin
+from pathlib import Path
+
+import bpy
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import foreman_blender as fb
+from foreman_blender import Clip, add, assemble, ball, lathe, part, rod, turn, turns
+
+OUT = Path(__file__).resolve().parents[1] / "web" / "scenes"
+
+
+def box(centre, size, material, bevel=0.012, taper=1.0):
+    """A rounded box; `taper` scales its top."""
+    x, y, z = (s / 2 for s in size)
+    corners = [(-x, -y, -z), (x, -y, -z), (x, -y, z), (-x, -y, z)]
+    points = [add(centre, c) for c in corners] + [add(centre, (a * taper, -b, c * taper)) for a, b, c in corners]
+    faces = [(0, 1, 2, 3), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+    return part(points, faces, material, bevel=bevel)
+
+
+def across(centre, half, r, material, n=20, bevel=0.006):
+    """A pin along x."""
+    return rod(add(centre, (-half, 0, 0)), add(centre, (half, 0, 0)), r, material, n=n, bevel=bevel)
+
+
+def through(centre, z0, z1, r, material, n=20, bevel=0.006):
+    """A pin along z."""
+    return rod(add(centre, (0, 0, z0)), add(centre, (0, 0, z1)), r, material, n=n, bevel=bevel)
+
+
+def spin(c, x=0.0, y=0.0, z=0.0):
+    return turn(*(np.broadcast_to(np.asarray(a, float), c.t.shape) for a in (x, y, z)))
+
+
+def place(c, x=0.0, y=0.0, z=0.0):
+    return np.stack([np.broadcast_to(np.asarray(a, float), c.t.shape) for a in (x, y, z)], 1)
+
+
+# --- cart-pole ------------------------------------------------------------------------------------
+
+RAIL_Y, WHEEL_R = 0.40, 0.06
+CART_Y = RAIL_Y + 0.02 + 2 * WHEEL_R + 0.055
+HINGE = (0.0, CART_Y + 0.03, 0.135)
+POLE = 0.70
+CARTPOLE = {
+    "root": (None, (0.0, 0.0, 0.0)),
+    "cart": ("root", (0.0, CART_Y, 0.0)),
+    "pole": ("cart", HINGE),
+    "wheel_left": ("cart", (-0.11, RAIL_Y + 0.02 + WHEEL_R, 0.0)),
+    "wheel_right": ("cart", (0.11, RAIL_Y + 0.02 + WHEEL_R, 0.0)),
+}
+
+
+def cartpole_parts():
+    stand = [box((0, RAIL_Y, 0), (1.74, 0.04, 0.17), "graphite", 0.008)]
+    stand += [box((s * 0.875, RAIL_Y + 0.045, 0), (0.05, 0.13, 0.19), "terracotta", 0.012) for s in (-1, 1)]
+    for s in (-1, 1):
+        stand.append(box((s * 0.66, RAIL_Y / 2, 0), (0.06, RAIL_Y - 0.03, 0.09), "graphite", 0.01))
+        stand.append(box((s * 0.66, 0.02, 0), (0.13, 0.04, 0.46), "graphite", 0.012))
+    stand += [box((x, RAIL_Y + 0.001, 0.0855), (0.008, 0.018 if x else 0.03, 0.004), "shell", 0) for x in np.arange(-6, 7) * 0.12]
+    y = CART_Y
+    cart = [
+        box((0, y, 0), (0.36, 0.13, 0.21), "shell", 0.028),
+        box((0, y - 0.045, 0), (0.372, 0.03, 0.222), "graphite", 0.008),
+        through(HINGE, -0.035, 0.004, 0.052, "graphite", 24, 0.008),
+    ]
+    pole = [
+        through(HINGE, -0.002, 0.034, 0.042, "terracotta", 24, 0.008),
+        rod(add(HINGE, (0, 0.03, 0.016)), add(HINGE, (0, POLE - 0.02, 0.016)), 0.0185, "terracotta", n=16, bevel=0.004),
+        rod(add(HINGE, (0, 0.03, 0.016)), add(HINGE, (0, 0.085, 0.016)), 0.026, "graphite", n=16, bevel=0.005),
+        ball(add(HINGE, (0, POLE, 0.016)), 0.043, "graphite", 20, 11),
+    ]
+    light = add((0, y, 0), (-0.125, 0.012, 0.106))
+    lamp = [lathe([(0.016, -0.004), (0.016, 0.002), (0.011, 0.007), (0, 0.009)], light, (0, 0, 1), 16, "chest_light")]
+    wheels = {}
+    for name in ("wheel_left", "wheel_right"):
+        c = CARTPOLE[name][1]
+        wheels[name] = [through(c, s * 0.075 - 0.016, s * 0.075 + 0.016, WHEEL_R, "rubber", 20, 0.007) for s in (-1, 1)]
+        wheels[name].append(through(c, -0.096, 0.096, 0.02, "terracotta", 6, 0.003))
+        for t in turns(3):  # off-centre bolts, so a turning wheel reads as turning
+            wheels[name].append(through(add(c, (0.028 * cos(t), 0.028 * sin(t), 0)), 0.085, 0.0945, 0.006, "shell", 6, 0))
+    return {"root": ("stand_mesh", stand), "cart": ("cart_mesh", cart), "pole": ("pole_mesh", pole),
+            "light": ("status_light", lamp), **{k: (f"{k}_mesh", v) for k, v in wheels.items()}}  # fmt: skip
+
+
+def cart_path(c):
+    """Where the cart is; foreman's eyes follow it in the clipboard scene, which has the same length."""
+    return c.keys((0, 0), (0.2, 0), (1.95, 0.34), (4.4, -0.34), (7.0, 0.16), (9.0, 0), (9.6, 0), soft=0.13)
+
+
+def balance():
+    """The pole obeys gravity: for a cart that moves by x(t), the upright solution of theta'' = (g sin theta - x'') / l
+    that repeats with the loop, found per frequency (small angles)."""
+    c = Clip(9.6, True)
+    x = cart_path(c) + 0.012 * c.wave(7) + 0.007 * c.wave(11, 0.3)  # a controller never stands quite still
+    w = 2 * pi * np.fft.rfftfreq(len(x) - 1, 1 / fb.FPS)
+    g, length = 9.81 * 0.24, 1.0  # weaker than the real thing, as a model on a desk looks calmer than the real thing
+    lean = np.fft.irfft(-np.fft.rfft(x[:-1]) * w**2 / (length * w**2 + g), len(x) - 1)
+    lean = np.append(lean, lean[0])
+    roll = -np.degrees(x / WHEEL_R)
+    return c, {
+        ("cart", "location"): place(c, x=x),
+        ("pole", "rotation_quaternion"): spin(c, z=-np.degrees(lean)),
+        ("wheel_left", "rotation_quaternion"): spin(c, z=roll),
+        ("wheel_right", "rotation_quaternion"): spin(c, z=roll),
+    }
+
+
+# --- desk arm: the joints of the SO-101 --------------------------------------------------------------
+
+SHOULDER, UPPER, FORE, TOOL = (0.0, 0.34, 0.0), 0.50, 0.46, 0.33
+ELBOW = add(SHOULDER, (0, UPPER, 0))
+WRIST = add(ELBOW, (0, 0, FORE))
+TIP = add(WRIST, (0, -TOOL, 0))
+CUBE = 0.11
+ARM = {
+    "root": (None, (0.0, 0.0, 0.0)),
+    "shoulder_pan": ("root", (0.0, 0.14, 0.0)),
+    "shoulder_lift": ("shoulder_pan", SHOULDER),
+    "elbow_flex": ("shoulder_lift", ELBOW),
+    "wrist_flex": ("elbow_flex", WRIST),
+    "wrist_roll": ("wrist_flex", add(WRIST, (0, -0.09, 0))),
+    "gripper": ("wrist_roll", add(WRIST, (0.04, -0.17, 0))),
+    "cube": ("root", (0.0, CUBE / 2, 0.0)),
+    "target": ("root", (0.0, 0.0, 0.0)),
+}
+
+
+def servo(c, material="graphite"):
+    """A bus servo on its joint: dark case, orange horns."""
+    return [
+        box(c, (0.13, 0.10, 0.12), material, 0.012),
+        across(c, 0.082, 0.038, "terracotta", 20, 0.006),
+        across(c, 0.088, 0.012, "graphite", 6, 0.002),
+    ]
+
+
+def arm_parts():
+    base = [
+        box((0, 0.02, -0.02), (0.40, 0.04, 0.42), "graphite", 0.014),
+        lathe([(0.15, 0.03), (0.15, 0.07), (0.125, 0.125), (0.115, 0.135), (0, 0.135)], (0, 0, 0), (0, 1, 0), 32, "shell", bevel=0.008),
+        lathe([(0.121, 0.13), (0.121, 0.143), (0, 0.143)], (0, 0, 0), (0, 1, 0), 32, "terracotta", bevel=0.004),
+    ]
+    base += [rod((x, 0.03, z), (x, 0.05, z), 0.016, "terracotta", n=6, bevel=0.003) for x in (-0.165, 0.165) for z in (-0.19, 0.15)]
+    pan = [
+        rod((0, 0.14, 0), (0, 0.185, 0), 0.105, "graphite", n=28, bevel=0.01),
+        *(box((s * 0.088, 0.262, 0), (0.026, 0.20, 0.13), "shell", 0.012, 0.8) for s in (-1, 1)),
+        box((0, 0.20, 0), (0.19, 0.04, 0.15), "shell", 0.012),
+    ]
+    up = add(SHOULDER, (0, UPPER / 2, 0))
+    upper = [
+        *servo(SHOULDER),
+        box(add(up, (0, 0.0, 0)), (0.092, UPPER - 0.13, 0.088), "shell", 0.02, 0.86),
+        box(add(up, (0, -0.02, 0.046)), (0.045, 0.20, 0.012), "graphite", 0.004),
+        *(box(add(ELBOW, (s * 0.088, -0.045, 0)), (0.022, 0.17, 0.09), "shell", 0.01) for s in (-1, 1)),
+        box(add(ELBOW, (0, -0.105, 0)), (0.19, 0.04, 0.09), "shell", 0.012),
+    ]
+    mid = add(ELBOW, (0, 0, FORE / 2))
+    fore = [
+        *servo(ELBOW),
+        box(mid, (0.084, 0.078, FORE - 0.12), "shell", 0.019),
+        box(add(mid, (0, 0.04, 0.0)), (0.042, 0.012, 0.19), "graphite", 0.004),
+        *(box(add(WRIST, (s * 0.078, 0, -0.04)), (0.02, 0.08, 0.14), "shell", 0.009) for s in (-1, 1)),
+        box(add(WRIST, (0, 0, -0.095)), (0.17, 0.08, 0.034), "shell", 0.011),
+    ]
+    wrist = [
+        box(WRIST, (0.112, 0.09, 0.10), "graphite", 0.012),
+        across(WRIST, 0.098, 0.032, "terracotta", 20, 0.006),
+        rod(add(WRIST, (0, -0.03, 0)), add(WRIST, (0, -0.088, 0)), 0.045, "graphite", n=20, bevel=0.007),
+        rod(add(WRIST, (0, -0.074, 0)), add(WRIST, (0, -0.09, 0)), 0.052, "terracotta", n=24, bevel=0.005),
+    ]
+
+    def jaw(side):
+        """A finger with its flat inner face at x = side * CUBE / 2."""
+        inner = CUBE / 2 + 0.001
+        rows = []
+        for y, wide, deep in ((-0.165, 0.030, 0.036), (-0.24, 0.036, 0.040), (-0.30, 0.026, 0.034), (-TOOL, 0.013, 0.026)):
+            rows.append([add(WRIST, (side * u, y, v)) for u, v in ((inner, deep), (inner + wide, deep), (inner + wide, -deep), (inner, -deep))])
+        pad = box(add(WRIST, (side * (inner + 0.002), -0.29, 0)), (0.008, 0.066, 0.05), "rubber", 0.002)
+        return [part(*fb.skin(rows, caps="both"), "graphite", bevel=0.007), pad]
+
+    palm = [
+        box(add(WRIST, (0, -0.128, 0)), (0.17, 0.066, 0.10), "shell", 0.016),
+        *jaw(-1),
+        box(add(WRIST, (-0.066, -0.162, 0)), (0.05, 0.05, 0.075), "graphite", 0.009),
+        through(add(WRIST, (0.04, -0.158, 0)), -0.056, 0.056, 0.030, "terracotta", 20, 0.005),
+    ]
+    moving = [*jaw(1), box(add(WRIST, (0.062, -0.166, 0)), (0.06, 0.042, 0.066), "graphite", 0.009)]
+    cube = [box((0, CUBE / 2, 0), (CUBE,) * 3, "terracotta", 0.011)]
+    lamp = [lathe([(0.013, -0.004), (0.013, 0.002), (0.009, 0.006), (0, 0.008)], (0, 0.055, 0.148), (0, 0.25, 1), 16, "chest_light")]
+    return {
+        "root": ("base_mesh", base), "shoulder_pan": ("shoulder_pan_mesh", pan), "shoulder_lift": ("shoulder_lift_mesh", upper),
+        "elbow_flex": ("elbow_flex_mesh", fore), "wrist_flex": ("wrist_flex_mesh", wrist), "wrist_roll": ("wrist_roll_mesh", palm),
+        "gripper": ("gripper_mesh", moving), "cube": ("cube_mesh", cube), "target": ("target_mesh", [ball((0, 0, 0), 0.042, "eyes", 24, 13)]),
+        "light": ("status_light", lamp),
+    }  # fmt: skip
+
+
+def joints(c, pan, r, y, tilt):
+    """Joint turns that put the tip at distance r and height y, in the direction pan. tilt 0 points the tool straight
+    down, 90 straight ahead. Degrees in and out."""
+    g = np.radians(np.broadcast_to(np.asarray(tilt, float), c.t.shape))
+    out, up = r - TOOL * np.sin(g), y + TOOL * np.cos(g) - SHOULDER[1]
+    d = np.hypot(out, up)
+    assert d.max() < UPPER + FORE - 0.005, "out of reach"
+    lift = np.arctan2(out, up) - np.arccos((UPPER**2 + d**2 - FORE**2) / (2 * UPPER * d))
+    dip = np.arctan2(UPPER * np.cos(lift) - up, out - UPPER * np.sin(lift))  # forearm below the horizon
+    return {
+        ("shoulder_pan", "rotation_quaternion"): spin(c, y=pan),
+        ("shoulder_lift", "rotation_quaternion"): spin(c, x=np.degrees(lift)),
+        ("elbow_flex", "rotation_quaternion"): spin(c, x=np.degrees(dip - lift)),
+        ("wrist_flex", "rotation_quaternion"): spin(c, x=np.degrees(-g - dip)),
+    }
+
+
+def pick_place():
+    """Takes the cube from one side to the other and back, so the loop needs no reset."""
+    c = Clip(9.6, True)
+    side, half = 48, 4.8
+    grasp, hover = 0.028, 0.30
+
+    def twice(stops, sign=1):
+        return [*stops[:-1], *((t + half, sign * v) for t, v in stops)]
+
+    pan = c.keys(*twice([(0, -side), (1.55, -side), (1.7, -side - 1.5), (3.0, side), (half, side)], -1), soft=0.06)
+    y = c.keys(*twice([(0, hover), (0.15, hover + 0.012), (0.95, grasp), (1.3, grasp), (1.95, hover + 0.05), (2.5, hover + 0.03), (3.45, grasp), (3.8, grasp), (4.55, hover), (half, hover)]), soft=0.035)
+    r = c.keys(*twice([(0, 0.60), (1.4, 0.60), (2.3, 0.52), (3.1, 0.60), (half, 0.60)]), soft=0.06)
+    wide = c.keys(*twice([(0, 24), (0.9, 24), (1.18, 0), (3.52, 0), (3.78, 24), (half, 24)]), soft=0.02)
+    held = [(1.24, 3.46), (half + 1.24, half + 3.46)]  # from closed jaws to a cube on the table
+    yaw, high, far = np.full_like(c.t, -side), np.zeros_like(c.t), np.full_like(c.t, 0.60)
+    for a, b in held:
+        now, after = (c.t >= a) & (c.t <= b), c.t > b
+        yaw[now], high[now], far[now] = pan[now], y[now] - grasp, r[now]
+        yaw[after] = side if b < half else -side
+    yaw = np.where(high < 1e-3, np.round(yaw / side) * side, yaw)
+    p = np.radians(yaw)
+    return c, {
+        **joints(c, pan, r, y, 0),
+        ("gripper", "rotation_quaternion"): spin(c, z=wide),
+        ("cube", "location"): place(c, far * np.sin(p), np.maximum(high, 0), far * np.cos(p)),
+        ("cube", "rotation_quaternion"): spin(c, y=yaw),
+        ("target", "scale"): place(c, 1e-3, 1e-3, 1e-3),
+    }
+
+
+def late(c, x, seconds):
+    """The same looping track, started `seconds` later."""
+    turned = np.roll(x[:-1], round(seconds * fb.FPS))
+    return np.append(turned, turned[0])
+
+
+def reach():
+    """The target jumps, the arm springs after it, settles and holds."""
+    c = Clip(9.6, True)
+    goals = [(-38, 0.70, 0.62), (22, 0.80, 0.42), (46, 0.62, 0.86), (-8, 0.74, 0.24)]  # pan, distance, height
+    beat = c.seconds / len(goals)
+
+    def path(i):
+        stops = [(0, goals[0][i])]
+        for k in range(len(goals)):
+            stops += [((k + 1) * beat - 0.8, goals[k][i]), ((k + 1) * beat, goals[(k + 1) % len(goals)][i])]
+        # The arm needs the first second of a beat to settle, so the hops run 0.25 s into the next beat.
+        return late(c, c.keys(*stops, soft=0.05), 0.25)
+
+    pan, r, y = (path(i) for i in range(3))
+    p = np.radians(pan)
+
+    def chase(x):
+        return x + c.lag(x, 0.95, 0.78)
+
+    hand = late(c, c.keys(*((k * beat + t, v) for k in range(4) for t, v in ((0, 14), (0.5, 20), (1.2, 4), (1.75, 4))), (9.6, 14), soft=0.06), 0.25)
+    near = 0.052  # the tip stops at the target's skin
+    a = np.radians(55)
+    return c, {
+        **joints(c, chase(pan), chase(r) - near * sin(a), chase(y) + near * cos(a), 55),
+        ("gripper", "rotation_quaternion"): spin(c, z=hand),
+        ("target", "location"): place(c, r * np.sin(p), y, r * np.cos(p)),
+        ("cube", "scale"): place(c, 1e-3, 1e-3, 1e-3),
+    }
+
+
+# --- foreman's clipboard: a prop for his claw and a clip for the bones of web/mascot/foreman.glb --------------
+
+GRIP = (fb.WRIST[0], fb.WRIST[1] - 0.15, 0.0)
+CLIPBOARD = {**fb.BONES, "clipboard": ("arm_hand", GRIP)}
+
+
+def clipboard_parts():
+    """Held by its bottom edge: the board runs on from the fingertips and its paper faces -x."""
+    def at(across, down, out):
+        return add(GRIP, (-out, -down, across))
+
+    def slab(across, down, out, wide, tall, thick, material, bevel=0.0):
+        return box(at(across, down, out), (thick, tall, wide), material, bevel)
+
+    board = [
+        slab(0, 0.17, 0, 0.27, 0.36, 0.014, "terracotta", 0.005),
+        slab(0, 0.165, 0.0095, 0.236, 0.31, 0.006, "shell", 0.001),
+        slab(0, 0.33, 0.010, 0.12, 0.04, 0.026, "graphite", 0.006),
+    ]
+    for k, w in enumerate((0.13, 0.17, 0.15, 0.17, 0.10)):
+        board.append(slab(0.073 - w / 2, 0.275 - 0.05 * k, 0.0132, w, 0.012, 0.002, "graphite"))
+        board.append(slab(0.093, 0.275 - 0.05 * k, 0.0132, 0.02, 0.02, 0.002, "terracotta"))
+    return {"clipboard": ("clipboard_mesh", board)}
+
+
+def inspect():
+    """Reads the clipboard, looks up, follows the cart with his eyes, nods, reads on. In step with `balance`."""
+    c = Clip(9.6, True)
+    reads = c.keys((0, 1), (0.9, 1), (1.6, 0), (5.7, 0), (6.4, 1), (9.6, 1), soft=0.07)
+    looks = 1 - reads
+    cart = cart_path(c)
+    lines = c.keys((0, -1), (0.75, 1), (1.6, 0), (6.4, 0), (6.7, -1), (7.5, 1), (7.75, -1), (8.55, 1), (8.8, -1), (9.6, -1))
+    nod = c.keys((0, 0), (4.55, 0), (4.75, 1), (4.98, -0.25), (5.2, 0.8), (5.5, 0), (9.6, 0), soft=0.03)
+    tap = c.keys((0, 0), (8.7, 0), (8.85, 1), (9.02, -0.2), (9.2, 0), (9.6, 0), soft=0.03)
+    c["head.yaw"] = 20 * reads + looks * (33 + 16 * cart)
+    c["head.pitch"] = 13 * reads + 3 * looks + 8 * nod
+    c["head.roll"] = -3 * reads + 1.5 * looks
+    c["eyes.yaw"] = 3 * reads + 2.6 * lines * reads + looks * (4 + 8 * cart)
+    c["root.yaw"] = 8 + 9 * looks
+    c["body.pitch"] = 2.5 * reads + 0.8 * c.wave(3) + 2 * nod
+    c["body.roll"] = -1.5 * looks
+    c["body.stretch"] = 0.007 * c.wave(3, 0.1) - 0.012 * nod
+    c["root.z"] = 0.012 * c.wave(2, 0.1)
+    c["hat.roll"] = 1.5 * c.wave(2)
+    # The page faces up between him and the viewer; he lowers it to look at the cart.
+    c["arm_shoulder.pitch"] = -52 * reads - 36 * looks + 1.2 * c.wave(3, -0.2) - 4 * tap
+    c["arm_shoulder.roll"] = 35 * reads + 24 * looks
+    c["arm_elbow.pitch"] = -20 * reads - 30 * looks - 3 * tap
+    c["arm_hand.pitch"] = -60 + 3 * tap
+    c["arm_hand.twist"] = -78 * reads - 70 * looks
+    c["claw"] = -9
+    c["lids"] = c.blink(1.5, 3.4, 5.75, 8.65)
+    return c
+
+
+def clipboard_curves():
+    c = inspect()
+    return c, fb.bone_curves(c.follow_through())
+
+
+def mend_turns(path):
+    """Blender's exporter writes every turn with w >= 0 and spoils the tangents there, so a wheel that turns past 180
+    degrees would snap back. Give such keys the sign of the key before them, and that track new tangents."""
+    data = bytearray(path.read_bytes())
+    size = struct.unpack_from("<I", data, 12)[0]
+    gltf = json.loads(data[20 : 20 + size])
+    for animation in gltf["animations"]:
+        for channel in animation["channels"]:
+            sampler = animation["samplers"][channel["sampler"]]
+            if channel["target"]["path"] != "rotation" or sampler["interpolation"] != "CUBICSPLINE":
+                continue
+            accessor = gltf["accessors"][sampler["output"]]
+            start = 28 + size + gltf["bufferViews"][accessor["bufferView"]].get("byteOffset", 0) + accessor.get("byteOffset", 0)
+            rows = np.frombuffer(data, "<f4", accessor["count"] * 4, start).reshape(-1, 4)  # a view: writes go to data
+            keys, flipped = rows[1::3], False  # in-tangent, value, out-tangent
+            for before, key in zip(keys, keys[1:]):
+                if before @ key < 0:
+                    key *= -1
+                    flipped = True
+            if flipped:  # every clip here loops, so the slope at either end looks across the seam
+                view = gltf["bufferViews"][gltf["accessors"][sampler["input"]]["bufferView"]]
+                at = np.frombuffer(data, "<f4", len(keys), 28 + size + view.get("byteOffset", 0) + gltf["accessors"][sampler["input"]].get("byteOffset", 0))
+                times = np.concatenate([[at[-2] - at[-1]], at, [at[-1] + at[1]]])
+                rows[0::3] = rows[2::3] = np.gradient(np.concatenate([keys[-2:-1], keys, keys[1:2]]), times, axis=0)[1:-1]
+    path.write_bytes(data)
+
+
+# --- files ----------------------------------------------------------------------------------------
+
+
+def build(name, bones, meshes, clips):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.context.scene.render.fps = fb.FPS
+    fb.build_materials()
+    armature = fb.build_rig(f"{name}_rig", bones)
+    for bone, (mesh, parts) in meshes().items():
+        assemble(mesh, parts, armature, {"light": "cart" if "cart" in bones else "root"}.get(bone, bone))
+    for bone in armature.pose.bones:
+        bone.rotation_mode = "QUATERNION"
+    for clip, make in clips.items():
+        c, curves = make()
+        fb.bake(armature, clip, curves, c.loop)
+    fb.export(armature, OUT / f"{name}.glb")
+    mend_turns(OUT / f"{name}.glb")
+
+
+def main():
+    OUT.mkdir(exist_ok=True)
+    build("cartpole", CARTPOLE, cartpole_parts, {"balance": balance})
+    build("arm", ARM, arm_parts, {"pick_place": pick_place, "reach": reach})
+    build("clipboard", CLIPBOARD, clipboard_parts, {"inspect": clipboard_curves})
+
+
+if __name__ == "__main__":
+    main()

@@ -54,6 +54,46 @@ h1[tabindex="-1"]:not(.kbd-focus):focus {
   gap: 10px;
 }
 
+/* A picture that web/scenes3d.js replaces with a canvas (docs/MASCOT.md, "Scenes"). Same box for both, so nothing moves. */
+.scene3d {
+  position: relative;
+  flex: none;
+  width: min(100%, 390px);
+  aspect-ratio: 3 / 2;
+  margin: 0 auto;
+}
+
+.scene3d img,
+.scene3d canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  mask-image: linear-gradient(to right, transparent, #000 8%, #000 92%, transparent); /* long shadows fade out at the edge */
+}
+
+.scene3d[data-view="3d"] img,
+.scene3d[data-view="png"] canvas {
+  display: none;
+}
+
+/* Tasks: the canvas also covers the 2D foreman above the picture (his height plus the gap), because it has its own. */
+.scene3d.with-foreman {
+  --above: 126px;
+  width: min(100%, 240px);
+}
+
+.scene3d.with-foreman canvas {
+  inset: calc(-1 * var(--above)) auto auto 50%;
+  width: min(480px, 100vw - 48px);
+  height: calc(100% + var(--above));
+  transform: translateX(-50%);
+}
+
+.foreman:has(+ .scene3d[data-view="3d"]) {
+  visibility: hidden;
+}
+
 /* Error summary (P7, GOV.UK pattern) */
 .wf-error-summary {
   border: 2px solid var(--fail);
@@ -257,6 +297,10 @@ h1[tabindex="-1"]:not(.kbd-focus):focus {
   .wf-placeholder,
   .wf-empty {
     padding: 24px 16px;
+  }
+
+  .scene3d.with-foreman {
+    --above: 104px;
   }
 }
 

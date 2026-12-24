@@ -2,6 +2,8 @@
 // Later page slices register by editing only this file (adding `load: () => import("./<page>.js")`)
 // and their own page module under web/pages/, without touching workbench.js or app.js.
 
+import { show as showScene } from "../scenes3d.js";
+
 export const NAV_ENTRIES = [
   { id: "nav-runs", nav: "runs", href: "#/", label: "Runs" },
   { id: "nav-leaderboard", nav: "leaderboard", href: "#/leaderboard", label: "Leaderboard" },
@@ -88,6 +90,7 @@ export const ROUTES = [
     title: "Tasks — robocoder",
     load: null,
     placeholder: {
+      scene: { name: "inspect", poster: "scenes/cartpole.png" },
       heading: "Tasks",
       body: "This page will list built-in and custom tasks. Until then, the leaderboard shows results by task.",
       actionHref: "#/leaderboard",
@@ -208,8 +211,11 @@ export function renderPlaceholder(ctx, parsed, sessionInfo) {
   const { el } = ctx;
   const p = parsed.entry.placeholder;
   const heading = typeof p.heading === "function" ? p.heading(parsed) : p.heading;
+  // The 3D scene has a foreman of its own; pages.css hides the 2D one while it shows.
+  const scene = p.scene && el("div", { class: "scene3d with-foreman", "aria-hidden": "true" }, el("img", { src: p.scene.poster, alt: "" }));
   const kids = [
     ctx.figure("neutral", "idle", 120),
+    ...(scene ? [scene] : []),
     el("h1", {}, heading),
     el("p", { class: "wf-placeholder-body" }, p.body),
   ];
@@ -219,6 +225,7 @@ export function renderPlaceholder(ctx, parsed, sessionInfo) {
   );
   kids.push(actions);
   ctx.app.replaceChildren(el("section", { class: "card solo wf-placeholder", "data-route": parsed.name }, ...kids));
+  if (scene) showScene(scene, p.scene.name);
   if (p.needsServer) {
     sessionInfo().then((sess) => {
       if (!sess) actions.before(el("p", { class: "notice wf-serve-note" }, "Interactive actions on this page require ", el("code", {}, "robocoder serve"), "."));

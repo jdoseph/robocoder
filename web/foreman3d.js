@@ -66,7 +66,7 @@ export class Player {
 }
 
 // A soft round shadow under the wheel: it stays on the floor and fades as foreman hops.
-function contactShadow(THREE) {
+export function contactShadow(THREE) {
   const c = document.createElement("canvas");
   c.width = c.height = 128;
   const g = c.getContext("2d");
@@ -105,16 +105,8 @@ function studio(THREE, renderer) {
   return map;
 }
 
-// WebGL first: without it nothing is downloaded.
-async function build(canvas) {
-  const context = canvas.getContext("webgl2", { alpha: true, antialias: true });
-  if (!context) throw new Error("no WebGL");
-  const [THREE, { GLTFLoader }, { OrbitControls }] = await Promise.all([
-    import("./vendor/three/three.module.min.js"),
-    import("./vendor/three/GLTFLoader.min.js"),
-    import("./vendor/three/OrbitControls.min.js"),
-  ]);
-  const { scene: model, animations } = await new GLTFLoader().loadAsync(asset("./mascot/foreman.glb"));
+// The renderer and the lit, empty scene; web/scenes3d.js uses the same one, so everything on the site looks alike.
+export function studioScene(THREE, canvas, context) {
   const renderer = new THREE.WebGLRenderer({ canvas, context, alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -136,8 +128,23 @@ async function build(canvas) {
   fill.position.set(3, 1.2, 2.5);
   const rim = new THREE.DirectionalLight("#ffe2c8", 1.4);
   rim.position.set(2.5, 2.6, -3);
+  scene.add(key, fill, rim);
+  return { renderer, scene, key };
+}
+
+// WebGL first: without it nothing is downloaded.
+async function build(canvas) {
+  const context = canvas.getContext("webgl2", { alpha: true, antialias: true });
+  if (!context) throw new Error("no WebGL");
+  const [THREE, { GLTFLoader }, { OrbitControls }] = await Promise.all([
+    import("./vendor/three/three.module.min.js"),
+    import("./vendor/three/GLTFLoader.min.js"),
+    import("./vendor/three/OrbitControls.min.js"),
+  ]);
+  const { scene: model, animations } = await new GLTFLoader().loadAsync(asset("./mascot/foreman.glb"));
+  const { renderer, scene } = studioScene(THREE, canvas, context);
   const shadow = contactShadow(THREE);
-  scene.add(model, shadow, key, fill, rim);
+  scene.add(model, shadow);
 
   const camera = new THREE.PerspectiveCamera(28, 1, 0.1, 20);
   camera.position.set(...VIEW.position);

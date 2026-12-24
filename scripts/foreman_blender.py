@@ -440,12 +440,12 @@ def build_materials():
             shader["Emission Strength"].default_value = 1
 
 
-def build_rig():
-    armature = bpy.data.objects.new("foreman", bpy.data.armatures.new("foreman"))
+def build_rig(rig="foreman", bones=BONES):
+    armature = bpy.data.objects.new(rig, bpy.data.armatures.new(rig))
     bpy.context.collection.objects.link(armature)
     bpy.context.view_layer.objects.active = armature
     bpy.ops.object.mode_set(mode="EDIT")
-    for name, (parent, pivot) in BONES.items():
+    for name, (parent, pivot) in bones.items():
         bone = armature.data.edit_bones.new(name)
         bone.head = blender(pivot)
         bone.tail = bone.head + Vector((0, 0, 0.1))  # straight up: glTF rest rotation is identity
@@ -801,14 +801,14 @@ def fit(values, loop, tolerance):
     return sorted(keys), slopes
 
 
-def bake(armature, name, clip):
+def bake(armature, name, curves, loop):
     action = bpy.data.actions.new(name)
     action.use_fake_user = True
     armature.animation_data_create().action = action
-    for (bone, prop), values in bone_curves(clip.follow_through()).items():
+    for (bone, prop), values in curves.items():
         if np.abs(values - REST[prop]).max() < 1.5e-3:  # too small to see
             continue
-        frames, slopes = fit(values, clip.loop, TOLERANCE[prop] * (3 if bone in SMALL else 1))
+        frames, slopes = fit(values, loop, TOLERANCE[prop] * (3 if bone in SMALL else 1))
         for i in range(values.shape[1]):
             curve = action.fcurves.new(f'pose.bones["{bone}"].{prop}', index=i, action_group=bone)
             curve.keyframe_points.add(len(frames))
@@ -825,19 +825,13 @@ def bake(armature, name, clip):
         armature.animation_data.action_slot = action.slots[0]
 
 
-def main():
-    bpy.ops.wm.read_factory_settings(use_empty=True)
-    bpy.context.scene.render.fps = FPS
-    armature = build_model()
-    for bone in armature.pose.bones:
-        bone.rotation_mode = "QUATERNION"
-    for name, make in CLIPS.items():
-        bake(armature, name, make())
+def export(armature, out):
+    """Back to rest, then everything in the scene to one .glb."""
     armature.animation_data.action = None
     for bone in armature.pose.bones:
         bone.matrix_basis = Matrix()
     bpy.ops.export_scene.gltf(
-        filepath=str(OUT),
+        filepath=str(out),
         export_format="GLB",
         export_apply=True,
         export_texcoords=False,
@@ -846,7 +840,20 @@ def main():
         export_force_sampling=False,
         export_draco_mesh_compression_enable=False,
     )
-    print(f"wrote {OUT} ({OUT.stat().st_size} bytes)")
+    print(f"wrote {out} ({out.stat().st_size} bytes)")
 
 
-main()
+def main():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.context.scene.render.fps = FPS
+    armature = build_model()
+    for bone in armature.pose.bones:
+        bone.rotation_mode = "QUATERNION"
+    for name, make in CLIPS.items():
+        clip = make()
+        bake(armature, name, bone_curves(clip.follow_through()), clip.loop)
+    export(armature, OUT)
+
+
+if __name__ == "__main__":  # scripts/scenes_blender.py imports the tools above
+    main()
