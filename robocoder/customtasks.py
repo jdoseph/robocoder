@@ -18,7 +18,8 @@ import secrets
 import stat
 from pathlib import Path
 
-from robocoder.spec import CustomTaskSpec, SpecError, compile_task, spec_hash, validate_gate
+from robocoder.menagerie import MenagerieError, MenagerieStore
+from robocoder.spec import MENAGERIE_PREFIX, CustomTaskSpec, SpecError, compile_task, spec_hash, validate_gate
 from robocoder.types import TaskSpec
 
 NAME_RE = re.compile(r"custom_[0-9a-f]{12}")
@@ -78,15 +79,26 @@ def _read_fd(fd: int, path: Path, limit: int) -> str:
 
 
 def load_spec_file(path: Path, *, gate: bool = True) -> CustomTaskSpec:
-    """Parse + validate (and by default run the zero-action gate on) a user spec file. Raises CustomTaskError."""
+    """Parse + validate (and by default run the zero-action gate on) a user spec file. Raises CustomTaskError.
+
+    Downloads the Menagerie robot the spec names if it is not cached yet; no other function here does."""
     text = read_spec_text(path)
     try:
         spec = CustomTaskSpec.from_json(text)
+        if spec.rig.startswith(MENAGERIE_PREFIX):
+            MenagerieStore().ensure(spec.rig.removeprefix(MENAGERIE_PREFIX))  # the only place a spec starts a download
         if gate:
             validate_gate(spec)
-    except SpecError as exc:
+    except (SpecError, MenagerieError) as exc:
         raise CustomTaskError(str(exc)) from None
     return spec
+
+
+def _compile(spec: CustomTaskSpec) -> TaskSpec:
+    try:
+        return compile_task(spec)
+    except SpecError as exc:  # e.g. a Menagerie robot that is not downloaded
+        raise CustomTaskError(str(exc)) from None
 
 
 def custom_name(spec: CustomTaskSpec) -> str:
@@ -202,6 +214,7 @@ def register_spec(spec: CustomTaskSpec, registry_dir: Path | None = None) -> tup
     reg = Path(registry_dir) if registry_dir is not None else default_registry_dir()
     name = custom_name(spec)
     text = spec.to_json()
+    task = _compile(spec)  # first: a spec that cannot run here is not registered
     dir_fd = _open_registry_dir(reg, create=True)
     try:
         try:
@@ -225,7 +238,7 @@ def register_spec(spec: CustomTaskSpec, registry_dir: Path | None = None) -> tup
             _write_entry(dir_fd, f"{name}.json", text)
     finally:
         os.close(dir_fd)
-    return compile_task(spec), reg / f"{name}.json"
+    return task, reg / f"{name}.json"
 
 
 def load_registered(name: str, registry_dir: Path | None = None, *, gate: bool = True) -> TaskSpec:
@@ -254,7 +267,7 @@ def load_registered(name: str, registry_dir: Path | None = None, *, gate: bool =
     actual = custom_name(spec)
     if actual != name:
         raise CustomTaskError(f"{path}: spec hashes to {actual}, not {name}; the registry entry was modified")
-    return compile_task(spec)
+    return _compile(spec)
 
 
 def resolve_task(name: str, registry_dir: Path | None = None) -> TaskSpec:

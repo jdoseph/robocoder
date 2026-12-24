@@ -7,6 +7,9 @@ without changing its task_hash/version, so push goals reuse the existing block_p
 closed AST of check terms (reached, within_limit, held_for, all, any), validated from JSON only and covered by the spec
 hash. compile_task() builds a runnable TaskSpec in-process; the only files it writes are a temp dir (scene copy, README,
 spec.json) so task_hash covers the spec. Custom tasks never enter robocoder.tasks.TASKS.
+
+v2 (docs/TASKGEN.md section 3) adds rigs ``menagerie:<robot_id>``: 3-D points, props (``objects``), the goals in the
+robot's manifest entry and the terms not_touched, above_height and upright. v1 specs keep their JSON and hashes.
 """
 
 from __future__ import annotations
@@ -15,9 +18,11 @@ import copy
 import hashlib
 import json
 import math
+import re
 import shutil
 import tempfile
 import threading
+import time
 import tomllib
 import weakref
 from collections import OrderedDict
@@ -29,6 +34,7 @@ from typing import Any, Sequence
 import mujoco
 import numpy as np
 
+from robocoder import menagerie_catalog as catalog
 from robocoder.types import Sample, TaskSpec, Verdict
 
 # rig -> goal family, subjects {name: (position obs key, velocity obs key)}, indices of the 3-D target forming the obs plane
@@ -68,7 +74,29 @@ _TERM_KEYS = {
     "held_for": {"op", "term", "seconds"},
     "all": {"op", "terms"},
     "any": {"op", "terms"},
+    # Menagerie rigs only:
+    "not_touched": {"op", "subject", "other"},
+    "above_height": {"op", "subject", "min_z"},
+    "upright": {"op", "subject", "max_tilt_rad"},
 }
+
+# ---- v2: Menagerie rigs ----
+MENAGERIE_PREFIX = "menagerie:"
+MENAGERIE_TERM_OPS = (*TERM_OPS, "not_touched", "above_height", "upright")
+MENAGERIE_TOLERANCE_RANGE = (0.01, 0.25)  # metres
+TILT_RANGE = (0.05, 1.2)  # rad
+MAX_OBJECTS = 4
+OBJECT_SHAPES = {"box": 3, "sphere": 1, "cylinder": 2}  # shape -> MuJoCo half-sizes: [x, y, z], [r], [r, half height]
+OBJECT_SIZE_RANGE = (0.005, 0.5)  # metres, per half-size
+OBJECT_MASS_RANGE = (0.05, 5.0)  # kg
+OBJECT_FRICTION_RANGE = (0.1, 1.5)
+OBJECT_GOALS = ("push", "grasp_lift")  # goals about a movable object; the others are about the robot
+START_TILT = (0.02, 0.05)  # rad, and START_SPEED in m/s: every episode starts a floating robot slightly off balance
+START_SPEED = (0.05, 0.15)
+START_JOINT_OFFSET = 0.05  # rad (or m), for robots with a fixed base
+GATE_CPU_S = 10.0  # CPU seconds for all do-nothing rollouts of one Menagerie spec
+_OBJECT_KEYS = {"name", "shape", "size", "pos", "mass", "friction", "movable"}
+_OBJECT_NAME = re.compile(r"[a-z][a-z0-9_]{0,23}")
 
 
 # Allowed [lo, hi] envelope per randomizable parameter (names and meaning: robocoder/randomize.py). Tighter than "anything
@@ -140,7 +168,121 @@ def safety_ee_bounds() -> tuple[tuple[float, float, float], tuple[float, float, 
 #   all / any    {op, terms: [...]}                              conjunction / disjunction
 
 
-def _parse_term(raw: Any, rig: str, path: str, depth: int, counter: list[int]) -> dict[str, Any]:
+#   Menagerie rigs only, where points are [x, y, z]:
+#   not_touched  {op, subject, other: "floor" | object}          no contact between the two right now
+#   above_height {op, subject, min_z}                            subject z >= min_z (metres)
+#   upright      {op, subject, max_tilt_rad}                     angle between the subject's +z axis and up
+
+
+@dataclass(frozen=True)
+class _Menagerie:
+    """What validation needs to know about a Menagerie rig: the manifest entry plus the spec's own objects."""
+
+    robot: catalog.RobotEntry
+    objects: tuple[dict[str, Any], ...] = ()
+    has_target: bool = True
+
+    @property
+    def subjects(self) -> tuple[str, ...]:
+        return (*self.robot.subjects, *(o["name"] for o in self.objects))
+
+    @property
+    def movable(self) -> tuple[str, ...]:
+        return tuple(o["name"] for o in self.objects if o["movable"])
+
+    @property
+    def floor_z(self) -> float:
+        return _floor_z(self.robot)
+
+    def contact_pairs(self) -> list[tuple[str, str]]:
+        """(subject, other) pairs that can touch. MuJoCo reports no contact between two fixed things."""
+        fixed = {"floor", *(o["name"] for o in self.objects if not o["movable"])}
+        return [(a, b) for a in self.subjects for b in ("floor", *(o["name"] for o in self.objects))
+                if a != b and not (a in fixed and b in fixed)]
+
+    def obs_keys(self) -> list[str]:
+        return [*(f"{s}_{k}" for s in self.subjects for k in ("pos", "vel", "quat")),
+                *(f"contact_{a}_{b}" for a, b in self.contact_pairs())]
+
+    def point(self, raw: Any, path: str, on_floor: bool) -> list[float]:
+        """A 3-D point in the robot's workspace; `on_floor` lets it go down to the floor (for objects)."""
+        if not isinstance(raw, (list, tuple)) or len(raw) != 3:
+            raise SpecError(f"{path} must be a list of 3 numbers [x, y, z]")
+        p = [_num(c, f"{path}[{i}]") for i, c in enumerate(raw)]
+        lo, hi = list(self.robot.workspace_box["min"]), self.robot.workspace_box["max"]
+        if on_floor:
+            lo[2] = min(lo[2], self.floor_z)
+        if not all(a <= c <= b for a, c, b in zip(lo, p, hi)):
+            raise SpecError(f"{path} {p} is outside the robot's workspace: min {lo}, max {list(hi)} m")
+        return p
+
+
+def _floor_z(robot: catalog.RobotEntry) -> float:
+    return min(0.0, robot.workspace_box["min"][2])  # where menagerie_scene.write_scene puts the floor
+
+
+def _menagerie_robot(rig: Any) -> catalog.RobotEntry | None:
+    """The manifest entry of a ``menagerie:<robot_id>`` rig, None for a built-in rig."""
+    if not isinstance(rig, str) or not rig.startswith(MENAGERIE_PREFIX):
+        return None
+    try:
+        return catalog.get_robot(rig.removeprefix(MENAGERIE_PREFIX))
+    except catalog.ManifestError as e:
+        raise SpecError(f"rig: {e}") from None
+
+
+def _in_range(v: Any, path: str, bounds: tuple[float, float], unit: str = "") -> float:
+    f = _num(v, path)
+    if not bounds[0] <= f <= bounds[1]:
+        raise SpecError(f"{path} {f:g} out of range {list(bounds)}{unit and ' ' + unit}")
+    return f
+
+
+def _bottom(o: dict[str, Any]) -> float:
+    return o["pos"][2] - o["size"][-1]  # the last half-size is the vertical one for every shape
+
+
+def _parse_objects(raw: Any, robot: catalog.RobotEntry) -> tuple[dict[str, Any], ...]:
+    if not isinstance(raw, (list, tuple)) or len(raw) > MAX_OBJECTS:
+        raise SpecError(f"objects must be a list of at most {MAX_OBJECTS} objects")
+    out: list[dict[str, Any]] = []
+    taken = {"floor", "target", *robot.subjects}
+    for i, o in enumerate(raw):
+        path = f"objects[{i}]"
+        if not isinstance(o, dict):
+            raise SpecError(f"{path} must be a JSON object, got {type(o).__name__}")
+        if unknown := sorted(set(o) - _OBJECT_KEYS):
+            raise SpecError(f"{path}: unknown keys {unknown}")
+        if missing := sorted(_OBJECT_KEYS - set(o)):
+            raise SpecError(f"{path}: missing keys {missing}")
+        name, shape, size = o["name"], o["shape"], o["size"]
+        if not isinstance(name, str) or not _OBJECT_NAME.fullmatch(name) or name in taken:
+            raise SpecError(f"{path}.name {name!r} must match {_OBJECT_NAME.pattern} and not repeat {sorted(taken)}")
+        taken.add(name)
+        if not isinstance(shape, str) or shape not in OBJECT_SHAPES:
+            raise SpecError(f"{path}.shape must be one of {list(OBJECT_SHAPES)}, got {shape!r}")
+        if not isinstance(size, (list, tuple)) or len(size) != OBJECT_SHAPES[shape]:
+            raise SpecError(f"{path}.size of a {shape} must be a list of {OBJECT_SHAPES[shape]} half-sizes")
+        if not isinstance(o["movable"], bool):
+            raise SpecError(f"{path}.movable must be true or false")
+        obj = {
+            "name": name, "shape": shape,
+            "size": [_in_range(v, f"{path}.size[{j}]", OBJECT_SIZE_RANGE, "m") for j, v in enumerate(size)],
+            "pos": _Menagerie(robot).point(o["pos"], f"{path}.pos", on_floor=True),
+            "mass": _in_range(o["mass"], f"{path}.mass", OBJECT_MASS_RANGE, "kg"),
+            "friction": _in_range(o["friction"], f"{path}.friction", OBJECT_FRICTION_RANGE),
+            "movable": o["movable"],
+        }
+        if _bottom(obj) < _floor_z(robot) - 1e-9:
+            raise SpecError(f"{path}: {name} starts below the floor (z = {_floor_z(robot):g} m)")
+        out.append(obj)
+    keys = _Menagerie(robot, tuple(out)).obs_keys()
+    if len(set(keys)) != len(keys):
+        raise SpecError("objects: these names make observation keys ambiguous; use simpler names")
+    return tuple(out)
+
+
+def _parse_term(raw: Any, rig: str, path: str, depth: int, counter: list[int], m: _Menagerie | None = None) -> dict[str, Any]:
     if depth > MAX_TERM_DEPTH:
         raise SpecError(f"{path}: terms nested deeper than the depth limit {MAX_TERM_DEPTH}")
     counter[0] += 1
@@ -149,8 +291,9 @@ def _parse_term(raw: Any, rig: str, path: str, depth: int, counter: list[int]) -
     if not isinstance(raw, dict):
         raise SpecError(f"{path} must be a JSON object, got {type(raw).__name__}")
     op = raw.get("op")
-    if not isinstance(op, str) or op not in TERM_OPS:
-        raise SpecError(f"{path}: unknown op {op!r}; allowed: {list(TERM_OPS)}")
+    ops = MENAGERIE_TERM_OPS if m else TERM_OPS
+    if not isinstance(op, str) or op not in ops:
+        raise SpecError(f"{path}: unknown op {op!r}; allowed: {list(ops)}")
     allowed = _TERM_KEYS[op]
     unknown = sorted(set(raw) - allowed)
     if unknown:
@@ -158,14 +301,18 @@ def _parse_term(raw: Any, rig: str, path: str, depth: int, counter: list[int]) -
     missing = sorted(allowed - set(raw))
     if missing:
         raise SpecError(f"{path}: missing keys {missing}")
-    subjects = RIGS[rig]["subjects"]
-    if op in ("reached", "within_limit"):
+    subjects = m.subjects if m else RIGS[rig]["subjects"]
+    if "subject" in allowed:
         if not isinstance(raw["subject"], str) or raw["subject"] not in subjects:
             raise SpecError(f"{path}: subject must be one of {list(subjects)} for rig {rig}, got {raw['subject']!r}")
     if op == "reached":
         at = raw["at"]
+        if m and at == "target" and not m.has_target:
+            raise SpecError(f"{path}.at: this goal has no target; give a point [x, y, z]")
         if at == "target":
             pass
+        elif m:
+            at = m.point(at, f"{path}.at", on_floor=raw["subject"] not in m.robot.subjects)
         elif isinstance(at, list) and len(at) == 2:
             at = [_num(c, f"{path}.at[{i}]") for i, c in enumerate(at)]
             if any(abs(c) > AT_LIMIT for c in at):
@@ -173,8 +320,9 @@ def _parse_term(raw: Any, rig: str, path: str, depth: int, counter: list[int]) -
         else:
             raise SpecError(f'{path}.at must be "target" or a list of 2 numbers')
         tol = _num(raw["tol"], f"{path}.tol")
-        if not TOLERANCE_RANGE[0] <= tol <= TOLERANCE_RANGE[1]:
-            raise SpecError(f"{path}.tol {tol} out of range {list(TOLERANCE_RANGE)} m")
+        lo, hi = MENAGERIE_TOLERANCE_RANGE if m else TOLERANCE_RANGE
+        if not lo <= tol <= hi:
+            raise SpecError(f"{path}.tol {tol} out of range {[lo, hi]} m")
         return {"op": op, "subject": raw["subject"], "at": at, "tol": tol}
     if op == "within_limit":
         if raw["quantity"] not in QUANTITIES:
@@ -183,15 +331,30 @@ def _parse_term(raw: Any, rig: str, path: str, depth: int, counter: list[int]) -
         if not 0.0 < mx <= LIMIT_MAX:
             raise SpecError(f"{path}.max {mx} out of range (0, {LIMIT_MAX}]")
         return {"op": op, "subject": raw["subject"], "quantity": raw["quantity"], "max": mx}
+    if op == "not_touched":
+        others = ["floor", *(o["name"] for o in m.objects if o["name"] != raw["subject"])]
+        if not isinstance(raw["other"], str) or raw["other"] not in others:
+            raise SpecError(f"{path}.other must be one of {others}, got {raw['other']!r}")
+        if (raw["subject"], raw["other"]) not in m.contact_pairs():
+            raise SpecError(f"{path}: {raw['subject']} and {raw['other']} are both fixed and never touch")
+        return {"op": op, "subject": raw["subject"], "other": raw["other"]}
+    if op == "above_height":
+        z = _num(raw["min_z"], f"{path}.min_z")
+        top = m.robot.workspace_box["max"][2]
+        if not m.floor_z < z <= top:
+            raise SpecError(f"{path}.min_z {z:g} out of range ({m.floor_z:g}, {top:g}] m")
+        return {"op": op, "subject": raw["subject"], "min_z": z}
+    if op == "upright":
+        return {"op": op, "subject": raw["subject"], "max_tilt_rad": _in_range(raw["max_tilt_rad"], f"{path}.max_tilt_rad", TILT_RANGE, "rad")}
     if op == "held_for":
         secs = _num(raw["seconds"], f"{path}.seconds")
         if not HELD_FOR_RANGE[0] <= secs <= HELD_FOR_RANGE[1]:
             raise SpecError(f"{path}.seconds {secs} out of range {list(HELD_FOR_RANGE)} s")
-        return {"op": op, "term": _parse_term(raw["term"], rig, f"{path}.term", depth + 1, counter), "seconds": secs}
+        return {"op": op, "term": _parse_term(raw["term"], rig, f"{path}.term", depth + 1, counter, m), "seconds": secs}
     terms = raw["terms"]
     if not isinstance(terms, list) or not 1 <= len(terms) <= MAX_CHILDREN:
         raise SpecError(f"{path}.terms must be a list of 1..{MAX_CHILDREN} terms")
-    return {"op": op, "terms": [_parse_term(t, rig, f"{path}.terms[{i}]", depth + 1, counter) for i, t in enumerate(terms)]}
+    return {"op": op, "terms": [_parse_term(t, rig, f"{path}.terms[{i}]", depth + 1, counter, m) for i, t in enumerate(terms)]}
 
 
 def _walk(term: dict[str, Any]):
@@ -224,6 +387,32 @@ def default_check(rig: str, tolerance: float) -> dict[str, Any]:
             },
         }
     return {"op": "reached", "subject": "block", "at": "target", "tol": tolerance}
+
+
+def _menagerie_default_check(m: _Menagerie, goal: str, tolerance: float | None, time_limit: float) -> dict[str, Any]:
+    def held(seconds: float, *terms: dict[str, Any]) -> dict[str, Any]:
+        return {"op": "held_for", "seconds": min(seconds, time_limit / 2), "term": {"op": "all", "terms": list(terms)}}
+
+    who = m.movable[0] if goal in OBJECT_GOALS else next(iter(m.robot.subjects))
+    there = {"op": "reached", "subject": who, "at": "target", "tol": tolerance}
+    slower = lambda v: {"op": "within_limit", "subject": who, "quantity": "speed", "max": v}  # noqa: E731
+    upright = lambda a: {"op": "upright", "subject": who, "max_tilt_rad": a}  # noqa: E731
+    if goal == "stand":
+        height = {"op": "above_height", "subject": who, "min_z": 0.5 if m.robot.category == "humanoid" else 0.2}
+        return held(3.0, height, upright(0.5))
+    if goal == "hover":
+        return held(2.0, there, slower(0.2), upright(0.35))
+    if goal == "move_to":
+        return held(0.5, there, upright(0.6))
+    if goal == "grasp_lift":
+        return held(0.5, there, {"op": "not_touched", "subject": who, "other": "floor"})
+    return there if goal == "push" else held(0.5, there, slower(0.05))
+
+
+def _stand_hold(check: dict[str, Any]) -> dict[str, Any] | None:
+    """The first held_for that covers both above_height and upright."""
+    return next((t for t in _walk(check) if t["op"] == "held_for"
+                 and {"above_height", "upright"} <= {n["op"] for n in _walk(t)}), None)
 
 
 def _parse_randomize(raw: Any) -> dict[str, Any]:
@@ -268,15 +457,21 @@ def _parse_randomize(raw: Any) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class CustomTaskSpec:
-    target: tuple[float, float, float]
-    tolerance: float
+    target: tuple[float, float, float] | None  # None (with tolerance None) only for the Menagerie goal "stand"
+    tolerance: float | None
     time_limit: float
     rig: str = "arm_reach"
     goal: str = "reach"
     check: Any = field(default=None)  # check-term dict; None means the rig default (always normalised to a dict)
     randomize: Any = field(default=None)  # held-out domain randomization ({"ranges": ...}); None = nominal physics
+    objects: Any = field(default=())  # Menagerie rigs: up to MAX_OBJECTS props, as validated dicts
 
     def __post_init__(self) -> None:
+        if (robot := _menagerie_robot(self.rig)) is not None:
+            self._init_menagerie(robot)
+            return
+        if self.objects:
+            raise SpecError(f"objects need a {MENAGERIE_PREFIX}<robot> rig, not {self.rig!r}")
         if self.rig not in RIGS:
             raise SpecError(f"unsupported rig {self.rig!r}; supported: {list(SUPPORTED_RIGS)}")
         if self.goal != RIGS[self.rig]["goal"]:
@@ -311,6 +506,37 @@ class CustomTaskSpec:
         if not any(n["op"] == "reached" for n in _walk(check)):
             raise SpecError("check must contain at least one reached term (a goal needs a target to reach)")
         object.__setattr__(self, "check", check)
+        if self.randomize is not None:
+            object.__setattr__(self, "randomize", _parse_randomize(self.randomize))
+
+    def _init_menagerie(self, robot: catalog.RobotEntry) -> None:
+        if self.goal not in robot.allowed_goals:
+            raise SpecError(f"unsupported goal {self.goal!r} for rig {self.rig!r}; supported: {list(robot.allowed_goals)}")
+        tl = _in_range(self.time_limit, "time_limit", TIME_LIMIT_RANGE, "s")
+        m = _Menagerie(robot, _parse_objects(self.objects, robot), has_target=self.goal != "stand")
+        target, tol = self.target, self.tolerance
+        if m.has_target:
+            target = tuple(m.point(target, "target", on_floor=self.goal in OBJECT_GOALS))
+            tol = _in_range(tol, "tolerance", MENAGERIE_TOLERANCE_RANGE, "m")
+        elif target is not None or tol is not None:
+            raise SpecError("goal 'stand' takes no target or tolerance")
+        about = m.movable if self.goal in OBJECT_GOALS else tuple(robot.subjects)
+        if not about:
+            raise SpecError(f"goal {self.goal!r} needs a movable object in objects")
+        raw = self.check if self.check is not None else _menagerie_default_check(m, self.goal, tol, tl)
+        check = _parse_term(raw, self.rig, "check", 1, [0], m)
+        for t in (t for t in _walk(check) if t["op"] == "held_for"):
+            if t["seconds"] > tl:
+                raise SpecError(f"check holds for {t['seconds']:g} s, longer than time_limit {tl:g} s")
+            if any(n["op"] == "held_for" for n in _walk(t["term"])):
+                raise SpecError("check: held_for cannot contain another held_for")
+        if self.goal == "stand":
+            if _stand_hold(check) is None:
+                raise SpecError("goal 'stand' needs a held_for term covering both above_height and upright")
+        elif not any(t["op"] == "reached" and t["subject"] in about for t in _walk(check)):
+            raise SpecError(f"goal {self.goal!r} needs a reached term for one of {list(about)}")
+        for name, value in (("target", target), ("tolerance", tol), ("time_limit", tl), ("objects", m.objects), ("check", check)):
+            object.__setattr__(self, name, value)
         if self.randomize is not None:
             object.__setattr__(self, "randomize", _parse_randomize(self.randomize))
 
@@ -356,38 +582,45 @@ class CustomTaskSpec:
             raise SpecError(f"invalid JSON: {e}") from None
         if not isinstance(d, dict):
             raise SpecError("spec must be a JSON object")
-        unknown = sorted(set(d) - _KEYS - _OPTIONAL_KEYS)
+        v2 = _menagerie_robot(d.get("rig")) is not None
+        unknown = sorted(set(d) - _KEYS - _OPTIONAL_KEYS - ({"objects"} if v2 else set()))
         if unknown:
             raise SpecError(f"unknown keys: {unknown}")
-        missing = sorted(_KEYS - set(d))
+        aimless = v2 and d.get("goal") == "stand"
+        missing = sorted(_KEYS - set(d) - ({"target", "tolerance"} if aimless else set()))
         if missing:
             raise SpecError(f"missing keys: {missing}")
         for k in ("rig", "goal"):
             if not isinstance(d[k], str):
                 raise SpecError(f"{k} must be a string, got {type(d[k]).__name__}")
-        if not isinstance(d["target"], list) or len(d["target"]) != 3:
+        if not (aimless and "target" not in d) and (not isinstance(d["target"], list) or len(d["target"]) != 3):
             raise SpecError("target must be a list of 3 numbers [x, y, z]")
         return CustomTaskSpec(
-            target=tuple(d["target"]),
-            tolerance=d["tolerance"],
+            target=tuple(d["target"]) if "target" in d else None,
+            tolerance=d.get("tolerance"),
             time_limit=d["time_limit"],
             rig=d["rig"],
             goal=d["goal"],
             check=d.get("check", None) if "check" in d else None,
             randomize=_parse_randomize(d["randomize"]) if "randomize" in d else None,
+            objects=d.get("objects", ()),
         )
 
     def to_dict(self) -> dict[str, Any]:
         d = self._base_dict()
         if self.randomize is not None:  # absent when unset, so specs without it keep their original hash
             d["randomize"] = copy.deepcopy(self.randomize)
+        if self.objects:
+            d["objects"] = copy.deepcopy(list(self.objects))
+        if self.target is None:  # goal "stand"
+            del d["target"], d["tolerance"]
         return d
 
     def _base_dict(self) -> dict[str, Any]:
         return {
             "rig": self.rig,
             "goal": self.goal,
-            "target": list(self.target),
+            "target": list(self.target or ()),
             "tolerance": self.tolerance,
             "time_limit": self.time_limit,
             "check": copy.deepcopy(self.check),
@@ -409,18 +642,32 @@ def _fmt(v: float) -> str:
     return "0" if out in ("", "-0") else out
 
 
-def _plane_target(spec: CustomTaskSpec) -> tuple[float, float]:
+def _plane_target(spec: CustomTaskSpec) -> tuple[float, ...]:
+    if spec.rig not in RIGS:
+        return spec.target
     i, j = RIGS[spec.rig]["plane"]
     return spec.target[i], spec.target[j]
+
+
+def _who(spec: CustomTaskSpec, subject: str) -> str:
+    if any(o["name"] == subject for o in spec.objects):
+        return subject
+    return SUBJECT_NAMES.get(subject, subject.replace("_", " "))
 
 
 def _clause(term: dict[str, Any], spec: CustomTaskSpec) -> str:
     op = term["op"]
     if op == "reached":
-        a, b = _plane_target(spec) if term["at"] == "target" else term["at"]
-        return f"the {SUBJECT_NAMES[term['subject']]} is within {_fmt(term['tol'])} m of the point ({_fmt(a)}, {_fmt(b)}) m"
+        at = _plane_target(spec) if term["at"] == "target" else term["at"]
+        return f"the {_who(spec, term['subject'])} is within {_fmt(term['tol'])} m of the point ({', '.join(map(_fmt, at))}) m"
+    if op == "not_touched":
+        return f"the {_who(spec, term['subject'])} is not touching the {_who(spec, term['other'])}"
+    if op == "above_height":
+        return f"the {_who(spec, term['subject'])}'s height is at least {_fmt(term['min_z'])} m"
+    if op == "upright":
+        return f"the {_who(spec, term['subject'])} is tilted at most {_fmt(term['max_tilt_rad'])} rad from upright"
     if op == "within_limit":
-        who = SUBJECT_NAMES[term["subject"]]
+        who = _who(spec, term["subject"])
         if term["quantity"] == "speed":
             return f"the {who}'s speed is at most {_fmt(term['max'])} m/s"
         return f"the {who} stays within {_fmt(term['max'])} m of the origin"
@@ -434,6 +681,11 @@ def render_english(spec: CustomTaskSpec) -> str:
     """One-paragraph description generated from the compiled spec (the terms), never from the original prompt."""
     limit = _fmt(spec.time_limit)
     unit = "second" if limit == "1" else "seconds"
+    if (robot := _menagerie_robot(spec.rig)) is not None:
+        scene = "; ".join(f"a {'movable' if o['movable'] else 'fixed'} {o['shape']} {o['name']} at "
+                          f"({', '.join(map(_fmt, o['pos']))}) m" for o in spec.objects)
+        return (f"{robot.display_name}{f' with {scene}' if scene else ''}. "
+                f"Within {limit} {unit}, make this true: {_clause(spec.check, spec)}.")
     x, y, z = (_fmt(c) for c in spec.target)
     if spec.check == default_check(spec.rig, spec.tolerance):
         if spec.rig == "arm_reach":
@@ -456,6 +708,8 @@ def _obs_vec(sample: Sample, key: str) -> np.ndarray:
 def _eval(term: dict[str, Any], hist: Sequence[Sample], i: int, spec: CustomTaskSpec) -> bool:
     """Truth of `term` at sample i of hist."""
     op = term["op"]
+    if spec.rig not in RIGS and "subject" in term:
+        return _menagerie_leaf(term, hist[i].obs, spec)
     if op == "reached":
         pos_key = RIGS[spec.rig]["subjects"][term["subject"]][0]
         at = np.array(_plane_target(spec) if term["at"] == "target" else term["at"])
@@ -474,6 +728,25 @@ def _eval(term: dict[str, Any], hist: Sequence[Sample], i: int, spec: CustomTask
         return False
     results = (_eval(t, hist, i, spec) for t in term["terms"])
     return all(results) if op == "all" else any(results)
+
+
+def _tilt(quat: Sequence[float]) -> float:
+    """Angle between the body's +z axis and world up."""
+    _, x, y, _ = quat
+    return math.acos(max(-1.0, min(1.0, 1.0 - 2.0 * (x * x + y * y))))
+
+
+def _menagerie_leaf(term: dict[str, Any], obs: Any, spec: CustomTaskSpec) -> bool:
+    op, who = term["op"], term["subject"]
+    if op == "not_touched":
+        return not obs[f"contact_{who}_{term['other']}"]
+    if op == "upright":
+        return _tilt(obs[f"{who}_quat"]) <= term["max_tilt_rad"]
+    if op == "above_height":
+        return obs[f"{who}_pos"][2] >= term["min_z"]
+    if op == "reached":
+        return math.dist(obs[f"{who}_pos"], spec.target if term["at"] == "target" else term["at"]) < term["tol"]
+    return math.hypot(*obs[f"{who}_{'vel' if term['quantity'] == 'speed' else 'pos'}"]) <= term["max"]
 
 
 def _primary_distance(spec: CustomTaskSpec, sample: Sample) -> float:
@@ -635,13 +908,274 @@ def _rig_module(rig: str) -> Any:
 
 def _randomize_toml(spec: CustomTaskSpec, base_dir: Path) -> str:
     """randomize.toml for a spec: its ranges (unlisted parameters nominal) + the rig's sensor-noise observation keys."""
-    rig = tomllib.loads((base_dir / "randomize.toml").read_text(encoding="utf-8"))
+    noise = tomllib.loads((base_dir / "randomize.toml").read_text(encoding="utf-8")).get("noise", {})
+    return _ranges_toml(spec, noise.get("q_keys", ()), noise.get("qd_keys", ()))
+
+
+def _ranges_toml(spec: CustomTaskSpec, q_keys: Sequence[str], qd_keys: Sequence[str]) -> str:
     nominal = {k: [1.0, 1.0] if k.endswith("_scale") else [0, 0] if k == "latency_steps" else [0.0, 0.0] for k in RANDOMIZE_BOUNDS}
     ranges = {**nominal, **spec.randomize["ranges"]}
     lines = ["enabled = true", "", "[ranges]"] + [f"{k} = {json.dumps(ranges[k])}" for k in RANDOMIZE_BOUNDS]
-    noise = rig.get("noise", {})
-    lines += ["", "[noise]", f"q_keys = {json.dumps(list(noise.get('q_keys', ())))}", f"qd_keys = {json.dumps(list(noise.get('qd_keys', ())))}"]
+    lines += ["", "[noise]", f"q_keys = {json.dumps(list(q_keys))}", f"qd_keys = {json.dumps(list(qd_keys))}"]
     return "\n".join(lines) + "\n"
+
+
+# ---- Menagerie rigs: scene, brief and runnable task ----
+def _ctrl_ranges(robot: catalog.RobotEntry) -> list[tuple[float, float]]:
+    span = robot.actuators["ctrl_range"]
+    return [tuple(map(float, r)) for r in (span if isinstance(span[0], tuple) else [span] * robot.actuators["count"])]
+
+
+def _menagerie_safety(robot: catalog.RobotEntry, model: Any) -> dict[str, Any]:
+    """safety.toml keys: the manifest defaults, joint-target bounds for position robots, and a floor and workspace box
+    for the arm. Only a fixed-base chain of hinges has the forward kinematics those last two need."""
+    out = {k: list(v) if isinstance(v, tuple) else v for k, v in robot.safety_defaults.items()}
+    if robot.actuators["type"] == "position":
+        out["q_min"], out["q_max"] = (list(v) for v in zip(*_ctrl_ranges(robot)))
+    if robot.category == "arm":
+        box, margin = robot.workspace_box, 0.1
+        out["fk_sites"] = [s["name"] for s in robot.subjects.values() if s["kind"] == "site"]
+        out["fk_joints"] = [model.joint(j).name for j in model.actuator_trnid[:, 0]]
+        out["ee_box_min"] = [v - margin for v in box["min"]]
+        out["ee_box_max"] = [v + margin for v in box["max"]]
+        out["table_z"] = _floor_z(robot)
+    return out
+
+
+def _toml(values: dict[str, Any]) -> str:
+    return "".join(f"{k} = {json.dumps(v)}\n" for k, v in values.items())
+
+
+class _MenagerieRuntime:
+    """reset / observe / apply for one compiled Menagerie spec. Ids are looked up once; every load of the scene has the same."""
+
+    def __init__(self, spec: CustomTaskSpec, robot: catalog.RobotEntry, model: Any) -> None:
+        self.spec, self.robot, self.m = spec, robot, _Menagerie(robot, spec.objects)
+        self.lo, self.hi = (np.array(v) for v in zip(*_ctrl_ranges(robot)))
+        if model.nu != len(self.lo):
+            raise SpecError(f"{robot.robot_id}: the model has {model.nu} actuators, the manifest says {len(self.lo)}")
+        names = {o["name"]: ("body", f"prop_{o['name']}") for o in spec.objects}
+        names |= {k: (s["kind"], s["name"]) for k, s in robot.subjects.items()}
+        self.where: dict[str, tuple[str, int]] = {}
+        geoms: dict[str, set[int]] = {"floor": {model.geom("floor").id}}
+        root = int(model.jnt_bodyid[0])
+        self.floating = model.jnt_type[0] == mujoco.mjtJoint.mjJNT_FREE and not model.body(root).name.startswith("prop_")
+        for subject, (kind, name) in names.items():
+            try:
+                i = getattr(model, kind)(name).id
+            except KeyError:
+                raise SpecError(f"{robot.robot_id}: the model has no {kind} named {name!r}") from None
+            self.where[subject] = (kind, i)
+            body = int(model.site_bodyid[i]) if kind == "site" else i
+            geoms[subject] = {g for g in range(model.ngeom) if self._belongs(model, int(model.geom_bodyid[g]), body, root)}
+        self.pairs = [(f"contact_{a}_{b}", geoms[a], geoms[b]) for a, b in self.m.contact_pairs()]
+        self.has_q = robot.category != "drone"  # thrusters have no joint position
+        # Robot joints come first in qpos (its <include> is first), so a fixed-base robot's joints precede the props'.
+        self.joints = [] if self.floating else [
+            j for j in range(model.njnt) if not model.body(model.jnt_bodyid[j]).name.startswith("prop_")]
+        self.key = model.key(robot.keyframe).id if robot.keyframe else None
+
+    def _belongs(self, model: Any, geom_body: int, body: int, root: int) -> bool:
+        """A subject touches with its body and everything it carries (a gripper with its jaw), except that a floating
+        robot's own base is only the parts rigidly attached to it, not its legs."""
+        if self.floating and body == root:
+            return int(model.body_weldid[geom_body]) == int(model.body_weldid[body])
+        while geom_body > body:  # parents have smaller ids
+            geom_body = int(model.body_parentid[geom_body])
+        return geom_body == body
+
+    def reset(self, model: Any, data: Any, rng: np.random.Generator) -> None:
+        if self.key is None:
+            mujoco.mj_resetData(model, data)
+        else:
+            mujoco.mj_resetDataKeyframe(model, data, self.key)
+        if self.floating:  # lean and drift in a random direction, so that holding still tips a legged robot over
+            way, half = rng.uniform(-math.pi, math.pi), rng.uniform(*START_TILT) / 2
+            lean = np.array([math.cos(half), -math.sin(half) * math.sin(way), math.sin(half) * math.cos(way), 0.0])
+            start = data.qpos[3:7].copy()
+            mujoco.mju_mulQuat(data.qpos[3:7], lean, start)
+            data.qvel[:2] = rng.uniform(*START_SPEED) * np.array([math.cos(way), math.sin(way)])
+        for j in self.joints:
+            a = int(model.jnt_qposadr[j])
+            data.qpos[a] += rng.uniform(-START_JOINT_OFFSET, START_JOINT_OFFSET)
+            if model.jnt_limited[j]:
+                data.qpos[a] = np.clip(data.qpos[a], *model.jnt_range[j])
+        if self.spec.target is not None:
+            data.mocap_pos[0] = self.spec.target
+        # The command until the controller's first action, and what "doing nothing" means: motors off, servos holding.
+        if self.robot.actuators["type"] == "motor":
+            data.ctrl[:] = 0.0
+        elif self.key is None:
+            mujoco.mj_forward(model, data)
+            data.ctrl[:] = np.clip(data.actuator_length, self.lo, self.hi)
+
+    def observe(self, model: Any, data: Any) -> dict[str, Any]:
+        obs: dict[str, Any] = {}
+        if self.has_q:
+            obs["q"], obs["qd"] = data.actuator_length.tolist(), data.actuator_velocity.tolist()
+        vel = np.zeros(6)
+        for name, (kind, i) in self.where.items():
+            if kind == "site":
+                pos, quat, obj = data.site_xpos[i], np.zeros(4), mujoco.mjtObj.mjOBJ_SITE
+                mujoco.mju_mat2Quat(quat, data.site_xmat[i])
+            else:
+                pos, quat, obj = data.xpos[i], data.xquat[i], mujoco.mjtObj.mjOBJ_XBODY
+            mujoco.mj_objectVelocity(model, data, obj, i, vel, 0)
+            obs[f"{name}_pos"], obs[f"{name}_quat"], obs[f"{name}_vel"] = pos.tolist(), quat.tolist(), vel[3:].tolist()
+            if self.floating and name in self.robot.subjects:
+                mujoco.mj_objectVelocity(model, data, obj, i, vel, 1)
+                obs[f"{name}_angvel"] = vel[:3].tolist()
+        touching = [set(pair) for pair in data.contact.geom.tolist()]
+        for key, a, b in self.pairs:
+            obs[key] = any(t & a and t & b for t in touching)
+        if self.spec.target is not None:
+            obs["target"] = list(self.spec.target)
+        return obs
+
+    def apply(self, model: Any, data: Any, action: np.ndarray) -> None:
+        data.ctrl[:] = np.clip(action, self.lo, self.hi)
+
+
+def _menagerie_brief(spec: CustomTaskSpec, robot: catalog.RobotEntry, model: Any, safety: dict[str, Any], name: str, h: str) -> str:
+    """TASK.md for a Menagerie task: a pure function of the spec, the manifest and the pinned model."""
+    m = _Menagerie(robot, spec.objects)
+    n, hz = robot.actuators["count"], robot.control_hz
+    position = robot.actuators["type"] == "position"
+    vec = lambda v: "(" + ", ".join(map(_fmt, v)) + ")"  # noqa: E731
+    floating = "base" in robot.subjects
+    lines = [
+        f"# {name}", "", render_english(spec), "",
+        f"This is a custom task with the {robot.display_name} ({robot.category}) from MuJoCo Menagerie. It is unverified: no "
+        "reference controller has shown that it can be solved.",
+        f"Robot model: {robot.attribution}, {robot.license} ({robot.license_url}).", "",
+        "## Observation (`obs` dict)",
+        "World frame, metres, z up. Quaternions are [w, x, y, z].", "",
+    ]
+    if position or robot.category != "drone":
+        lines.append(f"- `q`, `qd`: {n} values each, position and velocity of what each actuator drives, in action order (rad, rad/s)")
+    for s in m.subjects:
+        lines.append(f"- `{s}_pos`, `{s}_vel` (m/s), `{s}_quat`: {'the object ' + s if s not in robot.subjects else 'the robot: ' + _who(spec, s)}")
+    if floating:
+        lines += [f"- `{s}_angvel`: angular velocity in the body's own frame, rad/s" for s in robot.subjects]
+    lines += [f"- `contact_{a}_{b}`: true while {a} touches {b}" for a, b in m.contact_pairs()]
+    if spec.target is not None:
+        lines.append(f"- `target`: always {vec(spec.target)}")
+    lines += [
+        "", "## Action",
+        f"A list of {n} floats, one per actuator: {'joint position targets in rad' if position else 'motor commands (N for thrusters, N·m for joints)'}. "
+        "Values outside an actuator's range are clipped.", "",
+        *(f"{i}. `{model.actuator(i).name}`: {_fmt(lo)} to {_fmt(hi)}" for i, (lo, hi) in enumerate(_ctrl_ranges(robot))),
+    ]
+    if spec.objects:
+        lines += ["", "## Objects", "Sizes are half-sizes in metres (box x, y, z; sphere radius; cylinder radius, half height)."]
+        lines += [f"- `{o['name']}`: {'movable' if o['movable'] else 'fixed'} {o['shape']}, size {vec(o['size'])}, starts at "
+                  f"{vec(o['pos'])}, {_fmt(o['mass'])} kg, friction {_fmt(o['friction'])}" for o in spec.objects]
+    start = (f"at rest pose `{robot.keyframe}`, leaning {_fmt(START_TILT[0])} to {_fmt(START_TILT[1])} rad and drifting "
+             f"{_fmt(START_SPEED[0])} to {_fmt(START_SPEED[1])} m/s in a random direction") if floating else (
+        f"with every joint within {_fmt(START_JOINT_OFFSET)} rad of the model's zero pose")
+    lines += [
+        "", "## Physics", f"MuJoCo, gravity on, {_fmt(model.opt.timestep)} s time step, floor at z = {_fmt(m.floor_z)} m.",
+        "", "## Timing",
+        f"The controller is called at {hz} Hz. An episode lasts at most {_fmt(spec.time_limit)} s ({round(spec.time_limit * hz)} control steps).",
+        "", "## Start", f"The robot starts {start}. Only this changes between seeds.",
+        *(["", "The final held-out seeds also vary the physics (masses, friction, damping, actuator strength, sensor noise and/or "
+           "action delay) by a modest amount. Prefer feedback over open-loop timing."] if spec.randomize is not None else []),
+        "", "## Success",
+        f"The episode passes at the first moment the condition below is true, if that is before t = {_fmt(spec.time_limit)} s. "
+        "Otherwise it fails with reason `timeout`, or earlier with a `safety_*` reason.", "",
+        *_success_bullets(spec.check, spec),
+        "", "## Safety envelope",
+        "Enforced on every step. A trip ends the episode as a failure; a clamp only changes the command.",
+        *(f"- `{k}` = {json.dumps(v)}" for k, v in safety.items()),
+        "", f"Spec hash: {h}", "",
+    ]
+    return "\n".join(lines)
+
+
+def _best_hold(term: dict[str, Any], history: Sequence[Sample], spec: CustomTaskSpec) -> float:
+    """Longest time, in seconds, that `term` stayed true."""
+    best, since = 0.0, None
+    for i, s in enumerate(history):
+        if not _eval(term, history, i, spec):
+            since = None
+            continue
+        since = s.t if since is None else since
+        best = max(best, s.t - since)
+    return best
+
+
+def _menagerie_task(spec: CustomTaskSpec, robot: catalog.RobotEntry, h: str, name: str) -> TaskSpec:
+    from robocoder.menagerie import MenagerieError, MenagerieStore
+    from robocoder.menagerie_scene import write_scene
+
+    # path(), never ensure(): the web API compiles specs sent by a browser, and that must not start a download.
+    tree = MenagerieStore().path(robot.robot_id)
+    if tree is None:
+        raise SpecError(f"Menagerie robot {robot.robot_id} is not downloaded ({robot.download_bytes / 1e6:.1f} MB); "
+                        "`robocoder spec check SPEC.json` on a file with this rig downloads it")
+    d = Path(tempfile.mkdtemp(prefix=f"robocoder_{name}_"))
+    try:
+        try:
+            xml = write_scene(d, robot, tree, spec.target, spec.objects)
+            model = mujoco.MjModel.from_xml_path(str(xml))
+        except (MenagerieError, ValueError) as e:
+            raise SpecError(f"{robot.robot_id}: the scene does not load: {e}".replace(str(d), "")) from None
+        rt = _MenagerieRuntime(spec, robot, model)
+        safety = _menagerie_safety(robot, model)
+        (d / "safety.toml").write_text(_toml(safety), encoding="utf-8")
+        if spec.randomize is not None:
+            q_keys = [*(["q"] if rt.has_q else []), *(f"{s}_pos" for s in rt.m.subjects)]
+            qd_keys = [*(["qd"] if rt.has_q else []), *(f"{s}_vel" for s in rt.m.subjects)]
+            (d / "randomize.toml").write_text(_ranges_toml(spec, q_keys, qd_keys), encoding="utf-8")
+        (d / "spec.json").write_text(spec.to_json(), encoding="utf-8")
+        (d / "README.md").write_text(_menagerie_brief(spec, robot, model, safety, name, h), encoding="utf-8")
+        (d / "reference_controller.py").write_text(
+            'raise RuntimeError("generated Menagerie tasks have no reference controller")\n', encoding="utf-8")
+    except BaseException:
+        shutil.rmtree(d, ignore_errors=True)
+        raise
+
+    hz = robot.control_hz
+    deadline = round(spec.time_limit * hz) / hz
+    hold = _stand_hold(spec.check) if spec.goal == "stand" else None
+    about = rt.m.movable if spec.goal in OBJECT_GOALS else tuple(robot.subjects)
+    goal = None if hold else next(t for t in _walk(spec.check) if t["op"] == "reached" and t["subject"] in about)
+    base = next(iter(robot.subjects))
+
+    def distance(s: Sample) -> float:
+        return math.dist(s.obs[f"{goal['subject']}_pos"], spec.target if goal["at"] == "target" else goal["at"])
+
+    def check(history: Sequence[Sample]) -> Verdict:
+        last = history[-1]
+        if hold:
+            metrics = {"final_height": last.obs[f"{base}_pos"][2], "final_tilt": _tilt(last.obs[f"{base}_quat"])}
+        else:
+            metrics = {"final_distance": distance(last), "min_distance": min(map(distance, history))}
+        if _eval(spec.check, history, len(history) - 1, spec):
+            return Verdict("passed", None, f"check satisfied at t={last.t:.2f} s", {**metrics, "time_to_success": last.t})
+        if last.t < deadline - 1e-9:
+            return Verdict("running", None, "", metrics)
+        if hold:
+            metrics["best_hold_s"] = _best_hold(hold["term"], history, spec)
+            how = f"held for {metrics['best_hold_s']:.2f} s at best, final height {metrics['final_height']:.3f} m"
+        else:
+            how = f"closest approach {metrics['min_distance']:.3f} m, final distance {metrics['final_distance']:.3f} m"
+        return Verdict("failed", "timeout", f"goal not met by t={last.t:.2f} s; {how}. Goal: {render_english(spec)}", metrics)
+
+    def progress(history: Sequence[Sample]) -> float:
+        if not history:
+            return 0.0
+        if hold:
+            return min(0.99, _best_hold(hold["term"], history, spec) / hold["seconds"])
+        d0, df, tol = distance(history[0]), distance(history[-1]), goal["tol"]
+        return 0.9 if df <= tol else float(np.clip(0.9 * (d0 - df) / max(d0 - tol, tol), 0.0, 0.9))
+
+    return TaskSpec(
+        name=name, difficulty="custom", goal=render_english(spec), xml_path=xml, readme_path=d / "README.md",
+        reference_path=d / "reference_controller.py", control_hz=hz, time_limit=spec.time_limit, action_dim=len(rt.lo),
+        action_range=(float(rt.lo.min()), float(rt.hi.max())), reset=rt.reset, observe=rt.observe, apply=rt.apply,
+        check=check, progress=progress, version=int(h[:12], 16),
+    )
 
 
 def _write_task_dir(spec: CustomTaskSpec, h: str, name: str) -> tuple[Path, Path, Path]:
@@ -677,6 +1211,8 @@ def compile_task(spec: CustomTaskSpec) -> TaskSpec:
             _COMPILED.move_to_end(h)
             return cached
     name = f"custom_{h[:12]}"
+    if (robot := _menagerie_robot(spec.rig)) is not None:
+        return _keep_compiled(h, _menagerie_task(spec, robot, h, name))
     base = _rig_module(spec.rig)
     xml, readme, ref = _write_task_dir(spec, h, name)
     hz = base.TASK.control_hz
@@ -742,9 +1278,13 @@ def compile_task(spec: CustomTaskSpec) -> TaskSpec:
         progress=progress,
         version=int(h[:12], 16),  # integer (RunResult.task_version must be an int): the first 48 bits of the spec hash
     )
+    return _keep_compiled(h, task)
+
+
+def _keep_compiled(h: str, task: TaskSpec) -> TaskSpec:
     # The temp dir lives exactly as long as this TaskSpec object: it is removed when the last reference goes away
     # (cache eviction alone never deletes files an in-flight run may still read) or at interpreter exit.
-    weakref.finalize(task, shutil.rmtree, xml.parent, ignore_errors=True)
+    weakref.finalize(task, shutil.rmtree, task.xml_path.parent, ignore_errors=True)
     with _COMPILED_LOCK:
         winner = _COMPILED.get(h)
         if winner is not None:  # another thread compiled the same spec meanwhile; keep one entry
@@ -761,6 +1301,10 @@ def zero_action_first_pass(spec: CustomTaskSpec, seed: int) -> int | None:
     """Run the compiled task's real scene/reset/check with an all-zero action; the first step at which the goal is
     met (0 means already satisfied at reset), or None if never within the step budget (same budget as episode.py)."""
     task = compile_task(spec)
+    if spec.rig not in RIGS:
+        from robocoder.backend import MujocoBackend
+
+        return _do_nothing_first_pass(task, MujocoBackend(task), seed, None, math.inf)
     model = mujoco.MjModel.from_xml_path(str(task.xml_path))
     data = mujoco.MjData(model)
     task.reset(model, data, np.random.default_rng(seed))
@@ -784,14 +1328,86 @@ def zero_action_satisfies(spec: CustomTaskSpec, seed: int) -> bool:
     return zero_action_first_pass(spec, seed) is not None
 
 
+def _reject_trivial(k: int | None, seed: int) -> None:
+    if k == 0:
+        raise SpecError(f"trivially satisfied: the goal already holds at reset (seed {seed}), no action needed")
+    if k is not None:
+        raise SpecError(f"trivially satisfied: a zero-action controller meets the goal at step {k} (seed {seed})")
+
+
+_BLOWN_UP = (mujoco.mjtWarning.mjWARN_BADQPOS, mujoco.mjtWarning.mjWARN_BADQVEL, mujoco.mjtWarning.mjWARN_BADQACC)
+
+
+def _do_nothing_first_pass(task: TaskSpec, backend: Any, seed: int, params: Any, stop_cpu: float) -> int | None:
+    """zero_action_first_pass for Menagerie tasks: the reset command is held through task.apply (servos hold their pose,
+    motors stay off), and a simulation that blows up is refused. `params`: randomized physics, None for nominal."""
+    model, data = backend.model, backend.data
+    backend.randomize(params)
+    backend.reset(seed)
+    neutral = data.ctrl.copy()
+    history: list[Sample] = []
+    for k in range(round(task.time_limit * task.control_hz) + 1):
+        # MuJoCo resets a diverged simulation by itself, so look at its warnings as well as at the state.
+        if any(data.warning[w].number for w in _BLOWN_UP) or not (np.isfinite(data.qpos).all() and np.isfinite(data.qvel).all()):
+            raise SpecError(f"unstable scene: the simulation diverges by step {k} with a do-nothing controller (seed {seed})")
+        if time.thread_time() > stop_cpu:
+            raise SpecError(f"too slow to check: the do-nothing rollouts need more than {GATE_CPU_S:g} s of CPU; "
+                            "use a shorter time_limit or fewer objects")
+        history.append(Sample(k / task.control_hz, task.observe(model, data)))
+        verdict = task.check(history)
+        if verdict.status != "running":
+            return k if verdict.status == "passed" else None
+        backend.apply(neutral)
+        backend.step()
+    return None
+
+
+def _check_no_overlap(spec: CustomTaskSpec, backend: Any) -> None:
+    """Objects must start clear of the robot and of each other (just touching is fine). Expects a fresh reset."""
+    model, data = backend.model, backend.data
+    solid = [g for g in range(model.ngeom) if (model.geom_contype[g] or model.geom_conaffinity[g])
+             and model.geom_type[g] != mujoco.mjtGeom.mjGEOM_PLANE]
+    for o in spec.objects:
+        mine = model.body(f"prop_{o['name']}").geomadr[0]
+        for g in solid:
+            if g != mine and mujoco.mj_geomDistance(model, data, mine, g, 0.01, None) < -1e-4:
+                other = model.body(model.geom_bodyid[g]).name.removeprefix("prop_")
+                raise SpecError(f"object {o['name']} overlaps {other} at the start; move it")
+
+
+_GATE_OK: set[str] = set()  # Menagerie specs that passed: registry entries are re-gated on every load
+
+
+def _menagerie_gate(spec: CustomTaskSpec) -> None:
+    """Do-nothing must fail, without instability, on every gate seed and also under the spec's randomized physics.
+    There is no reference controller, so nothing here shows that the task can be solved."""
+    from robocoder.backend import MujocoBackend
+    from robocoder.randomize import load_config, sample_params
+
+    key = spec_hash(spec)
+    task = compile_task(spec)
+    if key in _GATE_OK:
+        return
+    stop = time.thread_time() + GATE_CPU_S
+    backend = MujocoBackend(task)
+    config = load_config(task)
+    for randomized in (False, True) if config else (False,):
+        for seed in GATE_SEEDS:
+            if not randomized:
+                backend.reset(seed)
+                _check_no_overlap(spec, backend)
+            params = sample_params(task, seed, "", config) if randomized else None
+            _reject_trivial(_do_nothing_first_pass(task, backend, seed, params, stop), seed)
+    _GATE_OK.add(key)
+
+
 def validate_gate(spec: CustomTaskSpec) -> None:
     """Reject specs a do-nothing controller would pass (checked over GATE_SEEDS). Raises SpecError."""
+    if spec.rig not in RIGS:
+        _menagerie_gate(spec)
+        return
     for seed in GATE_SEEDS:
-        k = zero_action_first_pass(spec, seed)
-        if k == 0:
-            raise SpecError(f"trivially satisfied: the goal already holds at reset (seed {seed}), no action needed")
-        if k is not None:
-            raise SpecError(f"trivially satisfied: a zero-action controller meets the goal at step {k} (seed {seed})")
+        _reject_trivial(zero_action_first_pass(spec, seed), seed)
     if spec.randomize is not None:
         _check_randomization_passable(spec)
 
