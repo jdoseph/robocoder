@@ -102,3 +102,27 @@ test("a reload in a tab that did not start the run does not claim it (no Stop to
     await expect(page.locator("#runcard .line")).toContainText("was stopped", { timeout: 90000 });
   } finally { proc.kill(); }
 });
+
+test("a full queue (1 running, 5 waiting) is named in the form error, and the form can be sent again", async ({ page }) => {
+  const { proc, origin } = await start("slow");
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(newRun(origin));
+    await fill(page, 8);
+    const starts = await page.evaluate(async (key) => {
+      const { csrf } = await (await fetch("/api/session")).json();
+      const out = [];
+      for (let i = 0; i < 6; i++) {
+        const r = await fetch("/api/runs", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf, "X-Api-Key": key }, body: JSON.stringify({ task_id: "cartpole_balance", provider: "anthropic", model: "claude-test-1", max_attempts: 8 }) });
+        out.push(r.ok);
+      }
+      return out;
+    }, KEY);
+    expect(starts).toEqual(Array(6).fill(true));
+    await page.locator("#nr-key").press("Enter");
+    await expect(page.locator("#newrun-form [role=alert]")).toHaveText("The run queue is full. Wait for a run to finish or stop one, then try again.");
+    await expect(page).toHaveURL(/#\/new$/);
+    await expect(page.locator("#nr-start")).toBeEnabled();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  } finally { proc.kill(); }
+});

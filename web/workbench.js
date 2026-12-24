@@ -52,7 +52,7 @@ export async function startLive(csrf, form, key) {
   let j = null;
   try { j = await res.json(); } catch { /* fixed text below */ }
   if (!res.ok || !j || !j.run_id) {
-    throw new Error(res.status === 429 ? "Another run is active. Wait for it to finish or stop it first."
+    throw new Error(res.status === 429 ? "The run queue is full. Wait for a run to finish or stop one, then try again."
       : `The server refused the run (${j && typeof j.error === "string" ? j.error : res.status}). Check the task, provider and model, then try again.`);
   }
   attach({ id: j.run_id, task: form.task_id, agent: form.provider, model: form.model, max: form.max_attempts }, csrf, j.cancel_token);
