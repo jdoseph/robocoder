@@ -124,4 +124,13 @@ robocoder leaderboard --submissions-dir submissions --verdicts verdicts/index.js
 - Rejected and unverified submissions are never ranked; the ranking note only counts them.
 - `run_id` is chosen by the submitter, so a rejected submission never affects another row. A submission reusing the `run_id` of a row in `results/` is ignored, identical verified copies count once, and verified submissions that share a `run_id` but disagree on the outcome are all left out.
 
-The web viewer does not show submission verdicts yet.
+## Verdicts in the Web Viewer
+
+The leaderboard page (`#/leaderboard`) ends with an "Outside submissions" section (`web/pages/submissions.js`). "Show verdicts" lists each submission's name, agent, model, task and status, with the reasons for each rejected one. It is read-only and does not change the ranking.
+
+To publish verdicts, put the `index.json` at `results/verdicts/index.json`. The viewer looks for `verdicts/index.json` next to the results file it loaded, so with `?data=<dir>/index.json` it reads `<dir>/verdicts/index.json`. Nothing writes that file for you: copy it from the `submission-verdicts` workflow artifact or from the maintainer's own verification run. Without it, the section says that no verdicts are published.
+
+- "Verified, ranking-eligible" uses the same rule as `can_rank`. It is only a label: the ranking still comes from `robocoder leaderboard`.
+- Malformed entries are left out and counted.
+- If the index has `scope_errors`, they are listed and no submission is shown as ranking-eligible.
+- The section is not shown while there are no results at all.

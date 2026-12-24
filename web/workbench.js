@@ -597,6 +597,7 @@ function leaderboardScreen(ctx, params) {
     el("ul", {}, ...mine.map(rowRun)),
     el("a", { class: "btn primary", href: newHref(first.agent) }, `Run ${first.agent} on more tasks`));
   ctx.app.replaceChildren(main, side);
+  import("./pages/submissions.js").then((m) => m.mountSubmissions(main, ctx.dataUrl), () => {}); // lazy: the leaderboard works without it
 }
 
 let keyHandler = null;
