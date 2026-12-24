@@ -2,6 +2,9 @@ import { test, expect } from "@playwright/test";
 
 const DOCS = "/docs/index.html";
 const APP = `/web/index.html?data=${encodeURIComponent("/web/fixtures/workbench.json")}#/`;
+// These tests are not about the 3D foreman. Without a GPU, loading it blocks the page for seconds, so key presses and checks time out (#118, #119).
+// Reduced motion keeps his PNG; foreman3d.spec.mjs tests the 3D one.
+test.use({ contextOptions: { reducedMotion: "reduce" } });
 const pageWidth = (page) => page.evaluate(() => document.documentElement.scrollWidth);
 
 for (const width of [390, 375, 320]) {
