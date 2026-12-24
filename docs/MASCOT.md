@@ -118,6 +118,7 @@ pytest tests/test_scenes_glb.py
 ```
 
 - **One WebGL context:** all scenes share one canvas, which moves to the view that needs it. On home the 3D foreman has a context, so the robot stays a PNG there.
+- **Live runs:** while a run started in this tab is queued or running, the robot stays a PNG. Without a GPU, loading a scene holds up the page long enough for the live status to skip an attempt.
 - **Loading:** nothing is downloaded until the picture has been in view for 1 s. Shaders compile one material at a time behind the PNG, so the page can respond in between.
 - **PNG instead of 3D:** as for the 3D foreman. A scene that fails to load leaves the other scenes working. On Tasks the PNG is the cart-pole under the 2D foreman, who hides while the 3D one shows.
 - **Still:** the loop stops off screen and in hidden tabs, and one frame never counts for more than 0.1 s.

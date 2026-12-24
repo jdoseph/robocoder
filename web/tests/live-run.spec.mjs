@@ -224,6 +224,10 @@ test("a second run from the form keeps status and Stop for the first, also after
     };
     await begin(8);
     await expect(page.locator("#runcard .line")).toContainText("is on attempt 1 of 8");
+    // the robot stays a picture during a live run: without a GPU, loading its 3D scene holds up the status (docs/MASCOT.md, "Scenes")
+    const robot = page.locator("#no-clip .scene3d");
+    await expect(robot.locator("img")).toBeVisible();
+    await expect(robot).not.toHaveAttribute("data-view");
     await page.goto(newRun(origin));
     await begin(4);
     await expect(page.locator("#live [role=status]")).toContainText("Queued, position 1.");
@@ -250,6 +254,7 @@ test("a second run from the form keeps status and Stop for the first, also after
     await expect(item(a).locator(".sub")).toContainText("stopped");
     await page.locator("#btn-stop").click();
     await expect(page.locator("#runcard .line")).toContainText("was stopped", { timeout: 90000 });
+    await expect(robot).toHaveAttribute("data-view"); // no run is live any more
   } finally { proc.kill(); }
 });
 
