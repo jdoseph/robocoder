@@ -11,7 +11,7 @@ async function getList() {
   return (await res.json()).runs.filter(readable);
 }
 
-// The server lists a finished job past its 1 h TTL until the next GET /api/runs/<id>, and the list has no finish time.
+// The server lists a finished job past its 1 h TTL until the next GET /api/runs/<id> or new run, and the list has no finish time.
 // So when a job is done, ask for one job (any id drops every expired one) and read the list again.
 // A job that still waits or runs cannot have expired, so asking for it never logs a 404.
 async function loadJobs() {
@@ -87,7 +87,8 @@ export function render(ctx, parsed, stale) {
       load();
       return;
     }
-    newRun.replaceWith(el("a", { class: "btn primary", href: "#/" }, "View saved runs"));
+    newRun.href = "#/"; // the same link, so it keeps focus
+    newRun.textContent = "View saved runs";
     refresh.remove();
     show("", null, text("This page will list jobs when it is opened from a running server. Until then, it is read-only."),
       el("p", { class: "notice wf-serve-note" }, "Interactive actions on this page require ", el("code", {}, "robocoder serve"), "."));

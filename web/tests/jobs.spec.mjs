@@ -172,6 +172,19 @@ test("leaving while the list loads does not bring the page back", async ({ page 
   expect(errs).toEqual([]);
 });
 
+test("static server: a focused link keeps focus when the read-only text arrives", async ({ page }) => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  await page.route("**/api/session", async (r) => { await held; await r.fulfill({ status: 404, body: "" }); });
+  await page.goto(PAGE);
+  await expect(page.locator("#app h1")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#app a.btn")).toBeFocused();
+  release();
+  await expect(page.locator("#app a.btn")).toHaveText("View saved runs");
+  await expect(page.locator("#app a.btn")).toBeFocused();
+});
+
 // The list has no finish time and keeps a job past its 1 h TTL until the next GET /api/runs/<id>, so this needs the real server.
 test.describe("robocoder serve with a short TTL", () => {
   const TTL = 2;
