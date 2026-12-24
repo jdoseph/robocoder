@@ -126,13 +126,42 @@ def _under_system_usr(path: Path) -> bool:
     return len(parts) >= 2 and f"/{parts[1]}" in ("/usr", *_ROOT_USR_ENTRIES)
 
 
+def _symlink_hops(path: Path) -> list[tuple[Path, str]]:
+    """Every symlink followed when opening absolute `path`, as (link location with a resolved parent, raw target)."""
+    hops: list[tuple[Path, str]] = []
+    todo = list(reversed(path.parts[1:]))
+    here = Path("/")
+    while todo:
+        part = todo.pop()
+        if part == "..":
+            here = here.parent
+            continue
+        here = here / part
+        if here.is_symlink():
+            if len(hops) >= 40:  # the kernel's own limit: a loop, which cannot be executed anyway
+                break
+            target = os.readlink(here)
+            hops.append((here, target))
+            here = Path("/") if target.startswith("/") else here.parent
+            todo += [p for p in reversed(Path(target).parts) if p != "/"]
+    return hops
+
+
 def python_bwrap_args(executable: Path) -> tuple[list[str], str]:
-    """Maps a Python interpreter (and its venv, if any) into the jail without exposing /workspace."""
+    """Maps a Python interpreter (and its venv, if any) into the jail without exposing /workspace.
+
+    Symlinks between the interpreter path and the real file (uv puts one in the directory part) are recreated
+    as symlinks, not bound: they give the jail no files beyond the masked binds.
+    """
     args: list[str] = []
+    bound: list[Path] = []  # host trees visible at their own path, which already contain their links
+    first_hop = executable
     if executable.parent.name == "bin" and (executable.parent.parent / "pyvenv.cfg").is_file():
         venv_dir = executable.parent.parent
         args += ["--ro-bind", str(venv_dir), "/venv", *_mask_pkg_under(venv_dir, Path("/venv"))]
         inner_exe = f"/venv/bin/{executable.name}"
+        first_hop = venv_dir.resolve() / "bin" / executable.name
+        bound.append(venv_dir.resolve())  # visible at /venv instead
     else:
         inner_exe = str(executable)
     real_exe = executable.resolve()
@@ -140,8 +169,12 @@ def python_bwrap_args(executable: Path) -> tuple[list[str], str]:
         base = Path(sys.base_prefix).resolve()
         if base != Path("/") and not _under_system_usr(base):
             args += ["--ro-bind", str(base), str(base), *_mask_pkg_under(base, base)]
+            bound.append(base)
         else:
             args += ["--ro-bind", str(real_exe), str(real_exe)]
+    for link, target in dict.fromkeys(_symlink_hops(first_hop)):
+        if not _under_system_usr(link) and not any(link.is_relative_to(tree) for tree in bound):
+            args += ["--symlink", target, str(link)]
     return args, inner_exe
 
 
