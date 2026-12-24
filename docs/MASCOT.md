@@ -26,6 +26,39 @@ The kit lives in `/workspace/robocoder-spec/mascot/`, outside this repo. **Slice
 
 The site uses the SVG face (`face.html`), not the PNGs, for anything animated or small. PNGs are for the hero pose, README and docs, and the favicon. `face.html` has an inline `<style>` block; `robocoder serve` sends `style-src 'self'`, so that CSS must move into a linked `.css` file. No inline styles or scripts anywhere.
 
+## 3D model
+
+`web/mascot/foreman.glb` (150 KB, about 6,700 triangles) is foreman as a glTF 2.0 binary, for animating on the site. No page loads it yet. It has no textures or glTF extensions, so any glTF 2.0 loader reads it without plugins. +Y is up, it faces +Z, the wheel stands on y = 0, and it is about 1.5 units tall.
+
+`scripts/make_foreman_glb.py` builds it from primitives with the Python standard library. Do not edit the `.glb` by hand; change the script and regenerate:
+
+```
+python scripts/make_foreman_glb.py
+pytest tests/test_foreman_glb.py
+```
+
+The test rebuilds the model and compares it byte for byte with the committed file, so a change to only one of them fails. It also pins the size cap (300 KB), node tree and materials.
+
+```
+foreman
+├── wheel              spin: rotation.x
+└── body               pivots at the wheel axle, for leaning and bobbing
+    ├── chest_light
+    ├── head           turn: rotation.y
+    │   ├── face
+    │   │   └── eye_left, eye_right    blink: scale.y
+    │   └── hat
+    │       └── antenna
+    └── arm_shoulder   swing: rotation.x, at every arm joint
+        └── arm_elbow
+            └── arm_hand
+                └── claw_inner, claw_outer    open and close: rotation.z
+```
+
+Left and right are foreman's own, so the arm is on its left (+X). Each node pivots at its joint and starts with no rotation or scale.
+
+`chest_light` and `eyes` are separate materials, used by nothing else. They only emit light, so set `material.emissive`, not `material.color`, to recolour them.
+
 ## Expressions
 
 An expression is a shape change on the amber eyes, set with `data-expr` on the face SVG. The chest light is set separately with `data-chest`.
