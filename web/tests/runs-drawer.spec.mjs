@@ -1,6 +1,11 @@
 import { test, expect } from "@playwright/test";
 
 const url = (hash) => `/web/index.html?data=${encodeURIComponent("/web/fixtures/workbench.json")}#${hash}`;
+// The Runs button is in the static page; it works once the first render is done, which ends by focusing the heading.
+const load = async (page, hash) => {
+  await page.goto(url(hash));
+  await expect(page.locator("#runcard h1")).toBeFocused();
+};
 const inertCount = (page) => page.locator("[inert]").count();
 
 // What is painted on top at each point of a grid over the viewport: "drawer", "bar" (the header row with the Runs button) or the stray element.
@@ -24,8 +29,7 @@ for (const width of [390, 320]) {
   for (const hash of ["/", "/run/wb-claude-cartpole?a=1"]) {
     test(`${width}px ${hash}: nothing from the page behind shows beside the open Runs drawer`, async ({ page }) => {
       await page.setViewportSize({ width, height: 844 });
-      await page.goto(url(hash));
-      await expect(page.locator("#strip li").first()).toBeVisible();
+      await load(page, hash);
       await page.evaluate(() => scrollTo(0, 40)); // the button is still in reach, the header is not at the top
       await page.locator("#drawer-toggle").click();
       await expect(page.locator("#runlist")).toBeVisible();
@@ -41,7 +45,7 @@ for (const width of [390, 320]) {
 
 test("390px: the page behind the open drawer is inert, focus stays in the drawer, Escape closes it", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(url("/run/wb-claude-cartpole?a=1"));
+  await load(page, "/run/wb-claude-cartpole?a=1");
   const toggle = page.locator("#drawer-toggle");
   await toggle.focus();
   await page.keyboard.press("Enter");
@@ -72,7 +76,7 @@ test("390px: the page behind the open drawer is inert, focus stays in the drawer
 
 test("390px: opening the drawer takes focus off the page behind (Safari does not focus a clicked button)", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(url("/run/wb-claude-cartpole?a=1"));
+  await load(page, "/run/wb-claude-cartpole?a=1");
   await page.locator("#strip a").first().focus();
   await page.locator("#drawer-toggle").evaluate((b) => b.click());
   await expect(page.locator("#drawer-toggle")).toBeFocused();
@@ -80,7 +84,7 @@ test("390px: opening the drawer takes focus off the page behind (Safari does not
 
 test("390px: choosing a run closes the drawer and frees the page", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(url("/"));
+  await load(page, "/");
   await page.locator("#drawer-toggle").click();
   await page.locator("#runlist li a").nth(1).click();
   await expect(page.locator("#runlist")).toBeHidden();
@@ -93,7 +97,7 @@ test("390px: choosing a run closes the drawer and frees the page", async ({ page
 
 test("768px: the drawer keeps its place and the page beside it stays usable; turning the phone updates it", async ({ page }) => {
   await page.setViewportSize({ width: 768, height: 1024 });
-  await page.goto(url("/run/wb-claude-cartpole?a=1"));
+  await load(page, "/run/wb-claude-cartpole?a=1");
   await page.locator("#drawer-toggle").click();
   expect(await page.locator("#runlist").boundingBox()).toEqual({ x: 12, y: 64, width: 280, height: 948 });
   expect(await inertCount(page)).toBe(0);
