@@ -18,7 +18,8 @@ The kit lives in `/workspace/robocoder-spec/mascot/`, outside this repo. **Slice
 | `foreman-default.png`, `expr-neutral.png` | default render (the same image) |
 | `expr-focused.png`, `expr-happy.png`, `expr-confused.png`, `expr-sleepy.png`, `expr-determined.png` | the other five expressions |
 | `chest-pass.png`, `chest-running.png`, `chest-fail.png` | chest light states |
-| `pose-front.png`, `pose-three-quarter.png`, `pose-waving.png`, `pose-cube.png` | full-body poses for docs, README and the hero |
+| `pose-front.png`, `pose-three-quarter.png`, `pose-cube.png` | full-body poses for docs, README and the hero |
+| `pose-waving.png` | full-body pose for `#/new`, saved at 208 px (2x its size on the page); the 1024 px original stays in the kit |
 | `favicon-32.png`, `favicon-180.png` | head icon, cropped close from `favicon-512.png`: the tab icon and the `apple-touch-icon` of `web/index.html` and the docs page; the 180 px one is also the 28 px brand mark in the web app header |
 | `favicon-512.png`, `favicon-16.png` | head icon from the kit, not linked by any page |
 | `face.html` | the live SVG face: 6 expressions, blink, thinking scan, chest states, per-state hat motion (`data-motion`), hover tip, in pure HTML/CSS/SVG |
@@ -109,6 +110,8 @@ At most one foreman per view in the web app. The brand mark in the header is the
 - `#no-clip` (an attempt without a video) has none: the run card beside it already shows one.
 - An unknown address now says "Page not found"; before, it silently showed the latest run. Old `#/play` links still open the runs page.
 - The brand's hat tips on hover and on keyboard focus. The mark is one picture, so `web/style.css` draws a second copy of it cut to the hat and rotates that. Off under reduced motion.
+
+Save a new picture at 2x the size it is shown at: a test caps every file in `web/mascot/` at 50 KB, and the 1024 px kit pictures at 600 KB.
 
 Tests: `web/tests/mascot-site.spec.mjs`.
 

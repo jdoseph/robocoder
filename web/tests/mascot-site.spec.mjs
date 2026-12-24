@@ -1,5 +1,7 @@
 // Foreman across the web app (docs/MASCOT.md, "Where foreman is"): one per view, decorative, calm, and never in the way.
 import { test, expect } from "@playwright/test";
+import { readdirSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 const url = (hash, data = "workbench") => `/web/index.html?data=${encodeURIComponent(`/web/fixtures/${data}.json`)}${hash}`;
 const SESSION = { csrf: "tok", tasks: ["cartpole_balance"], providers: ["anthropic"] };
@@ -48,6 +50,16 @@ function watch(page) {
 const visibleForemans = (page) => page.evaluate(() => [...document.querySelectorAll('#app svg.foreman, #app img[src*="mascot/"], #app canvas')]
   .filter((n) => n.checkVisibility({ visibilityProperty: true })).map((n) => n.id || n.parentElement.id || n.tagName));
 
+// A new picture must be saved at 2x the size it is shown at. The 1024 px pictures from the kit are the only bigger ones.
+const KIT = /^(foreman-default|expr-\w+|chest-\w+|pose-(front|three-quarter|cube)|favicon-512)\.png$/;
+test("mascot pictures stay small", () => {
+  const dir = resolve(import.meta.dirname, "..", "mascot");
+  const pictures = readdirSync(dir).filter((f) => !f.endsWith(".glb"));
+  expect(pictures).toContain("pose-waving.png");
+  const tooBig = pictures.map((f) => [f, statSync(join(dir, f)).size]).filter(([f, bytes]) => bytes > (KIT.test(f) ? 600_000 : 50_000));
+  expect(tooBig).toEqual([]);
+});
+
 for (const vp of WIDTHS) {
   const phone = vp.width === 390;
   test.describe(`${vp.width}px`, () => {
@@ -61,7 +73,7 @@ for (const vp of WIDTHS) {
         if (v.png) {
           await expect(fm).toHaveAttribute("alt", "");
           await expect(fm).toHaveAttribute("src", `mascot/${v.png}`);
-          await expect.poll(() => fm.evaluate((i) => i.naturalWidth)).toBe(1024);
+          await expect.poll(() => fm.evaluate((i) => i.naturalWidth)).toBe(2 * v.size[0]); // sharp on a 2x screen, and no bigger
         } else {
           await expect(fm).toHaveAttribute("data-expr", v.expr);
           await expect(fm).toHaveAttribute("data-chest", v.chest);
