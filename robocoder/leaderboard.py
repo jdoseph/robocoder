@@ -717,11 +717,14 @@ def render_csv(rows: Sequence[Sequence[str]]) -> str:
     return buf.getvalue()
 
 
-def board_scope_note(checked: Sequence[RunResult]) -> str:
-    ranked_agents = sorted({r.agent for r in checked if not is_incomplete(r) and is_publishable(r)})
-    if len(ranked_agents) == 1:
-        a = ranked_agents[0]
-        return f"Board scope: {a} only (only {a} has ranking-eligible trials in this round; see Known issues)."
+def board_scope_note(checked: Sequence[RunResult], verdicts: Sequence[SubmissionVerdict] = ()) -> str:
+    """Say so when the ranking covers a single agent; counts the same runs and outside submissions as ``ranking_table``."""
+    local_rids = {r.run_id for r in checked}
+    ranked = {r.agent for r in checked if not is_incomplete(r) and is_publishable(r)}
+    ranked |= {v.agent or "" for v in _rankable_verdicts(verdicts) if v.run_id not in local_rids}
+    if len(ranked) == 1:
+        a = ranked.pop()
+        return f"Board scope: {a} only (only {a} has ranking-eligible trials; see Known issues)."
     return ""
 
 
@@ -755,15 +758,10 @@ def known_issues_list(
     pd = sum(1 for r in checked if row_mode(r) == "public-dev")
     legacy = sum(1 for r in checked if row_mode(r) == "legacy")
     eligible = sum(1 for r in checked if row_mode(r) == "eligible")
-    if (pd or legacy) and eligible:
+    if pd or legacy:
         items.append(
-            f"{pd + legacy} legacy/public-dev row(s) remain in results/ (excluded from the Ranking table) "
-            "and keep the scoring-integrity preview gate active until retired."
-        )
-    elif pd or legacy:
-        items.append(
-            f"All {pd + legacy} current row(s) in results/ are legacy/public-dev runs (pre-provenance, single-trial) "
-            "and are excluded from the Ranking table; the preview banner remains active until a verified k>=5 salted round is published."
+            f"{pd + legacy} of {len(checked)} row(s) in results/ are public-dev or legacy (no valid provenance or chain): "
+            "they are excluded from the Ranking table and keep the preview label on."
         )
     incomp = sum(1 for r in runs if is_incomplete(r))
     if incomp:
@@ -941,7 +939,7 @@ def generate(
     trials = trials_table(runs)
     ranking = ranking_table(checked, verdicts=sub_verdicts)
     excl_note = excluded_note(checked, chain_failed, submissions_rejected=sub_rejected, submissions_unverified=sub_unverified)
-    scope = board_scope_note(checked)
+    scope = board_scope_note(checked, sub_verdicts)
     extra_issues = list(known_issues) if known_issues is not None else load_known_issues(results_dir)
     issues = known_issues_list(runs, checked, chain_failed, extra_issues)
     target_csv = csv_path if csv_path is not None else markdown_path.parent / CSV_NAME
@@ -972,7 +970,7 @@ def generate(
             matrix,
             trials,
             banner_text(gate),
-            ranking=ranking,
+            ranking=(ranking[0], [[html.unescape(c) for c in row] for row in ranking[1]]),  # undo _md_label: html_table escapes
             note=excl_note,
             scope_note=scope,
             known_issues=issues,

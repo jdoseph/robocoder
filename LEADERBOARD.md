@@ -2,7 +2,7 @@
 
 > **PREVIEW: this leaderboard is not final. Unmet conditions: Only salted held-out seeds are used (10 of 10 results used public-dev seeds); Every agent x task pair has k>=5 trials (10 of 10 agent x task pairs have fewer than 5 ranking-eligible trials); Every row records model, CLI version, budget and a hash-chained replay (10 of 10 rows lack provenance or a hash chain); robocoder verify reproduces every published row on a clean checkout (no published (ranking-eligible) rows to verify).**
 
-- met: Every grader audit passes (robocoder audit) (31/31 audit controllers ok)
+- met: Every grader audit passes (robocoder audit) (34/34 audit controllers ok)
 - UNMET: Only salted held-out seeds are used (10 of 10 results used public-dev seeds)
 - UNMET: Every agent x task pair has k>=5 trials (10 of 10 agent x task pairs have fewer than 5 ranking-eligible trials)
 - UNMET: Every row records model, CLI version, budget and a hash-chained replay (10 of 10 rows lack provenance or a hash chain)
@@ -56,6 +56,6 @@ _10 run(s) were graded under older or unknown task rules; run `robocoder regrade
 
 ## Known issues
 
-- Public round `r20261220` (`k=5`, salted seeds) is blocked on agent quota/auth on this host and has not yet produced ranked trials: `claude` hit its weekly usage limit (`HTTP 429 usage_limit_reached`, resets Dec 24, 2am Asia/Seoul, on both default and haiku models; also filed #110 because `claude_limit_text` classified weekly-limit 429s as `agent_error`), and `gemini` 0.73.0 (`~/.npm-global/bin/gemini`) has no authentication configured (exit code 41: no `~/.gemini/settings.json` and none of `GEMINI_API_KEY`, `GOOGLE_API_KEY`, or `GOOGLE_GENAI_USE_VERTEXAI` are set).
-- Re-run `ROUND_ID=r20261220 ROUND_AGENT=claude ROUND_TASKS=all ROUND_TRIALS=5 scripts/run_round.sh` once the Claude weekly limit resets (and run `ROUND_AGENT=gemini` once Gemini CLI auth is configured); the preview label stays on until every gate condition passes.
-- All 10 current row(s) in results/ are legacy/public-dev runs (pre-provenance, single-trial) and are excluded from the Ranking table; the preview banner remains active until a verified k>=5 salted round is published.
+- No verified public round has been published yet. Round `r20261220` (claude and gemini, k=5, salted seeds) has no published trials: the claude CLI hit its weekly usage limit on 2026-12-20, and the gemini agent quota is out until about 2026-12-27.
+- Claude weekly-limit errors were recorded as `agent_error` instead of `agent_limit` ([#110](https://github.com/jdoseph/robocoder/issues/110)); such trials are incomplete, not failures.
+- 10 of 10 row(s) in results/ are public-dev or legacy (no valid provenance or chain): they are excluded from the Ranking table and keep the preview label on.

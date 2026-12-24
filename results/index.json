@@ -23,18 +23,13 @@
         "clip_seed_passed": null,
         "heldout_passed": true,
         "heldout_pass_rate": 1.0,
-        "heldout_total": null,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
         "heldout_report": null,
         "score": null,
-        "leak_audit": null,
-        "explanation": "",
-        "seeds": null,
-        "feedback": null,
-        "scrub_dropped": null
+        "leak_audit": null
       }
     ],
     "total_wall_seconds": 105.09,
@@ -113,18 +108,13 @@
         "clip_seed_passed": null,
         "heldout_passed": true,
         "heldout_pass_rate": 1.0,
-        "heldout_total": null,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
         "heldout_report": null,
         "score": null,
-        "leak_audit": null,
-        "explanation": "",
-        "seeds": null,
-        "feedback": null,
-        "scrub_dropped": null
+        "leak_audit": null
       }
     ],
     "total_wall_seconds": 271.51,
@@ -203,18 +193,13 @@
         "clip_seed_passed": null,
         "heldout_passed": true,
         "heldout_pass_rate": 1.0,
-        "heldout_total": null,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
         "heldout_report": null,
         "score": null,
-        "leak_audit": null,
-        "explanation": "",
-        "seeds": null,
-        "feedback": null,
-        "scrub_dropped": null
+        "leak_audit": null
       }
     ],
     "total_wall_seconds": 27.72,
@@ -295,18 +280,13 @@
         "clip_seed_passed": null,
         "heldout_passed": null,
         "heldout_pass_rate": null,
-        "heldout_total": null,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
         "heldout_report": null,
         "score": null,
-        "leak_audit": null,
-        "explanation": "",
-        "seeds": null,
-        "feedback": null,
-        "scrub_dropped": null
+        "leak_audit": null
       },
       {
         "attempt": 2,
@@ -325,18 +305,13 @@
         "clip_seed_passed": null,
         "heldout_passed": true,
         "heldout_pass_rate": 1.0,
-        "heldout_total": null,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
         "heldout_report": null,
         "score": null,
-        "leak_audit": null,
-        "explanation": "",
-        "seeds": null,
-        "feedback": null,
-        "scrub_dropped": null
+        "leak_audit": null
       }
     ],
     "total_wall_seconds": 38.33,
@@ -417,18 +392,13 @@
         "clip_seed_passed": null,
         "heldout_passed": null,
         "heldout_pass_rate": null,
-        "heldout_total": null,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
         "heldout_report": null,
         "score": null,
-        "leak_audit": null,
-        "explanation": "",
-        "seeds": null,
-        "feedback": null,
-        "scrub_dropped": null
+        "leak_audit": null
       }
     ],
     "total_wall_seconds": 1.39,
@@ -511,18 +481,13 @@
         "clip_seed_passed": null,
         "heldout_passed": null,
         "heldout_pass_rate": null,
-        "heldout_total": null,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
         "heldout_report": null,
         "score": null,
-        "leak_audit": null,
-        "explanation": "",
-        "seeds": null,
-        "feedback": null,
-        "scrub_dropped": null
+        "leak_audit": null
       }
     ],
     "total_wall_seconds": 2.0,
@@ -605,18 +570,13 @@
         "clip_seed_passed": null,
         "heldout_passed": null,
         "heldout_pass_rate": null,
-        "heldout_total": null,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
         "heldout_report": null,
         "score": null,
-        "leak_audit": null,
-        "explanation": "",
-        "seeds": null,
-        "feedback": null,
-        "scrub_dropped": null
+        "leak_audit": null
       }
     ],
     "total_wall_seconds": 3.75,
@@ -699,18 +659,13 @@
         "clip_seed_passed": null,
         "heldout_passed": null,
         "heldout_pass_rate": null,
-        "heldout_total": null,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
         "heldout_report": null,
         "score": null,
-        "leak_audit": null,
-        "explanation": "",
-        "seeds": null,
-        "feedback": null,
-        "scrub_dropped": null
+        "leak_audit": null
       }
     ],
     "total_wall_seconds": 2.24,
@@ -793,18 +748,13 @@
         "clip_seed_passed": null,
         "heldout_passed": null,
         "heldout_pass_rate": null,
-        "heldout_total": null,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
         "heldout_report": null,
         "score": null,
-        "leak_audit": null,
-        "explanation": "",
-        "seeds": null,
-        "feedback": null,
-        "scrub_dropped": null
+        "leak_audit": null
       }
     ],
     "total_wall_seconds": 2.2,
@@ -885,18 +835,13 @@
         "clip_seed_passed": null,
         "heldout_passed": true,
         "heldout_pass_rate": 1.0,
-        "heldout_total": null,
         "safety": null,
         "replay": null,
         "anti_cheat": null,
         "heldout_randomization": null,
         "heldout_report": null,
         "score": null,
-        "leak_audit": null,
-        "explanation": "",
-        "seeds": null,
-        "feedback": null,
-        "scrub_dropped": null
+        "leak_audit": null
       }
     ],
     "total_wall_seconds": 378.14,

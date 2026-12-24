@@ -4,7 +4,7 @@
 
 > **PREVIEW: this leaderboard is not final. Unmet conditions: Only salted held-out seeds are used (10 of 10 results used public-dev seeds); Every agent x task pair has k>=5 trials (10 of 10 agent x task pairs have fewer than 5 ranking-eligible trials); Every row records model, CLI version, budget and a hash-chained replay (10 of 10 rows lack provenance or a hash chain); robocoder verify reproduces every published row on a clean checkout (no published (ranking-eligible) rows to verify).**
 
-- met: Every grader audit passes (robocoder audit) (31/31 audit controllers ok)
+- met: Every grader audit passes (robocoder audit) (34/34 audit controllers ok)
 - UNMET: Only salted held-out seeds are used (10 of 10 results used public-dev seeds)
 - UNMET: Every agent x task pair has k>=5 trials (10 of 10 agent x task pairs have fewer than 5 ranking-eligible trials)
 - UNMET: Every row records model, CLI version, budget and a hash-chained replay (10 of 10 rows lack provenance or a hash chain)

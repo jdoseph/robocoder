@@ -249,6 +249,35 @@ def test_board_scope_note_hidden_when_multiple_agents_ranked() -> None:
     assert board_scope_note([r1, r2]) == ""
 
 
+def test_outside_submissions_count_in_scope_note_and_html_labels_are_escaped_once(tmp_path: Path) -> None:
+    from robocoder.leaderboard import board_scope_note
+    from robocoder.submissions import write_verdicts_index
+    from tests.test_submissions_leaderboard import _verdict
+
+    own = _sample_run("a1", provenance=_prov(), chain={"version": 1, "head": "0" * 64})
+    outside = _verdict("sub_a", run_id="s1", agent="out|side & <co>", model="m1")
+    assert board_scope_note([own], [outside]) == ""  # two agents are ranked, so "claude only" would be false
+    assert "claude only" in board_scope_note([own], [replace(outside, run_id="a1")])  # our own row wins a reused run_id
+
+    idx = tmp_path / "verdicts" / "index.json"
+    write_verdicts_index([outside], idx)
+    results = tmp_path / "results"
+    results.mkdir()
+    md, page = tmp_path / "LEADERBOARD.md", tmp_path / "docs" / "index.html"
+    generate(results, md, page, verdicts_path=idx)
+    assert "out&#124;side &amp; &lt;co&gt; (m1)" in md.read_text(encoding="utf-8")
+    assert "<td>out|side &amp; &lt;co&gt; (m1)</td>" in page.read_text(encoding="utf-8")
+
+
+def test_known_issues_do_not_claim_all_rows_are_legacy_when_some_are_leak_flagged() -> None:
+    from robocoder.leaderboard import known_issues_list
+
+    public = _sample_run("p1", heldout_mode="public-dev")
+    leaked = _sample_run("l1", provenance=_prov(), chain={"version": 1}, leak_audit={"status": "flagged"})
+    issues = known_issues_list([public, leaked], [public, leaked])
+    assert any("1 of 2 row(s) in results/ are public-dev or legacy" in i for i in issues)
+
+
 def test_tampered_chain_gets_mismatch_in_runs_csv(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("ROBOCODER_HELDOUT_SALT", "0123456789abcdef" * 4)
     res = tmp_path / "results"
@@ -287,7 +316,8 @@ def test_preview_removed_only_when_all_gates_pass_and_legacy_only_known_issue(tm
     generate(leg_res, leg_md, leg_html, audit_ok=True, verify=False)
     leg_text = leg_md.read_text(encoding="utf-8")
     assert "PREVIEW" in leg_text
-    assert "All 1 current row(s) in results/ are legacy/public-dev" in leg_text
+    assert "1 of 1 row(s) in results/ are public-dev or legacy" in leg_text
+    assert "single-trial" not in leg_text  # never claim what the code did not compute
 
     # 2) k=5 salted, provenanced, chained, verified trials with audit_ok=True remove the preview banner
     res = tmp_path / "results"
