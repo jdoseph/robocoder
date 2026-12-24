@@ -3,8 +3,9 @@
 One worker at a time (MuJoCo/EGL and hide_salt_env are process-wide), backed by a bounded FIFO queue (cap MAX_QUEUE=5,
 then 429). The API key lives only on the HttpLlmAgent instance until its run completes or is cancelled: it is never
 written to disk by this module, never logged, and every event/snapshot/error that leaves the manager goes through
-redact_obj. Events are buffered (bounded) so an SSE client can resume with Last-Event-ID. Runs write to
-.robocoder/playground_runs/<run_id>/ only, never to results/index.json.
+redact_obj. A body with `"agent": "scripted"` is the keyless demo: the zero-action baseline, with no provider, model or
+network, on the same queue and solve() path. Events are buffered (bounded) so an SSE client can resume with
+Last-Event-ID. Runs write to .robocoder/playground_runs/<run_id>/ only, never to results/index.json.
 
 Cleanup: a new manager deletes run dirs left by an earlier process, unless another live server holds the flock on
 playground_runs/. After that expiry is lazy: there is no timer, so a finished run stays listed and on disk past
@@ -33,6 +34,7 @@ FINISHED_TTL_S = 3600.0
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$")
 RUN_ID_RE = re.compile(r"[0-9a-f]{48}")  # secrets.token_hex(24)
 BODY_KEYS = {"task_id", "provider", "model", "max_attempts"}
+DEMO_BODY_KEYS = {"task_id", "agent", "max_attempts"}
 # event type -> fields that may leave the server (solve()'s own run_id stays internal; ids here are server-minted)
 EVENT_FIELDS: dict[str, tuple[str, ...]] = {
     "queued": ("position",),
@@ -184,15 +186,20 @@ class RunManager:
     def validate(self, payload: dict) -> tuple[str, str, str, int]:
         from robocoder.agents.http_llm import ENDPOINTS
         from robocoder.tasks import TASKS
-        if set(payload) - BODY_KEYS:
+        demo = "agent" in payload
+        if set(payload) - (DEMO_BODY_KEYS if demo else BODY_KEYS):
             raise RunError(400, "unknown field")
+        if demo and payload["agent"] != "scripted":
+            raise RunError(400, "unknown agent")
         task_id, provider, model = payload.get("task_id"), payload.get("provider"), payload.get("model")
-        attempts = payload.get("max_attempts", 3)
+        attempts = payload.get("max_attempts", 1 if demo else 3)  # the scripted agent never changes its controller
         if not isinstance(task_id, str) or task_id not in TASKS:
             raise RunError(400, "unknown task")
-        if not isinstance(provider, str) or provider not in ENDPOINTS:
+        if demo:
+            provider, model = "scripted", "default"  # what the snapshot shows; "scripted" is never a valid provider in a body
+        elif not isinstance(provider, str) or provider not in ENDPOINTS:
             raise RunError(400, "unknown provider")
-        if not isinstance(model, str) or not MODEL_RE.fullmatch(model):
+        elif not isinstance(model, str) or not MODEL_RE.fullmatch(model):
             raise RunError(400, "bad model")
         if isinstance(attempts, bool) or not isinstance(attempts, int) or not 1 <= attempts <= MAX_ATTEMPTS:
             raise RunError(400, "bad max_attempts")
@@ -200,11 +207,17 @@ class RunManager:
 
     def start(self, payload: dict, api_key: str | None) -> Run:
         task_id, provider, model, attempts = self.validate(payload)
-        from robocoder.agents.http_llm import HttpLlmAgent
-        try:
-            agent = HttpLlmAgent(provider, model, api_key or "", transport=self.transport)
-        except ValueError:
-            raise RunError(400, "missing or malformed api key") from None
+        if provider == "scripted":
+            if api_key:
+                raise RunError(400, "the scripted agent takes no api key")
+            from robocoder.agents import make_agent
+            agent = make_agent(provider, model)
+        else:
+            from robocoder.agents.http_llm import HttpLlmAgent
+            try:
+                agent = HttpLlmAgent(provider, model, api_key or "", transport=self.transport)
+            except ValueError:
+                raise RunError(400, "missing or malformed api key") from None
         self._expire()
         with self._lock:
             if self.active is None:
@@ -270,7 +283,7 @@ class RunManager:
 
     # --- worker
     def _execute(self, run: Run, agent: Any) -> tuple[str, str | None, dict[str, Any] | None, list[dict]]:
-        key = agent.secrets
+        key = tuple(getattr(agent, "secrets", ()))  # the scripted agent has none
         final: list[dict] = []
 
         def on_event(ev: dict) -> None:

@@ -403,3 +403,78 @@ def test_run_dir_parents_are_private(mk, tmp_path):
     wait_done(srv, d["run_id"])
     base = tmp_path / ".robocoder" / "playground_runs"
     assert (base.stat().st_mode & 0o777) == 0o700
+
+
+# --- keyless demo: the scripted agent (W6a) -----------------------------------------------------------------
+
+DEMO = {"agent": "scripted", "task_id": "cartpole_balance"}
+
+
+def test_keyless_demo_finishes_offline_and_writes_only_its_run_dir(mk, tmp_path, monkeypatch):
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("ROBOCODER_HELDOUT_REPORTS_DIR", str(tmp_path / "heldout"))
+    outside, real_connect = [], socket.socket.connect
+
+    def connect(sock, address):  # the test client's own loopback connections are the only ones allowed
+        if sock.family != socket.AF_UNIX and address[0] != "127.0.0.1":
+            outside.append(address)
+            raise OSError("no network in this test")
+        return real_connect(sock, address)
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    t = FakeTransport()
+    srv = mk(t)
+    before = {p for p in tmp_path.rglob("*")}
+    status, d = start_run(srv, body=DEMO, key="")
+    assert status == 202
+    ev = sse(srv, d["run_id"])
+    assert ev[0][1] == "run_started" and ev[0][2]["agent"] == "scripted"
+    assert "eval_done" in [e[1] for e in ev] and ev[-1][1] == "run_finished"
+    snap = wait_done(srv, d["run_id"])
+    assert snap["status"] == "finished" and snap["error"] is None
+    assert (snap["kind"], snap["provider"], snap["model"], snap["max_attempts"]) == ("run", "scripted", "default", 1)
+    assert snap["summary"]["attempts_used"] == 1 and snap["summary"]["solved"] is False  # the baseline does nothing
+    assert t.calls == 0 and outside == []
+    run_dir = tmp_path / ".robocoder" / "playground_runs" / d["run_id"]
+    new = {p for p in tmp_path.rglob("*")} - before - {run_dir, *run_dir.parents}
+    assert new and all(p.is_relative_to(run_dir) for p in new)
+    saved = [json.loads(p.read_text()) for p in (run_dir / "results").rglob("*.json")]
+    assert any(isinstance(r, dict) and r.get("agent") == "scripted" for r in saved)
+
+
+def test_demo_waits_in_the_same_queue_as_llm_runs(mk):
+    gate = threading.Event()
+    t = FakeTransport(gate=gate)
+    srv = mk(t)
+    try:
+        _, first = start_run(srv)
+        assert t.started.wait(10)
+        status, demo = start_run(srv, body=DEMO, key="")
+        assert status == 202
+        snap = json.loads(req(srv, "GET", f"/api/runs/{demo['run_id']}")[2])
+        assert snap["status"] == "queued" and snap["position"] == 1
+    finally:
+        gate.set()
+    assert sse(srv, demo["run_id"])[-1][1] == "run_finished"
+    assert wait_done(srv, demo["run_id"])["status"] == "finished"
+    assert wait_done(srv, first["run_id"])["summary"]["solved"] is True
+
+
+@pytest.mark.parametrize("body,reason", [
+    ({**DEMO, "agent": "claude"}, "unknown agent"), ({**DEMO, "agent": None}, "unknown agent"),
+    ({**DEMO, "agent": ["scripted"]}, "unknown agent"), ({**BODY, "agent": "scripted"}, "unknown field"),
+    ({**DEMO, "api_key": "x"}, "unknown field"), ({**DEMO, "task_id": "nope"}, "unknown task"),
+    ({**DEMO, "max_attempts": 9}, "bad max_attempts"),
+])
+def test_bad_demo_bodies_rejected(mk, body, reason):
+    srv = mk(FakeTransport())
+    assert start_run(srv, body=body, key="") == (400, {"error": reason})
+    assert srv.manager.runs == {}
+
+
+def test_demo_refuses_an_api_key_and_never_echoes_it(mk):
+    srv = mk(FakeTransport())
+    status, d = start_run(srv, body=DEMO)
+    assert (status, d) == (400, {"error": "the scripted agent takes no api key"})
+    assert srv.manager.runs == {}
