@@ -174,10 +174,9 @@ def draft_with_keywords(goal: str, rig: str | None = None) -> Draft:
     if (robot := _robot(rig)) is not None:
         return _draft_for_robot(goal, robot)
     notes: list[str] = []
-    push = bool(_PUSH.search(goal))
-    if push and rig == "arm_reach":
+    if rig == "arm_reach" and _words(goal) & _GOAL_WORDS["push"]:
         raise DraftError("arm_reach has nothing to push; use the block_push rig")
-    push = push or rig == "block_push"
+    push = rig == "block_push" if rig else bool(_PUSH.search(goal))
     rig, g = ("block_push", "push") if push else ("arm_reach", "reach")
     words = _words(goal)
     tol = 0.05 if push else 0.03
@@ -219,8 +218,9 @@ def draft_with_keywords(goal: str, rig: str | None = None) -> Draft:
 
 
 # Menagerie robots. Anything this cannot place raises DraftError: the user named the robot, so no other task is offered.
-_SECONDS = _NUM + r"\s*(?:s|secs?|seconds?)\b"
-_LENGTH = _NUM + r"\s*(mm|cm|m|met(?:er|re)s?)\b(?!\s*/)"  # not m/s
+_SECONDS = r"(?<![\w.])" + _NUM + r"\s*(?:s|secs?|seconds?)\b"
+_LENGTH = r"(?<![\w.])" + _NUM + r"\s*(mm|cm|m|met(?:er|re)s?)\b(?!\s*/)"  # not m/s
+_UNREAD = re.compile(r"(?<![a-z])[-+.]?\d\S*", re.I)  # a number, but not the one in "go2"
 _ROBOT_NEAR = re.compile(r"\bwithin\s+" + _LENGTH, re.I)
 _ROBOT_HOLD = re.compile(r"\bfor\s+(?:at\s+least\s+)?" + _SECONDS, re.I)
 _ROBOT_TIME, _ROBOT_DIST = re.compile(_SECONDS, re.I), re.compile(_LENGTH, re.I)
@@ -283,6 +283,8 @@ def _draft_for_robot(text: str, robot: catalog.RobotEntry) -> Draft:
 
     point, near = take(_POINT, "point"), take(_ROBOT_NEAR, "tolerance")
     hold, limit, dist = take(_ROBOT_HOLD, "hold time"), take(_ROBOT_TIME, "time limit"), take(_ROBOT_DIST, "distance")
+    if unread := _UNREAD.search(text):
+        raise DraftError(f"cannot read {unread[0]!r}; use plain numbers: (x, y, z), 2 m, within 5 cm, 3 seconds")
     words = _words(text)
     goal = _robot_goal(words, robot, notes)
     seconds = float(hold[1]) if hold else 0.0
@@ -331,9 +333,12 @@ def _robot_target(goal: str, words: set[str], robot: catalog.RobotEntry, start: 
         return [float(point[1]), float(point[2]), start[2] if point[3] is None else float(point[3])]
     way = [sum(axis[i] for keys, axis in _AXES if words & keys) for i in range(3)]
     if goal == "push" or (goal == "move_to" and robot.category != "drone"):
-        way[2] = 0  # stays on the floor
+        if way[2] and not any(way[:2]):
+            raise DraftError(f"goal {goal} stays on the floor; it cannot go up or down")
+        way[2] = 0
     if robot.category == "drone" and dist is not None and not any(way[:2]) and way[2] >= 0:
-        return [0.0, 0.0, dist]  # "hover at 1.5 m": a height, not a distance
+        notes.append(f"read {dist:g} m as the height above the floor")  # "hover at 1.5 m"
+        return [0.0, 0.0, dist]
     if goal == "grasp_lift":
         way[2] = 1
     if not any(way):

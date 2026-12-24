@@ -327,6 +327,11 @@ def test_default_tolerance_does_not_swallow_a_short_distance(robots):
     ("unitree_go2", "walk 2 m forward and 1 m left", "more than one"),
     ("robotstudio_so101", "push the cube from (0.2, 0, 0.02) to (0.3, 0.1, 0.02)", "more than one"),
     ("unitree_go2", "do a backflip", "no goal word"),
+    ("unitree_go2", "move 2 m up", "up or down"),
+    ("unitree_go2", "walk to (+1.0, 0.5)", "cannot read"),
+    ("unitree_go2", "walk .5 m forward", "cannot read"),
+    ("unitree_go2", "walk 1.5 km", "cannot read"),
+    ("robotstudio_so101", "push the cube to (1e308, 0, 0)", "cannot read"),
     ("nope", "walk", "unknown Menagerie robot"),
 ])
 def test_keywords_refuse_rather_than_guess(robots, rid, text, msg):
@@ -345,6 +350,14 @@ def test_builtin_rig_can_be_forced():
         draft("push the block", rig="arm_reach")
     with pytest.raises(DraftError, match="unknown rig"):
         draft("reach", rig="so101")
+
+
+def test_a_height_is_named_as_such(robots):
+    assert any("height" in n for n in draft("move 2 m up", rig="menagerie:skydio_x2").notes)
+
+
+def test_arm_reach_may_be_told_to_reach_a_box():
+    assert draft("reach the box at (0.3, 0.0, 0.3)", rig="arm_reach").spec.target == (0.3, 0.0, 0.3)
 
 
 def test_missing_robot_stops_before_the_model_is_called(robots, tmp_path, monkeypatch):

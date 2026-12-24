@@ -901,7 +901,7 @@ def main(argv: list[str] | None = None) -> int:
     p_draft.add_argument("--rig", default=None, help="arm_reach, block_push or menagerie:<robot> (downloaded if not cached); default: arm_reach or block_push, chosen from the goal")
     who = p_draft.add_mutually_exclusive_group()
     who.add_argument("--drafter", default=None, help="claude, agy, anthropic, openai (the last two need their API key in the environment) or keywords (no LLM); default: the first API key found, else keywords")
-    who.add_argument("--offline", action="store_true", help="never call an LLM; same as --drafter keywords")
+    who.add_argument("--offline", action="store_true", help="never call an LLM; same as --drafter keywords (a Menagerie --rig is still downloaded if not cached)")
     p_draft.add_argument("--model", default=None, help="model id for the LLM path")
     p_draft.set_defaults(func=cmd_spec_draft)
 
