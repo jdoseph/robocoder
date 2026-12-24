@@ -177,3 +177,30 @@ def test_http_key_never_leaks(fail, capfd, caplog) -> None:
     out, errout = capfd.readouterr()
     assert "[REDACTED]" in str(err.value)
     assert CANARY not in str(err.value) + out + errout + caplog.text
+
+
+@pytest.mark.parametrize("provider,body", [
+    ("anthropic", {"content": []}),
+    ("openai", {"choices": [{"message": {"content": None, "refusal": "no"}}]}),
+])
+def test_empty_http_reply_is_an_error(provider, body) -> None:
+    agent = HttpLlmAgent(provider, "m", CANARY, transport=lambda *a: (200, json.dumps(body).encode()))
+    with pytest.raises(RuntimeError, match="no text reply"):
+        complete_text(agent, "s", "u")
+
+
+@pytest.mark.parametrize("bad", ["\0", "\ud800"])
+@pytest.mark.parametrize("name", ["claude", "agy"])
+def test_text_a_cli_cannot_receive_is_refused(name, bad, fake_cli) -> None:
+    fake_cli(name, _print({"type": "result", "result": "x", "status": "SUCCESS", "response": "x"}))
+    for system, user in (("s", f"u{bad}"), (f"s{bad}", "u")):
+        with pytest.raises(DraftError, match="prompt"):
+            complete_text(make_agent(name, "default", jail="none"), system, user)
+
+
+def test_every_passed_credential_is_redacted_but_settings_are_not(fake_cli, monkeypatch) -> None:
+    monkeypatch.setenv("AGY_PASSWORD", "hunter2-hunter2")
+    monkeypatch.setenv("AGY_ACCESS_CODE", "plain-code-123")
+    monkeypatch.setenv("AGY_MODEL", "some-model-name")
+    fake_cli("agy", _print({"status": "SUCCESS", "response": "hunter2-hunter2 plain-code-123 some-model-name"}))
+    assert complete_text(make_agent("agy", "default", jail="none"), "s", "u") == "[REDACTED] [REDACTED] some-model-name"

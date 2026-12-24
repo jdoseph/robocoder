@@ -20,8 +20,9 @@ from robocoder.egress import hosts_for
 from robocoder.redact import redact
 from robocoder.specdraft import DraftError
 
-_CREDENTIAL_NAME = re.compile(r"KEY|TOKEN|AUTH|SECRET")
-MIN_SECRET_CHARS = 8  # shorter values (flags such as AGY_AUTH=1) would redact ordinary text
+# Of the variables an adapter passes to its CLI, only these are settings; any other value is treated as a credential.
+_SETTING_NAME = re.compile(r"MODEL|URL|DIR|_USE_")
+MIN_SECRET_CHARS = 8  # shorter values (flags such as AGY_X=1) would redact ordinary text
 
 
 def _claude_reply(doc: dict) -> object:
@@ -37,7 +38,7 @@ def _run(agent: ClaudeAgent | AgyAgent, cmd: list[str], stdin_text: str | None, 
     if agent.model != "default":
         cmd += ["--model", agent.model]
     secrets = [v for k, v in os.environ.items()
-               if len(v) >= MIN_SECRET_CHARS and _CREDENTIAL_NAME.search(k) and _env_allowed(k, env_allow)]
+               if len(v) >= MIN_SECRET_CHARS and not _SETTING_NAME.search(k) and _env_allowed(k, env_allow)]
     with tempfile.TemporaryDirectory(prefix="robocoder-complete-") as workdir:
         run = run_cli_ex(cmd, Path(workdir), timeout, jail=agent.jail, ro_binds=binds[0], rw_binds=binds[1],
                          stdin_text=stdin_text, env_allow=env_allow, egress_hosts=hosts_for(agent))
@@ -51,13 +52,20 @@ def _run(agent: ClaudeAgent | AgyAgent, cmd: list[str], stdin_text: str | None, 
 
 
 def complete_text(agent: object, system: str, user: str, timeout: float = 60.0) -> str:
-    """The agent's plain-text reply. DraftError: this agent has no text-only mode. RuntimeError (redacted): the call failed."""
-    if "\0" in system or "\0" in user:
-        raise DraftError("the prompt contains a NUL character")
+    """The agent's plain-text reply. DraftError: no text-only mode, or unsendable text. RuntimeError (redacted): the call failed."""
+    try:
+        bad = b"\0" in (system + user).encode()
+    except UnicodeEncodeError:  # lone surrogate, possible in JSON input
+        bad = True
+    if bad:
+        raise DraftError("the prompt contains characters that cannot be sent (NUL or a lone surrogate)")
     if isinstance(agent, HttpLlmAgent):
         agent = copy.copy(agent)  # same key and transport; only this call gets the timeout
         agent._timeout = timeout
-        return redact(agent.complete(system, user), agent.secrets)
+        reply = redact(agent.complete(system, user), agent.secrets)
+        if not reply.strip():
+            raise RuntimeError(f"{agent.name} gave no text reply")
+        return reply
     if isinstance(agent, ClaudeAgent):
         # --allowedTools "" only pre-approves nothing; --tools "" and --strict-mcp-config are what remove the tools.
         # The user text goes through stdin: as an argument, text starting with "-" would be read as a flag.
