@@ -223,24 +223,20 @@ def _progress(history: Sequence[Sample]) -> float:
     lift_i = _last_lift_index(history)
 
     if _is_resting_on_base(last) and lift_i is not None:
-        carried_over = any(
-            is_grasped(s) and xy_distance(s) < STACK_XY_TOL + 0.025 for s in history[lift_i + 1 :]
-        )
-        if carried_over:
-            if is_stacked(last):
-                streak_start = last.t
-                for sample in reversed(history):
-                    if not is_stacked(sample):
-                        break
-                    streak_start = sample.t
-                hold_frac = min(max(0.0, last.t - streak_start) / HOLD_TIME, 1.0)
-                stage_val = 5.0 + 0.3 + 0.7 * hold_frac
-            else:
-                released_frac = 1.0 if is_released(last) else 0.0
-                spd = max(float(np.linalg.norm(ol["cube_a_vel"])), float(np.linalg.norm(ol["cube_b_vel"])))
-                still_frac = 1.0 if spd < SPEED_TOL else float(np.clip(1.0 - (spd - SPEED_TOL) / 0.2, 0.0, 1.0))
-                stage_val = 5.0 + 0.3 * (0.6 * released_frac + 0.4 * still_frac)
-            return float(np.clip(stage_val / n_stages, 0.0, 0.99))
+        if is_stacked(last):
+            streak_start = last.t
+            for sample in reversed(history):
+                if not is_stacked(sample):
+                    break
+                streak_start = sample.t
+            hold_frac = min(max(0.0, last.t - streak_start) / HOLD_TIME, 1.0)
+            stage_val = 5.0 + 0.3 + 0.7 * hold_frac
+        else:
+            released_frac = 1.0 if is_released(last) else 0.0
+            spd = max(float(np.linalg.norm(ol["cube_a_vel"])), float(np.linalg.norm(ol["cube_b_vel"])))
+            still_frac = 1.0 if spd < SPEED_TOL else float(np.clip(1.0 - (spd - SPEED_TOL) / 0.2, 0.0, 1.0))
+            stage_val = 5.0 + 0.3 * (0.6 * released_frac + 0.4 * still_frac)
+        return float(np.clip(stage_val / n_stages, 0.0, 0.99))
 
     if is_grasped(last):
         d_xy = xy_distance(last)

@@ -489,6 +489,17 @@ def test_progress_edge_cases_and_nonfinite_guard() -> None:
     assert p_retouch > 0.80, p_retouch
 
 
+def test_progress_credits_every_history_check_would_pass() -> None:
+    """check() needs a valid lift plus a held stack; progress() must not score such a history as 'approach'."""
+    task = _task()
+    assert task.progress is not None
+    lifted = _sample(1.0, za=0.055, xy_d=0.15, ca=(1.0, 1.0, 0.0), ab=0.0)
+    stacked = [_sample(2.0 + 0.02 * i, za=0.0375, xy_d=0.005, ab=1.0) for i in range(27)]
+    history = [_sample(0.0, za=0.0125, xy_d=0.18, ab=0.0), lifted, *stacked]
+    assert task.check(history).status == "passed"
+    assert task.progress(history) == pytest.approx(0.99)
+
+
 # ---------------------------------------------------------------------------
 # 6. Reference controller unreachable from agent sandbox & attempt workdir
 # ---------------------------------------------------------------------------
