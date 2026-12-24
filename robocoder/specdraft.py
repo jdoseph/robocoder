@@ -5,6 +5,7 @@ CustomTaskSpec.from_json + validate_gate. The English shown for confirmation is 
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from dataclasses import dataclass
@@ -255,9 +256,9 @@ def _robot_goal(words: set[str], robot: catalog.RobotEntry, notes: list[str]) ->
     able = [g for g in named if g in robot.allowed_goals]
     if named and not able:
         raise DraftError(f"{robot.display_name} cannot {named[0]}; its goals are: {', '.join(robot.allowed_goals)}")
-    goal = able[0] if able else robot.allowed_goals[0]
     if not able:
-        notes.append(f"no goal word found: used {goal}")
+        raise DraftError(f"no goal word found; {robot.display_name} can: {', '.join(robot.allowed_goals)}")
+    goal = able[0]
     if left := [g for g in named if g != goal]:
         notes.append(f"only {goal} was drafted, not {', '.join(left)}")
     return goal
@@ -295,7 +296,8 @@ def _draft_for_robot(text: str, robot: catalog.RobotEntry) -> Draft:
     else:
         start, step = _robot_start(goal, words, robot, raw)
         raw["target"] = _robot_target(goal, words, robot, start, step, point, metres(dist) if dist else None, notes)
-        raw["tolerance"] = metres(near) if near else _ROBOT_TOL[goal]
+        # At most half the distance asked for, or a short move would already count as done.
+        raw["tolerance"] = metres(near) if near else min(_ROBOT_TOL[goal], metres(dist) / 2 if dist else math.inf)
     try:
         if hold:
             check = CustomTaskSpec.from_json(json.dumps(raw)).to_dict()["check"]

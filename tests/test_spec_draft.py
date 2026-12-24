@@ -315,12 +315,18 @@ def test_keywords_read_tolerance_hold_and_time_limit(robots):
     assert (d.spec.check["op"], d.spec.check["seconds"]) == ("held_for", 1.0)
 
 
+def test_default_tolerance_does_not_swallow_a_short_distance(robots):
+    d = draft("push the box away 5 cm", rig="menagerie:robotstudio_so101")
+    assert (d.spec.target, d.spec.tolerance) == ((0.3, 0.0, 0.02), 0.025)
+
+
 @pytest.mark.parametrize("rid, text, msg", [
     ("shadow_hand", "walk forward", "cannot move_to"),
     ("unitree_go2", "walk to (9, 0, 0.3)", "workspace"),  # an explicit point is never replaced
     ("unitree_go2", "stand at (1, 0, 0.3)", "takes no target"),
     ("unitree_go2", "walk 2 m forward and 1 m left", "more than one"),
     ("robotstudio_so101", "push the cube from (0.2, 0, 0.02) to (0.3, 0.1, 0.02)", "more than one"),
+    ("unitree_go2", "do a backflip", "no goal word"),
     ("nope", "walk", "unknown Menagerie robot"),
 ])
 def test_keywords_refuse_rather_than_guess(robots, rid, text, msg):
