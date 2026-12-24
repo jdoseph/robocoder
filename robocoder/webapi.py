@@ -402,7 +402,10 @@ def spec_draft_response(payload: dict[str, Any], keys: list[str], transport: Tra
         def completer(system: str, user: str) -> str:
             _SPEC_CHECK_LOCK.release()  # held by the `with` below for the gate; do not hold it while the model answers
             try:
-                return complete_text(agent, system, user, timeout=60.0)
+                reply = complete_text(agent, system, user, timeout=60.0)
+                if keys[0] in re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), reply):
+                    raise RuntimeError("the model's reply contained the api key")  # JSON-escaped, so not redacted above
+                return reply
             finally:
                 _SPEC_CHECK_LOCK.acquire()
 

@@ -523,6 +523,11 @@ def test_spec_draft_never_returns_or_logs_the_key(srv, monkeypatch, capsys):
     st, data = draft_post(srv, ask, key=KEY)
     assert st == 400 and "rejected after 3 attempts" in data["error"] and KEY not in data["error"]
 
+    escaped = json.dumps({**ARM_GOOD, "rig": "q" * 260 + KEY}).replace(KEY, f"\\u{ord(KEY[0]):04x}{KEY[1:]}")
+    Provider(srv, *[(200, escaped)] * 3)  # hidden from plain redaction, then cut by the drafter's 300-character limit
+    st, data = draft_post(srv, ask, key=KEY)
+    assert (st, data) == (502, {"error": "the model's reply contained the api key"})
+
     st, data = draft_post(srv, {**ask, "rig": KEY}, key=KEY)  # the key pasted into the wrong field too
     assert st == 400 and "unknown rig" in data["error"] and KEY not in data["error"]
 
