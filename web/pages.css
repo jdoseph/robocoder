@@ -1,7 +1,6 @@
 /* Shared styles for web-first pages and UI kit (docs/WEB_FIRST.md W0). Strict CSP: no inline styles anywhere. */
 
-[tabindex="-1"]:focus-visible,
-h1.kbd-focus:focus {
+[tabindex="-1"]:focus-visible {
   outline: 3px solid var(--ink);
   outline-offset: 2px;
 }

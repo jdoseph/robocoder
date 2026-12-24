@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 const python = process.env.ROBOCODER_PYTHON || "python3";
 const repo = resolve(import.meta.dirname, "..", "..");
 const PAGE = `/web/index.html?data=${encodeURIComponent("/web/fixtures/workbench.json")}`;
-const SERVER_PAGES = ["#/jobs", "#/job/demo-job-1", "#/tasks/new", "#/eval", "#/suites", "#/integrity", "#/settings"];
+const SERVER_PAGES = ["#/start", "#/jobs", "#/job/demo-job-1", "#/tasks/new", "#/eval", "#/suites", "#/integrity", "#/settings"];
 const NOTE = /require robocoder serve/;
 
 let proc;
@@ -74,8 +74,6 @@ for (const staticServer of [true, false]) {
         expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), hash).toBeLessThanOrEqual(0);
         page.off("response", count);
       }
-      await page.goto(url("#/start"));
-      await expect(page.locator("#app .wf-placeholder-body")).toHaveText(/^This page will .+ Until then, /);
       expect(errs).toEqual([]);
     });
 
@@ -102,6 +100,11 @@ for (const staticServer of [true, false]) {
       await expect(h1).toHaveText(/Leaderboard/);
       await expect(h1).toBeFocused();
       expect(await ring(h1), "after Enter on a link").toBe("3px");
+      // Clicking that same heading later is mouse use: no ring.
+      await page.locator("#source").evaluate(() => document.activeElement.blur());
+      await h1.click();
+      await expect(h1).toBeFocused();
+      expect(await ring(h1), "click on the heading itself").toBe("none");
       await page.locator(".brand").focus();
       await page.keyboard.press("Tab");
       const button = page.locator("#drawer-toggle");

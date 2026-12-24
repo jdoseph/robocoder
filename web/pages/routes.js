@@ -18,6 +18,7 @@ export const ROUTES = [
     placeholder: {
       heading: "First run",
       body: "This page will offer a demo run that needs no API key. Until then, start a run with your own model and key, or view the saved runs.",
+      needsServer: true,
       actionHref: "#/new",
       actionLabel: "Start a run",
       secondaryHref: "#/",
@@ -152,7 +153,7 @@ export const ROUTES = [
     load: null,
     placeholder: {
       heading: "Setup and health",
-      body: "This page will check agents, the environment lock, the sandbox jail and the held-out salt. Until then, use the robocoder agents and env-check commands.",
+      body: "This page will check agents, the environment lock, the sandbox jail and the held-out salt. Until then, the robocoder agents, env-check and heldout-salt commands cover all but the jail.",
       needsServer: true,
       actionHref: "#/",
       actionLabel: "Back to runs",
