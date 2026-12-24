@@ -46,14 +46,7 @@ export const ROUTES = [
     pattern: /^\/jobs\/?$/,
     nav: null,
     title: "Jobs — robocoder",
-    load: null,
-    placeholder: {
-      heading: "Jobs",
-      body: "This page will list live and queued runs, evaluations, audits and regrades. Until then, a run you start from New run shows its progress on its own page.",
-      needsServer: true,
-      actionHref: "#/new",
-      actionLabel: "New run",
-    },
+    load: () => import("./jobs.js"),
   },
   {
     name: "job",

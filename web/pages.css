@@ -260,6 +260,120 @@ h1[tabindex="-1"]:not(.kbd-focus):focus {
   color: var(--fail-ink);
 }
 
+/* Jobs list (#/jobs) */
+.jobs-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+.jobs-body:empty {
+  display: none;
+}
+
+.card.jobs {
+  flex: 1;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-content: start;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 24px;
+  overflow: auto;
+}
+
+.jobs > .foreman {
+  width: 40px;
+  grid-row: 1 / 3;
+}
+
+.jobs h1 {
+  margin: 0;
+  font: 700 22px/1.25 var(--font);
+  color: var(--ink);
+}
+
+.jobs > [role="status"] {
+  grid-column: 2;
+  margin: 0;
+}
+
+.jobs > .wf-actions {
+  grid-area: 1 / 3 / 3 / 4;
+}
+
+.jobs > .jobs-body {
+  grid-column: 1 / -1;
+  display: block;
+  margin-top: 16px;
+}
+
+#jobs-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+#jobs-list li + li {
+  border-top: 1px solid var(--line);
+}
+
+#jobs-list a {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 12px;
+  align-items: center;
+  padding: 12px;
+  border-radius: 10px;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+#jobs-list a:hover {
+  background: var(--bg);
+}
+
+#jobs-list a:focus-visible {
+  outline-offset: -3px; /* the card scrolls and would cut it off */
+}
+
+.job-task {
+  font: 500 15px var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.job-status {
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.job-status[data-look="running"] {
+  background: var(--accent-tint);
+}
+
+.job-status[data-look="ok"] {
+  background: var(--pass-tint);
+  color: var(--pass-ink);
+}
+
+.job-status[data-look="error"] {
+  background: var(--fail-tint);
+  color: var(--fail-ink);
+}
+
+.job-sub {
+  grid-column: 1 / -1;
+  font-size: 14px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 /* Fixture layout helper (used by web/fixtures/ui-kit.html) */
 .wf-fixture {
   max-width: 720px;
@@ -297,6 +411,17 @@ h1[tabindex="-1"]:not(.kbd-focus):focus {
   .wf-placeholder,
   .wf-empty {
     padding: 24px 16px;
+  }
+
+  .card.jobs {
+    grid-template-columns: auto 1fr;
+    padding: 16px;
+  }
+
+  .jobs > .wf-actions {
+    grid-area: auto / 1 / auto / -1;
+    justify-content: start;
+    margin-top: 8px;
   }
 
   .scene3d.with-foreman {

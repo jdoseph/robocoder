@@ -86,7 +86,15 @@ Side-by-side comparison of two agents on one task, accounts, and syntax highligh
 
 ## Web-first
 
-Owner request of 2026-12-20: every CLI flow must be reachable from the web app. [WEB_FIRST.md](WEB_FIRST.md) has the CLI-vs-web parity table, the UI principles with sources, the target pages (`#/start`, `#/jobs`, `#/tasks`, `#/eval`, `#/suites`, `#/integrity`, `#/settings`) and the build slices. Slices W0a-W0c are built: central route table with per-route titles and `h1` focus (`web/pages/routes.js`), shared UI kit (`web/pages/ui.js` `emptyState`/`errorSummary`/`statusLine` and `web/pages.css`), and `#/new` moved out of `workbench.js` into `web/pages/new.js`. The remaining pages and backend slices are planned; the existing run viewer and leaderboard content stay.
+Owner request of 2026-12-20: every CLI flow must be reachable from the web app. [WEB_FIRST.md](WEB_FIRST.md) has the CLI-vs-web parity table, the UI principles with sources, the target pages (`#/start`, `#/jobs`, `#/tasks`, `#/eval`, `#/suites`, `#/integrity`, `#/settings`) and the build slices. Slices W0a-W0c are built: central route table with per-route titles and `h1` focus (`web/pages/routes.js`), shared UI kit (`web/pages/ui.js` `emptyState`/`errorSummary`/`statusLine` and `web/pages.css`), and `#/new` moved out of `workbench.js` into `web/pages/new.js`. The jobs list (W5a) is built, see below. The remaining pages and backend slices are planned; the existing run viewer and leaderboard content stay.
+
+### Jobs (`#/jobs`, `web/pages/jobs.js`)
+
+- Lists the jobs of `GET /api/runs` newest first: task, status in words (`Queued, position 2`, `Running`, `Finished, solved`, `Finished, not solved`, `Cancelled`, `Error: <type>`), provider, model and attempts. Each row links to `#/job/<id>`, a placeholder until W5b. The list does not update by itself: Refresh reads it again and keeps focus, and a `role="status"` line gives the count and the time.
+- Expired jobs are left out. The server lists a finished job past its 1 h TTL until the next `GET /api/runs/<id>`, and the list has no finish time to filter on. So when any job is done the page asks for one job, which makes the server drop every expired one, and reads the list again. It picks a waiting or running job if there is one; if all jobs are done and the newest has expired, the browser console shows one 404.
+- No jobs: a short text and New run. Under `--allow-non-loopback` (403) and when the list cannot be loaded: what to do. Under the static `web/server.mjs`: read-only text, with no call to `/api/runs`.
+- Nothing in the header links here yet; the page opens by address or from "Back to jobs" on `#/job/<id>`.
+- Spec `tests/jobs.spec.mjs` (1440 and 390 px, keyboard only, expiry against the real server with a short TTL).
 
 ## Docs page on a phone
 
