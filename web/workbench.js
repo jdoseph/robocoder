@@ -1,7 +1,7 @@
 // robocoder Workbench (version B): shared shell routes, Run screen, Leaderboard screen, new-run form.
 // Spec: docs/design/workbench-B.md. Safety: no inline script/style, every string goes in as a text node (el()), same-origin URLs only.
 // Routes live in web/pages/routes.js.
-import { parseHash, renderPlaceholder } from "./pages/routes.js";
+import { parseHash, renderNotFound, renderPlaceholder } from "./pages/routes.js";
 import { foreman, runState, setState as setForeman } from "./mascot.js";
 import { mount as mountForeman3d } from "./foreman3d.js";
 
@@ -282,13 +282,13 @@ function runScreen(ctx, id, params) {
   const allItems = () => [...live.runs.map(normLive).reverse(), ...saved];
   const items = allItems();
   if (!items.length) {
-    ctx.app.replaceChildren(el("section", { class: "card solo", id: "no-runs" }, el("h1", {}, "No runs yet."), el("a", { class: "btn primary", href: "#/new" }, "New run")));
+    ctx.app.replaceChildren(el("section", { class: "card solo", id: "no-runs" }, ctx.figure("sleepy", "idle", 120), el("h1", {}, "No runs yet."), el("a", { class: "btn primary", href: "#/new" }, "New run")));
     return;
   }
   if (id === "live") live.alias ??= live.runs.at(-1) ?? null;
   const cur = items.find((x) => (id === "live" ? x.live && x.live === live.alias : x.id === id)) || (id == null ? items[0] : null);
   if (!cur) {
-    ctx.app.replaceChildren(el("section", { class: "card solo" }, el("h1", {}, `No run ${id}`), el("a", { class: "btn", href: "#/" }, "Back to runs")));
+    ctx.app.replaceChildren(el("section", { class: "card solo" }, ctx.figure("confused", "fail", 120), el("h1", {}, `No run ${id}`), el("a", { class: "btn", href: "#/" }, "Back to runs")));
     return;
   }
   const here = id ?? cur.id; // links within this run keep its path, so they do not count as a new page
@@ -493,7 +493,7 @@ function leaderboardScreen(ctx, params) {
   const { el, runs } = ctx;
   ctx.setNav("leaderboard");
   if (!runs.length) {
-    ctx.app.replaceChildren(el("section", { class: "card solo", id: "no-results" }, el("h1", {}, "No results yet."), el("a", { class: "btn primary", href: "#/new" }, "Start a run")));
+    ctx.app.replaceChildren(el("section", { class: "card solo", id: "no-results" }, ctx.figure("sleepy", "idle", 120), el("h1", {}, "No results yet."), el("a", { class: "btn primary", href: "#/new" }, "Start a run")));
     return;
   }
   const conds = ctx.gate(runs);
@@ -505,7 +505,9 @@ function leaderboardScreen(ctx, params) {
   const selected = stats.find((s) => s.a === params.get("agent")) || stats[0];
 
   const dl = el("a", { class: "btn", id: "download", href: ctx.dataUrl ? ctx.dataUrl.href : "#", download: "index.json" }, "Download results");
-  const blocks = [el("div", { class: "titlerow" }, el("div", {}, el("h1", {}, "Leaderboard"), el("p", { class: "sub" }, "Which agents can write controllers that work, including on seeds they never saw.")), dl)];
+  const fm = foreman({ chest: ranked ? "pass" : "idle", size: 40, label: false });
+  fm.id = "lb-foreman";
+  const blocks = [el("div", { class: "titlerow" }, el("div", {}, el("div", { class: "lbhead" }, fm, el("h1", {}, "Leaderboard")), el("p", { class: "sub" }, "Which agents can write controllers that work, including on seeds they never saw.")), dl)];
   if (!ranked) {
     blocks.push(el("section", { id: "gate", "aria-label": "Integrity gate" },
       el("h2", {}, "Not ranked yet"),
@@ -599,6 +601,7 @@ export async function route(hash, ctx) {
   if (keyHandler) { removeEventListener("keydown", keyHandler); keyHandler = null; }
   live.listeners.clear();
   ctx.setNav(r.entry ? r.entry.nav : null);
+  if (r.notFound) return renderNotFound(ctx);
   if (r.entry && typeof r.entry.load === "function") {
     const mod = await r.entry.load();
     if (stale()) return;

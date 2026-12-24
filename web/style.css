@@ -24,7 +24,20 @@ code, pre, .mono { font-family:var(--mono) }
 #shell { height:100vh; min-height:860px; display:flex; flex-direction:column }
 #top { height:60px; flex:none; display:flex; align-items:center; gap:24px; padding:0 24px 0 20px }
 .brand { display:flex; align-items:center; gap:10px; font-size:18px; font-weight:700; color:var(--ink); text-decoration:none }
-.mark { width:28px; height:28px; border-radius:6px; flex:none }
+/* The brand mark is one picture. For the hat tip, ::after is a second copy cut to the hat; the picture's own hat hides while it moves. */
+.mark { width:28px; height:28px; border-radius:6px; flex:none; position:relative; overflow:hidden; background:#ebe8e3 }
+.mark img { display:block }
+.mark::after { content:""; position:absolute; inset:0; background:url(mascot/favicon-180.png) center / 100% 100%; opacity:0; clip-path:polygon(0 0, 100% 0, 100% 54%, 84% 54%, 78% 47%, 50% 44.5%, 22% 47%, 16% 54%, 0 54%); transform-origin:80% 54% }
+@media (prefers-reduced-motion: no-preference) {
+  .mark img { transition:clip-path 0s .35s }
+  .mark::after { transition:transform .35s cubic-bezier(.34, 1.56, .64, 1), opacity 0s .35s }
+  .brand:focus-visible .mark img { clip-path:polygon(0 54%, 16% 54%, 22% 47%, 50% 44.5%, 78% 47%, 84% 54%, 100% 54%, 100% 100%, 0 100%); transition-delay:0s }
+  .brand:focus-visible .mark::after { opacity:1; transform:rotate(-9deg) translateY(-1px); transition-delay:0s }
+}
+@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+  .brand:hover .mark img { clip-path:polygon(0 54%, 16% 54%, 22% 47%, 50% 44.5%, 78% 47%, 84% 54%, 100% 54%, 100% 100%, 0 100%); transition-delay:0s }
+  .brand:hover .mark::after { opacity:1; transform:rotate(-9deg) translateY(-1px); transition-delay:0s }
+}
 #top nav { display:flex; gap:4px }
 #top nav a { padding:8px 14px; border-radius:999px; color:var(--muted); text-decoration:none; font-weight:500; min-height:36px; display:inline-flex; align-items:center }
 #top nav a[aria-current=page] { background:var(--surface); color:var(--ink); box-shadow:var(--shadow) }
@@ -121,12 +134,22 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .panel pre { margin:0; white-space:pre-wrap; font-size:13.5px; background:transparent; border:0; padding:0 }
 .card.solo { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; text-align:center }
 .card.solo h1 { margin:0; font:700 22px var(--font); color:var(--ink) }
+/* the foreman of an empty, loading, error or not-found view (docs/MASCOT.md) */
+.card.solo > .foreman, .doc > .foreman { flex:none; width:120px }
+.card.solo p { margin:0 }
+#loading .foreman { animation:appear .2s .15s both } /* a fast load ends before it shows */
+@keyframes appear { from { opacity:0 } }
+@media (prefers-reduced-motion: reduce) { #loading .foreman { animation:none } }
+#ranking-empty { display:flex; align-items:center; gap:10px }
+#ranking-empty .foreman { flex:none }
 .notice { padding:12px 14px; border-radius:10px; background:var(--accent-tint); color:var(--ink); margin:0 }
 
 /* Leaderboard screen */
 #lb { flex:1; min-width:0; padding:28px 32px; display:flex; flex-direction:column; gap:28px; overflow:auto }
 #lb .titlerow { display:flex; align-items:flex-start; gap:24px }
 #lb .titlerow > div { flex:1 }
+.lbhead { display:flex; align-items:center; gap:12px }
+#lb-foreman { flex:none; width:40px }
 #lb h1 { margin:0; font:700 28px/1.2 var(--font); color:var(--ink) }
 #lb .sub { margin:6px 0 0; color:var(--ink-2) }
 #gate { background:var(--accent-tint); border-radius:10px; padding:16px 20px; display:grid; grid-template-columns:1fr auto; gap:4px 24px; align-items:center }
@@ -180,6 +203,8 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 /* new run */
 #newrun { flex:1; display:flex; align-items:flex-start; justify-content:center; padding:48px 24px; overflow:auto }
 #newrun form { width:460px; display:flex; flex-direction:column; gap:14px }
+.newhead { width:100%; display:flex; align-items:center; justify-content:space-between; gap:16px }
+.newhead img { flex:none; width:104px; height:104px; border-radius:16px }
 #newrun h1 { margin:0; font:700 22px var(--font); color:var(--ink) }
 #newrun label { display:flex; flex-direction:column; gap:4px; font-weight:500; color:var(--ink) }
 #newrun input, #newrun select { font:400 15px var(--font); min-height:44px; border:1.5px solid var(--control-border); border-radius:8px; padding:0 12px; background:var(--surface); color:var(--ink) }
@@ -278,7 +303,12 @@ img, video { max-width:100% }
   #run-foreman, #run-foreman * { animation:none } /* small mascots keep still (docs/MASCOT.md) */
   #newrun form, #newrun-static { width:100% }
   #controls { flex-wrap:wrap; height:auto; padding:12px }
+  .card.solo > .foreman, .doc > .foreman { width:96px }
+  .newhead img { width:80px; height:80px }
   #lb { padding:20px 16px }
+  #lb .titlerow { flex-wrap:wrap; gap:12px }
+  #lb .titlerow > div { flex:1 1 100% }
+  #lb-foreman { width:32px }
   #gate { grid-template-columns:1fr } #gate .meter { grid-column:1; grid-row:auto }
   .doc { padding:16px 12px; overflow-x:auto }
 }

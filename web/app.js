@@ -22,6 +22,11 @@ const el = (tag, attrs = {}, ...kids) => {
   return n;
 };
 
+// The small SVG foreman (docs/MASCOT.md), decorative: the text beside it says the same. Null until mascot.js is in, and el() skips null.
+let mascot = null;
+const figure = (expr, chest, size) => mascot?.foreman({ expr, chest, size, label: false }) ?? null;
+const errorView = (id, text) => el("section", { class: "card solo", id }, figure("confused", "fail", 120), el("p", { class: "error" }, text));
+
 const sum = (xs) => xs.reduce((a, b) => a + b, 0);
 const mean = (xs) => (xs.length ? sum(xs) / xs.length : null);
 const median = (xs) => {
@@ -246,7 +251,7 @@ function rankingView(runs) {
     `${pd} public-dev and ${legacy} legacy (salted, no provenance or chain) results are listed in the tables below but excluded from the ranking.${leaked ? ` ${leaked} leak-flagged result(s) (the agent read or mentioned answer files) are excluded from the ranking too.` : ""} Pass rate: pooled solved / complete trials with the Wilson 95% interval; mean score: normal-approximation 95% interval.`);
   if (!entries.length) {
     return [el("h2", {}, "Ranking (eligible results only)"),
-      el("p", { id: "ranking-empty" }, "No ranking-eligible results yet (needs salted held-out seeds, provenance and a hash chain)."), note];
+      el("p", { id: "ranking-empty" }, figure("sleepy", "idle", 28), "No ranking-eligible results yet (needs salted held-out seeds, provenance and a hash chain)."), note];
   }
   const head = ["Rank", "Agent", "Tasks", "Min trials / task", "Pass rate (95% CI)", "Mean score (95% CI)", "Status"];
   return [el("h2", {}, "Ranking (eligible results only)"),
@@ -576,7 +581,7 @@ function diagnosticsEl(bundle) {
 
 function runView(runs, id) {
   const run = runs.find((r) => r.run_id === id);
-  if (!run) return [el("p", { class: "error" }, `No run ${id}`), el("p", {}, el("a", { href: "#/details" }, "← Leaderboard"))];
+  if (!run) return [figure("confused", "fail", 120), el("p", { class: "error" }, `No run ${id}`), el("p", {}, el("a", { href: "#/details" }, "← Leaderboard"))];
   const detail = el("div", { id: "detail" });
   const chainBox = el("div", { id: "chain-box" });
   const verification = verifyChain(run, baseUrl);
@@ -752,13 +757,18 @@ function clean(data) {
 
 async function main() {
   let runs;
+  const mascotReady = import("./mascot.js").then((m) => {
+    mascot = m;
+    document.getElementById("loading")?.prepend(figure("focused", "running", 120)); // the first render replaces #loading
+  }).catch(() => {}); // pages that do not need it still work
   try {
     if (!dataUrl) throw new Error("data must be a same-origin relative path");
     const res = await fetch(dataUrl);
     if (!res.ok) throw new Error(`${res.status} ${dataUrl.pathname}`);
     runs = clean(await res.json());
   } catch (e) {
-    app.replaceChildren(el("p", { class: "error" }, `Could not load results: ${e.message}`));
+    await mascotReady;
+    app.replaceChildren(errorView("load-error", `Could not load results: ${e.message}`));
     return;
   }
   try {
@@ -826,6 +836,7 @@ async function main() {
     setDrawer(false);
     try {
       const routes = await routesReady;
+      await mascotReady;
       if (my !== gen) return;
       navEntries = routes.NAV_ENTRIES;
       const parsed = routes.parseHash(location.hash);
@@ -841,14 +852,14 @@ async function main() {
       }
       wbMod = await import("./workbench.js");
       if (my !== gen) return;
-      await wbMod.route(location.hash, { runs, el, sameOriginUrl, dataUrl, baseUrl, agentKey, isIncomplete, bestRun, cellInfo, gate, wilson, pct, fmtDur, fmtNum, agentStats, diffView, REASON_LABELS, app, setNav, isStale: () => my !== gen, rerender: () => render(false) });
+      await wbMod.route(location.hash, { runs, el, figure, sameOriginUrl, dataUrl, baseUrl, agentKey, isIncomplete, bestRun, cellInfo, gate, wilson, pct, fmtDur, fmtNum, agentStats, diffView, REASON_LABELS, app, setNav, isStale: () => my !== gen, rerender: () => render(false) });
       if (my !== gen) return;
       lastPath = parsed.path;
       if (shouldFocus) focusH1();
     } catch (e) {
       if (my === gen) {
         lastPath = null;
-        app.replaceChildren(el("p", { class: "error" }, `Could not render: ${e.message}`));
+        app.replaceChildren(errorView("render-error", `Could not render: ${e.message}`));
       }
     }
   };

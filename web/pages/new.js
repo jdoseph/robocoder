@@ -2,6 +2,9 @@
 // Pure move: #nr-* ids and behavior are unchanged; W4b/W4c will extend this form.
 import { sessionInfo, startLive } from "../workbench.js";
 
+// The heading with foreman waving beside it, decorative (docs/MASCOT.md).
+const head = (el, text) => el("div", { class: "newhead" }, el("h1", {}, text), el("img", { src: "mascot/pose-waving.png", width: "104", height: "104", alt: "" }));
+
 export async function render(ctx, parsed, stale) {
   const { el } = ctx;
   const params = parsed.params;
@@ -9,7 +12,7 @@ export async function render(ctx, parsed, stale) {
   const sess = await sessionInfo();
   if (stale()) return; // the user already moved on while the session request was in flight
   if (!sess) {
-    ctx.app.replaceChildren(el("section", { class: "card", id: "newrun" }, el("div", { id: "newrun-static" }, el("h1", {}, "Start a run"),
+    ctx.app.replaceChildren(el("section", { class: "card", id: "newrun" }, el("div", { id: "newrun-static" }, head(el, "Start a run"),
       el("p", { class: "notice" }, "Starting a run needs ", el("code", {}, "robocoder serve"), ". This page is read-only."),
       el("p", { class: "hint" }, "Run ", el("code", {}, "robocoder serve"), " and open this page from there, or look at the saved runs."),
       el("a", { class: "btn primary", id: "to-runs", href: "#/" }, "View saved runs"))));
@@ -28,7 +31,7 @@ export async function render(ctx, parsed, stale) {
     key: el("input", { id: "nr-key", name: "key", type: "password", required: "", autocomplete: "off" }),
   };
   const submit = el("button", { type: "submit", class: "btn primary", id: "nr-start" }, "Start run");
-  const form = el("form", { id: "newrun-form" }, el("h1", {}, "New run"),
+  const form = el("form", { id: "newrun-form" }, head(el, "New run"),
     el("label", {}, "Task", f.task), el("label", {}, "Provider", f.provider), el("label", {}, "Model", f.model), el("label", {}, "Attempts", f.attempts),
     el("label", {}, "API key", f.key, el("span", { class: "hint" }, "Kept in this tab only and sent once in a request header. Never saved or shown again.")),
     err, submit);
