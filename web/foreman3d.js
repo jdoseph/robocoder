@@ -99,7 +99,7 @@ function studio(THREE, renderer) {
   panel("#ffffff", 6, 7, 1.6, 1, 4, -5); // rim strip
   panel("#d8cec6", 0.9, 14, 14, 0, -4, 0); // light bounced off the floor
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const map = pmrem.fromScene(room, 0.03).texture;
+  const map = pmrem.fromScene(room, 0.03, 0.1, 100, { size: 64 }).texture; // soft panels need no more, and without a GPU the default 256 freezes the page for seconds
   pmrem.dispose();
   room.traverse((m) => { m.geometry?.dispose(); m.material?.dispose(); });
   return map;

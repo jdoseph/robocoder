@@ -374,6 +374,21 @@ test("after a drag foreman eases back to face the reader", async ({ page }) => {
   expect(await eyes()).toBeGreaterThan(before / 2);
 });
 
+// Each light map pixel takes hundreds of samples. At three.js's default size that froze a page without a GPU for 4 to 7 s on 2 cores.
+test("the light map stays small, so loading does not freeze a page without a GPU", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__light = [];
+    const gl = WebGL2RenderingContext.prototype, { texImage2D, texStorage2D } = gl;
+    gl.texImage2D = function (...a) { if (a[2] === gl.RGBA16F && a.length >= 9) window.__light.push(a[3] * a[4]); return texImage2D.apply(this, a); };
+    gl.texStorage2D = function (...a) { if (a[2] === gl.RGBA16F) window.__light.push(a[3] * a[4]); return texStorage2D.apply(this, a); };
+  });
+  await page.goto(DOCS);
+  await is3d(page, "#hero-foreman");
+  const sizes = await page.evaluate(() => window.__light);
+  expect(sizes.length).toBeGreaterThan(0);
+  expect(Math.max(...sizes)).toBeLessThanOrEqual(336 * 256); // default: 768 * 1024
+});
+
 test("under robocoder serve (strict CSP) the home foreman renders with zero console errors", async ({ page }) => {
   const proc = spawn(process.env.ROBOCODER_PYTHON || "python3", ["-m", "robocoder.cli", "serve", "--port", "0"], { cwd: repo, env: { ...process.env, PYTHONPATH: repo }, stdio: ["ignore", "pipe", "pipe"] });
   try {

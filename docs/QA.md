@@ -41,6 +41,8 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 - So a state change costs no more than steady play. The few long gaps occur in both rows, with little main-thread work in them.
 - Tests: `tests/test_foreman_glb.py` (model and clips, without Blender) and the `player:` tests in `web/tests/foreman3d.spec.mjs`, which step all 42 clip changes at 60 fps, also in the middle of a fade, and fail when any part jumps. With the fade cut to 1 ms they fail.
 - They found two bugs before release: Blender's exporter breaks a hat turn past 180 degrees, and quick repeated state changes made a fade finish in a few frames.
+- Loading bug, found after release because main's Playwright job turned flaky: three.js made the studio light map at 256 px, and without a GPU that froze the page in one block of 3.7 to 7.4 s (2 cores), long enough to time out unrelated specs. At 64 px the longest block is 0.7 to 1.1 s and the picture looks the same (mean pixel difference 0.1 of 255). A spec now caps the light map's size.
+- The table is from a quiet box. With other jobs running, the same script gave 46 to 57 fps and single gaps up to 433 ms, with no more than 10 ms of main-thread work in any frame.
 
 ## Docs page fit and favicon 2026-12-24 (lane docsfit)
 
