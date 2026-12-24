@@ -260,6 +260,11 @@ h1[tabindex="-1"]:not(.kbd-focus):focus {
   color: var(--fail-ink);
 }
 
+/* What happens next, after a demo run */
+#demo-next {
+  margin: 12px 0 0;
+}
+
 /* Jobs list (#/jobs) */
 .jobs-body {
   display: flex;

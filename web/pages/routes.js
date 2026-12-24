@@ -16,7 +16,7 @@ export const ROUTES = [
     pattern: /^\/start\/?$/,
     nav: null,
     title: "First run — robocoder",
-    load: null,
+    load: () => import("./start.js"),
     placeholder: {
       heading: "First run",
       body: "This page will offer a demo run that needs no API key. Until then, start a run with your own model and key, or view the saved runs.",

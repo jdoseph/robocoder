@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 const python = process.env.ROBOCODER_PYTHON || "python3";
 const repo = resolve(import.meta.dirname, "..", "..");
 const PAGE = `/web/index.html?data=${encodeURIComponent("/web/fixtures/workbench.json")}`;
-const SERVER_PAGES = ["#/start", "#/jobs", "#/job/demo-job-1", "#/tasks/new", "#/eval", "#/suites", "#/integrity", "#/settings"];
+const SERVER_PAGES = ["#/jobs", "#/job/demo-job-1", "#/tasks/new", "#/eval", "#/suites", "#/integrity", "#/settings"];
 const NOTE = /require robocoder serve/;
 
 let proc;

@@ -67,6 +67,36 @@ export async function startLive(csrf, form, key) {
   notify();
 }
 
+// The keyless demo (#/start): the do-nothing baseline. No X-Api-Key header is sent. The session is read again on every start,
+// because a restarted server has a new CSRF token. Errors are texts for the page.
+export async function startDemo(taskId) {
+  const noAnswer = "robocoder serve did not answer. Check that it is still running, then try again.";
+  const sess = await sessionInfo();
+  if (!sess) throw new Error(noAnswer);
+  let res, j = null;
+  try {
+    res = await fetch("/api/runs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": sess.csrf },
+      body: JSON.stringify({ agent: "scripted", task_id: taskId }),
+    });
+  } catch { throw new Error(noAnswer); }
+  try { j = await res.json(); } catch { /* fixed text below */ }
+  if (!res.ok || !j || !j.run_id) {
+    throw new Error(res.status === 429 ? "The run queue is full. Wait for a run to finish or stop one, then try again."
+      : res.status === 403 ? "The demo is off on this server, because it was started with --allow-non-loopback. Start it without that option to try the demo."
+      : `The server refused the demo (${j && typeof j.error === "string" ? j.error : res.status}).`);
+  }
+  const r = newRun({ id: j.run_id, status: "queued", position: null, task: taskId, agent: "scripted", model: "default", max: 1 }, sess.csrf, j.cancel_token);
+  live.runs.push(r);
+  saveTokens([...savedRuns(), { id: r.id, token: r.cancelToken }]);
+  follow(r);
+  notify();
+}
+// What happens next, once a demo has ended.
+const demoNext = (el, task) => el("p", { id: "demo-next" }, "This was the demo. It runs the baseline, which does nothing, and it is not added to the leaderboard. Next, ",
+  el("a", { href: `#/new?${new URLSearchParams({ task })}` }, "start a run with your own model"), ".");
+
 const newRun = (meta, csrf, cancelToken) => ({ ...meta, attempts: [], phase: "writing", csrf, cancelToken, stopping: false, es: null });
 
 // Open a run's event stream (the event buffer replays from the first event). A browser allows about 6 connections per host and
@@ -297,7 +327,10 @@ function runScreen(ctx, id, params) {
   const allItems = () => [...live.runs.map(normLive).reverse(), ...saved];
   const items = allItems();
   if (!items.length) {
-    ctx.app.replaceChildren(el("section", { class: "card solo", id: "no-runs" }, ctx.figure("sleepy", "idle", 120), el("h1", {}, "No runs yet."), el("a", { class: "btn primary", href: "#/new" }, "New run")));
+    const demo = el("button", { type: "button", class: "btn" }, "Try a demo");
+    demo.addEventListener("click", () => { location.hash = "#/start"; });
+    ctx.app.replaceChildren(el("section", { class: "card solo", id: "no-runs" }, ctx.figure("sleepy", "idle", 120), el("h1", {}, "No runs yet."),
+      el("div", { class: "wf-actions" }, el("a", { class: "btn primary", href: "#/new" }, "New run"), demo)));
     return;
   }
   if (id === "live") live.alias ??= live.runs.at(-1) ?? null;
@@ -375,6 +408,8 @@ function runScreen(ctx, id, params) {
     result.append(el("div", { class: "callout", id: "agent-error" }, el("strong", {}, `The agent stopped: ${why}. This is not a controller failure.`), el("code", {}, e ? e.message : "No error text was recorded."),
       el("p", {}, el("a", { class: "btn", href: newHref(cur.agent, cur.task) }, "Resume run"))));
   }
+
+  if (cur.live && finished && cur.agent === "scripted") result.append(demoNext(el, cur.task));
 
   // simulator
   const sim = el("section", { id: "sim", class: "card", "aria-label": "Simulator" });

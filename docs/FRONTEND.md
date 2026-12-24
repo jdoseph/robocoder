@@ -86,7 +86,17 @@ Side-by-side comparison of two agents on one task, accounts, and syntax highligh
 
 ## Web-first
 
-Owner request of 2026-12-20: every CLI flow must be reachable from the web app. [WEB_FIRST.md](WEB_FIRST.md) has the CLI-vs-web parity table, the UI principles with sources, the target pages (`#/start`, `#/jobs`, `#/tasks`, `#/eval`, `#/suites`, `#/integrity`, `#/settings`) and the build slices. Slices W0a-W0c are built: central route table with per-route titles and `h1` focus (`web/pages/routes.js`), shared UI kit (`web/pages/ui.js` `emptyState`/`errorSummary`/`statusLine` and `web/pages.css`), and `#/new` moved out of `workbench.js` into `web/pages/new.js`. The jobs list (W5a) is built, see below. The remaining pages and backend slices are planned; the existing run viewer and leaderboard content stay.
+Owner request of 2026-12-20: every CLI flow must be reachable from the web app. [WEB_FIRST.md](WEB_FIRST.md) has the CLI-vs-web parity table, the UI principles with sources, the target pages (`#/start`, `#/jobs`, `#/tasks`, `#/eval`, `#/suites`, `#/integrity`, `#/settings`) and the build slices. Slices W0a-W0c are built: central route table with per-route titles and `h1` focus (`web/pages/routes.js`), shared UI kit (`web/pages/ui.js` `emptyState`/`errorSummary`/`statusLine` and `web/pages.css`), and `#/new` moved out of `workbench.js` into `web/pages/new.js`. The jobs list (W5a) and the start page (W6b) are built, see below. The remaining pages and backend slices are planned; the existing run viewer and leaderboard content stay.
+
+### Start page and demo (`#/start`, `web/pages/start.js`)
+
+- One primary button, "Try a demo", a task choice (default `cartpole_balance`) and a link to `#/new`. The demo needs no API key: it runs the baseline, a controller that does nothing, so it does not solve the task.
+- `startDemo` in `web/workbench.js` reads `GET /api/session` for the CSRF token, then sends `POST /api/runs` with `{"agent": "scripted", "task_id": ...}` and no `X-Api-Key` header. The cancel token goes to `sessionStorage` as for any run, so Stop and reload work. The page then opens `#/run/live`.
+- When the demo has ended, the run page says what is next: a run with your own model at `#/new` (`#demo-next`).
+- Refusals are shown as text on the page: 403 (server started with `--allow-non-loopback`), 429 (queue full), any other reply, and no answer. Under the static `web/server.mjs` the page is read-only and has no demo button.
+- The empty runs page (`#no-runs`) has a "Try a demo" button that opens `#/start`; it does not start a run itself. Nothing redirects from `#/`.
+- Without a `results/index.json` every page, this one too, shows "Could not load results" instead (`web/app.js`).
+- Spec `tests/start.spec.mjs` (real server; 1440 and 390 px, keyboard only).
 
 ### Jobs (`#/jobs`, `web/pages/jobs.js`)
 
