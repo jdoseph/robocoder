@@ -22,6 +22,11 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 - Bug: at 390 px the open Runs drawer was a 280 px box over a 390 px page, so parts of the run card behind it (attempt tile numbers, text, buttons) showed on its right. At 700 px and below it now covers everything under the header's first row, the page behind is inert and does not scroll, and Escape closes the drawer and puts focus back on the Runs button. From 701 px up the drawer and the run list are unchanged.
 - Tests: `web/tests/runs-drawer.spec.mjs` at 390 and 320 px (a grid over the whole viewport finds only the drawer and the header row, also after a scroll; Tab stays in the drawer and its button), plus 768 and 1280 px. Seen failing before the change. A haiku review found that Tab could leave the open drawer for the browser and that opening it could leave focus on the page behind; both reproduced by a failing test, then fixed.
 
+## Foreman across the web app 2026-12-24 (lane mascotweb)
+
+- One foreman on every view of the web app; the list is in [MASCOT.md](MASCOT.md), "Where foreman is".
+- Tests: `web/tests/mascot-site.spec.mjs` opens 19 views at 1440 and 390 px and checks that exactly one foreman shows, that he is decorative, that he touches no text or control, and that nothing scrolls sideways (also at 320 px). Further tests cover reduced motion, the keyboard, loading, unknown pages, the leaderboard check and the brand's hat tip. Seen failing before the change.
+
 ## 3D foreman, rigged 2026-12-24 (lane foremanrig)
 
 - `web/mascot/foreman.glb` now has a rig and seven clips, crossfaded by `web/foreman3d.js` ([MASCOT.md](MASCOT.md), "3D model").

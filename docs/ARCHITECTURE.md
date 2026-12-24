@@ -1,6 +1,6 @@
 # Architecture
 
-Status: everything in the component table below exists on main: the core harness (types, sandbox, episode, render, tasks), the agent adapters (`claude`, `agy`, `scripted`, TOML-configured generic adapters, and `HttpLlmAgent` used by `robocoder serve` and `spec draft`), the attempt loop (`loop.py`), the leaderboard generator, the static web app under `web/` and the local `robocoder serve` server. The CLI has `list`, `eval`, `reference`, `run`, `suite`, `agents`, `spec` (`check`, `draft`), `serve`, `heldout`, `heldout-salt`, `leaderboard`, `verify`, `env-check`, `audit`, `leak-audit`, `replay`, `regrade` and `export-lerobot`. Individual sections say where a feature is still planned (for example the mascot in FRONTEND.md).
+Status: everything in the component table below exists on main: the core harness (types, sandbox, episode, render, tasks), the agent adapters (`claude`, `agy`, `scripted`, TOML-configured generic adapters, and `HttpLlmAgent` used by `robocoder serve` and `spec draft`), the attempt loop (`loop.py`), the leaderboard generator, the static web app under `web/` and the local `robocoder serve` server. The CLI has `list`, `eval`, `reference`, `run`, `suite`, `agents`, `spec` (`check`, `draft`), `serve`, `heldout`, `heldout-salt`, `leaderboard`, `verify`, `env-check`, `audit`, `leak-audit`, `replay`, `regrade` and `export-lerobot`. Individual sections say where a feature is still planned.
 
 ## Components
 
