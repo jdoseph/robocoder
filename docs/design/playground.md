@@ -60,6 +60,8 @@ Keys: browser memory (optional `sessionStorage`, never `localStorage`), sent per
 
 ## MVP slice plan
 
+> Update 2026-12-24: the read-only `#/play` page (`web/play.js`) was removed. The run form is `#/new`; the task page is `#/tasks` ([WEB_FIRST.md](../WEB_FIRST.md)). `#/play` below is history.
+
 0. **Verify (S), done 2026-12-14:** see [Slice 0 findings](#slice-0-findings).
 1. **E0 (S):** read-only playground shell: templates (I), replay of a saved run next to the code diff and F summaries on existing data. No execution. **Landed 2026-12-14 (`#/play`, `web/play.js`, `web/tests/playground.spec.mjs`):** templates are a static list of the seven tasks' goals; the failure pane shows the existing reason code + message, not yet the F plain-English summary (slice 2+).
 2. **D6 + compiler (M), first cut landed 2026-12-14 (not user-visible):** `robocoder/spec.py` + `tests/test_spec.py` cover schema, bounds (annulus and `safety.toml` ee box), canonical hash (-0.0 normalized, duplicate keys rejected), English renderer and the zero-action gate for `arm_reach` reach. Slice 2 completed 2026-12-14: closed check-term AST (`reached`, `within_limit`, `held_for`, `all`, `any`; JSON only, bounded depth/size, hashed), `compile_task()` to an in-process runnable `TaskSpec` (`custom_<hash12>`, version = spec hash; temp dir holds scene copy + `spec.json` so `task_hash` covers the spec; not in `TASKS`), push goals, and `robocoder spec check`. **Push rig choice:** `arm_reach` has no pushable object and adding one would change its `task_hash`/version, so push goals use the existing `block_push` rig (spec goal `push`, target `[x, y, 0]`, `|x|,|y| <= 0.3`; the compiled reset re-draws the block until it starts > 0.3 m from the target). Still open: `not_touched` term, preview render, solvability probe.
@@ -98,7 +100,7 @@ Status: **steps 1, 3 and 4 (backend) built: serve shell + guards, run manager (`
 - Every POST: exact `Origin`, `Content-Type: application/json`, per-process random CSRF token from `GET /api/session`. Headers `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, CSP `default-src 'self'`. Body cap (64 KiB).
 - Key only in an `X-Api-Key` header on `POST /api/runs`, straight into `HttpLlmAgent`; rejected in query string or body. `log_message` overridden to log method, path (no query) and status. Errors never echo headers or raw exceptions. Browser keeps it in a JS variable or password input; never `localStorage`, URL or hash.
 - Provider from the `ENDPOINTS` allowlist (`http_llm.py`), model by strict regex, no client `base_url`/`transport`/agent command. Unknown JSON keys rejected.
-- Concurrency semaphore of 1 (MuJoCo/EGL contention), second start gets `429`. `solve(on_event, cancel)` in one worker thread per run.
+- Concurrency semaphore of 1 (MuJoCo/EGL contention), second start gets `429` (since W3a: 5 more starts queue, then `429`). `solve(on_event, cancel)` in one worker thread per run.
 - SSE (not WebSocket): `Last-Event-ID` replay, 15 s keepalive, field whitelist, close on `run_finished`/`cancelled`. Bounded event buffer, finished-run TTL.
 - Custom runs go to their own directory, never `results/index.json`. Redact SSE frames, snapshots and server-caught exceptions with `redact`/`redact_obj` (the loop already scrubs what it writes).
 - Tests: no real LLM; canary-key grep over every file, SSE frame, snapshot and log line.

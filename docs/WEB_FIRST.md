@@ -29,16 +29,16 @@ Zero-setup onboarding is not a separate source: it is P4 + P5 + P14 applied to t
 
 ## 2. Parity audit
 
-Method: `robocoder --help` and every subcommand's `--help` (17 top-level commands, plus `spec check|draft` and `heldout init-salt`), read against `robocoder/serve.py`, `robocoder/runs.py`, `web/index.html`, `app.js`, `workbench.js`, `play.js`. Web routes today:
+Method: `robocoder --help` and every subcommand's `--help` (17 top-level commands, plus `spec check|draft` and `heldout init-salt`), read against `robocoder/serve.py`, `robocoder/runs.py`, `web/index.html`, `app.js`, `workbench.js`. Web routes today:
 
-- Hash routes: `#/` (newest run), `#/run/<id>?a=&s=`, `#/run/live`, `#/leaderboard?agent=`, `#/new?agent=&task=`, `#/play[/<run>[/<attempt>]]` (read-only), `#/details[/run/<id>]` (legacy leaderboard/viewer). Nav: Runs, Leaderboard, Tasks (= `#/play`), New run.
+- Hash routes: `#/` (newest run), `#/run/<id>?a=&s=`, `#/run/live`, `#/leaderboard?agent=`, `#/new?agent=&task=`, `#/details[/run/<id>]` (legacy leaderboard/viewer). Nav: Runs, Leaderboard, Tasks (`#/tasks`, a placeholder until W7c), New run.
 - API (`robocoder serve` only): `GET /api/session` (csrf, task names, providers, active run id), `POST /api/runs`, `GET /api/runs/<id>`, `GET /api/runs/<id>/events` (SSE), `POST /api/runs/<id>/cancel`. Static: `/web/`, `/results/`, `/docs/`. No `GET /api/runs` list; no other endpoint. `web/server.mjs` is static only (no API; the New run page then says it is read-only).
 
-**What New run can and cannot do today.** Can: one built-in task, provider `anthropic` or `openai` (HTTP LLM agent, no tools), free-text model, attempts 1-8 (form default 5, API default 3), key typed per run and sent only in `X-Api-Key`, live attempt tiles over SSE, Stop (cancel token in `sessionStorage`), re-attach after reload in the tab that started the run. Cannot: CLI agents (`claude`, `agy`, `scripted`, `agents/*.toml`), several agents or tasks or `all`, custom specs, trials, workers, resume, timeout/jail/egress/attempt-memory/held-out-round options, a queue (second start is 429), a run history list, or saving to `results/`. Web runs write to `.robocoder/playground_runs/<id>/`, are removed lazily (finished runs older than 1 h go on the next `get` or `start`; there is no timer and no startup sweep today), and never reach the leaderboard.
+**What New run can and cannot do today.** Can: one built-in task, provider `anthropic` or `openai` (HTTP LLM agent, no tools), free-text model, attempts 1-8 (form default 5, API default 3), key typed per run and sent only in `X-Api-Key`, live attempt tiles over SSE, Stop (cancel token in `sessionStorage`), a queue (1 running, 5 waiting, then 429 "queue is full"), re-attach after reload in the tab that started the run. Cannot: CLI agents (`claude`, `agy`, `scripted`, `agents/*.toml`), several agents or tasks or `all`, custom specs, trials, workers, resume, timeout/jail/egress/attempt-memory/held-out-round options, a run history list, or saving to `results/`. Web runs write to `.robocoder/playground_runs/<id>/`, are removed lazily (finished runs older than 1 h go on the next `get` or `start`; there is no timer and no startup sweep today), and never reach the leaderboard.
 
 | Flow | CLI today | Web today | Gap |
 |---|---|---|---|
-| Browse tasks | `list` | `#/play` templates (hard-coded goals); `/api/session` task names | No difficulty/goal/rig from the server; templates can drift from `TASKS`. |
+| Browse tasks | `list` | `/api/session` task names in the New run form; `GET /api/tasks` has the goals but no page shows them | No task page yet (`#/tasks` is a placeholder). |
 | Evaluate a controller | `eval [TASK] CONTROLLER... [--spec] [--seeds] [--out] [--no-render]` | none | Whole flow. |
 | Validate a spec | `spec check SPEC` | none | Whole flow. |
 | Draft a spec from English | `spec draft GOAL [--out] [--yes] [--offline] [--model]` | none | Whole flow (design/playground.md has `POST /api/spec/preview`, not built). |
@@ -76,7 +76,6 @@ Hash routes stay (static-hostable viewer). Routes that need the server show the 
 | `#/leaderboard` | Leaderboard | Rank and filter (exists); "Refresh leaderboard" job | `leaderboard` |
 | `#/integrity` | Integrity | Per-row Verify (full), Replay, Audit, Leak-scan, Regrade (dry run first) | `verify`, `replay`, `audit`, `leak-audit`, `regrade` |
 | `#/settings` | Setup and health | Fix list: agents on PATH, env-check, jail, salt fingerprint, "Create salt" | `agents`, `env-check`, `heldout`, `heldout-salt` |
-| `#/play` | Read-only replay preview | Kept; links to `#/tasks` | none new |
 
 Cross-page rules: one stream per page (P13); every page has an empty state with an action (P5); each job page shows state as text plus the stop control (P1, P6); titles update per route and focus moves to the `h1` on navigation (P9).
 
@@ -155,5 +154,5 @@ Colliding web-first slices: **W0a, W0c, W5b, W6b, W9e, W12d, W12e, W13b**. Reaso
 
 - [FRONTEND.md](FRONTEND.md): the existing run viewer and leaderboard content stay; routing and the shell (router, nav, `#/run/live`, empty state) may change per W0 and W5-W6. Its rules stay (text nodes only, same-origin URLs, no inline script/style, self-hosted fonts, one accent colour, no page scroll at 1440x900).
 - [ARCHITECTURE.md](ARCHITECTURE.md): the serve guards and `RunManager` described there are the base; section 4 extends them without relaxing any. `web/server.mjs` stays static. Storage layout (`results/`, `.robocoder/playground_runs/`, `results/custom_specs/`) is unchanged; the only new writes are the opt-in official run and the leaderboard refresh, both to existing paths.
-- [design/playground.md](design/playground.md): W7 implements its unbuilt `POST /api/spec/preview` step (spec check, English, confirm); W4-W5 replace the `#/play` run UI that file left open.
+- [design/playground.md](design/playground.md): W7 implements its unbuilt `POST /api/spec/preview` step (spec check, English, confirm); W4-W5 build the run UI that file left open (its read-only `#/play` page was removed 2026-12-24).
 - [HARNESS_ROADMAP.md](HARNESS_ROADMAP.md) "Usable by an average person": serves (D) plain-English task builder, (E) zero-install web playground and (H) bring-your-own key directly, and (G) mobile layout via W13. It does not change the approved priority list (scoring integrity first).
