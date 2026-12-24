@@ -91,3 +91,24 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 ## Mascot
 
 Slices 1 and 3 built: the shared component (`web/mascot.js`, `web/mascot.css`, `web/mascot/` PNG assets, linked from `web/index.html`) and the run viewer (`#run-foreman` in the `#runcard` header, set by `runState()` from the whole run, not the selected attempt). Other screens are not wired yet. The site mascot is "foreman", a white capsule robot with an amber-eyed face screen and a terracotta hard hat. It shows run state next to the existing text: running (focused, amber ring), passed (happy, green check), failed (confused, red x), empty (sleepy). It is an inline SVG driven by `data-expr` and `data-chest` attributes, animated with CSS transforms and opacity only, with all motion off under `prefers-reduced-motion: reduce`. CSS lives in linked `web/mascot.css` (strict CSP, no inline styles). Spec: [MASCOT.md](MASCOT.md).
+
+### 3D foreman
+
+`web/foreman3d.js` draws `web/mascot/foreman.glb` with three.js in the docs hero and on the workbench home. Behaviour and fallbacks: [MASCOT.md](MASCOT.md), "3D on the site".
+
+**three.js 0.185.1 is vendored** in `web/vendor/three/`, not loaded from a CDN:
+
+- `robocoder serve` sends `script-src 'self'`, so a CDN script is blocked there. Allowing one would weaken the CSP on the page that takes API keys.
+- Subresource integrity does not cover it: `import()` takes no integrity value, and the import map that could carry one must be inline, which the same CSP blocks.
+- The site makes no third-party requests, and it works offline.
+
+| | bytes |
+|---|---|
+| `three.core.min.js` + `three.module.min.js` | 750,938 |
+| `GLTFLoader`, `OrbitControls` and the two helpers GLTFLoader imports | 81,856 |
+| all six modules | 832,794 (about 210 KB gzipped; `robocoder serve` does not compress) |
+| `foreman.glb` | 149,540 |
+
+Nothing is downloaded until the foreman scrolls into view, and three.js only if WebGL 2 works and reduced motion is off. `web/vendor/three/README.md` has the rebuild commands; `tests/test_foreman3d_site.py` pins each file's SHA-256.
+
+The docs page loads `../web/`, so serve the repo root with a static host (`python -m http.server`). Opened as a `file://` page it keeps the PNG. `robocoder serve` sends `docs/*.html` as plain text (only `web/` may run script on its origin), so there the 3D foreman is on the workbench home only.

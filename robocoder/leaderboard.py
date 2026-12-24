@@ -813,20 +813,41 @@ def render_markdown(overall: Table, matrix: Table, stale_count: int = 0, trials:
     return body
 
 
+def hero_html(web_rel: str) -> str:
+    """Docs hero: a PNG foreman that web/foreman3d.js upgrades to the 3D one (docs/MASCOT.md)."""
+    esc = html.escape(web_rel, quote=True)
+    # file:// pages cannot load modules, so do not try: the failed import would only log an error.
+    return (
+        '<header class="hero">\n'
+        f'<div id="hero-foreman"><img src="{esc}/mascot/pose-three-quarter.png" alt="foreman, the robocoder robot" width="260" height="260"></div>\n'
+        "<div><h1>Leaderboard</h1>\n<p>Which agents can write controllers that work, including on seeds they never saw.</p></div>\n"
+        f'<script>if (location.protocol !== "file:") import("{esc}/foreman3d.js").then((m) => m.mount(document.getElementById("hero-foreman"))).catch(() => {{}});</script>\n'
+        "</header>\n"
+    )
+
+
 def render_html(overall: Table, matrix: Table, trials: tuple[list[str], list[list[str]], int] | None = None, gate_text: str = "",
                 ranking: Table | None = None, note: str = "", scope_note: str = "",
-                known_issues: Sequence[str] | None = None, csv_rel: str = "") -> str:
+                known_issues: Sequence[str] | None = None, csv_rel: str = "", web_rel: str = "") -> str:
     css = (
         "body{font-family:sans-serif;margin:2em auto;max-width:60em;padding:0 1em}"
         "table{border-collapse:collapse;margin-bottom:2em}"
         "th,td{border:1px solid #ccc;padding:.3em .7em;text-align:left}th{background:#f3f3f3}"
     )
+    if web_rel:
+        css += (
+            ".hero{display:flex;align-items:center;gap:1.5em;margin:1em 0 2em}.hero h1{margin:0 0 .3em}"
+            "#hero-foreman{width:260px;aspect-ratio:1;flex:none;border-radius:20px;overflow:hidden;background:#eeecea}"
+            "#hero-foreman img{display:block;width:100%;height:100%}"
+            "@media (max-width:700px){.hero{flex-direction:column;text-align:center}#hero-foreman{width:min(100%,200px)}}"
+        )
     parts = [
-        f"<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>robocoder leaderboard</title>"
-        f"<style>{css}</style></head><body>\n<h1>Leaderboard</h1>\n"
+        f"<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>robocoder leaderboard</title><link rel=\"icon\" href=\"data:,\">"
+        f"<style>{css}</style></head><body>\n"
     ]
     if gate_text:
         parts.append(f"<p><strong>{html.escape(gate_text)}</strong></p>\n")
+    parts.append(hero_html(web_rel) if web_rel else "<h1>Leaderboard</h1>\n")
     if scope_note:
         parts.append(f"<p><strong>{html.escape(scope_note)}</strong></p>\n")
     if ranking is not None:
@@ -945,6 +966,7 @@ def generate(
     target_csv = csv_path if csv_path is not None else markdown_path.parent / CSV_NAME
     md_csv_rel = Path(os.path.relpath(target_csv, markdown_path.parent)).as_posix()
     html_csv_rel = Path(os.path.relpath(target_csv, html_path.parent)).as_posix()
+    web_dir = markdown_path.parent / "web"
     if readme_path is not None and readme_path.is_file():
         update_readme(readme_path, gate)
     markdown_path.parent.mkdir(parents=True, exist_ok=True)
@@ -975,6 +997,7 @@ def generate(
             scope_note=scope,
             known_issues=issues,
             csv_rel=html_csv_rel,
+            web_rel=Path(os.path.relpath(web_dir, html_path.parent)).as_posix() if (web_dir / "foreman3d.js").is_file() else "",
         ),
         encoding="utf-8",
     )

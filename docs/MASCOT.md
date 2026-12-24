@@ -1,6 +1,6 @@
 # Mascot: foreman
 
-Status: Slices 1 (shared SVG component `web/mascot.js`, styles/motion `web/mascot.css`, and PNG assets in `web/mascot/`) and 3 (run viewer header) built; other site pages are not wired yet. Placement and test plan: `INTEGRATION.md` in the kit (`/workspace/robocoder-spec/mascot/INTEGRATION.md`).
+Status: Slices 1 (shared SVG component `web/mascot.js`, styles/motion `web/mascot.css`, and PNG assets in `web/mascot/`) and 3 (run viewer header) built, plus the interactive 3D foreman in the docs hero and on the workbench home ("3D on the site" below); other site pages are not wired yet. Placement and test plan: `INTEGRATION.md` in the kit (`/workspace/robocoder-spec/mascot/INTEGRATION.md`).
 
 ## Who foreman is
 
@@ -28,7 +28,7 @@ The site uses the SVG face (`face.html`), not the PNGs, for anything animated or
 
 ## 3D model
 
-`web/mascot/foreman.glb` (150 KB, about 6,700 triangles) is foreman as a glTF 2.0 binary, for animating on the site. No page loads it yet. It has no textures or glTF extensions, so any glTF 2.0 loader reads it without plugins. +Y is up, it faces +Z, the wheel stands on y = 0, and it is about 1.5 units tall.
+`web/mascot/foreman.glb` (150 KB, about 6,700 triangles) is foreman as a glTF 2.0 binary, for animating on the site. `web/foreman3d.js` shows it on the site (next section). It has no textures or glTF extensions, so any glTF 2.0 loader reads it without plugins. +Y is up, it faces +Z, the wheel stands on y = 0, and it is about 1.5 units tall.
 
 `scripts/make_foreman_glb.py` builds it from primitives with the Python standard library. Do not edit the `.glb` by hand; change the script and regenerate:
 
@@ -59,6 +59,23 @@ Left and right are foreman's own, so the arm is on its left (+X). Each node pivo
 
 `chest_light` and `eyes` are separate materials, used by nothing else. They only emit light, so set `material.emissive`, not `material.color`, to recolour them.
 
+## 3D on the site
+
+`web/foreman3d.js` exports `mount(host)`. The host already holds a PNG `<img>`; the script swaps it for a canvas once the host scrolls into view. It appears in two places:
+
+| where | host | shows |
+|---|---|---|
+| docs hero (`docs/index.html`, written by `robocoder/leaderboard.py` `hero_html`) | `#hero-foreman`, 260 px, 200 px under 700 px wide | idle |
+| workbench home (`#/`), above the runs list | `#home-foreman`, 200 px; inside the Runs drawer below 1200 px | the state of the run shown, from `runState()` |
+
+- **Drag** sideways to turn it. Zoom and pan are off, so the wheel and vertical swipes still scroll the page. The canvas is not a Tab stop.
+- **Idle:** it turns slowly 35 degrees to each side (16 s), bobs, blinks and settles its hat.
+- **State:** `setState({expr, chest, label})` takes the same values as the 2D face. The chest light is amber, green or red, and `pose()` ports the hat, arm, lean and eye motions from the tables below, with the same periods. Pass, fail and retry play once. The 3D chest light has no check or x, so the state is also in the canvas `aria-label` and in the run card text.
+- **PNG instead of 3D:** no WebGL 2, `prefers-reduced-motion: reduce` (also when it is switched on later), any load error, or a lost WebGL context. Without WebGL or with reduced motion, three.js is never downloaded. The PNG follows the chest state too.
+- **One foreman per view:** while the 3D one shows on home, the run card's `#run-foreman` is hidden. Run pages (`#/run/<id>`) keep the 2D one.
+
+Tests: `web/tests/foreman3d.spec.mjs`, `web/tests/foreman3d-nowebgl.spec.mjs`, `tests/test_foreman3d_site.py`.
+
 ## Expressions
 
 An expression is a shape change on the amber eyes, set with `data-expr` on the face SVG. The chest light is set separately with `data-chest`.
@@ -87,7 +104,7 @@ Usual pairings: running = focused + `running`; pass = happy + `pass`; fail = con
 
 ## Motion spec
 
-Principles: springy but subtle, never in the way of reading results. Easing is `cubic-bezier(.34,1.56,.64,1)` (`--spring`) for movement and `ease-in-out` for loops. Only `transform` and `opacity` are animated (SVG elements use `transform-box: fill-box; transform-origin: center`). Plain CSS keyframes and transitions; no JS animation, no animation library. State changes are one attribute write (`data-expr` / `data-chest`), and CSS does the rest.
+Principles: springy but subtle, never in the way of reading results. Easing is `cubic-bezier(.34,1.56,.64,1)` (`--spring`) for movement and `ease-in-out` for loops. Only `transform` and `opacity` are animated (SVG elements use `transform-box: fill-box; transform-origin: center`). Plain CSS keyframes and transitions; no JS animation, no animation library (the 3D foreman is the exception: see "3D on the site"). State changes are one attribute write (`data-expr` / `data-chest`), and CSS does the rest.
 
 | motion | trigger | keyframes | duration, easing |
 |---|---|---|---|

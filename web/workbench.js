@@ -3,6 +3,7 @@
 // Routes live in web/pages/routes.js.
 import { parseHash, renderPlaceholder } from "./pages/routes.js";
 import { foreman, runState, setState as setForeman } from "./mascot.js";
+import { mount as mountForeman3d } from "./foreman3d.js";
 
 const ADAPTERS = { claude: "Claude Code", agy: "Antigravity CLI", generic: "Generic command", http_llm: "HTTP LLM", scripted: "Scripted baseline" };
 const FEEDBACK_RE = /^feedback\/[0-9A-Za-z_.-]+\.md$/;
@@ -224,6 +225,18 @@ function liveBlock(el) {
   return { node: el("div", { id: "live" }, dot, el("div", { class: "txt", role: "status" }, strong, step), stop), update };
 }
 
+// Home (#/) only: the 3D foreman above the runs list, in the state of the run shown. One node for the whole session, so a
+// re-render neither reloads the model nor opens another WebGL context.
+let home = null; // {host, foreman}
+function homeForeman(el, cur) {
+  if (!home) {
+    const host = el("div", { id: "home-foreman" }, el("img", { src: "mascot/foreman-default.png", alt: "", loading: "lazy" }));
+    home = { host, foreman: mountForeman3d(host) };
+  }
+  home.foreman.setState(runState(cur));
+  return home.host;
+}
+
 function runScreen(ctx, id, params) {
   const { el, runs, baseUrl, sameOriginUrl } = ctx;
   ctx.setNav("runs");
@@ -248,6 +261,7 @@ function runScreen(ctx, id, params) {
     el("ul", {}, ...items.map((v) => el("li", {}, el("a", { href: runHref(v.id), ...(v === cur ? { "aria-current": "true" } : {}) },
       mark(v), el("span", { class: "task" }, v.task), el("span", { class: "sub" }, `${label(v)}, ${stateText(v)}`))))),
     el("a", { class: "all", href: "#/leaderboard" }, "All runs"));
+  if (id == null) list.prepend(homeForeman(el, cur));
 
   // selected attempt
   const attemptNos = cur.attempts.map((a) => a.attempt);
