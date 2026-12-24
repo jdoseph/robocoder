@@ -156,12 +156,14 @@ def python_bwrap_args(executable: Path) -> tuple[list[str], str]:
     args: list[str] = []
     bound: list[Path] = []  # host trees visible at their own path, which already contain their links
     first_hop = executable
+    venv_real: Path | None = None
     if executable.parent.name == "bin" and (executable.parent.parent / "pyvenv.cfg").is_file():
         venv_dir = executable.parent.parent
         args += ["--ro-bind", str(venv_dir), "/venv", *_mask_pkg_under(venv_dir, Path("/venv"))]
         inner_exe = f"/venv/bin/{executable.name}"
-        first_hop = venv_dir.resolve() / "bin" / executable.name
-        bound.append(venv_dir.resolve())  # visible at /venv instead
+        venv_real = venv_dir.resolve()
+        first_hop = venv_real / "bin" / executable.name
+        bound.append(venv_real)  # visible at /venv instead
     else:
         inner_exe = str(executable)
     real_exe = executable.resolve()
@@ -175,6 +177,12 @@ def python_bwrap_args(executable: Path) -> tuple[list[str], str]:
     for link, target in dict.fromkeys(_symlink_hops(first_hop)):
         if not _under_system_usr(link) and not any(link.is_relative_to(tree) for tree in bound):
             args += ["--symlink", target, str(link)]
+        elif venv_real is not None and link.is_relative_to(venv_real) and not target.startswith("/"):
+            # /venv sits at another depth than the host venv: a relative link that leaves it needs a stand-in there
+            on_host = Path(os.path.normpath(link.parent / target))
+            in_jail = Path(os.path.normpath(Path("/venv") / link.parent.relative_to(venv_real) / target))
+            if not on_host.is_relative_to(venv_real) and in_jail != on_host and not _under_system_usr(in_jail):
+                args += ["--symlink", str(on_host), str(in_jail)]
     return args, inner_exe
 
 

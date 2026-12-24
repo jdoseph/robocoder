@@ -91,3 +91,18 @@ def test_package_mask_holds_through_the_recreated_symlink(tmp_path: Path, monkey
     )
     assert out.returncode == 0, out.stderr
     assert out.stdout == "listed\n"  # the directory is there and empty
+
+
+def test_relative_venv_link_that_leaves_the_venv_resolves_in_the_jail(linked_venv: Path) -> None:
+    """The venv is at /venv in the jail, so a relative link out of it points somewhere else than on the host."""
+    exe = Path(os.readlink(linked_venv)).name
+    linked_venv.unlink()
+    linked_venv.symlink_to(f"../../pythons/cpython-3/bin/{exe}")
+    args, inner = sandbox.python_bwrap_args(linked_venv)
+    out = subprocess.run(
+        ["bwrap", "--unshare-all", "--die-with-parent", *sandbox.system_bwrap_args(()), *args, "--",
+         inner, "-c", "import venv_marker; print(venv_marker.VALUE)"],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "42.0"
