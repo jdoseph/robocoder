@@ -29,36 +29,46 @@ The site uses the SVG face (`face.html`), not the PNGs, for anything animated or
 
 ## 3D model
 
-`web/mascot/foreman.glb` (150 KB, about 6,700 triangles) is foreman as a glTF 2.0 binary, for animating on the site. `web/foreman3d.js` shows it on the site (next section). It has no textures or glTF extensions, so any glTF 2.0 loader reads it without plugins. +Y is up, it faces +Z, the wheel stands on y = 0, and it is about 1.5 units tall.
+`web/mascot/foreman.glb` (296 KB, about 7,900 triangles) is foreman as a glTF 2.0 binary: one armature, skinned shell, seven baked clips. It has no textures, no Draco, no meshopt and no required extensions, so any glTF 2.0 loader reads it without plugins. +Y is up, it faces +Z, the wheel stands on y = 0, and it is about 1.5 units tall. Colours follow the PNG kit: white shell, terracotta hat and joint rings, graphite arm.
 
-`scripts/make_foreman_glb.py` builds it from primitives with the Python standard library. Do not edit the `.glb` by hand; change the script and regenerate:
+`scripts/foreman_blender.py` builds the model, the rig and the clips with Blender 4.5 LTS (built with 4.5.18). Blender is not a dependency: nobody needs it to run, test or serve robocoder, only to rebuild this file. Do not edit the `.glb` by hand; change the script and rebuild:
 
 ```
-python scripts/make_foreman_glb.py
+blender -b --factory-startup --python-exit-code 1 --python scripts/foreman_blender.py
 pytest tests/test_foreman_glb.py
 ```
 
-The test rebuilds the model and compares it byte for byte with the committed file, so a change to only one of them fails. It also pins the size cap (300 KB), node tree and materials.
+The test reads the committed file without Blender. It pins the size cap (300 KB), the bones, materials, clip names and lengths, seamless loops, one-shots that start and end at rest, and a limit on how far a bone may move in one frame. It cannot tell whether the `.glb` was rebuilt after a change to the script, so commit both together.
 
 ```
-foreman
-├── wheel              spin: rotation.x
-└── body               pivots at the wheel axle, for leaning and bobbing
-    ├── chest_light
-    ├── head           turn: rotation.y
-    │   ├── face
-    │   │   └── eye_left, eye_right    blink: scale.y
+root                         hop: position.y; roll along the floor: position.z; turn: rotation.y
+├── wheel                    spin: rotation.x (matches root's position.z, so it never slips)
+└── body                     pivots at the axle, for leaning; squash and stretch: scale
+    ├── head                 the shell bends between body and head, there is no neck seam
+    │   ├── eyes             glance: rotation.y slides both round the screen; blink: scale.y
     │   └── hat
     │       └── antenna
-    └── arm_shoulder   swing: rotation.x, at every arm joint
+    └── arm_shoulder
         └── arm_elbow
             └── arm_hand
                 └── claw_inner, claw_outer    open and close: rotation.z
 ```
 
-Left and right are foreman's own, so the arm is on its left (+X). Each node pivots at its joint and starts with no rotation or scale.
+Left and right are foreman's own, so the arm is on its left (+X). Every bone rests with no rotation or scale, on the world's axes. Meshes hang from the bones as `<bone>_mesh`, plus `shell` (skinned), `chest_light`, `eye_left` and `eye_right`. The eyes have the morph targets `happy`, `dot`, `narrow` and `tilt`.
 
-`chest_light` and `eyes` are separate materials, used by nothing else. They only emit light, so set `material.emissive`, not `material.color`, to recolour them.
+| clip | plays | length | what happens |
+|---|---|---|---|
+| `idle` | loop | 12.8 s | breathes, rocks on the wheel, looks round the workshop, blinks; two 6.4 s hat wobbles |
+| `thinking` | loop | 4.8 s | two 2.4 s eye scans with the hat tilt, claw tapping under the chin |
+| `sleepy` | loop | 8 s | nods off, the hat tips over the eyes, he shakes it back |
+| `pass` | once | 3.6 s | happy hop with the arm thrown up, then the hat pops with a quarter spin and lands |
+| `fail` | once | 4.8 s | sags, the hat tips over the eyes, he pushes it back and straightens |
+| `retry` | once | 3 s | short nod, then a tug on the brim |
+| `wave` | once | 3 s | waves |
+
+Hat timings are those of "Hat motion per state" below. In 3D the slump and the slide tip the hat about the middle of its dome instead of moving it down, because a hat that sinks would show the head through it. The hat, antenna, forearm and claws trail the parts they hang from; that is a spring simulation in the script, not keyed.
+
+`chest_light` and `eyes` are separate materials, used by nothing else. They only emit light, so set `material.emissive`, not `material.color`, to recolour them. `antenna_tip` is its own material so it can blink.
 
 ## 3D on the site
 
@@ -69,9 +79,11 @@ Left and right are foreman's own, so the arm is on its left (+X). Each node pivo
 | docs hero (`docs/index.html`, written by `robocoder/leaderboard.py` `hero_html`) | `#hero-foreman`, 260 px, 200 px under 700 px wide | idle |
 | workbench home (`#/`), above the runs list | `#home-foreman`, 200 px; inside the Runs drawer below 1200 px | the state of the run shown, from `runState()` |
 
-- **Drag** sideways to turn it. Zoom and pan are off, so the wheel and vertical swipes still scroll the page. The canvas is not a Tab stop.
-- **Idle:** it turns slowly 35 degrees to each side (16 s), bobs, blinks and settles its hat.
-- **State:** `setState({expr, chest, label})` takes the same values as the 2D face. The chest light is amber, green or red, and `pose()` ports the hat, arm, lean and eye motions from the tables below, with the same periods. Pass, fail and retry play once. The 3D chest light has no check or x, so the state is also in the canvas `aria-label` and in the run card text.
+- **Drag** sideways to turn it. The turn glides to a stop, then the camera eases back to the resting angle. Zoom and pan are off, so the wheel and vertical swipes still scroll the page. The canvas is not a Tab stop.
+- **State:** `setState({expr, chest, label})` takes the same values as the 2D face. Each expression has a clip and an eye shape (`EXPRESSIONS`). The first time foreman shows with nothing to report, he waves. Pass, fail, retry and wave play once and hand over to `idle`; the eyes and the chest light keep the state. The 3D chest light has no check or x, so the state is also in the canvas `aria-label` and in the run card text.
+- **Changing clips:** `Player` fades every new clip in over 0.4 s from whatever shows at that moment, even in the middle of another fade. Eyes, light colour and glow ease as well.
+- **Light:** sRGB output with ACES tone mapping; a small studio of glowing panels, made in code, gives soft light and reflections, plus key, fill and rim lights, the key light's shadow and a soft contact shadow. Eyes and chest light skip tone mapping, so they keep their exact colours.
+- **Time:** everything moves by the clock, not by the frame, and one frame never counts for more than 0.1 s. The loop stops while foreman is off screen or the tab is hidden.
 - **PNG instead of 3D:** no WebGL 2, `prefers-reduced-motion: reduce` (also when it is switched on later), any load error, or a lost WebGL context. Without WebGL or with reduced motion, three.js is never downloaded. The PNG follows the chest state too.
 - **One foreman per view:** while the 3D one shows on home, the run card's `#run-foreman` is hidden. Run pages (`#/run/<id>`) keep the 2D one.
 

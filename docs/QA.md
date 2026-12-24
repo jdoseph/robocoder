@@ -22,6 +22,20 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 - Bug: at 390 px the open Runs drawer was a 280 px box over a 390 px page, so parts of the run card behind it (attempt tile numbers, text, buttons) showed on its right. At 700 px and below it now covers everything under the header's first row, the page behind is inert and does not scroll, and Escape closes the drawer and puts focus back on the Runs button. From 701 px up the drawer and the run list are unchanged.
 - Tests: `web/tests/runs-drawer.spec.mjs` at 390 and 320 px (a grid over the whole viewport finds only the drawer and the header row, also after a scroll; Tab stays in the drawer and its button), plus 768 and 1280 px. Seen failing before the change. A haiku review found that Tab could leave the open drawer for the browser and that opening it could leave focus on the page behind; both reproduced by a failing test, then fixed.
 
+## 3D foreman, rigged 2026-12-24 (lane foremanrig)
+
+- `web/mascot/foreman.glb` now has a rig and seven clips, crossfaded by `web/foreman3d.js` ([MASCOT.md](MASCOT.md), "3D model").
+- Frame times, 200 px canvas in Chrome 60 Hz with **software WebGL on an 8-core box without a GPU**. No laptop with a GPU was measured; the main-thread time is the part that carries over.
+
+| | frames | average fps | frame gap p50 / p95 / max | main thread per frame p50 / p95 / max |
+|---|---|---|---|---|
+| steady, 5 s | 291 | 58.0 | 16.7 / 16.8 / 66.7 ms | 0.5 / 0.7 / 3.4 ms |
+| first 0.6 s after each of 8 state changes | 282 | 59.0 | 16.7 / 16.8 / 50.0 ms | 0.4 / 0.5 / 1.2 ms |
+
+- So a state change costs no more than steady play. The few long gaps occur in both rows, with little main-thread work in them.
+- Tests: `tests/test_foreman_glb.py` (model and clips, without Blender) and the `player:` tests in `web/tests/foreman3d.spec.mjs`, which step all 42 clip changes at 60 fps, also in the middle of a fade, and fail when any part jumps. With the fade cut to 1 ms they fail.
+- They found two bugs before release: Blender's exporter breaks a hat turn past 180 degrees, and quick repeated state changes made a fade finish in a few frames.
+
 ## Docs page fit and favicon 2026-12-24 (lane docsfit)
 
 - Bug: `docs/index.html` was 1117 px wide at 390, 375 and 320 px, because its tables overflowed the page. It also had no viewport meta tag, so a real phone would lay it out at desktop width. Now each table scrolls in its own named, focusable box and the page stays at the screen width. At 1280 px the Overall table still shows every column.

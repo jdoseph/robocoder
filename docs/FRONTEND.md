@@ -98,7 +98,7 @@ Slices 1 and 3 built: the shared component (`web/mascot.js`, `web/mascot.css`, `
 
 ### 3D foreman
 
-`web/foreman3d.js` draws `web/mascot/foreman.glb` with three.js in the docs hero and on the workbench home. Behaviour and fallbacks: [MASCOT.md](MASCOT.md), "3D on the site".
+`web/foreman3d.js` draws `web/mascot/foreman.glb` with three.js in the docs hero and on the workbench home. It plays the clips baked into the model with `THREE.AnimationMixer`; the model comes from `scripts/foreman_blender.py` (Blender, only to rebuild it). Behaviour and fallbacks: [MASCOT.md](MASCOT.md), "3D on the site".
 
 **three.js 0.185.1 is vendored** in `web/vendor/three/`, not loaded from a CDN:
 
@@ -111,7 +111,7 @@ Slices 1 and 3 built: the shared component (`web/mascot.js`, `web/mascot.css`, `
 | `three.core.min.js` + `three.module.min.js` | 750,938 |
 | `GLTFLoader`, `OrbitControls` and the two helpers GLTFLoader imports | 81,856 |
 | all six modules | 832,794 (about 210 KB gzipped; `robocoder serve` does not compress) |
-| `foreman.glb` | 149,540 |
+| `foreman.glb` | 296,408 |
 
 Nothing is downloaded until the foreman scrolls into view, and three.js only if WebGL 2 works and reduced motion is off. `web/vendor/three/README.md` has the rebuild commands; `tests/test_foreman3d_site.py` pins each file's SHA-256.
 
