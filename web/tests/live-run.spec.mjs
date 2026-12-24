@@ -187,3 +187,90 @@ test("a queued run survives a reload, moves up live, then starts, keeping the st
     await expect(page.locator("#runcard .line")).toContainText("was stopped", { timeout: 90000 });
   } finally { proc.kill(); }
 });
+
+test("after Stop the unfinished attempt tile reads stopped, live and after a reload, at 390px", async ({ page }) => {
+  const { proc, origin } = await start("slow");
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(newRun(origin));
+    await fill(page, 5);
+    await page.locator("#nr-key").press("Enter");
+    await expect(page.locator("#strip a[aria-label^='Attempt 1, running']")).toBeVisible();
+    await page.locator("#btn-stop").focus();
+    await page.keyboard.press("Enter");
+    const stopped = async () => {
+      await expect(page.locator("#runcard .line")).toContainText("was stopped", { timeout: 90000 });
+      await expect(page.locator("#strip a[aria-label^='Attempt 1, stopped']")).toBeVisible();
+      await expect(page.locator("#strip [aria-label*=running]")).toHaveCount(0);
+      await expect(page.locator("#result h2")).toHaveText("Attempt 1 was stopped");
+      await expect(page.locator("#live")).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    };
+    await stopped();
+    await page.reload();
+    await stopped();
+  } finally { proc.kill(); }
+});
+
+test("a second run from the form keeps status and Stop for the first, also after a reload (#116)", async ({ page }) => {
+  const { proc, origin } = await start("slow");
+  try {
+    await page.goto(newRun(origin));
+    const idOf = () => page.evaluate(() => JSON.parse(sessionStorage.getItem("robocoder.live")).map((r) => r.id));
+    const begin = async (attempts) => {
+      await fill(page, attempts);
+      await page.locator("#nr-start").click();
+      await expect(page.locator("#live")).toBeVisible();
+    };
+    await begin(8);
+    await expect(page.locator("#runcard .line")).toContainText("is on attempt 1 of 8");
+    await page.goto(newRun(origin));
+    await begin(4);
+    await expect(page.locator("#live [role=status]")).toContainText("Queued, position 1.");
+    const [a, b] = await idOf();
+    const item = (id) => page.locator(`#runlist a[href^="#/run/${id}"]`);
+    await expect(page.locator("#runlist a[aria-current=true] .sub")).toContainText("queued, position 1");
+    // the first run keeps its live status in the list while the second one is on screen
+    await expect(item(a).locator(".sub")).toContainText("attempt 2 of 8", { timeout: 60000 });
+    await page.reload();
+    await expect(page.locator("#live [role=status]")).toContainText("Queued, position 1.");
+    await expect(item(a).locator(".sub")).toContainText("of 8");
+    // open the first run from the keyboard and stop it: only that one stops, and the second one starts
+    await item(a).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#runcard .line")).toContainText("of 8");
+    await expect(item(b).locator(".sub")).toContainText("queued, position 1");
+    await page.locator("#btn-stop").click();
+    await item(b).focus(); // the row is redrawn when the run starts, and focus must survive that
+    await expect(page.locator("#runcard .line")).toContainText("was stopped", { timeout: 90000 });
+    await expect(item(b).locator(".sub")).toContainText("attempt 1 of 4", { timeout: 60000 });
+    await expect(item(b)).toBeFocused();
+    await item(b).click();
+    await expect(page.locator("#live [role=status]")).toContainText("is running.");
+    await expect(item(a).locator(".sub")).toContainText("stopped");
+    await page.locator("#btn-stop").click();
+    await expect(page.locator("#runcard .line")).toContainText("was stopped", { timeout: 90000 });
+  } finally { proc.kill(); }
+});
+
+test("a full queue started from one tab leaves connections free: the last run can still be stopped (#116)", async ({ page }) => {
+  const { proc, origin } = await start("slow");
+  try {
+    await page.goto(newRun(origin));
+    for (let i = 0; i < 6; i++) { // 1 running + 5 waiting; a browser allows 6 connections per host
+      if (i) await page.evaluate(() => { location.hash = "#/new"; });
+      await fill(page, 8);
+      await page.locator("#nr-start").click();
+      await expect(page.locator("#live [role=status]")).toContainText(i ? `Queued, position ${i}.` : "Attempt 1 is running.");
+    }
+    await expect(page.locator("#runlist .mark-wait")).toHaveCount(5);
+    await page.locator("#btn-stop").click();
+    await expect(page.locator("#runcard .line")).toContainText("was stopped");
+    // a waiting run that is not on screen still moves up in the list
+    await page.locator("#runlist .sub", { hasText: "queued, position 1" }).click();
+    await page.locator("#btn-stop").click();
+    await expect(page.locator("#runcard .line")).toContainText("was stopped");
+    await expect(page.locator("#runlist .sub", { hasText: "queued, position 1" })).toHaveCount(1);
+    await expect(page.locator("#runlist .sub", { hasText: "queued, position 4" })).toHaveCount(0);
+  } finally { proc.kill(); }
+});

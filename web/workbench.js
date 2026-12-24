@@ -13,18 +13,19 @@ const dur2 = (x) => {
   return s >= 60 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s` : `${s}s`;
 };
 
-// ---- live run (POST /api/runs under `robocoder serve`); module state survives re-renders. The API key is never stored here.
-const live = { run: null, es: null, cancelToken: null, stopping: false, listeners: new Set() };
+// ---- live runs (POST /api/runs under `robocoder serve`); module state survives re-renders. The API key is never stored here.
+// runs: every run this tab started, oldest first, each with its own event stream, cancel token and Stop state.
+// alias: the run `#/run/live` shows, fixed while that page is open so a newer run cannot take its place.
+const live = { runs: [], alias: null, timer: null, listeners: new Set() };
 const isActive = (r) => r.status === "queued" || r.status === "running";
 const notify = () => [...live.listeners].forEach((f) => f());
 
-function liveEnd() {
-  if (live.es) { live.es.close(); live.es = null; }
+function liveEnd(r) {
+  if (r.es) { r.es.close(); r.es = null; }
 }
+const endStatus = (solved, reason) => (solved ? "solved" : reason === "cancelled" ? "cancelled" : reason && reason !== "max_attempts" ? "error" : "out");
 
-function onLiveEvent(type, d) {
-  const r = live.run;
-  if (!r) return;
+function onLiveEvent(r, type, d) {
   const cur = () => r.attempts[r.attempts.length - 1];
   if (type === "queued") { if (r.status === "queued" && Number.isInteger(d.position)) r.position = d.position; } // replayed after a reload: a running run stays running
   else if (type === "run_started") Object.assign(r, { status: r.status === "queued" ? "running" : r.status, task: d.task ?? r.task, agent: d.agent ?? r.agent, model: d.model ?? r.model, max: d.max_attempts ?? r.max });
@@ -36,12 +37,11 @@ function onLiveEvent(type, d) {
     r.phase = "between";
   } else if (type === "cancelled") r.status = "cancelled";
   else if (type === "run_finished") {
-    r.status = d.solved ? "solved" : r.status === "cancelled" || d.stopped_reason === "cancelled" ? "cancelled" : d.stopped_reason && d.stopped_reason !== "max_attempts" ? "error" : "out";
+    r.status = endStatus(d.solved, r.status === "cancelled" ? "cancelled" : d.stopped_reason);
     r.stopped_reason = d.stopped_reason ?? null;
     r.attempts_used = d.attempts_used ?? r.attempts.length;
-    live.stopping = false;
-    liveEnd();
-    forgetToken();
+    r.stopping = false;
+    liveEnd(r);
   }
   notify();
 }
@@ -59,24 +59,49 @@ export async function startLive(csrf, form, key) {
       : `The server refused the run (${j && typeof j.error === "string" ? j.error : res.status}). Check the task, provider and model, then try again.`);
   }
   // the reply does not say whether the run started or waits: "queued" without a position reads "starting" until the first event
-  attach({ id: j.run_id, status: "queued", position: null, task: form.task_id, agent: form.provider, model: form.model, max: form.max_attempts }, csrf, j.cancel_token);
+  const r = newRun({ id: j.run_id, status: "queued", position: null, task: form.task_id, agent: form.provider, model: form.model, max: form.max_attempts }, csrf, j.cancel_token);
+  live.runs.push(r);
+  saveTokens([...savedRuns(), { id: r.id, token: r.cancelToken }]);
+  follow(r);
+  notify();
 }
 
-// Follow a server-side run: a fresh start, or one found again after a reload (the event buffer replays from the first event).
-// The cancel token (not the API key) is kept in sessionStorage so Stop still works after a reload of this tab.
-const TOKEN_KEY = "robocoder.live";
-function attach(meta, csrf, cancelToken) {
-  liveEnd();
-  live.run = { ...meta, attempts: [], phase: "writing", csrf };
-  live.cancelToken = cancelToken;
-  live.stopping = false;
-  try { if (cancelToken) sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ id: meta.id, token: cancelToken })); } catch { /* storage blocked: Stop is unavailable after a reload */ }
-  const es = new EventSource(`/api/runs/${meta.id}/events`);
-  live.es = es;
-  for (const t of ["queued", "run_started", "attempt_started", "agent_done", "eval_done", "attempt_finished", "cancelled", "run_finished"]) {
-    es.addEventListener(t, (ev) => { try { onLiveEvent(t, JSON.parse(ev.data)); } catch { /* malformed event: ignored */ } });
+const newRun = (meta, csrf, cancelToken) => ({ ...meta, attempts: [], phase: "writing", csrf, cancelToken, stopping: false, es: null });
+
+// Open a run's event stream (the event buffer replays from the first event). A browser allows about 6 connections per host and
+// each stream holds one, so waiting runs that are not on screen are polled instead: a full queue would leave none for Stop.
+function follow(r) {
+  for (const o of live.runs) if (o !== r && o.status === "queued") liveEnd(o); // no attempts yet: a later replay repeats nothing
+  if (!r.es) {
+    const es = r.es = new EventSource(`/api/runs/${r.id}/events`);
+    for (const t of ["queued", "run_started", "attempt_started", "agent_done", "eval_done", "attempt_finished", "cancelled", "run_finished"]) {
+      es.addEventListener(t, (ev) => { if (r.es !== es) return; try { onLiveEvent(r, t, JSON.parse(ev.data)); } catch { /* malformed event: ignored */ } });
+    }
+    es.onerror = () => { if (r.es === es && isActive(r) && es.readyState === 2) { r.phase = "lost"; notify(); } };
   }
-  es.onerror = () => { if (live.run && isActive(live.run) && es.readyState === 2) { live.run.phase = "lost"; notify(); } };
+  pollWaiting();
+}
+
+const waiting = () => live.runs.filter((r) => r.status === "queued" && !r.es);
+function pollWaiting() {
+  if (live.timer || !waiting().length) return;
+  live.timer = setTimeout(async () => {
+    await Promise.all(waiting().map(async (r) => {
+      const { snap } = await snapshot(r.id);
+      if (!snap || r.es) return; // no answer: the next poll asks again
+      if (snap.status !== "queued") follow(r);
+      else if (Number.isInteger(snap.position)) r.position = snap.position;
+    }));
+    live.timer = null;
+    notify();
+    pollWaiting();
+  }, 1500);
+}
+async function snapshot(id) {
+  try {
+    const res = await fetch(`/api/runs/${id}`);
+    return { gone: res.status === 404, snap: res.ok ? await res.json() : null };
+  } catch { return { gone: false, snap: null }; }
 }
 
 export async function sessionInfo() {
@@ -90,27 +115,32 @@ export async function sessionInfo() {
   }
 }
 
-const forgetToken = () => { try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ } };
-function savedRun() {
+// The cancel tokens (never the API key) are kept in sessionStorage so a reload of this tab finds its runs again and Stop still works.
+const TOKEN_KEY = "robocoder.live";
+const saveTokens = (list) => { try { sessionStorage.setItem(TOKEN_KEY, JSON.stringify(list)); } catch { /* storage blocked: Stop is unavailable after a reload */ } };
+function savedRuns() {
   try {
-    const t = JSON.parse(sessionStorage.getItem(TOKEN_KEY) || "null");
-    return t && /^[0-9a-f]{48}$/.test(t.id) && typeof t.token === "string" ? t : null;
-  } catch { return null; }
+    return [].concat(JSON.parse(sessionStorage.getItem(TOKEN_KEY) || "[]")).filter((t) => t && /^[0-9a-f]{48}$/.test(t.id) && typeof t.token === "string");
+  } catch { return []; }
 }
 let probed = false;
-// After a reload the module state is gone: if the run this tab started is still queued or running, follow it again.
+// After a reload the module state is gone: show the runs this tab started again, finished ones too, while the server still has them.
 // Only the tab holding the cancel token does so: another client's run could not be stopped here, so it is not shown as ours.
-async function reattachActive(ctx, saved) {
+async function reattach(ctx, saved) {
   const sess = await sessionInfo();
-  let snap = null;
-  try {
-    const res = sess && await fetch(`/api/runs/${saved.id}`);
-    snap = res && res.ok ? await res.json() : null;
-  } catch { /* the run vanished */ }
-  if (live.run) return;
-  if (!snap || !isActive(snap)) { forgetToken(); return; }
-  attach({ id: saved.id, status: snap.status, position: Number.isInteger(snap.position) ? snap.position : null, task: String(snap.task ?? ""), agent: String(snap.provider ?? ""), model: String(snap.model ?? ""), max: Number.isInteger(snap.max_attempts) ? snap.max_attempts : 1 }, sess.csrf, saved.token);
-  ctx.rerender();
+  if (!sess) return;
+  const found = await Promise.all(saved.map(async (t) => ({ ...t, ...(await snapshot(t.id)) })));
+  const gone = new Set(found.filter((f) => f.gone).map((f) => f.id));
+  if (gone.size) saveTokens(savedRuns().filter((t) => !gone.has(t.id)));
+  const back = found.filter((f) => f.snap).map(({ id, token, snap }) => newRun({
+    id, status: snap.status === "queued" || snap.status === "running" ? snap.status : endStatus(snap.summary?.solved, snap.summary ? snap.summary.stopped_reason : "server_error"),
+    position: Number.isInteger(snap.position) ? snap.position : null, task: String(snap.task ?? ""), agent: String(snap.provider ?? ""), model: String(snap.model ?? ""), max: Number.isInteger(snap.max_attempts) ? snap.max_attempts : 1,
+  }, sess.csrf, token));
+  if (!back.length) return;
+  live.runs.unshift(...back);
+  back.filter((r) => r.status !== "queued").forEach(follow);
+  pollWaiting();
+  if (/^runs?$/.test(parseHash(location.hash).name)) ctx.rerender();
 }
 
 // ---- helpers
@@ -132,10 +162,10 @@ function normSaved(r) {
   const status = r.solved ? "solved" : r.stopped_reason ? "error" : "out";
   return { id: r.run_id, saved: r, task: r.task, agent: r.agent, model: r.model, max: Math.min(max, 12), attempts, status, started: r.started_at || "" };
 }
-function normLive() {
-  const l = live.run;
-  if (!l) return null;
-  return { id: "live", live: l, task: l.task, agent: l.agent, model: l.model, max: l.max, attempts: l.attempts.map((a) => ({ ...a })), status: l.status, position: l.position, started: "￿" };
+function normLive(l) {
+  // the server sends no attempt_finished for an attempt cut short, so an attempt still open when its run has ended was stopped
+  const attempts = l.attempts.map((a) => ({ ...a, state: a.state === "run" && !isActive(l) ? "stop" : a.state }));
+  return { id: l.id, live: l, task: l.task, agent: l.agent, model: l.model, max: l.max, attempts, status: l.status, position: l.position };
 }
 const queueText = (v) => (v.position == null ? "starting" : `queued, position ${v.position}`);
 const label = (v) => (v.model && v.model !== "default" ? `${v.agent} (${v.model})` : v.agent);
@@ -197,30 +227,30 @@ function runHeader(ctx, cur, titleLine) {
   return false;
 }
 
-// Status text and Stop for the live run. One node for the whole run: role=status is only announced when text changes in place,
+// Status text and Stop for one live run. One node for the whole run: role=status is only announced when text changes in place,
 // and Stop keeps focus when the run moves up the queue or starts.
-function liveBlock(el) {
+function liveBlock(el, r) {
   const strong = el("strong", {});
   const step = el("span", { class: "step" });
   const dot = el("span", { "aria-hidden": "true" });
   const stop = el("button", { type: "button", class: "btn", id: "btn-stop" });
   const set = (n, text) => { if (n.textContent !== text) n.textContent = text; };
   const update = () => {
-    const r = live.run, waiting = r.status === "queued";
+    const waiting = r.status === "queued";
     dot.className = waiting ? "mark-wait" : "dot";
     set(strong, !waiting ? `Attempt ${Math.max(1, r.attempts.length)} is running.` : r.position == null ? "Starting." : `Queued, position ${r.position}.`);
-    set(step, live.stopping ? "Stopping…" : r.phase === "lost" ? "Lost the connection to the server."
+    set(step, r.stopping ? "Stopping…" : r.phase === "lost" ? "Lost the connection to the server."
       : waiting ? (r.position == null ? "Waiting for the server…" : "It starts when the runs ahead of it end.")
       : r.phase === "evaluating" ? "Running seeds in the sandbox…" : r.phase === "writing" ? "The agent is writing the controller…" : "Waiting for the next attempt…");
-    set(stop, live.stopping ? "Stopping…" : "Stop");
-    stop.disabled = live.stopping;
+    set(stop, r.stopping ? "Stopping…" : "Stop");
+    stop.disabled = r.stopping;
   };
   stop.addEventListener("click", () => {
-    live.stopping = true;
+    r.stopping = true;
     update();
-    fetch(`/api/runs/${live.run.id}/cancel`, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": live.run.csrf, "X-Cancel-Token": live.cancelToken }, body: "{}" })
-      .then((r) => { if (!r.ok) throw new Error(String(r.status)); })
-      .catch(() => { live.stopping = false; update(); step.textContent = "Could not stop the run. Try Stop again."; });
+    fetch(`/api/runs/${r.id}/cancel`, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": r.csrf, "X-Cancel-Token": r.cancelToken }, body: "{}" })
+      .then((res) => { if (!res.ok) throw new Error(String(res.status)); })
+      .catch(() => { r.stopping = false; update(); step.textContent = "Could not stop the run. Try Stop again."; });
   });
   return { node: el("div", { id: "live" }, dot, el("div", { class: "txt", role: "status" }, strong, step), stop), update };
 }
@@ -237,29 +267,40 @@ function homeForeman(el, cur) {
   return home.host;
 }
 
+// Redrawing the run list must not drop keyboard focus from the row it is on.
+function keepRowFocus(root, redraw) {
+  const href = document.activeElement?.closest("#runlist a")?.getAttribute("href");
+  redraw();
+  if (href) [...root.querySelectorAll("a")].find((a) => a.getAttribute("href") === href)?.focus({ preventScroll: true });
+}
+
 function runScreen(ctx, id, params) {
   const { el, runs, baseUrl, sameOriginUrl } = ctx;
   ctx.setNav("runs");
-  const items = runs.map(normSaved).reverse().sort((a, b) => (a.started < b.started ? 1 : a.started > b.started ? -1 : 0));
-  const lv = normLive();
-  if (lv) items.unshift(lv);
+  const saved = runs.map(normSaved).reverse().sort((a, b) => (a.started < b.started ? 1 : a.started > b.started ? -1 : 0));
+  const allItems = () => [...live.runs.map(normLive).reverse(), ...saved];
+  const items = allItems();
   if (!items.length) {
     ctx.app.replaceChildren(el("section", { class: "card solo", id: "no-runs" }, el("h1", {}, "No runs yet."), el("a", { class: "btn primary", href: "#/new" }, "New run")));
     return;
   }
-  const cur = items.find((x) => x.id === id) || (id == null ? items[0] : null);
+  if (id === "live") live.alias ??= live.runs.at(-1) ?? null;
+  const cur = items.find((x) => (id === "live" ? x.live && x.live === live.alias : x.id === id)) || (id == null ? items[0] : null);
   if (!cur) {
     ctx.app.replaceChildren(el("section", { class: "card solo" }, el("h1", {}, `No run ${id}`), el("a", { class: "btn", href: "#/" }, "Back to runs")));
     return;
   }
+  const here = id ?? cur.id; // links within this run keep its path, so they do not count as a new page
+  if (cur.live && isActive(cur)) follow(cur.live);
   const mark = (v) => v.status === "running" ? el("span", { class: "mark-run", role: "img", "aria-label": "Running" })
     : v.status === "queued" ? el("span", { class: "mark-wait", role: "img", "aria-label": v.position == null ? "Starting" : "Queued" })
     : v.status === "solved" ? el("span", { class: "mark-ok", role: "img", "aria-label": "Solved" }, "✓") : el("span", { class: "mark-bad", role: "img", "aria-label": "Failed" }, "×");
   const stateText = (v) => v.status === "running" ? `attempt ${Math.max(1, v.attempts.length)} of ${v.max}` : v.status === "queued" ? queueText(v)
     : v.status === "solved" ? `solved in ${v.saved ? v.saved.attempts_used : v.attempts.length}` : v.status === "error" ? "stopped early" : v.status === "cancelled" ? "stopped" : "failed";
-  const list = el("nav", { id: "runlist", "aria-label": "Runs" },
-    el("ul", {}, ...items.map((v) => el("li", {}, el("a", { href: runHref(v.id), ...(v === cur ? { "aria-current": "true" } : {}) },
-      mark(v), el("span", { class: "task" }, v.task), el("span", { class: "sub" }, `${label(v)}, ${stateText(v)}`))))),
+  const rows = (vs) => vs.map((v) => el("li", {}, el("a", { href: runHref(v.id), ...(v.id === cur.id ? { "aria-current": "true" } : {}) },
+    mark(v), el("span", { class: "task" }, v.task), el("span", { class: "sub" }, `${label(v)}, ${stateText(v)}`))));
+  const ul = el("ul", {}, ...rows(items));
+  const list = el("nav", { id: "runlist", "aria-label": "Runs" }, ul,
     el("a", { class: "all", href: "#/leaderboard" }, "All runs"));
   if (id == null) list.prepend(homeForeman(el, cur));
 
@@ -277,10 +318,10 @@ function runScreen(ctx, id, params) {
   const tile = (n) => {
     const a = cur.attempts.find((x) => x.attempt === n);
     if (!a) return el("li", {}, el("span", { class: "t-idle", role: "img", "aria-label": `Attempt ${n}, not started` }, String(n)));
-    const st = a.state === "pass" ? "passed" : a.state === "run" ? "running" : "failed";
-    const glyph = a.state === "pass" ? "✓" : a.state === "run" ? "…" : "×";
+    const st = a.state === "pass" ? "passed" : a.state === "run" ? "running" : a.state === "stop" ? "stopped" : "failed";
+    const glyph = a.state === "pass" ? "✓" : a.state === "run" ? "…" : a.state === "stop" ? "–" : "×";
     const showing = a.attempt === sel;
-    return el("li", {}, el("a", { class: `t-${a.state}`, href: runHref(cur.id, n), ...(showing ? { "aria-current": "step" } : {}), "aria-label": `Attempt ${n}, ${st}${showing ? ", showing" : ""}` },
+    return el("li", {}, el("a", { class: a.state === "stop" ? "t-idle" : `t-${a.state}`, href: runHref(here, n), ...(showing ? { "aria-current": "step" } : {}), "aria-label": `Attempt ${n}, ${st}${showing ? ", showing" : ""}` },
       el("span", { "aria-hidden": "true" }, `${n} ${glyph}`)));
   };
   const strip = el("ol", { id: "strip" }, ...Array.from({ length: cur.max }, (_, i) => tile(i + 1)));
@@ -293,6 +334,8 @@ function runScreen(ctx, id, params) {
     result.append(el("h2", {}, finished ? "No attempts were graded." : "Waiting for the first attempt…"));
   } else if (at.state === "run") {
     result.append(el("h2", {}, `Attempt ${at.attempt} is running`));
+  } else if (at.state === "stop") {
+    result.append(el("h2", {}, `Attempt ${at.attempt} was stopped`), el("p", {}, "It ended before it was graded."));
   } else {
     const k = seeds.length, p = seeds.filter((s) => s.passed).length;
     const heading = at.state === "pass" ? (k ? `Attempt ${at.attempt} passed all ${k} seeds` : `Attempt ${at.attempt} passed`) : k ? `Attempt ${at.attempt} passed ${p} of ${k} seeds` : `Attempt ${at.attempt} failed`;
@@ -343,7 +386,7 @@ function runScreen(ctx, id, params) {
   }
   for (const s of seeds) {
     const b = el("button", { type: "button", class: s.passed === true ? "p" : s.passed === false ? "f" : "", "aria-pressed": String(s.seed === selSeed), "aria-label": `Seed ${s.seed}, ${s.passed === true ? "passed" : s.passed === false ? "failed" : "not graded"}` }, `${s.seed}`);
-    b.addEventListener("click", () => { location.hash = runHref(cur.id, sel, s.seed); });
+    b.addEventListener("click", () => { location.hash = runHref(here, sel, s.seed); });
     seedBox.append(b);
   }
   if (video) {
@@ -405,23 +448,31 @@ function runScreen(ctx, id, params) {
 
   const kept = runHeader(ctx, cur, titleLine);
   const { card, head } = shown;
-  const block = cur.live && isActive(cur) ? (shown.block ??= liveBlock(el)) : null;
+  const block = cur.live && isActive(cur) ? (shown.block ??= liveBlock(el, cur.live)) : null;
   for (const n of [...card.children]) if (n !== head && n !== block?.node) n.remove();
   head.after(strip, result, actions);
   if (block) {
     block.update();
     if (block.node.parentNode !== card) card.append(block.node);
-    const key = () => [live.run.status, live.run.position, ...live.run.attempts.map((a) => a.state)].join();
-    const drawn = key();
-    const fn = () => {
-      if (!block.node.isConnected) { live.listeners.delete(fn); return; }
-      if (key() !== drawn) { live.listeners.delete(fn); ctx.rerender(); return; }
-      block.update();
-    };
-    live.listeners.add(fn);
   }
+  // The shown run redraws the screen; any other live run only changes its row in the list, so Stop, panels and the clip are left alone.
+  const runKey = (r) => [r.id, r.status, r.position, ...r.attempts.map((a) => a.state)].join();
+  const ownKey = () => (cur.live ? runKey(cur.live) : "");
+  const listKey = () => live.runs.map(runKey).join("|");
+  const drawn = ownKey();
+  let listed = listKey();
+  const fn = () => {
+    if (!list.isConnected) { live.listeners.delete(fn); return; }
+    if (ownKey() !== drawn) { live.listeners.delete(fn); ctx.rerender(); return; }
+    if (listKey() !== listed) {
+      listed = listKey();
+      keepRowFocus(ul, () => ul.replaceChildren(...rows(allItems())));
+    }
+    block?.update();
+  };
+  live.listeners.add(fn);
   if (kept) {
-    card.previousElementSibling.replaceWith(list);
+    keepRowFocus(list, () => card.previousElementSibling.replaceWith(list));
     card.nextElementSibling.replaceWith(sim);
   } else ctx.app.replaceChildren(list, card, sim);
   // Left and right arrows move between attempts (one handler at a time, removed when another screen renders)
@@ -431,7 +482,7 @@ function runScreen(ctx, id, params) {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
     const i = attemptNos.indexOf(sel);
     const next = e.key === "ArrowLeft" ? attemptNos[i - 1] : e.key === "ArrowRight" ? attemptNos[i + 1] : null;
-    if (next != null) { e.preventDefault(); location.hash = runHref(cur.id, next); }
+    if (next != null) { e.preventDefault(); location.hash = runHref(here, next); }
   };
   addEventListener("keydown", keyHandler);
 }
@@ -534,6 +585,7 @@ let keyHandler = null;
 let routeSeq = 0;
 export function leave() {
   routeSeq += 1;
+  live.alias = null;
   if (keyHandler) { removeEventListener("keydown", keyHandler); keyHandler = null; }
   live.listeners.clear();
 }
@@ -541,7 +593,8 @@ export async function route(hash, ctx) {
   const r = parseHash(hash);
   const seq = ++routeSeq;
   const stale = () => seq !== routeSeq || Boolean(ctx.isStale?.());
-  if (!probed) { probed = true; const saved = savedRun(); if (saved) reattachActive(ctx, saved); }
+  if (r.name !== "run" || r.id !== "live") live.alias = null;
+  if (!probed) { probed = true; const saved = savedRuns(); if (saved.length) reattach(ctx, saved); }
   if (keyHandler) { removeEventListener("keydown", keyHandler); keyHandler = null; }
   live.listeners.clear();
   ctx.setNav(r.entry ? r.entry.nav : null);
