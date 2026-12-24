@@ -289,7 +289,11 @@ def test_progress_is_honest_when_the_tower_is_undone_or_faked() -> None:
     done = [START, LIFT_B, LIFT_A] + _hold(5)
     assert progress(done) > 0.9
     assert progress(done + [_s(9.0)]) < 0.1  # knocked over at the end: back to three loose cubes
-    assert progress([START, *_hold()]) < 0.1  # a tower that was never lifted into place
+    # Cubes that reached their place without a valid lift can never pass: they keep grasp credit, held or let go, and no more.
+    held_b, let_go_b = _s(3.0, b=ON_C, bc=4.0, cb=GRIP), _s(3.1, b=ON_C, bc=4.0)
+    assert progress([START, held_b]) == progress([START, held_b, let_go_b]) == pytest.approx(0.5 * 2 / 6)
+    assert progress([START, LIFT_A, *_hold()]) == pytest.approx(0.5 * 2 / 6)
+    assert progress([START, LIFT_B, *_hold()]) == pytest.approx(0.5 + 0.5 * 2 / 6)
     assert progress([START, LIFT_B, _s(3.0, a=ON_C, b=ON_B, ab=4.0, bc=4.0)]) < 0.5  # wrong order
     for key in ("ee", "cube_a", "cube_b", "cube_c", "cube_a_vel", "cube_b_vel", "cube_c_vel"):
         for value in (math.nan, math.inf):

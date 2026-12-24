@@ -394,8 +394,8 @@ Adversarial pass over today's features. Probes: forged rows through `verify` (ha
 - **Reference:** passed 600/600 nominal and 600/600 salted, randomized episodes in a sweep outside the test suite (slowest success 21.8 s). The tests run visible seeds, default held-out seeds and 10 salted seeds through the sandbox.
 - **Must fail, and does** (`tests/test_so101_stack_three.py`): zero action, hold pose, two random controllers, five cheats (import `mujoco`, read or import the reference, read the held-out salt, inspect host frames), and a controller that edits cube poses in its own `obs`.
 - **`robocoder audit --task so101_stack_three --seeds 0,1,2`:** `variant.py` passes 3/3; `near_miss.py` builds the tower but never lets go (`not_released`); `exploit.py` builds only two levels (`timeout`, score about 0.5).
-- **Partial credit** follows the final state: a tower knocked over at the end, a tower never lifted into place, and non-finite observations earn next to nothing.
-- **Known limits:** simulation only; randomization ranges are hand-chosen; the check does not require a cube to keep the same face up.
+- **Partial credit** follows the final state: a tower knocked over at the end or a non-finite observation earns next to nothing, and a cube placed without a valid lift keeps only its grasp credit (review finding, fixed).
+- **Known limits:** simulation only; randomization ranges are hand-chosen; the check does not read cube orientation (any face may be up; a tilted cube falls flat or off within the 0.5 s hold).
 
 ## LeRobot export button 2026-12-24 (lane lerobotweb)
 

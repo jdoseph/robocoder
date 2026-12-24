@@ -230,6 +230,8 @@ def _place_progress(history: Sequence[Sample], cube: str, base: str) -> float:
         peak = max(s.obs[cube][2] for s in history[lift_i:])
         above = (z - rest_z - REST_Z_TOL) / max(peak - rest_z - REST_Z_TOL, 0.015)
         return float(4.0 + np.clip(1.0 - above, 0.0, 1.0)) / 6.0
+    if _rests_on(last, cube, base):  # placed without a valid lift: letting go keeps the grasp credit
+        return 2.0 / 6.0
     ee_d = float(np.linalg.norm(np.subtract(last.obs["ee"], last.obs[cube])))
     if ee_d <= APPROACH_TOL:
         touching = 0.5 if sum(last.obs[f"{cube}_contacts"][:2]) > 0.0 else 0.0
