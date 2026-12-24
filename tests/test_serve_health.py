@@ -107,8 +107,24 @@ def test_health_says_when_the_salt_file_is_unusable(srv, root, content):
     (root / ".robocoder" / "heldout_salt").write_bytes(content)
     status, _, body = req(srv, "GET", "/api/health")
     salt = json.loads(body)["salt"]
-    assert status == 200 and salt["fingerprint"] is None and "empty or cannot be read" in salt["error"]
+    assert status == 200 and salt == {
+        "fingerprint": None, "error": "the held-out salt file is empty or cannot be read; fix or remove it"}
     assert SALT.encode() not in body and str(root).encode() not in body
+
+
+@pytest.mark.parametrize("exc", [FileNotFoundError, PermissionError])
+def test_health_reports_unreadable_lock_and_salt_paths_and_keeps_the_rest(srv, monkeypatch, exc):
+    def fail(**_kw):
+        raise exc(f"/home/someone/.robocoder {SALT}")
+
+    monkeypatch.setattr(webapi_mod, "check_lock", fail)
+    monkeypatch.setattr(webapi_mod, "resolve_heldout_config", fail)
+    data = health(srv)
+    assert data["agents"] and data["isolation_mode"]
+    assert data["env_check"] == {
+        "ok": False, "packages": [], "error": "requirements.lock is missing or invalid; run `robocoder env-check` to see why"}
+    assert data["salt"] == {
+        "fingerprint": None, "error": "the held-out salt file is empty or cannot be read; fix or remove it"}
 
 
 def test_health_has_the_same_guards_as_other_gets(srv):

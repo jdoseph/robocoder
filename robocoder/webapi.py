@@ -332,7 +332,7 @@ def _env_check() -> dict[str, Any]:
     """Result of `robocoder env-check`. A lock error is fixed text: the real one quotes the file and its path."""
     try:
         entries = check_lock()
-    except (FileNotFoundError, LockFileError):
+    except (OSError, LockFileError):
         return {"ok": False, "packages": [],
                 "error": "requirements.lock is missing or invalid; run `robocoder env-check` to see why"}
     return {"ok": all_locked_ok(entries), "packages": [e.to_dict() for e in entries], "error": None}
@@ -342,7 +342,7 @@ def _salt_status() -> dict[str, str | None]:
     """Fingerprint of the held-out salt that runs of this server use (None: no salt), never the salt itself."""
     try:
         return {"fingerprint": resolve_heldout_config().salt_fingerprint, "error": None}
-    except ValueError:  # fixed text: the real one has the file's path
+    except (OSError, ValueError):  # fixed text: the real one has the file's path
         return {"fingerprint": None, "error": "the held-out salt file is empty or cannot be read; fix or remove it"}
 
 
