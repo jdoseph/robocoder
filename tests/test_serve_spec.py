@@ -1,4 +1,4 @@
-"""Tests for web-first slice W7a (`POST /api/spec/check`)."""
+"""Tests for web-first slices W7a (`POST /api/spec/check`) and W7b (`POST /api/spec/draft`)."""
 from __future__ import annotations
 
 import json
@@ -8,11 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from robocoder import cli
+from robocoder import cli, menagerie
 from robocoder import webapi as webapi_mod
 from robocoder.serve import make_server
 from robocoder.spec import CustomTaskSpec, render_english, spec_hash
+from robocoder.specdraft import DEFAULT_MODELS, draft
 from tests.test_serve import BIG, post, req
+from tests.test_spec_draft import GO2, robots  # noqa: F401 (fixture)
 
 ARM_GOOD = {
     "rig": "arm_reach",
@@ -324,6 +326,7 @@ def test_spec_check_post_guards_headers_and_methods(srv):
         "/api/runs",
         f"/api/runs/{'a' * 48}/cancel",
         "/api/spec/check",
+        "/api/spec/draft",
         "/api/export/lerobot",
     ],
 )
@@ -363,3 +366,212 @@ def test_spec_check_never_echoes_secret_canaries_or_tracebacks(srv, monkeypatch,
     err = capsys.readouterr().err
     for secret in (canary_hdr, canary_body, boom_secret, "Traceback"):
         assert secret not in err
+
+
+# ---- W7b: POST /api/spec/draft ---------------------------------------------------------------------------------
+
+KEY = "CANARYDRAFTKEY0123456789"  # not shaped like sk-..., so only redaction of this exact key can hide it
+
+
+class Provider:
+    """Fake HTTP transport on the server: records each request and answers with the next scripted (status, text)."""
+
+    def __init__(self, srv, *replies):
+        self.calls, self.replies = [], list(replies)
+        srv.manager.transport = self
+
+    def __call__(self, url, headers, body, timeout):
+        self.calls.append((url, headers, json.loads(body)))
+        status, text = self.replies.pop(0)
+        if status != 200:
+            return status, text.encode()
+        if "anthropic" in url:
+            return 200, json.dumps({"content": [{"type": "text", "text": text}]}).encode()
+        return 200, json.dumps({"choices": [{"message": {"content": text}}]}).encode()
+
+
+def draft_post(srv, body, key=None, **kw):
+    raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+    st, headers, out = post(srv, path="/api/spec/draft", body=raw, extra={"X-Api-Key": key} if key is not None else None, **kw)
+    assert headers["content-type"] == "application/json"
+    return st, json.loads(out)
+
+
+def files(root):
+    return sorted(str(p) for p in root.rglob("*"))
+
+
+def test_spec_draft_is_offline_by_default_and_writes_nothing(srv, root, monkeypatch):
+    monkeypatch.chdir(root)
+    for var in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.setenv(var, KEY)  # the CLI would use these; the server must not, even with use_env_keys
+    srv.use_env_keys = True
+    provider = Provider(srv)
+    before = files(root)
+    for body in ({"goal": "push the block to the left"}, {"goal": "push the block to the left", "drafter": "keywords"}):
+        st, data = draft_post(srv, body)
+        assert st == 200
+        want = draft("push the block to the left")
+        assert data == {
+            "valid": True,
+            "source": "keywords",
+            "notes": want.notes,
+            "english": want.english,
+            "spec_hash": want.hash,
+            "task_id": f"custom_{want.hash[:12]}",
+            "spec": want.spec.to_dict(),
+        }
+    assert provider.calls == []
+    assert files(root) == before
+    tasks = json.loads(req(srv, "GET", "/api/tasks")[2])["tasks"]
+    assert all(t["builtin"] for t in tasks)
+
+
+def test_spec_draft_result_passes_spec_check(srv):
+    _, drafted = draft_post(srv, {"goal": "lift the arm up high, within 2 cm"})
+    st, _, body = post(srv, path="/api/spec/check", body=json.dumps({"spec": drafted["spec"]}).encode())
+    assert st == 200
+    assert json.loads(body)["spec_hash"] == drafted["spec_hash"]
+
+
+@pytest.mark.parametrize("provider_name, auth", [("anthropic", ("x-api-key", KEY)), ("openai", ("Authorization", f"Bearer {KEY}"))])
+def test_spec_draft_with_key_uses_the_named_provider(srv, root, capsys, provider_name, auth):
+    provider = Provider(srv, (200, "no JSON here"), (200, json.dumps(ARM_GOOD)))
+    before = files(root)
+    st, data = draft_post(srv, {"goal": "reach out", "drafter": provider_name}, key=KEY)
+    assert st == 200
+    assert data["source"] == "llm" and data["notes"] == ["llm attempts: 2"]
+    assert data["spec_hash"] == spec_hash(CustomTaskSpec.from_json(json.dumps(ARM_GOOD)))
+    assert len(provider.calls) == 2
+    url, headers, sent = provider.calls[0]
+    assert provider_name in url and headers[auth[0]] == auth[1]
+    assert sent["model"] == DEFAULT_MODELS[provider_name]
+    assert KEY not in json.dumps(sent) and KEY not in json.dumps(data)
+    assert files(root) == before
+    assert KEY not in "".join(capsys.readouterr())
+
+
+def test_spec_draft_model_is_passed_on(srv):
+    provider = Provider(srv, (200, json.dumps(ARM_GOOD)))
+    assert draft_post(srv, {"goal": "reach", "drafter": "openai", "model": "gpt-x"}, key=KEY)[0] == 200
+    assert provider.calls[0][2]["model"] == "gpt-x"
+
+
+@pytest.mark.parametrize("body, key, error", [
+    ({}, None, "missing goal"),
+    ({"goal": 5}, None, "goal must be a string"),
+    ({"goal": "  "}, None, "empty goal"),
+    ({"goal": "x" * 1001}, None, "goal too long (1001 > 1000 characters)"),
+    ({"goal": "reach", "rig": 1}, None, "rig must be a string"),
+    ({"goal": "reach", "drafter": ["openai"]}, None, "drafter must be keywords, anthropic or openai"),
+    ({"goal": "reach", "drafter": "claude"}, KEY, "drafter must be keywords, anthropic or openai"),
+    ({"goal": "reach", "drafter": "agy"}, None, "drafter must be keywords, anthropic or openai"),
+    ({"goal": "reach", "drafter": "openai"}, None, "missing or malformed api key"),
+    ({"goal": "reach", "drafter": "openai"}, "", "missing or malformed api key"),
+    ({"goal": "reach", "drafter": "openai"}, "has space", "missing or malformed api key"),
+    ({"goal": "reach"}, KEY, "name the drafter the api key is for: anthropic or openai"),
+    ({"goal": "reach", "drafter": "openai", "model": "../x y"}, KEY, "bad model"),
+    ({"goal": "reach", "drafter": "openai", "model": 3}, KEY, "bad model"),
+])
+def test_spec_draft_refuses_bad_requests_without_calling_a_provider(srv, body, key, error):
+    provider = Provider(srv)
+    assert draft_post(srv, body, key=key) == (400, {"error": error})
+    assert provider.calls == []
+
+
+def test_spec_draft_refuses_two_key_headers(srv):
+    provider = Provider(srv, (200, json.dumps(ARM_GOOD)))
+    body = {"goal": "reach", "drafter": "openai"}
+    st, _, _ = post(srv, path="/api/spec/draft", body=json.dumps(body).encode(), extra={"X-Api-Key": KEY, "x-api-key": KEY})
+    assert st == 400 and provider.calls == []
+
+
+def test_spec_draft_accepts_no_paths(srv, tmp_path):
+    goal_file = tmp_path / "goal.txt"
+    goal_file.write_text("push the block to the left", encoding="utf-8")
+    for field in ("out", "path", "file", "spec", "yes"):
+        assert draft_post(srv, {"goal": "reach", field: str(goal_file)}) == (400, {"error": "unknown field"})
+    st, data = draft_post(srv, {"goal": "reach", "rig": str(goal_file)})
+    assert st == 400 and "unknown rig" in data["error"]
+
+
+def test_spec_draft_uses_a_downloaded_robot_but_never_downloads_one(srv, robots, tmp_path, monkeypatch):  # noqa: F811
+    st, data = draft_post(srv, {"goal": "walk forward 1 m", "rig": GO2["rig"]})
+    assert st == 200 and data["spec"]["rig"] == GO2["rig"]
+    monkeypatch.delenv(menagerie.ROOT_ENV)
+    monkeypatch.setenv(menagerie.CACHE_ENV, str(tmp_path / "cache"))
+    monkeypatch.setattr(menagerie.MenagerieStore, "ensure", lambda *_: pytest.fail("download"))
+    provider = Provider(srv)
+    for extra, key in (({}, None), ({"drafter": "openai"}, KEY)):
+        st, data = draft_post(srv, {"goal": "walk forward 1 m", "rig": GO2["rig"], **extra}, key=key)
+        assert (st, data) == (400, {"error": "Menagerie robot unitree_go2 is not downloaded"})
+    assert provider.calls == [] and not (tmp_path / "cache").exists()
+
+
+def test_spec_draft_never_returns_or_logs_the_key(srv, monkeypatch, capsys):
+    ask = {"goal": "reach out", "drafter": "anthropic"}
+    Provider(srv, (401, f"invalid key {KEY}"))
+    st, data = draft_post(srv, ask, key=KEY)
+    assert st == 502 and "HTTP 401" in data["error"] and KEY not in data["error"]
+
+    Provider(srv, (401, "x" * 285 + KEY))  # HttpLlmAgent keeps 300 characters, which cuts this key in half
+    st, data = draft_post(srv, ask, key=KEY)
+    assert st == 502 and KEY[:8] not in data["error"]
+
+    echo = json.dumps({**ARM_GOOD, "rig": KEY})
+    Provider(srv, *[(200, echo)] * 3)
+    st, data = draft_post(srv, ask, key=KEY)
+    assert st == 400 and "rejected after 3 attempts" in data["error"] and KEY not in data["error"]
+
+    st, data = draft_post(srv, {**ask, "rig": KEY}, key=KEY)  # the key pasted into the wrong field too
+    assert st == 400 and "unknown rig" in data["error"] and KEY not in data["error"]
+
+    monkeypatch.setattr(webapi_mod, "draft", lambda *a, **k: (_ for _ in ()).throw(ValueError(f"boom {KEY}")))
+    assert draft_post(srv, ask, key=KEY) == (500, {"error": "server error"})
+    out = "".join(capsys.readouterr())
+    assert "/api/spec/draft 500" in out and KEY not in out and "Traceback" not in out
+
+
+def test_spec_draft_does_not_block_spec_check_while_the_model_answers(srv):
+    asked, answer = threading.Event(), threading.Event()
+
+    def slow(url, headers, body, timeout):
+        asked.set()
+        assert answer.wait(60)
+        return 200, json.dumps({"choices": [{"message": {"content": json.dumps(ARM_GOOD)}}]}).encode()
+
+    srv.manager.transport = slow
+    got = []
+    t = threading.Thread(target=lambda: got.append(draft_post(srv, {"goal": "reach", "drafter": "openai"}, key=KEY)))
+    t.start()
+    try:
+        assert asked.wait(60)
+        assert webapi_mod._SPEC_CHECK_LOCK.acquire(timeout=5)  # what /api/spec/check waits for
+        webapi_mod._SPEC_CHECK_LOCK.release()
+    finally:
+        answer.set()
+        t.join(60)
+    assert got[0][0] == 200
+    assert not webapi_mod._SPEC_CHECK_LOCK.locked()
+
+
+def test_spec_draft_runs_its_gate_under_the_lock(srv, monkeypatch):
+    held = []
+    real = webapi_mod.draft
+    monkeypatch.setattr(webapi_mod, "draft", lambda *a, **k: held.append(webapi_mod._SPEC_CHECK_LOCK.locked()) or real(*a, **k))
+    assert draft_post(srv, {"goal": "reach"})[0] == 200
+    assert held == [True]
+
+
+def test_spec_draft_post_guards_and_methods(srv):
+    good = {"goal": "reach"}
+    assert draft_post(srv, good, host="evil.example")[0] == 403
+    assert draft_post(srv, good, origin=None)[0] == 403
+    assert draft_post(srv, good, origin="http://evil.example")[0] == 403
+    assert draft_post(srv, good, ctype="text/plain")[0] == 415
+    assert draft_post(srv, {"goal": "x" * BIG})[0] == 413
+    for raw in (b"", b"[]", b"not json", b"\xff"):
+        assert draft_post(srv, raw)[0] == 400
+    assert post(srv, path=f"/api/spec/draft?key={KEY}", body=json.dumps(good).encode())[0] == 400
+    for method, status in (("GET", 404), ("HEAD", 404), ("PUT", 405), ("DELETE", 405), ("PATCH", 405), ("OPTIONS", 405)):
+        assert req(srv, method, "/api/spec/draft")[0] == status

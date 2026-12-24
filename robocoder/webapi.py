@@ -1,5 +1,5 @@
-"""Payloads for `robocoder serve`: `/api/tasks`, `/api/agents`, session capabilities, `POST /api/spec/check` and
-`POST /api/export/lerobot`.
+"""Payloads for `robocoder serve`: `/api/tasks`, `/api/agents`, session capabilities, `POST /api/spec/check`,
+`POST /api/spec/draft` and `POST /api/export/lerobot`.
 
 Everything returned here is safe to send to a same-origin browser page: no secret values, no environment variable
 contents, and no host filesystem paths (binary paths, TOML file paths, or spec registry paths).
@@ -22,16 +22,18 @@ from typing import IO, Any
 from robocoder import sandbox
 from robocoder.agents.base import BUILTIN_AGENT_NAMES
 from robocoder.agents.generic import AgentConfig, AgentConfigError, agents_dir, parse_config
-from robocoder.agents.http_llm import ENDPOINTS
+from robocoder.agents.complete import complete_text
+from robocoder.agents.http_llm import ENDPOINTS, HttpLlmAgent, Transport, urllib_transport
 from robocoder.customtasks import (
     REGISTRY_SUBDIR,
     CustomTaskError,
     _read_entry,
     custom_name,
 )
-from robocoder.redact import redact
+from robocoder.redact import redact, redact_bytes
+from robocoder.runs import MODEL_RE
 from robocoder.spec import CustomTaskSpec, SpecError, render_english, spec_hash, validate_gate
-from robocoder.specdraft import KEY_ENV
+from robocoder.specdraft import DEFAULT_MODELS, KEY_ENV, DraftError, draft
 from robocoder.tasks import TASKS, ladder
 
 _CUSTOM_FILE_RE = re.compile(r"^(custom_[0-9a-f]{12})\.json$")
@@ -324,6 +326,16 @@ def session_payload(server: Any) -> dict[str, Any]:
     }
 
 
+def _spec_payload(spec: CustomTaskSpec) -> dict[str, Any]:
+    return {
+        "valid": True,
+        "english": render_english(spec),
+        "spec_hash": spec_hash(spec),
+        "task_id": custom_name(spec),
+        "spec": spec.to_dict(),
+    }
+
+
 def spec_check_response(text: str) -> tuple[int, dict[str, Any]]:
     """(status, payload) for `POST /api/spec/check`, body `{"spec": <object or JSON string>}`.
 
@@ -350,13 +362,58 @@ def spec_check_response(text: str) -> tuple[int, dict[str, Any]]:
             validate_gate(spec)
     except SpecError as exc:
         return 400, {"valid": False, "error": redact(str(exc))}
-    return 200, {
-        "valid": True,
-        "english": render_english(spec),
-        "spec_hash": spec_hash(spec),
-        "task_id": custom_name(spec),
-        "spec": spec.to_dict(),
-    }
+    return 200, _spec_payload(spec)
+
+
+def spec_draft_response(payload: dict[str, Any], keys: list[str], transport: Transport | None = None) -> tuple[int, dict[str, Any]]:
+    """(status, payload) for `POST /api/spec/draft`, body `{"goal", "rig"?, "drafter"?, "model"?}`.
+
+    Same drafter as `robocoder spec draft`, by default without an LLM. `keys` are the request's X-Api-Key headers: a
+    model is called only with one of them, never with the server's own environment keys or CLI logins. The reply is only
+    a draft: nothing is registered or saved, and a Menagerie robot that is not cached is refused, not downloaded.
+    """
+    if set(payload) - {"goal", "rig", "drafter", "model"}:
+        return 400, {"error": "unknown field"}
+    if "goal" not in payload:
+        return 400, {"error": "missing goal"}
+    goal, rig, drafter, model = (payload.get(k) for k in ("goal", "rig", "drafter", "model"))
+    if not isinstance(goal, str):
+        return 400, {"error": "goal must be a string"}
+    if rig is not None and not isinstance(rig, str):
+        return 400, {"error": "rig must be a string"}
+    if drafter not in (None, "keywords", *DEFAULT_MODELS):
+        return 400, {"error": "drafter must be keywords, anthropic or openai"}
+    if model is not None and not (isinstance(model, str) and MODEL_RE.fullmatch(model)):
+        return 400, {"error": "bad model"}
+    if drafter is None and keys:  # never guess which provider gets the key
+        return 400, {"error": "name the drafter the api key is for: anthropic or openai"}
+    completer = None
+    if drafter in DEFAULT_MODELS:
+        def send(*request: Any) -> tuple[int, bytes]:
+            status, raw = (transport or urllib_transport)(*request)
+            return status, redact_bytes(raw, keys)  # before HttpLlmAgent shortens an error, which could cut the key in two
+
+        try:
+            agent = HttpLlmAgent(drafter, model or DEFAULT_MODELS[drafter], keys[0] if len(keys) == 1 else "",
+                                 transport=send, max_tokens=1500)
+        except ValueError:
+            return 400, {"error": "missing or malformed api key"}
+
+        def completer(system: str, user: str) -> str:
+            _SPEC_CHECK_LOCK.release()  # held by the `with` below for the gate; do not hold it while the model answers
+            try:
+                return complete_text(agent, system, user, timeout=60.0)
+            finally:
+                _SPEC_CHECK_LOCK.acquire()
+
+    try:
+        with _SPEC_CHECK_LOCK:
+            d = draft(goal, completer=completer, rig=rig)
+    except DraftError as exc:
+        return 400, {"error": redact(str(exc), keys)}
+    except RuntimeError as exc:  # the provider call failed
+        return 502, {"error": redact(str(exc), keys)}
+    return 200, {**_spec_payload(d.spec), "source": d.source, "notes": d.notes}
 
 
 def lerobot_export_response(root: Path, payload: dict[str, Any], out: IO[bytes]) -> tuple[int, dict[str, Any]]:

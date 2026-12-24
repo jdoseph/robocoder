@@ -8,6 +8,7 @@ backslash/NUL/".."). Errors carry fixed text and never echo request data; the ac
 and status only. Runs: POST /api/runs (key only in the X-Api-Key header; one run at a time, up to 5 wait),
 GET /api/runs/<id> (snapshot), GET /api/runs/<id>/events (SSE with Last-Event-ID), POST /api/runs/<id>/cancel (X-Cancel-Token); see robocoder/runs.py.
 POST /api/spec/check validates a custom task spec sent in the body (robocoder/webapi.py).
+POST /api/spec/draft drafts such a spec from a plain-English goal; it calls a model only with the request's X-Api-Key.
 POST /api/export/lerobot returns a saved so101_reach run as a LeRobot dataset zip (loopback servers only)."""
 from __future__ import annotations
 
@@ -270,7 +271,7 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get("Transfer-Encoding") is not None:
             return self._fail(411)
         cancel = re.fullmatch(r"/api/runs/([0-9a-f]{48})/cancel", path)
-        if path not in ("/api/runs", "/api/spec/check", "/api/export/lerobot") and not cancel:
+        if path not in ("/api/runs", "/api/spec/check", "/api/spec/draft", "/api/export/lerobot") and not cancel:
             return self._fail(404)
         if "?" in self.path:
             return self._fail(400)  # nothing may travel in a query string (a key there would land in proxies and logs)
@@ -305,6 +306,14 @@ class _Handler(BaseHTTPRequestHandler):
                 status, reply = webapi.spec_check_response(body.decode("utf-8"))
             except Exception:
                 return self._fail(500)
+            return self._json(status, reply)
+        if path == "/api/spec/draft":
+            from robocoder import webapi
+            try:
+                status, reply = webapi.spec_draft_response(payload, self.headers.get_all("X-Api-Key") or [],
+                                                           self.server.manager.transport)
+            except Exception:
+                return self._fail(500)  # fixed text: the exception may carry the key
             return self._json(status, reply)
         if path == "/api/export/lerobot":
             return self._export_lerobot(payload)
