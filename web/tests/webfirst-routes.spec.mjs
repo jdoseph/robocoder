@@ -75,7 +75,7 @@ test.describe("W0a routes under web/server.mjs", () => {
     const info = await page.evaluate(async () => {
       const mod = await import("/web/pages/routes.js");
       return {
-        hasRoutes: Array.isArray(mod.ROUTES) && mod.ROUTES.length >= 13,
+        hasRoutes: Array.isArray(mod.ROUTES) && mod.ROUTES.length >= 14,
         hasNav: Array.isArray(mod.NAV_ENTRIES) && mod.NAV_ENTRIES.length >= 3,
         hasParse: typeof mod.parseHash === "function",
         allHaveShape: mod.ROUTES.every((r) => typeof r.name === "string" && r.pattern instanceof RegExp && "nav" in r && "load" in r),
