@@ -46,7 +46,7 @@ def srv(root: Path):
 
 def req(srv, method, path, headers=None, body=None, host="default"):
     port = srv.server_address[1]
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)  # only a hang guard: simulating endpoints take > 5 s on a slow CI runner (#115)
     h = {} if headers is None else dict(headers)
     conn.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
     if host == "default":
