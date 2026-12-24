@@ -1,6 +1,6 @@
 # Mascot: foreman
 
-Status: Slice 1 built (shared SVG component `web/mascot.js`, styles/motion `web/mascot.css`, and PNG assets in `web/mascot/`); site pages are not wired yet (slices 2+). Placement and test plan: `INTEGRATION.md` in the kit (`/workspace/robocoder-spec/mascot/INTEGRATION.md`).
+Status: Slices 1 (shared SVG component `web/mascot.js`, styles/motion `web/mascot.css`, and PNG assets in `web/mascot/`) and 3 (run viewer header) built; other site pages are not wired yet. Placement and test plan: `INTEGRATION.md` in the kit (`/workspace/robocoder-spec/mascot/INTEGRATION.md`).
 
 ## Who foreman is
 
@@ -101,7 +101,7 @@ All motion is off: no bob, roll, blink, scan, ring pulse, hop, droop, retry, no 
 
 - The large hero foreman (docs page, `#/` empty state) scales with its container: `width: min(100%, 200px)` at 390 px (about 260 px on desktop). It sits above the text, centred, not beside it.
 - Small mascots (header, loading) are fixed at 28 px high and keep their place in the header, which already wraps under 700 px. The `Runs` drawer toggle and nav stay reachable, and the page must not scroll sideways (page `scrollWidth` <= 390).
-- No mascot is allowed to push a result below the fold on a run page. At 390 px the run page shows no foreman larger than the 28 px header one except in the empty and error views, which have nothing else to show.
+- No mascot is allowed to push a result below the fold on a run page. At 390 px the run page shows one 40 px foreman, inline at the start of the run title and without motion (56 px on desktop); only the empty and error views, which have nothing else to show, may use a larger one.
 - Each state's hat motion must still read at 390 px wide, where the large hero is about 200 px: tilt (thinking), nod (running), pop with spin (pass), slump over the eyes (fail), brim tug (retry) and slide (sleepy) all move the hat by at least 3 px and are visible at that size; they stay inside the figure's box so nothing overflows (the pass pop rises 30px in SVG units, so leave headroom above the hat in the hero container). The 28 px and 40 px mascots do not play per-state hat motion.
 - Touch has no hover: the hat tip is hover/focus only, so it never gates anything. The per-state hat motions are not hover-gated and play on touch, subject to reduced motion.
 

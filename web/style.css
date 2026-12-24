@@ -65,6 +65,9 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 #runlist .all { padding:12px; font-weight:500 }
 #runlist .none { padding:12px }
 #runcard { width:440px; flex:none; padding:24px; display:flex; flex-direction:column; gap:20px; overflow:auto }
+.runhead { display:flex; align-items:flex-start; gap:12px }
+.runhead > div { min-width:0 }
+#run-foreman { flex:none; width:56px }
 #runcard h1 { margin:0; font:500 22px/1.2 var(--mono); color:var(--ink); overflow-wrap:anywhere }
 #runcard .line { margin:4px 0 0; color:var(--ink-2) }
 #strip { display:grid; grid-template-columns:repeat(5, 1fr); gap:8px; list-style:none; margin:0; padding:0 }
@@ -278,6 +281,8 @@ img, video { max-width:100% }
   #top .spacer { display:none }
   #app { flex-direction:column; flex-wrap:nowrap; padding:0 8px 8px }
   #runcard, #sim, #agentpanel, #lb, .doc, #newrun { width:auto; max-width:100% }
+  #run-foreman { width:40px }
+  #run-foreman, #run-foreman * { animation:none } /* small mascots keep still (docs/MASCOT.md) */
   #newrun form, #newrun-static { width:100% }
   #controls { flex-wrap:wrap; height:auto; padding:12px }
   #lb { padding:20px 16px }

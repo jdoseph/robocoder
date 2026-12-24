@@ -165,4 +165,115 @@ test.describe("mascot unit tests (Node, no browser)", () => {
     });
     expect(count).toBeGreaterThan(10);
   });
+
+  test("runState maps solved, failed, stopped, running, retrying, and invalid runs", async () => {
+    const { foreman, setState, runState } = await import("../mascot.js");
+    expect(typeof runState).toBe("function");
+
+    // Solved run
+    expect(runState({ status: "solved", attempts: [{ attempt: 1, state: "pass" }] })).toEqual({
+      expr: "happy",
+      chest: "pass",
+      label: "foreman, run passed",
+    });
+    expect(runState({ solved: true })).toEqual({
+      expr: "happy",
+      chest: "pass",
+      label: "foreman, run passed",
+    });
+
+    // Out-of-attempts / failed / error / cancelled runs
+    expect(runState({ status: "out", attempts: [{ attempt: 1, state: "fail" }] })).toEqual({
+      expr: "confused",
+      chest: "fail",
+      label: "foreman, run failed",
+    });
+    expect(runState({ solved: false })).toEqual({
+      expr: "confused",
+      chest: "fail",
+      label: "foreman, run failed",
+    });
+    expect(runState({ status: "error", attempts: [] })).toEqual({
+      expr: "confused",
+      chest: "fail",
+      label: "foreman, run stopped early",
+    });
+    expect(runState({ status: "cancelled", attempts: [{ attempt: 1, state: "run" }] })).toEqual({
+      expr: "confused",
+      chest: "fail",
+      label: "foreman, run stopped",
+    });
+
+    // Live running: initial attempt (no prior fail, or fail before next attempt starts) -> focused
+    expect(runState({ status: "running", attempts: [] })).toEqual({
+      expr: "focused",
+      chest: "running",
+      label: "foreman, run running",
+    });
+    expect(runState({ status: "running", attempts: [{ attempt: 1, state: "run", passed: null }] })).toEqual({
+      expr: "focused",
+      chest: "running",
+      label: "foreman, run running",
+    });
+    expect(runState({ status: "running", attempts: [{ attempt: 1, state: "fail", passed: false }] })).toEqual({
+      expr: "focused",
+      chest: "running",
+      label: "foreman, run running",
+    });
+
+    // Live retrying: after an attempt fails and the next starts -> determined + running
+    expect(runState({
+      status: "running",
+      attempts: [
+        { attempt: 1, state: "fail", passed: false },
+        { attempt: 2, state: "run", passed: null },
+      ],
+    })).toEqual({
+      expr: "determined",
+      chest: "running",
+      label: "foreman, retrying",
+    });
+    expect(runState({
+      status: "running",
+      attempts: [
+        { attempt: 1, passed: false },
+        { attempt: 2, passed: null },
+      ],
+    })).toEqual({
+      expr: "determined",
+      chest: "running",
+      label: "foreman, retrying",
+    });
+    // Multi-fail retry stays determined without flickering back to focused
+    expect(runState({
+      status: "running",
+      attempts: [
+        { attempt: 1, state: "fail", passed: false },
+        { attempt: 2, state: "fail", passed: false },
+      ],
+    })).toEqual({
+      expr: "determined",
+      chest: "running",
+      label: "foreman, retrying",
+    });
+
+    // Defensive fallback on missing/unknown shapes
+    for (const bad of [null, undefined, {}, { status: "bogus" }]) {
+      expect(runState(bad)).toEqual({
+        expr: "neutral",
+        chest: "idle",
+        label: "foreman, idle",
+      });
+    }
+
+    // Integrates cleanly with foreman() and setState()
+    const fm = foreman({ ...runState({ status: "running", attempts: [] }), size: 56 });
+    expect(fm.getAttribute("data-expr")).toBe("focused");
+    expect(fm.getAttribute("data-chest")).toBe("running");
+    expect(fm.getAttribute("aria-label")).toBe("foreman, run running");
+    setState(fm, runState({ status: "solved", attempts: [{ attempt: 1, state: "pass" }] }));
+    expect(fm.getAttribute("data-expr")).toBe("happy");
+    expect(fm.getAttribute("data-chest")).toBe("pass");
+    expect(fm.getAttribute("aria-label")).toBe("foreman, run passed");
+  });
 });

@@ -2,6 +2,7 @@
 // Spec: docs/design/workbench-B.md. Safety: no inline script/style, every string goes in as a text node (el()), same-origin URLs only.
 // Routes live in web/pages/routes.js.
 import { parseHash, renderPlaceholder } from "./pages/routes.js";
+import { foreman, runState, setState as setForeman } from "./mascot.js";
 
 const ADAPTERS = { claude: "Claude Code", agy: "Antigravity CLI", generic: "Generic command", http_llm: "HTTP LLM", scripted: "Scripted baseline" };
 const FEEDBACK_RE = /^feedback\/[0-9A-Za-z_.-]+\.md$/;
@@ -160,6 +161,37 @@ function diffStats(at) {
 }
 
 // ---- Run screen
+let shown = null; // run header on screen: {run, card, head, fm, h1, line}
+
+// Re-rendering the same run keeps its header connected: detaching the SVG would restart its one-shot motions and drop focus.
+function runHeader(ctx, cur, titleLine) {
+  const run = cur.live || cur.saved;
+  const state = runState(cur);
+  if (shown?.run === run && shown.card.parentNode === ctx.app) {
+    const { fm, h1, line } = shown;
+    const changed = fm.getAttribute("data-expr") !== state.expr;
+    h1.textContent = cur.task;
+    line.textContent = titleLine;
+    setForeman(fm, state);
+    if (changed) {
+      fm.classList.remove("foreman-hop", "foreman-droop");
+      const once = { pass: "foreman-hop", fail: "foreman-droop" }[state.chest];
+      if (once) fm.classList.add(once);
+      if (once && !fm.getAnimations().length) fm.classList.remove(once); // motion is off: no animationend will come
+    }
+    return true;
+  }
+  const { el } = ctx;
+  const fm = foreman({ ...state, size: 56 });
+  fm.id = "run-foreman";
+  fm.addEventListener("animationend", (e) => { if (e.target === fm) fm.classList.remove("foreman-hop", "foreman-droop"); });
+  const h1 = el("h1", {}, cur.task);
+  const line = el("p", { class: "line" }, titleLine);
+  const head = el("div", { class: "runhead" }, fm, el("div", {}, h1, line));
+  shown = { run, head, fm, h1, line, card: el("section", { id: "runcard", class: "card", "aria-label": "Run" }, head) };
+  return false;
+}
+
 function runScreen(ctx, id, params) {
   const { el, runs, baseUrl, sameOriginUrl } = ctx;
   ctx.setNav("runs");
@@ -324,7 +356,7 @@ function runScreen(ctx, id, params) {
   if (cur.status === "out") actions.append(el("a", { class: "btn primary", href: newHref(cur.agent, cur.task) }, "Start a new run"));
 
   // live block: role=status keeps its node; text is patched on events so assistive tech announces it
-  const children = [el("div", {}, el("h1", {}, cur.task), el("p", { class: "line" }, titleLine)), strip, result, actions];
+  const children = [strip, result, actions];
   if (cur.live && cur.status === "running") {
     const phaseText = () => (live.stopping ? "Stopping…" : live.run.phase === "evaluating" ? "Running seeds in the sandbox…" : live.run.phase === "writing" ? "The agent is writing the controller…" : live.run.phase === "lost" ? "Lost the connection to the server." : "Waiting for the next attempt…");
     const stepEl = el("span", { class: "step" }, phaseText());
@@ -342,16 +374,23 @@ function runScreen(ctx, id, params) {
     const liveBlock = el("div", { id: "live" }, el("span", { class: "dot", "aria-hidden": "true" }),
       el("div", { class: "txt", role: "status" }, el("strong", {}, `Attempt ${Math.max(1, cur.attempts.length)} is running.`), stepEl), stop);
     children.push(liveBlock);
-    const shown = cur.attempts.map((a) => a.state).join();
+    const states = cur.attempts.map((a) => a.state).join();
     const fn = () => {
       if (!liveBlock.isConnected) { live.listeners.delete(fn); return; }
       const l = live.run;
-      if (l.status !== "running" || l.attempts.map((a) => a.state).join() !== shown) { live.listeners.delete(fn); ctx.rerender(); return; }
+      if (l.status !== "running" || l.attempts.map((a) => a.state).join() !== states) { live.listeners.delete(fn); ctx.rerender(); return; }
       stepEl.textContent = phaseText();
     };
     live.listeners.add(fn);
   }
-  ctx.app.replaceChildren(list, el("section", { id: "runcard", class: "card", "aria-label": "Run" }, ...children), sim);
+  const kept = runHeader(ctx, cur, titleLine);
+  const { card, head } = shown;
+  while (card.lastChild !== head) card.lastChild.remove();
+  card.append(...children);
+  if (kept) {
+    card.previousElementSibling.replaceWith(list);
+    card.nextElementSibling.replaceWith(sim);
+  } else ctx.app.replaceChildren(list, card, sim);
   // Left and right arrows move between attempts (one handler at a time, removed when another screen renders)
   keyHandler = (e) => {
     const curName = parseHash(location.hash).name;

@@ -121,3 +121,15 @@ export function setState(node, state = {}) {
   }
   return node;
 }
+
+// Run viewer state (one normalized run: {status, attempts}) -> foreman state. Anything unknown is neutral/idle.
+export function runState(cur) {
+  const status = cur?.status ?? (cur?.solved === true ? "solved" : cur?.solved === false ? "out" : null);
+  const failed = { out: "run failed", error: "run stopped early", cancelled: "run stopped" };
+  if (status === "solved") return { expr: "happy", chest: "pass", label: "foreman, run passed" };
+  if (Object.hasOwn(failed, status)) return { expr: "confused", chest: "fail", label: `foreman, ${failed[status]}` };
+  if (status !== "running") return { expr: "neutral", chest: "idle", label: "foreman, idle" };
+  // a second attempt only starts after the one before it failed
+  return cur.attempts?.length > 1 ? { expr: "determined", chest: "running", label: "foreman, retrying" }
+    : { expr: "focused", chest: "running", label: "foreman, run running" };
+}
