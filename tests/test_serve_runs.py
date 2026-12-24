@@ -478,3 +478,64 @@ def test_demo_refuses_an_api_key_and_never_echoes_it(mk):
     status, d = start_run(srv, body=DEMO)
     assert (status, d) == (400, {"error": "the scripted agent takes no api key"})
     assert srv.manager.runs == {}
+
+
+def test_demo_starts_with_no_api_key_header_at_all(mk):
+    t = FakeTransport()
+    srv = mk(t)
+    status, d = start_run(srv, body=DEMO, key=None)
+    assert status == 202
+    assert wait_done(srv, d["run_id"])["status"] == "finished" and t.calls == 0
+
+
+@pytest.mark.parametrize("body,extra_path", [
+    (BODY, ""), ({**BODY, "api_key": CANARY}, ""), ({**BODY, "X-Api-Key": CANARY}, ""), (BODY, f"?api_key={CANARY}"),
+    ({**DEMO, "api_key": CANARY}, ""), (DEMO, f"?api_key={CANARY}"),
+])
+def test_no_key_header_never_falls_back_to_body_query_or_env(mk, monkeypatch, capfd, body, extra_path):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", CANARY)
+    t = FakeTransport()
+    srv = mk(t)
+    status, _, data = post(srv, path=f"/api/runs{extra_path}", body=json.dumps(body).encode())
+    out = capfd.readouterr()
+    assert status == 400 and srv.manager.runs == {} and t.calls == 0
+    assert "CANARY" not in data.decode() + out.out + out.err
+
+
+@pytest.mark.parametrize("body", [BODY, DEMO])
+@pytest.mark.parametrize("values", [("", ""), (CANARY, CANARY), ("", CANARY)])
+def test_more_than_one_key_header_is_400(mk, capfd, body, values):
+    srv = mk(FakeTransport())
+    port = srv.server_address[1]
+    csrf, raw = session(srv), json.dumps(body).encode()
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+    c.putrequest("POST", "/api/runs", skip_accept_encoding=True)  # it sends the Host header itself
+    for k, v in [("Origin", f"http://127.0.0.1:{port}"), ("Content-Type", "application/json"), ("X-CSRF-Token", csrf),
+                 ("Content-Length", str(len(raw))), *(("X-Api-Key", v) for v in values)]:
+        c.putheader(k, v)
+    c.endheaders(raw)
+    r = c.getresponse()
+    data = r.read().decode()
+    c.close()
+    out = capfd.readouterr()
+    assert (r.status, json.loads(data)) == (400, {"error": "bad request"}) and srv.manager.runs == {}
+    assert "CANARY" not in data + out.out + out.err
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "0.0.0.0"])
+def test_demo_is_403_when_non_loopback_is_allowed_but_a_keyed_run_still_starts(tmp_path, capfd, host):
+    (tmp_path / "web").mkdir()
+    srv = make_server(root=tmp_path, host=host, port=0, allow_non_loopback=True, transport=FakeTransport())
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+    try:
+        for key in (None, "", CANARY):
+            assert start_run(srv, body=DEMO, key=key) == (403, {"error": "forbidden"})
+        assert srv.manager.runs == {}
+        assert start_run(srv, key=None)[0] == 400
+        status, d = start_run(srv)
+        assert status == 202 and wait_done(srv, d["run_id"])["summary"]["solved"] is True
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    out = capfd.readouterr()
+    assert "CANARY" not in out.out + out.err
