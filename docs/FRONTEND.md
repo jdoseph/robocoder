@@ -111,7 +111,7 @@ Slices 1 and 3 built: the shared component (`web/mascot.js`, `web/mascot.css`, `
 | `three.core.min.js` + `three.module.min.js` | 750,938 |
 | `GLTFLoader`, `OrbitControls` and the two helpers GLTFLoader imports | 81,856 |
 | all six modules | 832,794 (about 210 KB gzipped; `robocoder serve` does not compress) |
-| `foreman.glb` | 296,408 |
+| `foreman.glb` | 295,964 |
 
 Nothing is downloaded until the foreman scrolls into view, and three.js only if WebGL 2 works and reduced motion is off. `web/vendor/three/README.md` has the rebuild commands; `tests/test_foreman3d_site.py` pins each file's SHA-256.
 

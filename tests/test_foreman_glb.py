@@ -146,7 +146,9 @@ def test_every_mesh_hangs_from_a_bone_and_the_shell_bends(glb):
         if "mesh" in node and "skin" in node:
             skinned.add(node["name"])
         elif "mesh" in node:
-            assert glb.parent[i] in joints, f"{node['name']} would not move"
+            bone = {"chest_light": "body", "eye_left": "eyes", "eye_right": "eyes"}.get(node["name"], node["name"].removesuffix("_mesh"))
+            assert glb.parent[i] in joints
+            assert glb.nodes[glb.parent[i]]["name"] == bone
     assert skinned == {"shell"}
     names = [glb.nodes[j]["name"] for j in glb.json["skins"][0]["joints"]]
     blended = 0
@@ -177,11 +179,12 @@ def test_glowing_parts_have_their_own_materials(glb):
 
 
 def test_eyes_have_the_expression_shapes(glb):
-    for mesh in glb.json["meshes"]:
-        if mesh["name"].startswith("eye"):
-            assert mesh["extras"]["targetNames"] == ["happy", "dot", "narrow", "tilt"]
-            assert len(mesh["primitives"][0]["targets"]) == 4
-            assert not any(mesh.get("weights", []))
+    eyes = [m for m in glb.json["meshes"] if m["name"].startswith("eye")]
+    assert len(eyes) == 2
+    for mesh in eyes:
+        assert mesh["extras"]["targetNames"] == ["happy", "dot", "narrow", "tilt"]
+        assert len(mesh["primitives"][0]["targets"]) == 4
+        assert not any(mesh.get("weights", []))
 
 
 def test_geometry_is_well_formed_and_smooth(glb):
@@ -224,7 +227,7 @@ def test_curves_are_cubic_on_bones_only(glb, clip):
         assert times == sorted(set(times))
         # One tangent per key: speed never jumps, so there is no visible kink between keys.
         for i in range(1, len(times) - 1):
-            assert values[3 * i] == pytest.approx(values[3 * i + 2], abs=0.02), (key, times[i])
+            assert values[3 * i] == pytest.approx(values[3 * i + 2], abs=0.002), (key, times[i])
 
 
 @pytest.mark.parametrize("clip", LOOPS)
@@ -232,7 +235,7 @@ def test_loops_are_seamless(glb, clip):
     for (bone, path), curve in glb.curves(clip).items():
         (first, v0), (last, v1) = value_and_speed(curve, 0), value_and_speed(curve, CLIPS[clip])
         assert gap(path, first, last) < 0.1, (bone, path)
-        assert v0 == pytest.approx(v1, abs=0.03), (bone, path)
+        assert v0 == pytest.approx(v1, abs=0.002), (bone, path)
 
 
 @pytest.mark.parametrize("clip", ONE_SHOTS)
@@ -242,17 +245,20 @@ def test_one_shots_start_and_end_at_rest(glb, clip):
             value, speed = value_and_speed(curve, t)
             assert gap(path, value, rest(glb, bone, path)) < 0.3, (bone, path, t)
             assert max(map(abs, speed)) < 0.05, (bone, path, t)
+        # It leaves the rest pose from a standstill: next to nothing in the first frame.
+        if path == "translation":
+            assert gap(path, value_and_speed(curve, 1 / 60)[0], rest(glb, bone, path)) < 0.2, bone
 
 
 @pytest.mark.parametrize("clip", CLIPS)
 def test_no_bone_jumps_between_frames(glb, clip):
-    """At 60 fps nothing turns more than 12 degrees or moves more than 3 cm in one frame."""
+    """At 60 fps nothing turns more than 8 degrees or moves more than 3 cm in one frame."""
     for (bone, path), curve in glb.curves(clip).items():
         if path == "scale":
             continue  # a blink is meant to be quick
         frames = [value_and_speed(curve, i / 60)[0] for i in range(int(CLIPS[clip] * 60) + 1)]
         step = max(angle(a, b) if path == "rotation" else math.dist(a, b) for a, b in zip(frames, frames[1:]))
-        assert step < (12 if path == "rotation" else 0.03), (bone, path)
+        assert step < (8 if path == "rotation" else 0.03), (bone, path)
 
 
 def extent(glb, clip, bone, path):

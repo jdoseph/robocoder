@@ -570,7 +570,7 @@ class Clip:
         c["hat.pitch"] = c["hat.pitch"] + 0.55 * c.lag(nod, 2.2, 0.35)
         c["hat.roll"] = c["hat.roll"] + 0.55 * c.lag(tilt, 2.2, 0.35)
         lift = 1.4 * c.lag(height, 3.0, 0.4)
-        c["hat.y"] = c["hat.y"] + 0.01 * np.logaddexp(0, lift / 0.01 - 2) * (np.abs(lift) > 1e-9)  # it floats up but never sinks into the head
+        c["hat.y"] = c["hat.y"] + 0.01 * (np.logaddexp(0, lift / 0.01 - 2) - np.logaddexp(0, -2))  # it floats up but never sinks into the head
         swing = nod + c["hat.pitch"]
         c["antenna.pitch"] = c["antenna.pitch"] + 1.1 * c.lag(swing, 3.2, 0.16) + 60 * c.lag(height + c["hat.y"], 3.2, 0.16)
         c["antenna.roll"] = c["antenna.roll"] + 1.1 * c.lag(tilt + c["hat.roll"], 3.2, 0.16) - 1.0 * c.lag(c["head.yaw"] + c["root.yaw"], 3.2, 0.16)

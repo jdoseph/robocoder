@@ -135,6 +135,25 @@ for (const v of VIEWS) {
   });
 }
 
+test("a WebGL context lost while the model still loads leaves the PNG", async ({ page }) => {
+  await page.addInitScript(() => {
+    const get = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (...a) { const c = get.apply(this, a); if (a[0] === "webgl2") window.__gl = c; return c; };
+  });
+  let release;
+  const held = new Promise((ok) => { release = ok; });
+  await page.route("**/foreman.glb", async (r) => { await held; await r.continue(); });
+  const asked = page.waitForRequest("**/foreman.glb");
+  await page.goto(DOCS);
+  await asked;
+  await page.evaluate(() => new Promise((ok) => { window.__gl.canvas.addEventListener("webglcontextlost", () => ok()); window.__gl.getExtension("WEBGL_lose_context").loseContext(); }));
+  const loaded = page.waitForResponse("**/foreman.glb");
+  release();
+  await loaded;
+  await page.waitForTimeout(1500);
+  await expectPng(page, "#hero-foreman");
+});
+
 test("docs hero loads three.js only once it scrolls into view", async ({ page }) => {
   const seen = watch(page);
   await page.route(`**${DOCS}`, async (r) => {
@@ -329,6 +348,7 @@ test("the frame loop stops while the tab is hidden or foreman is off screen, and
   await expect.poll(queued).toBe(1);
   await frames(page, 0.1);
   await page.evaluate(() => window.__frame(60_000)); // a minute in one frame counts as a tenth of a second
+  await frames(page, 0.1); // the hand-over to idle would come one frame later
   await expect(page.locator("#h")).toHaveAttribute("data-motion", "wave");
 });
 
