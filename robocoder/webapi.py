@@ -1,14 +1,16 @@
-"""Read-only fact payloads for `robocoder serve` (`/api/tasks`, `/api/agents`, and session capabilities).
+"""Payloads for `robocoder serve`: `/api/tasks`, `/api/agents`, session capabilities, and `POST /api/spec/check`.
 
 Everything returned here is safe to send to a same-origin browser page: no secret values, no environment variable
 contents, and no host filesystem paths (binary paths, TOML file paths, or spec registry paths).
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import stat
+import threading
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
@@ -24,7 +26,8 @@ from robocoder.customtasks import (
     _read_entry,
     custom_name,
 )
-from robocoder.spec import CustomTaskSpec, SpecError, render_english
+from robocoder.redact import redact
+from robocoder.spec import CustomTaskSpec, SpecError, render_english, spec_hash, validate_gate
 from robocoder.specdraft import KEY_ENV
 from robocoder.tasks import TASKS, ladder
 
@@ -36,6 +39,7 @@ MAX_TOML_AGENTS = 100
 MAX_TOML_SCAN = 200
 MAX_KEY_LEN = 4096
 PROVIDER_KEY_ENV: dict[str, str] = dict(KEY_ENV)
+_SPEC_CHECK_LOCK = threading.Lock()  # the gate simulates episodes: one at a time, whatever the number of requests
 
 _BUILTIN_AGENT_META: dict[str, tuple[str, str | None]] = {
     "claude": ("Claude Code CLI (claude -p)", "claude"),
@@ -313,4 +317,39 @@ def session_payload(server: Any) -> dict[str, Any]:
         "isolation_mode": str(sandbox.isolation_mode()),
         "env_keys": provider_env_keys(use_env_keys=use_env_keys, allow_non_loopback=allow_non_loopback),
         "capabilities": session_capabilities(allow_non_loopback=allow_non_loopback, use_env_keys=use_env_keys),
+    }
+
+
+def spec_check_response(text: str) -> tuple[int, dict[str, Any]]:
+    """(status, payload) for `POST /api/spec/check`, body `{"spec": <object or JSON string>}`.
+
+    Runs the same parser and zero-action gate as `robocoder spec check`, so an invalid spec gets the CLI's reason
+    (key-shaped strings redacted). A string is spec JSON, never a path; nothing is registered or saved.
+    `text` must already be known to be a JSON object (the server's guard chain checks that).
+    """
+    members = json.loads(text, object_pairs_hook=list)
+    names = [k for k, _ in members]
+    if set(names) - {"spec"}:
+        return 400, {"error": "unknown field"}
+    if not names:
+        return 400, {"error": "missing spec"}
+    if len(names) > 1:
+        return 400, {"error": "bad request"}
+    spec_text = json.loads(text)["spec"]
+    if not isinstance(spec_text, str):
+        # Exactly one member, so its source text is what lies between the first ":" and the last "}". Passing the
+        # source on (not a re-dump) keeps duplicate keys and NaN visible to the spec parser.
+        spec_text = text[text.index(":") + 1:text.rindex("}")]
+    try:
+        spec = CustomTaskSpec.from_json(spec_text)
+        with _SPEC_CHECK_LOCK:
+            validate_gate(spec)
+    except SpecError as exc:
+        return 400, {"valid": False, "error": redact(str(exc))}
+    return 200, {
+        "valid": True,
+        "english": render_english(spec),
+        "spec_hash": spec_hash(spec),
+        "task_id": custom_name(spec),
+        "spec": spec.to_dict(),
     }

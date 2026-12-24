@@ -6,7 +6,8 @@ present; for mutating routes: exact Origin, application/json, per-process CSRF t
 headers are ever sent. Static files come only from web/, results/ and docs/ (no dotfiles, no symlinks out, no
 backslash/NUL/".."). Errors carry fixed text and never echo request data; the access log has method, path (no query)
 and status only. Runs: POST /api/runs (key only in the X-Api-Key header, one run at a time), GET /api/runs/<id> (snapshot),
-GET /api/runs/<id>/events (SSE with Last-Event-ID), POST /api/runs/<id>/cancel (X-Cancel-Token); see robocoder/runs.py."""
+GET /api/runs/<id>/events (SSE with Last-Event-ID), POST /api/runs/<id>/cancel (X-Cancel-Token); see robocoder/runs.py.
+POST /api/spec/check validates a custom task spec sent in the body (robocoder/webapi.py)."""
 from __future__ import annotations
 
 import hmac
@@ -266,7 +267,7 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get("Transfer-Encoding") is not None:
             return self._fail(411)
         cancel = re.fullmatch(r"/api/runs/([0-9a-f]{48})/cancel", path)
-        if path != "/api/runs" and not cancel:
+        if path not in ("/api/runs", "/api/spec/check") and not cancel:
             return self._fail(404)
         if "?" in self.path:
             return self._fail(400)  # nothing may travel in a query string (a key there would land in proxies and logs)
@@ -294,6 +295,13 @@ class _Handler(BaseHTTPRequestHandler):
             return self._fail(400)
         if cancel:
             return self._cancel(cancel.group(1))
+        if path == "/api/spec/check":
+            from robocoder import webapi
+            try:
+                status, reply = webapi.spec_check_response(body.decode("utf-8"))
+            except Exception:
+                return self._fail(500)
+            return self._json(status, reply)
         keys = self.headers.get_all("X-Api-Key") or []
         if len(keys) != 1:
             return self._fail(400)
