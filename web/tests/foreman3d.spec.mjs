@@ -181,7 +181,7 @@ test("workbench home at 390px: the 3D foreman is in the runs drawer, one foreman
   expect(seen.errors).toEqual([]);
 });
 
-const GREEN = "g > 150 && g - r > 70 && g - b > 50", RED = "r > 180 && g < 110 && b < 115 && Math.abs(g - b) < 30";
+const GREEN = "g > 150 && g - r > 70 && g - b > 50", RED = "r > 180 && g < 110 && b < 115 && Math.abs(g - b) < 12";
 test("workbench home: the chest light is green after a pass and red after a fail, and replaces the 2D foreman", async ({ page }) => {
   for (const [solved, chest, colour, other] of [[true, "pass", GREEN, RED], [false, "fail", RED, GREEN]]) {
     await page.route("**/one-run.json", async (r) => {
@@ -194,7 +194,7 @@ test("workbench home: the chest light is green after a pass and red after a fail
     await expect(page.locator("#home-foreman")).toHaveAttribute("data-chest", chest);
     await expect(page.locator("#home-foreman canvas")).toHaveAttribute("aria-label", chest === "pass" ? "foreman, run passed" : "foreman, run failed");
     await expect.poll(async () => (await pixels(page, "#home-foreman", colour)).hits).toBeGreaterThan(8);
-    expect((await pixels(page, "#home-foreman", other)).hits).toBeLessThan(5); // antialiased hat edge: 0 to 2; a lit chest: 11 to 23
+    expect((await pixels(page, "#home-foreman", other)).hits).toBeLessThan(5); // the hat has more green than blue, a red chest does not
     await expect(page.locator("#run-foreman")).toBeHidden();
     await page.unroute("**/one-run.json");
   }
@@ -214,22 +214,144 @@ test("run pages keep the 2D foreman; coming back to home reuses the same canvas"
   expect(seen.errors).toEqual([]);
 });
 
-test("pose: each state moves the hat its own way, and one-shots end at rest", async ({ page }) => {
-  await page.goto(home());
-  const r = await page.evaluate(async () => {
-    const { pose } = await import("/web/foreman3d.js");
-    const range = (m, k, end) => { const v = Array.from({ length: 400 }, (_, i) => pose(m, (i / 400) * end)[k]); return Math.max(...v) - Math.min(...v); };
-    return {
-      moves: { idle: range("idle", "hatTilt", 6.4), thinking: range("thinking", "hatTilt", 2.4), pass: range("pass", "hatSpin", 3.6), fail: range("fail", "hatY", 4.8), retry: range("retry", "hatY", 3), sleepy: range("sleepy", "hatY", 8) },
-      arm: range("fail", "arm", 4.8),
-      rest: ["pass", "fail", "retry"].map((m) => { const o = pose(m, 100); return [o.hatY, o.hatSpin, o.hatPitch, o.hatTilt, o.arm].map(Math.abs); }),
-      droop: pose("fail", 100).lean > 0,
-    };
+// Drive the real Player over the real model, one 60 fps frame at a time, and record how far the parts move per frame.
+async function drive(page, script, dt = 1 / 60) {
+  if (page.url() === "about:blank") await page.goto("/web/fixtures/mascot.html");
+  return page.evaluate(async ({ script, dt }) => {
+    const [THREE, { GLTFLoader }, { Player }] = await Promise.all([import("/web/vendor/three/three.module.min.js"), import("/web/vendor/three/GLTFLoader.min.js"), import("/web/foreman3d.js")]);
+    const { scene, animations } = await new GLTFLoader().loadAsync("/web/mascot/foreman.glb");
+    const player = new Player(THREE, scene, animations);
+    // points well away from the joints, so a turn shows as distance
+    const points = [["antenna", [0, 0.1, 0]], ["hat", [0, 0.1, 0.36]], ["head", [0, 0.3, 0.3]], ["claw_outer", [0, -0.18, 0]]].map(([n, at]) => [scene.getObjectByName(n), new THREE.Vector3(...at)]);
+    const log = [];
+    let before = null, total = 0;
+    for (const [clip, seconds] of script) {
+      if (clip) player.play(clip);
+      for (let i = 0; i < Math.round(seconds / dt); i++) {
+        player.update(dt);
+        total += dt;
+        scene.updateMatrixWorld(true);
+        const now = points.map(([bone, at]) => at.clone().applyMatrix4(bone.matrixWorld));
+        const sum = player.layers.reduce((s, l) => s + l.weight, 0);
+        log.push({ t: total, clip: player.current.name, step: before ? Math.max(...now.map((p, k) => p.distanceTo(before[k]))) : 0, sum, layers: player.layers.length, at: now.map((p) => p.toArray()) });
+        before = now;
+      }
+    }
+    return log;
+  }, { script, dt });
+}
+const fastest = (log) => Math.max(...log.map((f) => f.step));
+
+test("player: no state change snaps, even in the middle of another one", async ({ page }) => {
+  const clips = ["idle", "thinking", "pass", "fail", "retry", "sleepy", "wave"];
+  // The quickest move inside a clip is the claw swinging up, 0.08 units (6% of his height) in a frame.
+  for (const c of clips) expect(fastest(await drive(page, [[c, 4.9]])), c).toBeLessThan(0.09);
+  const pairs = clips.flatMap((a) => clips.filter((b) => b !== a).flatMap((b) => [[a, 0.9], [b, 0.15]])); // changes at rest and mid-fade
+  const again = [["pass", 1], ["fail", 0.1], ["pass", 0.1], ["fail", 0.1], ["pass", 1]]; // the same clips while they still fade out
+  const log = await drive(page, [...pairs, ...again]);
+  // The longest way in one fade is the arm from "up" to "down". Cutting there would move the claw 0.5 or more in one frame.
+  expect(fastest(log)).toBeLessThan(0.12);
+  for (const f of log) expect(f.sum).toBeCloseTo(1, 3);
+  expect(Math.max(...log.map((f) => f.layers))).toBeLessThanOrEqual(3 * clips.length); // old actions are reused
+});
+
+test("player: one-shots hand over to idle before they end, loops do not", async ({ page }) => {
+  for (const [clip, seconds] of [["pass", 3.6], ["fail", 4.8], ["retry", 3], ["wave", 3]]) {
+    const log = await drive(page, [[clip, seconds + 0.6]]);
+    const change = log.find((f) => f.clip === "idle");
+    expect(change.t, clip).toBeGreaterThan(seconds - 0.5);
+    expect(change.t, clip).toBeLessThan(seconds - 0.3);
+    expect(fastest(log.filter((f) => f.t > seconds - 0.4)), clip).toBeLessThan(0.09);
+  }
+  for (const clip of ["idle", "thinking", "sleepy"]) expect((await drive(page, [[clip, 14]])).at(-1).clip).toBe(clip);
+});
+
+test("player: the pose depends on the time passed, not on the frame rate", async ({ page }) => {
+  const script = [["idle", 1], ["pass", 2], ["thinking", 1.5]];
+  const [fast, slow] = [(await drive(page, script, 1 / 120)).at(-1), (await drive(page, script, 1 / 30)).at(-1)];
+  expect(slow.t).toBeCloseTo(fast.t, 5);
+  fast.at.forEach((p, k) => p.forEach((v, axis) => expect(Math.abs(v - slow.at[k][axis])).toBeLessThan(0.02)));
+});
+
+// Replaces the frame clock before the page starts: frames run only when the test calls __frame(ms).
+async function stepped(page) {
+  await page.addInitScript(() => {
+    const real = window.requestAnimationFrame.bind(window);
+    (function beat() { real(beat); })(); // the browser itself keeps drawing, so observers still fire
+    let queue = [], now = 0, id = 0;
+    window.requestAnimationFrame = (f) => { queue.push([++id, f]); return id; };
+    window.cancelAnimationFrame = (i) => { queue = queue.filter(([k]) => k !== i); };
+    performance.now = () => now;
+    window.__queued = () => queue.length;
+    window.__frame = (ms) => { now += ms; const due = queue; queue = []; for (const [, f] of due) f(now); };
   });
-  for (const [m, d] of Object.entries(r.moves)) expect(d, m).toBeGreaterThan(0.04);
-  expect(r.arm).toBeGreaterThan(1);
-  expect(r.rest.flat()).toEqual(Array(15).fill(0));
-  expect(r.droop).toBe(true);
+}
+const frames = (page, seconds) => page.evaluate((n) => { for (let i = 0; i < n; i++) window.__frame(1000 / 30); }, Math.round(seconds * 30));
+
+test("docs hero: foreman waves once, then idles; a new state plays its clip and returns to idle", async ({ page }) => {
+  await stepped(page);
+  await page.goto("/web/fixtures/mascot.html");
+  await page.setContent('<div id="h" style="width:200px;height:200px"><img src="/web/mascot/pose-front.png" alt="foreman"></div>');
+  await page.evaluate(async () => { window.foreman = (await import("/web/foreman3d.js")).mount(document.getElementById("h")); });
+  await is3d(page, "#h");
+  const motion = (m) => expect(page.locator("#h")).toHaveAttribute("data-motion", m);
+  await frames(page, 0.5);
+  await motion("wave");
+  await frames(page, 2.5);
+  await motion("idle");
+  await page.evaluate(() => window.foreman.setState({ expr: "happy", chest: "pass" }));
+  await frames(page, 1);
+  await motion("pass");
+  await page.evaluate(() => window.foreman.setState({ expr: "happy", chest: "pass" })); // the same state again: no restart
+  await frames(page, 2.6);
+  await motion("idle");
+  await page.evaluate(() => window.foreman.setState({ expr: "focused", chest: "running" }));
+  await frames(page, 6);
+  await motion("thinking");
+});
+
+test("the frame loop stops while the tab is hidden or foreman is off screen, and a long gap does not skip ahead", async ({ page }) => {
+  await stepped(page);
+  await page.goto("/web/fixtures/mascot.html");
+  await page.setContent('<div id="h" style="width:200px;height:200px"><img src="/web/mascot/pose-front.png" alt="foreman"></div><div style="height:4000px"></div>');
+  await page.evaluate(async () => { window.foreman = (await import("/web/foreman3d.js")).mount(document.getElementById("h")); });
+  await is3d(page, "#h");
+  const queued = () => page.evaluate(() => window.__queued());
+  const hide = (hidden) => page.evaluate((h) => { Object.defineProperty(document, "hidden", { value: h, configurable: true }); document.dispatchEvent(new Event("visibilitychange")); }, hidden);
+  expect(await queued()).toBe(1);
+  await hide(true);
+  expect(await queued()).toBe(0);
+  await hide(false);
+  expect(await queued()).toBe(1);
+  await page.evaluate(() => scrollTo(0, 3000));
+  await expect.poll(queued).toBe(0);
+  await page.evaluate(() => scrollTo(0, 0));
+  await expect.poll(queued).toBe(1);
+  await frames(page, 0.1);
+  await page.evaluate(() => window.__frame(60_000)); // a minute in one frame counts as a tenth of a second
+  await expect(page.locator("#h")).toHaveAttribute("data-motion", "wave");
+});
+
+test("after a drag foreman eases back to face the reader", async ({ page }) => {
+  await stepped(page);
+  await page.goto("/web/fixtures/mascot.html");
+  await page.setContent('<body style="margin:0;background:#eeecea"><div id="h" style="width:200px;height:200px"><img src="/web/mascot/pose-front.png" alt="foreman"></div>');
+  await page.evaluate(async () => { window.foreman = (await import("/web/foreman3d.js")).mount(document.getElementById("h")); });
+  await is3d(page, "#h");
+  await frames(page, 4);
+  const eyes = async () => (await pixels(page, "#h", "r > 230 && g > 150 && g < 215 && b < 105")).hits;
+  const before = await eyes();
+  expect(before).toBeGreaterThan(10);
+  await page.mouse.move(60, 100);
+  await page.mouse.down();
+  await page.mouse.move(150, 100, { steps: 6 });
+  await frames(page, 1);
+  expect(await eyes()).toBe(0); // held: he stays turned away
+  await page.mouse.up();
+  await frames(page, 0.1);
+  expect(await eyes()).toBe(0); // released: no jump
+  await frames(page, 5);
+  expect(await eyes()).toBeGreaterThan(before / 2);
 });
 
 test("under robocoder serve (strict CSP) the home foreman renders with zero console errors", async ({ page }) => {
