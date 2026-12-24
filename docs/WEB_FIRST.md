@@ -41,7 +41,7 @@ Method: `robocoder --help` and every subcommand's `--help` (17 top-level command
 | Browse tasks | `list` | `/api/session` task names in the New run form; `GET /api/tasks` has the goals but no page shows them | No task page yet (`#/tasks` is a placeholder). |
 | Evaluate a controller | `eval [TASK] CONTROLLER... [--spec] [--seeds] [--out] [--no-render]` | none | Whole flow. |
 | Validate a spec | `spec check SPEC` | none | Whole flow. |
-| Draft a spec from English | `spec draft GOAL [--out] [--yes] [--offline] [--model]` | none | Whole flow (design/playground.md has `POST /api/spec/preview`, not built). |
+| Draft a spec from English | `spec draft GOAL [--rig] [--drafter] [--out] [--yes] [--offline] [--model]` | none | Whole flow (design/playground.md has `POST /api/spec/preview`, not built). |
 | Start the server | `serve [--host] [--port] [--allow-non-loopback]` | n/a | A terminal is still needed once; no `--open`. |
 | Reference controllers | `reference [--task]` | none | Whole flow. |
 | Run an agent | `run --agent A[,B] (--task T[,T]\|all \| --spec F) [--max-attempts] [--model] [--timeout] [--no-attempt-memory] [--jail] [--egress] [--heldout-round] [--trials] [--workers] [--resume]` | `#/new`: 1 HTTP-LLM provider, 1 task, model, attempts, key; SSE; Stop | CLI agents, multi-agent/task, spec, trials, workers, resume, advanced flags, queue, history, official (leaderboard) mode. |

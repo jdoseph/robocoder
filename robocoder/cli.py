@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -156,23 +157,46 @@ def cmd_spec_check(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_spec_draft(args: argparse.Namespace) -> int:
+def _draft_completer(args: argparse.Namespace):
+    """(system, user) -> reply for `spec draft`, or None for the keyword drafter. Raises DraftError."""
+    from robocoder.agents import complete, make_agent
     from robocoder.agents.http_llm import HttpLlmAgent
-    from robocoder.specdraft import DEFAULT_MODELS, DraftError, draft, pick_provider, save_spec
+    from robocoder.specdraft import DEFAULT_MODELS, KEY_ENV, DraftError, pick_provider
 
-    completer = None
-    picked = None if args.offline else pick_provider()
-    if picked is not None:
+    name = args.drafter
+    if args.offline or name == "keywords":
+        return None
+    if name is None or name in DEFAULT_MODELS:
+        picked = pick_provider(None if name is None else {v: os.environ.get(v, "") for p, v in KEY_ENV if p == name})
+        if picked is None:
+            if name is None:
+                return None
+            raise DraftError(f"--drafter {name} needs {dict(KEY_ENV)[name]} in the environment")
         provider, key = picked
         try:
-            agent = HttpLlmAgent(provider, args.model or DEFAULT_MODELS[provider], key, timeout=60.0, max_tokens=1500)
+            agent = HttpLlmAgent(provider, args.model or DEFAULT_MODELS[provider], key, max_tokens=1500)
         except ValueError:
-            print("draft failed: the API key in the environment is not usable (bad characters)", file=sys.stderr)
-            return 2
-        completer = agent.complete
+            raise DraftError("the API key in the environment is not usable (bad characters)") from None
+    else:
+        try:
+            agent = make_agent(name, args.model or "default")
+        except KeyError as exc:
+            raise DraftError(exc.args[0]) from None
+    return lambda system, user: complete.complete_text(agent, system, user, timeout=60.0)
+
+
+def cmd_spec_draft(args: argparse.Namespace) -> int:
+    from robocoder.menagerie import MenagerieStore
+    from robocoder.menagerie_catalog import ManifestError
+    from robocoder.spec import MENAGERIE_PREFIX
+    from robocoder.specdraft import DraftError, draft, save_spec
+
     try:
-        d = draft(args.goal, completer=completer)
-    except (DraftError, RuntimeError) as exc:
+        completer = _draft_completer(args)
+        if (args.rig or "").startswith(MENAGERIE_PREFIX):
+            MenagerieStore().ensure(args.rig.removeprefix(MENAGERIE_PREFIX))  # downloads the robot if it is not cached
+        d = draft(args.goal, completer=completer, rig=args.rig)
+    except (DraftError, ManifestError, RuntimeError) as exc:
         print(f"draft failed: {exc}", file=sys.stderr)
         return 2
     print(f"drafted by: {d.source}" + "".join(f"; {n}" for n in d.notes))
@@ -874,7 +898,10 @@ def main(argv: list[str] | None = None) -> int:
     p_draft.add_argument("goal", help="what the robot should do, in plain English")
     p_draft.add_argument("--out", default=None, help="file to create (default spec_<hash12>.json; never overwritten)")
     p_draft.add_argument("--yes", action="store_true", help="confirm saving without prompting")
-    p_draft.add_argument("--offline", action="store_true", help="never call an LLM; use the keyword fallback even if ANTHROPIC_API_KEY/OPENAI_API_KEY is set")
+    p_draft.add_argument("--rig", default=None, help="arm_reach, block_push or menagerie:<robot> (downloaded if not cached); default: arm_reach or block_push, chosen from the goal")
+    who = p_draft.add_mutually_exclusive_group()
+    who.add_argument("--drafter", default=None, help="claude, agy, anthropic, openai (the last two need their API key in the environment) or keywords (no LLM); default: the first API key found, else keywords")
+    who.add_argument("--offline", action="store_true", help="never call an LLM; same as --drafter keywords")
     p_draft.add_argument("--model", default=None, help="model id for the LLM path")
     p_draft.set_defaults(func=cmd_spec_draft)
 
