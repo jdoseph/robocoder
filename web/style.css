@@ -47,6 +47,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
   #top nav a:hover:not([aria-current=page]) { color:var(--ink) }
 }
 /* status marks */
+.mark-wait { width:9px; height:9px; border-radius:50%; box-shadow:0 0 0 2px var(--ink); display:inline-block; flex:none }
 .mark-run { width:9px; height:9px; border-radius:50%; background:var(--accent); box-shadow:0 0 0 2px var(--ink); display:inline-block; animation:pulse 1.6s ease-in-out infinite }
 .mark-ok, .mark-bad { font-weight:700; width:16px; display:inline-block; text-align:center }
 .mark-ok { color:var(--pass) }

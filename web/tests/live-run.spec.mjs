@@ -126,3 +126,64 @@ test("a full queue (1 running, 5 waiting) is named in the form error, and the fo
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   } finally { proc.kill(); }
 });
+
+// Starts a run through the API (as another client would) and returns what is needed to cancel it.
+const apiStart = (page) => page.evaluate(async (key) => {
+  const { csrf } = await (await fetch("/api/session")).json();
+  const r = await fetch("/api/runs", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf, "X-Api-Key": key }, body: JSON.stringify({ task_id: "cartpole_balance", provider: "anthropic", model: "claude-test-1", max_attempts: 8 }) });
+  return { csrf, ...(await r.json()) };
+}, KEY);
+const apiCancel = (page, run) => page.evaluate(async (r) => (await fetch(`/api/runs/${r.run_id}/cancel`, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": r.csrf, "X-Cancel-Token": r.cancel_token }, body: "{}" })).status, run);
+
+test("a second run reads queued, position 1, at 390px, and Stop works on it from the keyboard (#114)", async ({ page }) => {
+  const { proc, origin } = await start("slow");
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(newRun(origin));
+    await apiStart(page);
+    await fill(page, 5);
+    await page.locator("#nr-key").press("Enter");
+    await expect(page.locator("#live [role=status]")).toContainText("Queued, position 1.");
+    await expect(page.locator("#runcard .line")).toHaveText(/ is queued, position 1\.$/);
+    const item = page.locator("#runlist a[aria-current=true]");
+    await expect(item.locator(".sub")).toContainText("queued, position 1");
+    await expect(item.locator("[role=img][aria-label=Queued]")).toHaveCount(1); // the list is a closed drawer at this width
+    await expect(page.locator("#runcard")).not.toContainText(/is running|on attempt|is writing/);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    await page.locator("#btn-stop").focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#runcard .line")).toContainText("was stopped");
+    await expect(page.locator("#live")).toHaveCount(0);
+  } finally { proc.kill(); }
+});
+
+test("a queued run survives a reload, moves up live, then starts, keeping the status node and focus on Stop (#114)", async ({ page }) => {
+  const { proc, origin } = await start("slow");
+  try {
+    await page.goto(newRun(origin));
+    const first = await apiStart(page);
+    const second = await apiStart(page);
+    await fill(page, 5);
+    await page.locator("#nr-start").click();
+    const status = page.locator("#live [role=status]");
+    await expect(status).toContainText("Queued, position 2.");
+    await page.reload();
+    await expect(status).toContainText("Queued, position 2.");
+    // a live region is only announced when its text changes in place, so the node must be the same one throughout
+    await status.evaluate((n) => { window.statusNode = n; });
+    const same = () => status.evaluate((n) => n === window.statusNode);
+    await page.locator("#btn-stop").focus();
+    expect(await apiCancel(page, second)).toBe(204);
+    await expect(status).toContainText("Queued, position 1.");
+    await expect(page.locator("#runcard .line")).toHaveText(/ is queued, position 1\.$/);
+    expect(await same()).toBe(true);
+    await expect(page.locator("#btn-stop")).toBeFocused();
+    expect(await apiCancel(page, first)).toBe(204);
+    await expect(status).toContainText("Attempt 1 is running.", { timeout: 60000 });
+    await expect(page.locator("#runcard .line")).toContainText("is on attempt 1 of 5");
+    expect(await same()).toBe(true);
+    await expect(page.locator("#btn-stop")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#runcard .line")).toContainText("was stopped", { timeout: 90000 });
+  } finally { proc.kill(); }
+});

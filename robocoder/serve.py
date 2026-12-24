@@ -5,8 +5,8 @@ Guards, in order, on every request: exact Host allowlist (DNS rebinding), then f
 present; for mutating routes: exact Origin, application/json, per-process CSRF token, Content-Length cap. No CORS
 headers are ever sent. Static files come only from web/, results/ and docs/ (no dotfiles, no symlinks out, no
 backslash/NUL/".."). Errors carry fixed text and never echo request data; the access log has method, path (no query)
-and status only. Runs: POST /api/runs (key only in the X-Api-Key header, one run at a time), GET /api/runs/<id> (snapshot),
-GET /api/runs/<id>/events (SSE with Last-Event-ID), POST /api/runs/<id>/cancel (X-Cancel-Token); see robocoder/runs.py.
+and status only. Runs: POST /api/runs (key only in the X-Api-Key header; one run at a time, up to 5 wait),
+GET /api/runs/<id> (snapshot), GET /api/runs/<id>/events (SSE with Last-Event-ID), POST /api/runs/<id>/cancel (X-Cancel-Token); see robocoder/runs.py.
 POST /api/spec/check validates a custom task spec sent in the body (robocoder/webapi.py).
 POST /api/export/lerobot returns a saved so101_reach run as a LeRobot dataset zip (loopback servers only)."""
 from __future__ import annotations
@@ -42,7 +42,7 @@ TYPES = {
 CSP = ("default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 'self'; script-src 'self'; "
        "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 REASONS = {400: "bad request", 403: "forbidden", 404: "not found", 405: "method not allowed", 411: "length required",
-           413: "payload too large", 415: "unsupported media type", 429: "another run is active", 500: "server error",
+           413: "payload too large", 415: "unsupported media type", 429: "queue is full", 500: "server error",
            501: "run flow not implemented"}
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

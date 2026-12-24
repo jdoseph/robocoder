@@ -14,6 +14,7 @@ const dur2 = (x) => {
 
 // ---- live run (POST /api/runs under `robocoder serve`); module state survives re-renders. The API key is never stored here.
 const live = { run: null, es: null, cancelToken: null, stopping: false, listeners: new Set() };
+const isActive = (r) => r.status === "queued" || r.status === "running";
 const notify = () => [...live.listeners].forEach((f) => f());
 
 function liveEnd() {
@@ -24,7 +25,8 @@ function onLiveEvent(type, d) {
   const r = live.run;
   if (!r) return;
   const cur = () => r.attempts[r.attempts.length - 1];
-  if (type === "run_started") Object.assign(r, { task: d.task ?? r.task, agent: d.agent ?? r.agent, model: d.model ?? r.model, max: d.max_attempts ?? r.max });
+  if (type === "queued") { if (r.status === "queued" && Number.isInteger(d.position)) r.position = d.position; } // replayed after a reload: a running run stays running
+  else if (type === "run_started") Object.assign(r, { status: r.status === "queued" ? "running" : r.status, task: d.task ?? r.task, agent: d.agent ?? r.agent, model: d.model ?? r.model, max: d.max_attempts ?? r.max });
   else if (type === "attempt_started") { r.attempts.push({ attempt: d.attempt ?? r.attempts.length + 1, state: "run", passed: null }); r.phase = "writing"; }
   else if (type === "agent_done") r.phase = "evaluating";
   else if (type === "eval_done" && cur()) cur().seeds = Array.isArray(d.seeds) ? d.seeds.filter((s) => s && typeof s === "object").map((s) => ({ seed: s.seed, passed: s.passed === true, failure_reason: s.failure_reason ?? null, message: String(s.message ?? "") })) : null;
@@ -55,7 +57,8 @@ export async function startLive(csrf, form, key) {
     throw new Error(res.status === 429 ? "The run queue is full. Wait for a run to finish or stop one, then try again."
       : `The server refused the run (${j && typeof j.error === "string" ? j.error : res.status}). Check the task, provider and model, then try again.`);
   }
-  attach({ id: j.run_id, task: form.task_id, agent: form.provider, model: form.model, max: form.max_attempts }, csrf, j.cancel_token);
+  // the reply does not say whether the run started or waits: "queued" without a position reads "starting" until the first event
+  attach({ id: j.run_id, status: "queued", position: null, task: form.task_id, agent: form.provider, model: form.model, max: form.max_attempts }, csrf, j.cancel_token);
 }
 
 // Follow a server-side run: a fresh start, or one found again after a reload (the event buffer replays from the first event).
@@ -63,16 +66,16 @@ export async function startLive(csrf, form, key) {
 const TOKEN_KEY = "robocoder.live";
 function attach(meta, csrf, cancelToken) {
   liveEnd();
-  live.run = { ...meta, attempts: [], phase: "writing", status: "running", csrf };
+  live.run = { ...meta, attempts: [], phase: "writing", csrf };
   live.cancelToken = cancelToken;
   live.stopping = false;
   try { if (cancelToken) sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ id: meta.id, token: cancelToken })); } catch { /* storage blocked: Stop is unavailable after a reload */ }
   const es = new EventSource(`/api/runs/${meta.id}/events`);
   live.es = es;
-  for (const t of ["run_started", "attempt_started", "agent_done", "eval_done", "attempt_finished", "cancelled", "run_finished"]) {
+  for (const t of ["queued", "run_started", "attempt_started", "agent_done", "eval_done", "attempt_finished", "cancelled", "run_finished"]) {
     es.addEventListener(t, (ev) => { try { onLiveEvent(t, JSON.parse(ev.data)); } catch { /* malformed event: ignored */ } });
   }
-  es.onerror = () => { if (live.run && live.run.status === "running" && es.readyState === 2) { live.run.phase = "lost"; notify(); } };
+  es.onerror = () => { if (live.run && isActive(live.run) && es.readyState === 2) { live.run.phase = "lost"; notify(); } };
 }
 
 export async function sessionInfo() {
@@ -87,25 +90,25 @@ export async function sessionInfo() {
 }
 
 const forgetToken = () => { try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ } };
-function savedToken(id) {
-  try { const t = JSON.parse(sessionStorage.getItem(TOKEN_KEY) || "null"); return t && t.id === id && typeof t.token === "string" ? t.token : null; } catch { return null; }
+function savedRun() {
+  try {
+    const t = JSON.parse(sessionStorage.getItem(TOKEN_KEY) || "null");
+    return t && /^[0-9a-f]{48}$/.test(t.id) && typeof t.token === "string" ? t : null;
+  } catch { return null; }
 }
-const hasSavedRun = () => { try { return sessionStorage.getItem(TOKEN_KEY) != null; } catch { return false; } };
 let probed = false;
-// After a reload the module state is gone: ask the server whether a run is still active and follow it again.
-async function reattachActive(ctx) {
+// After a reload the module state is gone: if the run this tab started is still queued or running, follow it again.
+// Only the tab holding the cancel token does so: another client's run could not be stopped here, so it is not shown as ours.
+async function reattachActive(ctx, saved) {
   const sess = await sessionInfo();
-  const id = sess && typeof sess.active_run_id === "string" && /^[0-9a-f]{48}$/.test(sess.active_run_id) ? sess.active_run_id : null;
-  if (!id || live.run) { if (!id) forgetToken(); return; }
   let snap = null;
   try {
-    const res = await fetch(`/api/runs/${id}`);
-    snap = res.ok ? await res.json() : null;
+    const res = sess && await fetch(`/api/runs/${saved.id}`);
+    snap = res && res.ok ? await res.json() : null;
   } catch { /* the run vanished */ }
-  if (!snap || snap.status !== "running" || live.run) { if (!live.run) forgetToken(); return; }
-  const token = savedToken(id);
-  if (!token) { forgetToken(); return; } // another client's run (or the token is gone): we could not Stop it, so do not pretend to own it
-  attach({ id, task: String(snap.task ?? ""), agent: String(snap.provider ?? ""), model: String(snap.model ?? ""), max: Number.isInteger(snap.max_attempts) ? snap.max_attempts : 1 }, sess.csrf, token);
+  if (live.run) return;
+  if (!snap || !isActive(snap)) { forgetToken(); return; }
+  attach({ id: saved.id, status: snap.status, position: Number.isInteger(snap.position) ? snap.position : null, task: String(snap.task ?? ""), agent: String(snap.provider ?? ""), model: String(snap.model ?? ""), max: Number.isInteger(snap.max_attempts) ? snap.max_attempts : 1 }, sess.csrf, saved.token);
   ctx.rerender();
 }
 
@@ -131,8 +134,9 @@ function normSaved(r) {
 function normLive() {
   const l = live.run;
   if (!l) return null;
-  return { id: "live", live: l, task: l.task, agent: l.agent, model: l.model, max: l.max, attempts: l.attempts.map((a) => ({ ...a })), status: l.status, started: "￿" };
+  return { id: "live", live: l, task: l.task, agent: l.agent, model: l.model, max: l.max, attempts: l.attempts.map((a) => ({ ...a })), status: l.status, position: l.position, started: "￿" };
 }
+const queueText = (v) => (v.position == null ? "starting" : `queued, position ${v.position}`);
 const label = (v) => (v.model && v.model !== "default" ? `${v.agent} (${v.model})` : v.agent);
 
 function seedList(at) {
@@ -161,7 +165,7 @@ function diffStats(at) {
 }
 
 // ---- Run screen
-let shown = null; // run header on screen: {run, card, head, fm, h1, line}
+let shown = null; // run header on screen: {run, card, head, fm, h1, line, block}
 
 // Re-rendering the same run keeps its header connected: detaching the SVG would restart its one-shot motions and drop focus.
 function runHeader(ctx, cur, titleLine) {
@@ -192,6 +196,34 @@ function runHeader(ctx, cur, titleLine) {
   return false;
 }
 
+// Status text and Stop for the live run. One node for the whole run: role=status is only announced when text changes in place,
+// and Stop keeps focus when the run moves up the queue or starts.
+function liveBlock(el) {
+  const strong = el("strong", {});
+  const step = el("span", { class: "step" });
+  const dot = el("span", { "aria-hidden": "true" });
+  const stop = el("button", { type: "button", class: "btn", id: "btn-stop" });
+  const set = (n, text) => { if (n.textContent !== text) n.textContent = text; };
+  const update = () => {
+    const r = live.run, waiting = r.status === "queued";
+    dot.className = waiting ? "mark-wait" : "dot";
+    set(strong, !waiting ? `Attempt ${Math.max(1, r.attempts.length)} is running.` : r.position == null ? "Starting." : `Queued, position ${r.position}.`);
+    set(step, live.stopping ? "Stopping…" : r.phase === "lost" ? "Lost the connection to the server."
+      : waiting ? (r.position == null ? "Waiting for the server…" : "It starts when the runs ahead of it end.")
+      : r.phase === "evaluating" ? "Running seeds in the sandbox…" : r.phase === "writing" ? "The agent is writing the controller…" : "Waiting for the next attempt…");
+    set(stop, live.stopping ? "Stopping…" : "Stop");
+    stop.disabled = live.stopping;
+  };
+  stop.addEventListener("click", () => {
+    live.stopping = true;
+    update();
+    fetch(`/api/runs/${live.run.id}/cancel`, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": live.run.csrf, "X-Cancel-Token": live.cancelToken }, body: "{}" })
+      .then((r) => { if (!r.ok) throw new Error(String(r.status)); })
+      .catch(() => { live.stopping = false; update(); step.textContent = "Could not stop the run. Try Stop again."; });
+  });
+  return { node: el("div", { id: "live" }, dot, el("div", { class: "txt", role: "status" }, strong, step), stop), update };
+}
+
 function runScreen(ctx, id, params) {
   const { el, runs, baseUrl, sameOriginUrl } = ctx;
   ctx.setNav("runs");
@@ -208,8 +240,9 @@ function runScreen(ctx, id, params) {
     return;
   }
   const mark = (v) => v.status === "running" ? el("span", { class: "mark-run", role: "img", "aria-label": "Running" })
+    : v.status === "queued" ? el("span", { class: "mark-wait", role: "img", "aria-label": v.position == null ? "Starting" : "Queued" })
     : v.status === "solved" ? el("span", { class: "mark-ok", role: "img", "aria-label": "Solved" }, "✓") : el("span", { class: "mark-bad", role: "img", "aria-label": "Failed" }, "×");
-  const stateText = (v) => v.status === "running" ? `attempt ${Math.max(1, v.attempts.length)} of ${v.max}`
+  const stateText = (v) => v.status === "running" ? `attempt ${Math.max(1, v.attempts.length)} of ${v.max}` : v.status === "queued" ? queueText(v)
     : v.status === "solved" ? `solved in ${v.saved ? v.saved.attempts_used : v.attempts.length}` : v.status === "error" ? "stopped early" : v.status === "cancelled" ? "stopped" : "failed";
   const list = el("nav", { id: "runlist", "aria-label": "Runs" },
     el("ul", {}, ...items.map((v) => el("li", {}, el("a", { href: runHref(v.id), ...(v === cur ? { "aria-current": "true" } : {}) },
@@ -222,8 +255,9 @@ function runScreen(ctx, id, params) {
   if (sel == null || !attemptNos.includes(sel)) sel = attemptNos.length ? attemptNos[attemptNos.length - 1] : null;
   const at = cur.attempts.find((a) => a.attempt === sel) || null;
 
-  const finished = cur.status !== "running";
+  const finished = !isActive(cur);
   const titleLine = cur.status === "running" ? `${label(cur)} is ${cur.attempts.length >= cur.max ? "on its last attempt" : `on attempt ${Math.max(1, cur.attempts.length)} of ${cur.max}`}.`
+    : cur.status === "queued" ? `${label(cur)} is ${queueText(cur)}.`
     : cur.status === "solved" ? `${label(cur)} solved the task on attempt ${cur.saved ? cur.saved.attempts_used : cur.attempts.length}.`
     : cur.status === "error" ? `${label(cur)} stopped before the task was solved.` : cur.status === "cancelled" ? `${label(cur)} was stopped.` : `${label(cur)} ran out of attempts.`;
   const tile = (n) => {
@@ -355,38 +389,23 @@ function runScreen(ctx, id, params) {
   }
   if (cur.status === "out") actions.append(el("a", { class: "btn primary", href: newHref(cur.agent, cur.task) }, "Start a new run"));
 
-  // live block: role=status keeps its node; text is patched on events so assistive tech announces it
-  const children = [strip, result, actions];
-  if (cur.live && cur.status === "running") {
-    const phaseText = () => (live.stopping ? "Stopping…" : live.run.phase === "evaluating" ? "Running seeds in the sandbox…" : live.run.phase === "writing" ? "The agent is writing the controller…" : live.run.phase === "lost" ? "Lost the connection to the server." : "Waiting for the next attempt…");
-    const stepEl = el("span", { class: "step" }, phaseText());
-    const stop = el("button", { type: "button", class: "btn", id: "btn-stop" }, live.stopping ? "Stopping…" : "Stop");
-    stop.disabled = live.stopping;
-    stop.addEventListener("click", () => {
-      live.stopping = true;
-      stop.disabled = true;
-      stop.textContent = "Stopping…";
-      stepEl.textContent = "Stopping…";
-      fetch(`/api/runs/${live.run.id}/cancel`, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": live.run.csrf, "X-Cancel-Token": live.cancelToken }, body: "{}" })
-        .then((r) => { if (!r.ok) throw new Error(String(r.status)); })
-        .catch(() => { live.stopping = false; stop.disabled = false; stop.textContent = "Stop"; stepEl.textContent = "Could not stop the run. Try Stop again."; });
-    });
-    const liveBlock = el("div", { id: "live" }, el("span", { class: "dot", "aria-hidden": "true" }),
-      el("div", { class: "txt", role: "status" }, el("strong", {}, `Attempt ${Math.max(1, cur.attempts.length)} is running.`), stepEl), stop);
-    children.push(liveBlock);
-    const states = cur.attempts.map((a) => a.state).join();
+  const kept = runHeader(ctx, cur, titleLine);
+  const { card, head } = shown;
+  const block = cur.live && isActive(cur) ? (shown.block ??= liveBlock(el)) : null;
+  for (const n of [...card.children]) if (n !== head && n !== block?.node) n.remove();
+  head.after(strip, result, actions);
+  if (block) {
+    block.update();
+    if (block.node.parentNode !== card) card.append(block.node);
+    const key = () => [live.run.status, live.run.position, ...live.run.attempts.map((a) => a.state)].join();
+    const drawn = key();
     const fn = () => {
-      if (!liveBlock.isConnected) { live.listeners.delete(fn); return; }
-      const l = live.run;
-      if (l.status !== "running" || l.attempts.map((a) => a.state).join() !== states) { live.listeners.delete(fn); ctx.rerender(); return; }
-      stepEl.textContent = phaseText();
+      if (!block.node.isConnected) { live.listeners.delete(fn); return; }
+      if (key() !== drawn) { live.listeners.delete(fn); ctx.rerender(); return; }
+      block.update();
     };
     live.listeners.add(fn);
   }
-  const kept = runHeader(ctx, cur, titleLine);
-  const { card, head } = shown;
-  while (card.lastChild !== head) card.lastChild.remove();
-  card.append(...children);
   if (kept) {
     card.previousElementSibling.replaceWith(list);
     card.nextElementSibling.replaceWith(sim);
@@ -508,7 +527,7 @@ export async function route(hash, ctx) {
   const r = parseHash(hash);
   const seq = ++routeSeq;
   const stale = () => seq !== routeSeq || Boolean(ctx.isStale?.());
-  if (!probed) { probed = true; if (hasSavedRun()) reattachActive(ctx); }
+  if (!probed) { probed = true; const saved = savedRun(); if (saved) reattachActive(ctx, saved); }
   if (keyHandler) { removeEventListener("keydown", keyHandler); keyHandler = null; }
   live.listeners.clear();
   ctx.setNav(r.entry ? r.entry.nav : null);
