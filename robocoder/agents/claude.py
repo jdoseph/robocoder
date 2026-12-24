@@ -10,6 +10,7 @@ from robocoder.agents.base import (
 )
 
 USAGE_INPUT_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+API_ERROR_KEYS = ("api_error_status", "api_error_type", "api_error")
 
 
 def parse_result(stdout: str) -> tuple[int | None, int | None, float | None]:
@@ -38,6 +39,8 @@ def claude_limit_text(log: str) -> str:
         for doc in docs:
             if doc.get("is_error"):
                 parts.append(str(doc.get("result", "")))
+                # codes such as "usage_limit_reached": spaces instead of "_" so the word-bounded limit patterns match
+                parts += [str(doc[k]).replace("_", " ") for k in API_ERROR_KEYS if doc.get(k)]
             if doc.get("error"):
                 parts.append(json.dumps(doc["error"]) if isinstance(doc["error"], (dict, list)) else str(doc["error"]))
     parts += [stderr] + markers

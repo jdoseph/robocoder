@@ -59,6 +59,7 @@ _JSON_NON_STATUS_NUM = re.compile(
 _LIMIT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("rate limit", re.compile(r"\brate[\s_-]*limit(?:ed|ing|s)?\b", re.IGNORECASE)),
     ("usage limit", re.compile(r"\busage[\s_-]*limit(?:ed|s)?\b", re.IGNORECASE)),
+    ("weekly limit", re.compile(r"\bweekly[\s_-]*limits?\b", re.IGNORECASE)),
     ("quota", re.compile(r"\bquota\b", re.IGNORECASE)),
     ("too many requests", re.compile(r"\btoo\s+many\s+requests\b", re.IGNORECASE)),
     ("resource exhausted", re.compile(r"\bresource[\s_-]*exhausted\b", re.IGNORECASE)),

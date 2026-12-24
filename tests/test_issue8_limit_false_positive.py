@@ -246,3 +246,57 @@ def test_benign_marker_after_success_doc_no_false_positive() -> None:
     marker = "\n--- robocoder: note ---\n"
     assert limit_of(CLAUDE, claude_doc(PROSE, False) + marker) is None
     assert limit_of(AGY, json.dumps({"status": "SUCCESS", "response": PROSE}) + marker) is None
+
+
+# --- issue #110: weekly limit reported through api_error* fields ---
+
+WEEKLY_LIMIT = {
+    "is_error": True,
+    "api_error_status": 429,
+    "api_error_type": "rate_limit_error",
+    "api_error_origin": "first_party",
+    "api_error": "usage_limit_reached",
+    "result": "You've hit your weekly limit · resets Dec 24, 2am (Asia/Seoul)",
+}
+ORDINARY_ERROR = {
+    "is_error": True,
+    "api_error_status": 500,
+    "api_error_type": "api_error",
+    "api_error_origin": "first_party",
+    "api_error": "internal_server_error",
+    "result": "API Error: Internal server error (joint limit of 2.0 rad kept)",
+}
+
+
+def test_claude_e2e_weekly_limit_stops_on_first_call(bin_dir: Path, tmp_path: Path) -> None:
+    calls = tmp_path / "calls"
+    write_cli(bin_dir, "claude", f"echo $1 >> {calls}\necho {shq(json.dumps(WEEKLY_LIMIT, ensure_ascii=False))}\nexit 1\n")
+    run = run_solve(tmp_path, "claude")
+    assert run.stopped_reason == "agent_limit"
+    assert [e.reason for e in run.agent_errors] == ["agent_limit"]
+    assert run.attempts_used == 0
+    assert calls.read_text().split().count("-p") == 1  # no retry (robocoder also runs `claude --version`)
+
+
+def test_claude_e2e_ordinary_api_error_is_still_agent_error(bin_dir: Path, tmp_path: Path) -> None:
+    write_cli(bin_dir, "claude", f"echo {shq(json.dumps(ORDINARY_ERROR))}\nexit 1\n")
+    run = run_solve(tmp_path, "claude")
+    assert run.stopped_reason == "agent_error"
+    assert [e.reason for e in run.agent_errors] == ["agent_failed"] * 3
+
+
+@pytest.mark.parametrize("field", ["api_error_status", "api_error_type", "api_error", "result"])
+def test_claude_each_weekly_limit_field_is_enough(field: str) -> None:
+    assert limit_of(CLAUDE, json.dumps({"is_error": True, field: WEEKLY_LIMIT[field]})) is not None
+
+
+def test_claude_plural_weekly_limits_is_limit() -> None:
+    assert limit_of(CLAUDE, claude_doc("You've reached your weekly limits", True)) is not None
+
+
+def test_claude_api_error_fields_of_non_error_result_are_ignored() -> None:
+    assert limit_of(CLAUDE, json.dumps({**WEEKLY_LIMIT, "is_error": False})) is None
+
+
+def test_agy_ordinary_error_is_not_limit() -> None:
+    assert limit_of(AGY, agy_doc("internal error: joint limit exceeded in weekly report", "ERROR")) is None
