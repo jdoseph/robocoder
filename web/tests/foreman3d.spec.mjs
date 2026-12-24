@@ -54,12 +54,14 @@ async function expectPng(page, sel) {
 
 for (const v of VIEWS) {
   test(`${v.name}: draws foreman on a canvas in place of the PNG, with no third-party request`, async ({ page }) => {
+    await stepped(page);
     const seen = watch(page);
     await page.goto(v.url);
     await is3d(page, v.sel);
     await expect(page.locator(`${v.sel} canvas`)).toBeVisible();
     await expect(page.locator(`${v.sel} img`)).toBeHidden();
-    await expect.poll(async () => (await pixels(page, v.sel)).drawn).toBeGreaterThan(0.1);
+    await frames(page, 0.5);
+    expect((await pixels(page, v.sel)).drawn).toBeGreaterThan(0.1);
     // the hat is terracotta: this is foreman, not just any triangle
     expect((await pixels(page, v.sel, "r > 150 && g < 140 && b < 110 && r - b > 70")).hits).toBeGreaterThan(200);
     expect(seen.errors).toEqual([]);
@@ -67,7 +69,7 @@ for (const v of VIEWS) {
   });
 
   test(`${v.name}: a drag turns foreman, and the wheel still scrolls the page`, async ({ page }) => {
-    await stepped(page); // drawing nonstop without a GPU starves the screenshots (#118)
+    await stepped(page);
     await page.goto(v.url);
     await is3d(page, v.sel);
     const eyes = async () => (await pixels(page, v.sel, "r > 230 && g > 150 && g < 215 && b < 105")).hits;
@@ -173,11 +175,13 @@ test("docs hero loads three.js only once it scrolls into view", async ({ page })
 });
 
 test("docs hero at 390px: canvas above the heading, 200px wide, inside the page", async ({ page }) => {
+  await stepped(page);
   const seen = watch(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(DOCS);
   await is3d(page, "#hero-foreman");
-  await expect.poll(async () => (await pixels(page, "#hero-foreman")).drawn).toBeGreaterThan(0.1);
+  await frames(page, 0.5);
+  expect((await pixels(page, "#hero-foreman")).drawn).toBeGreaterThan(0.1);
   const box = await page.locator("#hero-foreman canvas").boundingBox();
   expect(box.width).toBe(200);
   expect(box.x).toBeGreaterThanOrEqual(0);
@@ -188,6 +192,7 @@ test("docs hero at 390px: canvas above the heading, 200px wide, inside the page"
 });
 
 test("workbench home at 390px: the 3D foreman is in the runs drawer, one foreman at a time, no sideways scroll", async ({ page }) => {
+  await stepped(page);
   const seen = watch(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(home());
@@ -197,7 +202,8 @@ test("workbench home at 390px: the 3D foreman is in the runs drawer, one foreman
   expect(seen.three).toEqual([]); // a closed drawer costs nothing
   await page.locator("#drawer-toggle").click();
   await is3d(page, "#home-foreman");
-  await expect.poll(async () => (await pixels(page, "#home-foreman")).drawn).toBeGreaterThan(0.1);
+  await frames(page, 0.5);
+  expect((await pixels(page, "#home-foreman")).drawn).toBeGreaterThan(0.1);
   await expect(page.locator("#run-foreman")).toBeHidden();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   expect(seen.errors).toEqual([]);
@@ -205,6 +211,7 @@ test("workbench home at 390px: the 3D foreman is in the runs drawer, one foreman
 
 const GREEN = "g > 150 && g - r > 70 && g - b > 50", RED = "r > 180 && g < 110 && b < 115 && Math.abs(g - b) < 12";
 test("workbench home: the chest light is green after a pass and red after a fail, and replaces the 2D foreman", async ({ page }) => {
+  await stepped(page);
   for (const [solved, chest, colour, other] of [[true, "pass", GREEN, RED], [false, "fail", RED, GREEN]]) {
     await page.route("**/one-run.json", async (r) => {
       const runs = await (await page.request.get("/web/fixtures/workbench.json")).json();
@@ -215,7 +222,8 @@ test("workbench home: the chest light is green after a pass and red after a fail
     await is3d(page, "#home-foreman");
     await expect(page.locator("#home-foreman")).toHaveAttribute("data-chest", chest);
     await expect(page.locator("#home-foreman canvas")).toHaveAttribute("aria-label", chest === "pass" ? "foreman, run passed" : "foreman, run failed");
-    await expect.poll(async () => (await pixels(page, "#home-foreman", colour)).hits).toBeGreaterThan(8);
+    await frames(page, 1);
+    expect((await pixels(page, "#home-foreman", colour)).hits).toBeGreaterThan(8);
     expect((await pixels(page, "#home-foreman", other)).hits).toBeLessThan(5); // the hat has more green than blue, a red chest does not
     await expect(page.locator("#run-foreman")).toBeHidden();
     await page.unroute("**/one-run.json");
@@ -296,6 +304,7 @@ test("player: the pose depends on the time passed, not on the frame rate", async
 });
 
 // Replaces the frame clock before the page starts: frames run only when the test calls __frame(ms).
+// Every test that looks at pixels needs it: without a GPU, drawing nonstop starves the screenshots (#118).
 async function stepped(page) {
   await page.addInitScript(() => {
     const real = window.requestAnimationFrame.bind(window);
@@ -401,10 +410,12 @@ test("under robocoder serve (strict CSP) the home foreman renders with zero cons
       proc.on("exit", (c) => fail(new Error(`serve exited ${c}: ${out}`)));
       for (const s of [proc.stdout, proc.stderr]) s.on("data", (d) => { out += d; const m = out.match(/http:\/\/127\.0\.0\.1:\d+/); if (m) { clearTimeout(timer); ok(m[0]); } });
     });
+    await stepped(page);
     const seen = watch(page);
     await page.goto(origin + home());
     await is3d(page, "#home-foreman");
-    await expect.poll(async () => (await pixels(page, "#home-foreman")).drawn).toBeGreaterThan(0.1);
+    await frames(page, 0.5);
+    expect((await pixels(page, "#home-foreman")).drawn).toBeGreaterThan(0.1);
     expect(seen.errors).toEqual([]);
     expect(seen.offsite).toEqual([]);
   } finally { proc.kill(); }
