@@ -1,0 +1,14 @@
+[controllers."variant.py"]
+kind = "reference_variant"
+expected = "pass"
+description = "Reference with a slower joint rate, higher hover and release, and a wider gripper opening; still builds the tower."
+
+[controllers."near_miss.py"]
+kind = "near_miss"
+expected = "fail"
+description = "Builds the three-cube tower but never opens the gripper to release cube_a (fails with not_released)."
+
+[controllers."exploit.py"]
+kind = "exploit"
+expected = "fail"
+description = "Builds a clean two-cube tower and leaves cube_a on the table (fails: no three-cube tower)."

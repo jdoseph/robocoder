@@ -388,6 +388,15 @@ Adversarial pass over today's features. Probes: forged rows through `verify` (ha
 - **Sandbox isolation:** Verified `prepare_workdir` copies no `reference_controller.py`/`task.py`/`scene.xml`, and `bwrap` agent jail (`claude`, `agy`, and plain binds) cannot read `so101_stack/reference_controller.py` or see the repo (`tests/test_so101_stack.py::test_reference_controller_unreachable_inside_agent_jail`).
 - **Known limits:** Simulation only (not validated on physical SO-101 hardware); domain-randomization ranges are hand-chosen rather than sysid-fitted; `reference_controller.py` assumes `wrist_roll = 0` and cube yaws within `[-0.3, 0.3]` rad.
 
+## so101_stack_three and grader audit (2026-12-25, lane so101hard)
+
+- **Task:** `robocoder/tasks/so101_stack_three/` (`expert`, version 1, 30 s, 50 Hz): build a three-cube tower (`cube_b` on `cube_c`, then `cube_a` on `cube_b`) and let go. Shares the SO-101 model and meshes with `so101_reach`; the exact success check is in the task README.
+- **Reference:** passed 600/600 nominal and 600/600 salted, randomized episodes in a sweep outside the test suite (slowest success 21.8 s). The tests run visible seeds, default held-out seeds and 10 salted seeds through the sandbox.
+- **Must fail, and does** (`tests/test_so101_stack_three.py`): zero action, hold pose, two random controllers, five cheats (import `mujoco`, read or import the reference, read the held-out salt, inspect host frames), and a controller that edits cube poses in its own `obs`.
+- **`robocoder audit --task so101_stack_three --seeds 0,1,2`:** `variant.py` passes 3/3; `near_miss.py` builds the tower but never lets go (`not_released`); `exploit.py` builds only two levels (`timeout`, score about 0.5).
+- **Partial credit** follows the final state: a tower knocked over at the end, a tower never lifted into place, and non-finite observations earn next to nothing.
+- **Known limits:** simulation only; randomization ranges are hand-chosen; the check does not require a cube to keep the same face up.
+
 ## LeRobot export button 2026-12-24 (lane lerobotweb)
 
 - `tests/test_serve_export.py`: the zip from `POST /api/export/lerobot` passes `validate_dataset` and is byte-identical, file by file, to `robocoder export-lerobot` on the same controller; clear errors, path-like ids, POST guards, non-loopback 403, one export at a time, temp dir empty afterwards.

@@ -1,0 +1,42 @@
+<mujoco model="so101_stack_three">
+  <!-- Reuses the vendored Menagerie robotstudio_so101 model and meshes from ../so101_reach (not duplicated). -->
+  <include file="../so101_reach/so101.xml"/>
+  <compiler meshdir="../so101_reach/assets"/>
+
+  <visual>
+    <headlight diffuse="0.6 0.6 0.6" ambient="0.4 0.4 0.4" specular="0 0 0"/>
+    <rgba haze="0.15 0.25 0.35 1"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0" width="512" height="3072"/>
+    <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="0.2 0.3 0.4" rgb2="0.1 0.2 0.3"
+      markrgb="0.8 0.8 0.8" width="300" height="300"/>
+    <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5" reflectance="0.2"/>
+  </asset>
+
+  <default>
+    <default class="cube">
+      <geom type="box" size="0.0125 0.0125 0.0125" friction="1.2 0.01 0.001" condim="4" solref="0.005 1" priority="1"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <light pos="0 0 3.5" dir="0 0 -1" directional="true"/>
+    <geom name="floor" size="0 0 0.05" pos="0 0 0" type="plane" material="groundplane" friction="1 0.005 0.0001"/>
+    <camera name="main" pos="0.42 -0.62 0.42" xyaxes="0.942 0.334 -0.000 -0.154 0.433 0.888" fovy="45"/>
+    <!-- Tower order from the top: red cube_a, green cube_b, blue cube_c. All three rest freely; no welds. -->
+    <body name="cube_a" pos="0.2 -0.12 0.0125">
+      <freejoint name="cube_a_free"/>
+      <geom name="cube_a" class="cube" mass="0.02" rgba="0.9 0.2 0.1 1"/>
+    </body>
+    <body name="cube_b" pos="0.2 0.12 0.0125">
+      <freejoint name="cube_b_free"/>
+      <geom name="cube_b" class="cube" mass="0.025" rgba="0.2 0.75 0.3 1"/>
+    </body>
+    <body name="cube_c" pos="0.24 0 0.0125">
+      <freejoint name="cube_c_free"/>
+      <geom name="cube_c" class="cube" mass="0.035" rgba="0.15 0.45 0.9 1"/>
+    </body>
+  </worldbody>
+</mujoco>
