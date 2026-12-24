@@ -186,6 +186,7 @@ test.describe("desktop 1440x900: solved, failed, tiles, keyboard, reduced motion
     await page.evaluate(() => { 
       window.__fmPass = document.getElementById("run-foreman");
       window.__pop = window.__fmPass.querySelector(".hat-g").getAnimations()[0];
+      window.__pop.pause(); // cannot finish on its own: only a rebuild or re-attach can replace it
     });
 
     await page.keyboard.press("ArrowLeft");
@@ -200,10 +201,8 @@ test.describe("desktop 1440x900: solved, failed, tiles, keyboard, reduced motion
     await expect(fm).toHaveAttribute("data-chest", "pass");
     expect(await page.evaluate(() => document.getElementById("run-foreman") === window.__fmPass)).toBe(true);
     // hat-pop plays once per opened run: the re-renders above did not restart it
-    expect(await page.evaluate(() => {
-      const now = window.__fmPass.querySelector(".hat-g").getAnimations()[0];
-      return window.__pop?.animationName === "hat-pop" && (now === undefined || now === window.__pop);
-    })).toBe(true);
+    expect(await page.evaluate(() => window.__pop.animationName === "hat-pop"
+      && window.__fmPass.querySelector(".hat-g").getAnimations()[0] === window.__pop)).toBe(true);
     expect(problems).toEqual([]);
   });
 
@@ -282,6 +281,7 @@ test.describe("desktop 1440x900: solved, failed, tiles, keyboard, reduced motion
     // Focus tip is also static under reduced motion
     await page.locator("#runlist a.all").focus();
     await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe("run-foreman");
     await waitTwoFrames(page);
     expect(await page.evaluate(() => getComputedStyle(document.querySelector("#run-foreman .hat-tip")).transform)).toBe("none");
     expect(problems).toEqual([]);
@@ -368,7 +368,9 @@ test.describe("live runs and strict CSP through robocoder serve", () => {
       expect(csp).not.toContain("unsafe-inline");
 
       const problems = watchProblems(page);
-      // First load a saved run through robocoder serve to confirm zero CSP/console errors on saved runs too
+      // First load saved runs through robocoder serve to confirm zero CSP/console errors on them too
+      await page.goto(`${origin}${url(WB, "/run/wb-claude-arm")}`);
+      await expect(page.locator("#run-foreman")).toHaveAttribute("data-expr", "confused");
       await page.goto(`${origin}${url(WB, "/run/wb-claude-cartpole")}`);
       await expect(page.locator("#run-foreman")).toHaveAttribute("data-expr", "happy");
       await expect(page.locator("#run-foreman")).toHaveAttribute("data-chest", "pass");
