@@ -75,8 +75,12 @@ def test_preview_is_deterministic(cache):
 
 
 # ---- rejections leave nothing behind --------------------------------------------------------------------------------
-def test_trivial_spec_is_rejected(cache, temp_root):
-    easy = load(X2, check={"op": "reached", "subject": "base", "at": [0, 0, 0.3], "tol": 0.25})
+@pytest.mark.parametrize("easy", [
+    load(X2, check={"op": "reached", "subject": "base", "at": [0, 0, 0.3], "tol": 0.25}),
+    load(ARM, check={"op": "any", "terms": [{"op": "reached", "subject": "ee", "at": "target", "tol": 0.03},
+                                            {"op": "within_limit", "subject": "ee", "quantity": "speed", "max": 2.0}]}),
+], ids=["menagerie", "built-in"])
+def test_trivial_spec_is_rejected(easy, cache, temp_root):
     with pytest.raises(SpecError, match="trivially satisfied"):
         pv.render_preview(easy, cache)
     assert len(cache) == 0 and not preview_dirs(temp_root)
@@ -152,10 +156,10 @@ def fill(cache: pv.PreviewCache, n: int) -> list[pv.Preview]:
 def test_eviction_deletes_the_least_recently_used_dir(temp_root):
     cache = pv.PreviewCache(max_items=2)
     a, b = fill(cache, 2)
-    assert cache.file(a.token, "still.png") == a.dir / "still.png"  # a is now the most recent
+    assert cache.read(a.token, "still.png") == b"png"  # a is now the most recent
     c, = fill(cache, 1)
     assert len(cache) == 2 and preview_dirs(temp_root) == sorted([a.dir, c.dir])
-    assert cache.file(b.token, "still.png") is None
+    assert cache.read(b.token, "still.png") is None
     cache.clear()
     assert len(cache) == 0 and not preview_dirs(temp_root)
 
@@ -174,8 +178,8 @@ def test_only_the_three_preview_files_are_served(cache):
     p, = fill(cache, 1)
     (p.dir / "secret.txt").write_text("x")
     for name in ("secret.txt", "../still.png", "", "STILL.PNG", str(p.dir / "still.png"), "do_nothing.gif"):
-        assert cache.file(p.token, name) is None  # do_nothing.gif: allowed, but this dir has none
-    assert cache.file("nope", "still.png") is None
+        assert cache.read(p.token, name) is None  # do_nothing.gif: allowed, but this dir has none
+    assert cache.read("nope", "still.png") is None
 
 
 def test_dropped_cache_cleans_up(temp_root):

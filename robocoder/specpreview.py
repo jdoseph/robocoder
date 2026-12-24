@@ -27,7 +27,7 @@ from robocoder.spec import _BLOWN_UP, GATE_SEEDS, CustomTaskSpec, SpecError, com
 
 STILL, GIF, SHEET = FILES = ("still.png", "do_nothing.gif", "contact_sheet.png")
 PREVIEW_S = 2.5  # simulated seconds, or the task's time limit if that is shorter
-WALL_S = 60.0  # wall seconds for simulating and drawing; the gate has its own limit
+WALL_S = 60.0  # wall seconds for simulating and drawing, after the gate
 MAX_PREVIEWS = 16
 _now = time.monotonic
 
@@ -38,7 +38,7 @@ class PreviewError(RuntimeError):
 
 @dataclass(frozen=True)
 class Preview:
-    token: str  # unguessable; names this preview in PreviewCache.file()
+    token: str  # unguessable; names this preview in PreviewCache.read()
     dir: Path  # holds FILES until the cache evicts it
     gate: dict[str, int]  # do-nothing episodes run, and how many of them passed (always 0: the gate refuses others)
 
@@ -69,15 +69,17 @@ class PreviewCache:
                 shutil.rmtree(self._previews.popitem(last=False)[1].dir, ignore_errors=True)
         return preview
 
-    def file(self, token: str, name: str) -> Path | None:
-        """Path of one of FILES, or None if the name is not allowed or the preview is unknown or evicted."""
+    def read(self, token: str, name: str) -> bytes | None:
+        """Content of one of FILES, or None if the name is not allowed or the preview is unknown or evicted.
+
+        Bytes, not a path: another thread's add() could delete the file before the caller opens it."""
         with self._lock:
             preview = self._previews.get(token)
             if preview is None or name not in FILES:
                 return None
             self._previews.move_to_end(token)
             path = preview.dir / name
-            return path if path.is_file() else None
+            return path.read_bytes() if path.is_file() else None
 
     def clear(self) -> None:
         with self._lock:
