@@ -1,13 +1,16 @@
 """Roadmap 'Trustworthy score' item 2: multi-trial leaderboard columns, CLI trials/workers, Python/JS parity."""
 from __future__ import annotations
 
+import inspect
 import json
+import re
 import subprocess
 from dataclasses import asdict
 from pathlib import Path
 
 import pytest
 
+from robocoder import cli
 from robocoder.cli import main as cli_main
 from robocoder.leaderboard import generate, load_results, tables, trials_table
 from robocoder.types import AttemptRecord, RunResult
@@ -169,3 +172,61 @@ def test_cli_rejects_bad_workers(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         cli_main(["run", "--agent", "scripted", "--task", "cartpole_balance", "--workers", "0"])
     assert "must be >= 1" in capsys.readouterr().err
+
+
+def test_run_agents_matches_cli_on_fixed_seed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """W12a: the plain function grades, prints and returns exactly what `robocoder run` does."""
+    for var in ("ROBOCODER_HELDOUT_SALT", "ROBOCODER_HELDOUT_ROUND"):
+        monkeypatch.delenv(var, raising=False)
+
+    def outcome(where: str, call) -> tuple:
+        (tmp_path / where).mkdir()
+        monkeypatch.chdir(tmp_path / where)
+        code = call()
+        # wall seconds are host timing, not a result
+        out = re.sub(r"wall=\d+s", "wall=_", capsys.readouterr().out)
+        runs = sorted(load_results(tmp_path / where / "results"), key=lambda r: r.trial)
+        graded = [
+            (r.agent, r.model, r.task, r.trial, r.solved, r.attempts_used, r.heldout_mode, r.score,
+             [(a.passed, a.score, a.seeds, a.failure_reasons, a.controller_code) for a in r.attempts])
+            for r in runs
+        ]
+        return code, out, graded
+
+    via_cli = outcome("cli", lambda: cli_main(
+        ["run", "--agent", "scripted", "--task", "cartpole_balance", "--max-attempts", "1", "--trials", "2"]))
+    direct = outcome("direct", lambda: cli.run_agents("scripted", task="cartpole_balance", max_attempts=1, trials=2))
+    assert direct == via_cli
+    assert via_cli[0] == 1 and len(via_cli[2]) == 2 and "Summary: 0 solved, 2 unsolved" in via_cli[1]
+
+
+def test_run_agents_signature_matches_cli_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every `run` option reaches run_agents, and the function's defaults are the CLI's defaults."""
+    seen: list[dict] = []
+    signature = inspect.signature(cli.run_agents)
+
+    def fake(*args, **kwargs) -> int:
+        seen.append(dict(signature.bind(*args, **kwargs).arguments))
+        return 7
+
+    monkeypatch.setattr(cli, "run_agents", fake)
+    assert cli_main(["run", "--agent", "scripted", "--task", "arm_reach"]) == 7
+    defaults = {n: p.default for n, p in signature.parameters.items() if p.default is not inspect.Parameter.empty}
+    assert seen[0] == {**defaults, "agent": "scripted", "task": "arm_reach"}
+
+    cli_main(["run", "--agent", "scripted", "--spec", "s.json", "--max-attempts", "2", "--model", "m", "--timeout", "3",
+              "--no-attempt-memory", "--jail", "none", "--egress", "off", "--heldout-round", "r9", "--trials", "4",
+              "--workers", "5", "--resume"])
+    assert seen[1] == {
+        "agent": "scripted", "task": None, "spec": "s.json", "max_attempts": 2, "model": "m", "timeout": 3.0,
+        "attempt_memory": False, "jail": "none", "egress": "off", "heldout_round": "r9", "trials": 4, "workers": 5,
+        "resume": True,
+    }
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"task": "arm_reach", "spec": "s.json"}])
+def test_run_agents_needs_exactly_one_of_task_and_spec(kwargs: dict) -> None:
+    with pytest.raises(ValueError, match="exactly one of task and spec"):
+        cli.run_agents("scripted", **kwargs)

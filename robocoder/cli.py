@@ -286,7 +286,30 @@ def _classify(result: "RunResult") -> tuple[bool, bool]:
     return (True, False) if is_complete_result(result) else (False, True)
 
 
-def cmd_run(args: argparse.Namespace) -> int:
+def run_agents(
+    agent: str,
+    *,
+    task: str | None = None,
+    spec: str | None = None,
+    max_attempts: int = 4,
+    model: str = "default",
+    timeout: float | None = None,
+    attempt_memory: bool = True,
+    jail: str = "auto",
+    egress: str = "allowlist",
+    heldout_round: str | None = None,
+    trials: int = 1,
+    workers: int = 1,
+    resume: bool = False,
+) -> int:
+    """Body of `robocoder run`, callable without argparse; returns the exit code (see `outcome_exit_code`).
+
+    `agent` and `task` take the same comma-separated text as the CLI flags. Progress is printed to stdout and
+    results go to `results/` and `runs/` under the current directory. The CLI's per-flag checks
+    (known names, positive counts, jail/egress choices) stay in argparse: other callers validate input first.
+    """
+    if (task is None) == (spec is None):
+        raise ValueError("pass exactly one of task and spec")
     from datetime import datetime
 
     from robocoder.agents import make_agent
@@ -294,51 +317,48 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     from robocoder.customtasks import default_registry_dir, resolve_task
 
-    agent_names = [a.strip() for a in args.agent.split(",") if a.strip()]
+    agent_names = [a.strip() for a in agent.split(",") if a.strip()]
     registry = default_registry_dir()
-    if args.spec is not None:
-        spec_task, err = _load_spec_task(args.spec)
+    if spec is not None:
+        spec_task, err = _load_spec_task(spec)
         if spec_task is None:
             print(err, file=sys.stderr)
             return 2
         print(f"custom task {spec_task.name} registered in {registry}", flush=True)
         task_names = [spec_task.name]
     else:
-        task_names = list(TASKS) if args.task == "all" else [t.strip() for t in args.task.split(",") if t.strip()]
-    trials = getattr(args, "trials", 1)
-    workers = getattr(args, "workers", 1)
-    resume = getattr(args, "resume", False)
+        task_names = list(TASKS) if task == "all" else [t.strip() for t in task.split(",") if t.strip()]
     results_dir = Path("results")
     commit = git_commit() if resume else None
     heldout_cfg = None
     if resume:
         from robocoder.heldout import resolve_heldout_config
 
-        heldout_cfg = resolve_heldout_config(round_id=args.heldout_round)
+        heldout_cfg = resolve_heldout_config(round_id=heldout_round)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     failed = incomplete = False
     all_results: list = []
     jobs: list[dict] = []
     for agent_name in agent_names:
-        agent = make_agent(agent_name, args.model, args.timeout, jail=args.jail, egress=args.egress)
+        adapter = make_agent(agent_name, model, timeout, jail=jail, egress=egress)
         for name in task_names:
-            task = resolve_task(name, registry)
+            resolved = resolve_task(name, registry)
             for trial in range(trials):
                 if resume:
                     existing = find_completed_result(
                         results_dir,
-                        agent=agent.name,
-                        model=agent.model,
-                        task=task.name,
+                        agent=adapter.name,
+                        model=adapter.model,
+                        task=resolved.name,
                         commit=commit,
                         trial=trial,
-                        max_attempts=args.max_attempts,
+                        max_attempts=max_attempts,
                         heldout=heldout_cfg,
-                        attempt_memory=not args.no_attempt_memory,
+                        attempt_memory=attempt_memory,
                     )
                     if existing is not None:
                         print(
-                            f"{task.name:<18} {'SOLVED' if existing.solved else 'unsolved':<9} "
+                            f"{resolved.name:<18} {'SOLVED' if existing.solved else 'unsolved':<9} "
                             f"SKIPPED (complete run_id={existing.run_id} trial={trial})"
                         )
                         f, i = _classify(existing)
@@ -347,10 +367,10 @@ def cmd_run(args: argparse.Namespace) -> int:
                         continue
                 suffix = f"_t{trial}" if trials > 1 else ""
                 jobs.append({
-                    "agent": agent_name, "model": args.model, "timeout": args.timeout, "jail": args.jail, "egress": args.egress, "attempt_memory": not args.no_attempt_memory,
-                    "task": task.name, "trial": trial, "max_attempts": args.max_attempts,
-                    "heldout_round": args.heldout_round, "results_dir": str(results_dir), "registry": str(registry),
-                    "out_dir": str(Path("runs") / f"{stamp}_{agent.name}_{task.name}{suffix}"),
+                    "agent": agent_name, "model": model, "timeout": timeout, "jail": jail, "egress": egress, "attempt_memory": attempt_memory,
+                    "task": resolved.name, "trial": trial, "max_attempts": max_attempts,
+                    "heldout_round": heldout_round, "results_dir": str(results_dir), "registry": str(registry),
+                    "out_dir": str(Path("runs") / f"{stamp}_{adapter.name}_{resolved.name}{suffix}"),
                 })
     if workers <= 1 or len(jobs) <= 1:
         for job in jobs:
@@ -381,6 +401,24 @@ def cmd_run(args: argparse.Namespace) -> int:
     if len(all_results) > 1:
         print(_summary_line(all_results), flush=True)
     return outcome_exit_code(failed, incomplete)
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    return run_agents(
+        args.agent,
+        task=args.task,
+        spec=args.spec,
+        max_attempts=args.max_attempts,
+        model=args.model,
+        timeout=args.timeout,
+        attempt_memory=not args.no_attempt_memory,
+        jail=args.jail,
+        egress=args.egress,
+        heldout_round=args.heldout_round,
+        trials=args.trials,
+        workers=args.workers,
+        resume=args.resume,
+    )
 
 
 def agent_rows() -> list[dict]:
