@@ -20,11 +20,11 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 ## 3D scenes 2026-12-25 (lane blenderscenes)
 
 - Animated robots on run pages without a clip, and foreman with a clipboard on Tasks ([MASCOT.md](MASCOT.md), "Scenes").
-- Measured on 2 cores of a shared box **without a GPU** (software WebGL, 1280 px, 3 loads each, load average 4 to 6). No machine with a GPU was measured.
+- Measured on 2 cores of a shared box **without a GPU** (software WebGL, 1280 px, 3 loads each and 5 for the new Tasks page, load average 4 to 6). No machine with a GPU was measured.
 
 | page | longest main-thread block while loading, before | after | fps before | after |
 |---|---|---|---|---|
-| `#/tasks` | none over 50 ms | 696 to 717 ms | 60 | 8 to 9 |
+| `#/tasks` | none over 50 ms | 676 to 829 ms | 60 | 8 to 9 |
 | run page without a clip | 62 to 73 ms | 435 to 584 ms | 60 | 20 to 24 |
 | home (3D foreman, unchanged) | 780 to 933 ms | 873 to 1015 ms | 12 to 16 | 13 to 15 |
 
