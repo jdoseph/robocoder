@@ -31,6 +31,7 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 - Before the shaders were compiled one material at a time, Tasks blocked for 1.8 s in one piece. A spec now limits the shader programs per task.
 - Tests: `tests/test_scenes_glb.py` (size, names, seamless loops, no jumps, wheels that roll without slipping, a cube that stays in the closed jaws, targets reached and held) and `web/tests/scenes3d.spec.mjs` (one context, lazy loading, pausing, fallbacks, one foreman, 390 px).
 - Two haiku reviews found that the drawing did not follow a window that only got narrower, and that one failed scene stopped the others. Both were reproduced by a failing spec, then fixed.
+- The CI gate found a third problem: without a GPU, a scene that loads during a live run made the page skip that run's first attempt (spec for #116, 2 failures in 4 runs on 2 cores). The robot now stays a picture while a run is live (8 of 8 passed).
 
 ## Flaky foreman specs and mascot picture sizes 2026-12-25 (lane flakeimg)
 
