@@ -619,6 +619,16 @@ def test_all_cli_subcommands_in_web_first_section_2() -> None:
     assert_web_parity(WEB_FIRST_DOC)
 
 
+def test_export_lerobot_is_web_covered() -> None:
+    rows = parse_section2_table(WEB_FIRST_DOC.read_text(encoding="utf-8"))
+    row = next(r for r in rows if r["cli today"].startswith("`export-lerobot"))
+    assert "`#/details/run/<id>`" in row["web today"] and "`POST /api/export/lerobot`" in row["web today"]
+    assert not row["gap"].startswith("Whole flow")
+    # The doc claim is backed by code: the server routes it and the page calls it.
+    assert '"/api/export/lerobot"' in (REPO_ROOT / "robocoder" / "serve.py").read_text(encoding="utf-8")
+    assert '"/api/export/lerobot"' in (REPO_ROOT / "web" / "pages" / "export.js").read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize(
     "target_cmd",
     [

@@ -7,7 +7,8 @@ headers are ever sent. Static files come only from web/, results/ and docs/ (no 
 backslash/NUL/".."). Errors carry fixed text and never echo request data; the access log has method, path (no query)
 and status only. Runs: POST /api/runs (key only in the X-Api-Key header, one run at a time), GET /api/runs/<id> (snapshot),
 GET /api/runs/<id>/events (SSE with Last-Event-ID), POST /api/runs/<id>/cancel (X-Cancel-Token); see robocoder/runs.py.
-POST /api/spec/check validates a custom task spec sent in the body (robocoder/webapi.py)."""
+POST /api/spec/check validates a custom task spec sent in the body (robocoder/webapi.py).
+POST /api/export/lerobot returns a saved so101_reach run as a LeRobot dataset zip (loopback servers only)."""
 from __future__ import annotations
 
 import hmac
@@ -17,7 +18,9 @@ import os
 import re
 import socket
 import secrets
+import shutil
 import sys
+import tempfile
 from email import errors as _eerr
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -267,7 +270,7 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get("Transfer-Encoding") is not None:
             return self._fail(411)
         cancel = re.fullmatch(r"/api/runs/([0-9a-f]{48})/cancel", path)
-        if path not in ("/api/runs", "/api/spec/check") and not cancel:
+        if path not in ("/api/runs", "/api/spec/check", "/api/export/lerobot") and not cancel:
             return self._fail(404)
         if "?" in self.path:
             return self._fail(400)  # nothing may travel in a query string (a key there would land in proxies and logs)
@@ -303,6 +306,8 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception:
                 return self._fail(500)
             return self._json(status, reply)
+        if path == "/api/export/lerobot":
+            return self._export_lerobot(payload)
         keys = self.headers.get_all("X-Api-Key") or []
         if len(keys) != 1:
             return self._fail(400)
@@ -321,6 +326,25 @@ class _Handler(BaseHTTPRequestHandler):
         if run is None or len(tokens) != 1 or not self.server.manager.cancel(run, tokens[0]):
             return self._fail(404 if run is None else 403)
         self._headers(204, "text/plain", 0)
+
+    def _export_lerobot(self, payload: dict) -> None:
+        if self.server.allow_non_loopback or self.server.ip_literals_ok:
+            return self._fail(403)  # it runs saved controller code (docs/WEB_FIRST.md section 4)
+        from robocoder import webapi
+        with tempfile.TemporaryFile() as fh:
+            try:
+                status, reply = webapi.lerobot_export_response(self.server.root, payload, fh)
+            except Exception:
+                return self._fail(500)
+            if status != 200:
+                return self._json(status, reply)
+            size = fh.tell()
+            fh.seek(0)
+            try:
+                self._headers(200, "application/zip", size, {"Content-Disposition": f'attachment; filename="{reply["filename"]}"'})
+                shutil.copyfileobj(fh, self.wfile, STREAM_CHUNK)
+            except OSError:
+                self.close_connection = True  # client went away
 
     def _events(self, run) -> None:
         """Server-sent events; Last-Event-ID replays what the bounded buffer still holds. Closes after run_finished."""

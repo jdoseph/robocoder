@@ -664,6 +664,8 @@ function runView(runs, id) {
         `regraded ${date}${newVer}: ${newStatus}${reasons} · was ${prevStatus} under ${prevVer}`),
     );
   }
+  const exportBox = el("div", { id: "export-box" });
+  import("./pages/export.js").then((m) => m.mountExport(exportBox, run), () => {}); // lazy, like routes.js
   const scoreSuffix = typeof run.score === "number" && Number.isFinite(run.score) ? ` · partial credit ${pct(run.score)}` : "";
   return [
     el("p", {}, el("a", { href: "#/details" }, "← Leaderboard")),
@@ -677,6 +679,7 @@ function runView(runs, id) {
     banner,
     chainBox,
     ...regradeNodes,
+    exportBox,
     errSection,
     noAttempts,
     ...(run.attempts.length ? [el("div", { class: "viewer" }, list, detail)] : []),

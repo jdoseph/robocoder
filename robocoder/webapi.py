@@ -1,4 +1,5 @@
-"""Payloads for `robocoder serve`: `/api/tasks`, `/api/agents`, session capabilities, and `POST /api/spec/check`.
+"""Payloads for `robocoder serve`: `/api/tasks`, `/api/agents`, session capabilities, `POST /api/spec/check` and
+`POST /api/export/lerobot`.
 
 Everything returned here is safe to send to a same-origin browser page: no secret values, no environment variable
 contents, and no host filesystem paths (binary paths, TOML file paths, or spec registry paths).
@@ -10,11 +11,13 @@ import os
 import re
 import shutil
 import stat
+import tempfile
 import threading
 import tomllib
+import zipfile
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from robocoder import sandbox
 from robocoder.agents.base import BUILTIN_AGENT_NAMES
@@ -40,6 +43,7 @@ MAX_TOML_SCAN = 200
 MAX_KEY_LEN = 4096
 PROVIDER_KEY_ENV: dict[str, str] = dict(KEY_ENV)
 _SPEC_CHECK_LOCK = threading.Lock()  # the gate simulates episodes: one at a time, whatever the number of requests
+_EXPORT_LOCK = threading.Lock()  # an export simulates episodes too: one at a time, a second request gets 429
 
 _BUILTIN_AGENT_META: dict[str, tuple[str, str | None]] = {
     "claude": ("Claude Code CLI (claude -p)", "claude"),
@@ -353,3 +357,46 @@ def spec_check_response(text: str) -> tuple[int, dict[str, Any]]:
         "task_id": custom_name(spec),
         "spec": spec.to_dict(),
     }
+
+
+def lerobot_export_response(root: Path, payload: dict[str, Any], out: IO[bytes]) -> tuple[int, dict[str, Any]]:
+    """(status, payload) for `POST /api/export/lerobot`, body `{"run_id": "<id>"}`; on 200 the zip is in `out`.
+
+    Same exporter and defaults as `robocoder export-lerobot results/controllers/<stem>.py`: the run's last attempt's
+    controller is re-run in the sandbox on the visible seeds. `run_id` is only compared with the ids in `root/results`.
+    """
+    from robocoder.export_lerobot import SUPPORTED_TASKS, ExportError, export_controller
+    from robocoder.leaderboard import load_results
+
+    if set(payload) - {"run_id"}:
+        return 400, {"error": "unknown field"}
+    run_id = payload.get("run_id", "")
+    if not isinstance(run_id, str):
+        return 400, {"error": "run_id must be a string"}
+    if not run_id:
+        return 400, {"error": "missing run_id"}
+    run = next((r for r in load_results(Path(root) / "results") if r.run_id == run_id), None)
+    if run is None:
+        return 404, {"error": "no saved run with that id in results/"}
+    if run.task not in SUPPORTED_TASKS:
+        return 400, {"error": f"only {', '.join(SUPPORTED_TASKS)} runs can be exported to LeRobot; this run is {run.task}"}
+    code = run.attempts[-1].controller_code if run.attempts else ""
+    if not code.strip():
+        return 400, {"error": "this run has no controller to export"}
+    if not _EXPORT_LOCK.acquire(blocking=False):
+        return 429, {"error": "another export is running; try again in a moment"}
+    try:
+        with tempfile.TemporaryDirectory(prefix="robocoder_web_export_") as tmp:
+            controller, dataset = Path(tmp) / "controller.py", Path(tmp) / "dataset"
+            controller.write_text(code, encoding="utf-8")
+            try:
+                export_controller(controller, dataset)
+            except ExportError as exc:
+                return 400, {"error": redact(str(exc).replace(f"{tmp}/", ""))}
+            name = f"{run.task}_{re.sub(r'[^A-Za-z0-9_-]+', '_', run_id)[:64]}_lerobot"
+            with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+                for path in sorted(p for p in dataset.rglob("*") if p.is_file()):
+                    zf.write(path, f"{name}/{path.relative_to(dataset).as_posix()}")
+    finally:
+        _EXPORT_LOCK.release()
+    return 200, {"filename": f"{name}.zip"}

@@ -327,3 +327,9 @@ Adversarial pass over today's features. Probes: forged rows through `verify` (ha
   - Physics & synthetic grader edge cases: `progress()` gives full stack credit to any history `check()` would pass, no place credit when `cube_b` is tipped or on top, and 0.0 on non-finite observations; carrying onto `cube_b` without releasing fails (`not_released`), dragging without lifting fails (`lifted=0`), stacking without direct `cube_ab_contact` does not pass, side-by-side on the table fails, lifting with one jaw or inside `CARRY_SEP` (0.03 m) does not count as lifted, tipped base cube fails, robot touching `cube_b` fails (`not_released`), and stacking without a valid prior lift fails (`not_lifted`).
 - **Sandbox isolation:** Verified `prepare_workdir` copies no `reference_controller.py`/`task.py`/`scene.xml`, and `bwrap` agent jail (`claude`, `agy`, and plain binds) cannot read `so101_stack/reference_controller.py` or see the repo (`tests/test_so101_stack.py::test_reference_controller_unreachable_inside_agent_jail`).
 - **Known limits:** Simulation only (not validated on physical SO-101 hardware); domain-randomization ranges are hand-chosen rather than sysid-fitted; `reference_controller.py` assumes `wrist_roll = 0` and cube yaws within `[-0.3, 0.3]` rad.
+
+## LeRobot export button 2026-12-24 (lane lerobotweb)
+
+- `tests/test_serve_export.py`: the zip from `POST /api/export/lerobot` passes `validate_dataset` and is byte-identical, file by file, to `robocoder export-lerobot` on the same controller; clear errors, path-like ids, POST guards, non-loopback 403, one export at a time, temp dir empty afterwards.
+- `web/tests/export-lerobot.spec.mjs`: real download through `robocoder serve`, keyboard only, at 1440 and 390 px, with no console errors; server reason shown as text; no button on other tasks; read-only message on the static server.
+- Not checked: the zip in a real `lerobot` install (see `docs/REAL_ARM.md`).

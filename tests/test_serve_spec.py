@@ -324,6 +324,7 @@ def test_spec_check_post_guards_headers_and_methods(srv):
         "/api/runs",
         f"/api/runs/{'a' * 48}/cancel",
         "/api/spec/check",
+        "/api/export/lerobot",
     ],
 )
 def test_every_api_post_route_rejects_missing_csrf(srv, path):

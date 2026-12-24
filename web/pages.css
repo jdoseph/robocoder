@@ -185,6 +185,15 @@ h1[tabindex="-1"]:focus:not(:focus-visible) {
   background: var(--fail);
 }
 
+/* Export to LeRobot (#/details/run/<id>): the live region stays in the page but shows nothing until used */
+#export-lerobot-status {
+  margin-bottom: 16px;
+}
+
+#export-lerobot-status[data-kind="idle"] {
+  opacity: 0;
+}
+
 .wf-status-body {
   display: flex;
   flex-direction: column;

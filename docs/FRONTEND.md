@@ -55,6 +55,10 @@ Leaderboard numbers are computed in the browser from the index: tasks solved ove
 - Controller code: the attempt's `controller.py`, monospace, with line numbers. No syntax highlighting in v1.
 - Diff vs previous attempt: unified diff with added and removed lines marked. Attempt 1 has no diff and shows only the code. A toggle switches between code and diff.
 
+### Run details (`#/details/run/<run id>`, rendered by `runView` in `app.js`)
+
+- Export to LeRobot (`#export-lerobot`, `web/pages/export.js`; only on `so101_reach` runs with an attempt): posts the run id to `/api/export/lerobot` and downloads the dataset zip. Progress, the downloaded file name or the server's reason show in `#export-lerobot-status` (`role="status"`); a static server gets "needs robocoder serve". Spec `tests/export-lerobot.spec.mjs` (real download, 1440 and 390 px, keyboard only).
+
 ## Components
 
 There is no `web/components/` directory and no separate `data.js`, `stats.js`, `diff.js` or `format.js`. The table, task matrix, run header, attempt tabs, clip, failure panel, code view and diff view are functions inside `web/app.js` (for example `diffView`, `clipEl`, `failureP`, `safetyEl`, `trialsView`, `verifyChain`) and `web/workbench.js`.
