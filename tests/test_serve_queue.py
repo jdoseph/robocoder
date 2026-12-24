@@ -435,6 +435,64 @@ def test_cancel_queued_job_drops_agent_reference(mk_stub):
     assert wait_terminal(srv, d0["run_id"])["status"] == "finished"
 
 
+def test_first_run_agent_is_released_while_queue_keeps_draining(mk_stub):
+    import gc
+    import weakref
+    solve_fn, _, get_gate, get_entered = _make_gated_solver()
+    refs = {}
+
+    def solve(task, agent, *args, **kwargs):
+        refs[agent.model] = weakref.ref(agent)
+        return solve_fn(task, agent, *args, **kwargs)
+
+    srv = mk_stub(solve)
+    _, d0 = start_run(srv, body={**BODY, "model": "job-0"}, key=CANARY_1)
+    _, d1 = start_run(srv, body={**BODY, "model": "job-1"}, key=CANARY_2)
+    get_gate("job-0").set()
+    try:
+        assert get_entered("job-1").wait(5)
+        gc.collect()
+        assert refs["job-0"]() is None  # its API key must not live as long as the worker thread
+        assert refs["job-1"]() is not None
+    finally:
+        get_gate("job-1").set()
+    assert wait_terminal(srv, d0["run_id"])["status"] == "finished"
+    assert wait_terminal(srv, d1["run_id"])["status"] == "finished"
+
+
+def test_import_failure_in_worker_errors_runs_and_drains_queue(tmp_path: Path, monkeypatch):
+    import sys
+    monkeypatch.setitem(sys.modules, "robocoder.loop", None)  # the worker's `from robocoder.loop import solve` raises
+    mgr = RunManager(tmp_path, transport=FakeTransport())
+    runs = [mgr.start(dict(BODY), CANARY_1) for _ in range(2)]
+    deadline = time.time() + 5
+    while time.time() < deadline and not all(r.done for r in runs):
+        time.sleep(0.02)
+    assert [(r.status, r.error) for r in runs] == [("error", "ModuleNotFoundError")] * 2
+    assert all(r.events[-1][1]["stopped_reason"] == "server_error" for r in runs)
+    assert mgr.active_id() is None
+
+
+def test_handoff_never_shows_two_running_runs(mk_stub, monkeypatch):
+    solve_fn, _, get_gate, get_entered = _make_gated_solver()
+    srv = mk_stub(solve_fn)
+    mgr, seen = srv.manager, []
+    orig = mgr._update_positions_locked
+
+    def spy():  # called inside the hand-off, right after the next run is promoted
+        seen.append([r.snapshot()["status"] for r in mgr.runs.values()])
+        orig()
+
+    monkeypatch.setattr(mgr, "_update_positions_locked", spy)
+    start_run(srv, body={**BODY, "model": "job-0"}, key=CANARY_1)
+    _, d1 = start_run(srv, body={**BODY, "model": "job-1"}, key=CANARY_2)
+    assert get_entered("job-0").wait(5)
+    get_gate("job-0").set()
+    get_gate("job-1").set()
+    assert wait_terminal(srv, d1["run_id"])["status"] == "finished"
+    assert seen == [["finished", "running"]]
+
+
 @pytest.mark.parametrize("mode", ["ok", "echo_error", "raise"])
 def test_canary_key_grep_clean_across_queue_cancel_and_429(mk_real, tmp_path: Path, capfd, caplog, mode: str):
     """End-to-end real solve() + FakeTransport canary audit across running, queued, cancelled, and 429 jobs."""

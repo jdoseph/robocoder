@@ -185,7 +185,8 @@ class RunManager:
                 shutil.rmtree(run.dir, ignore_errors=True)
                 raise
             if status == "running":
-                worker = threading.Thread(target=self._worker_loop, args=(run, agent), name=f"run-{run_id[:8]}", daemon=True)
+                # the agent travels in a one-item box the worker empties: Thread args would pin its key for the whole drain
+                worker = threading.Thread(target=self._worker_loop, args=(run, [agent]), name=f"run-{run_id[:8]}", daemon=True)
                 run.thread = worker
                 self.runs[run_id] = run
                 self.active = run
@@ -228,11 +229,6 @@ class RunManager:
     # --- worker
     def _execute(self, run: Run, agent: Any) -> tuple[str, str | None, dict[str, Any] | None, list[dict]]:
         key = agent.secrets
-        solve = self._solve
-        if solve is None:
-            from robocoder.loop import solve
-        from robocoder.tasks import TASKS
-
         final: list[dict] = []
 
         def on_event(ev: dict) -> None:
@@ -246,6 +242,10 @@ class RunManager:
 
         status, error, summary = "error", None, None
         try:
+            solve = self._solve
+            if solve is None:
+                from robocoder.loop import solve
+            from robocoder.tasks import TASKS
             result = solve(TASKS[run.task], agent, run.max_attempts, run.dir / "work", results_dir=run.dir / "results",
                            render=self.render, on_event=on_event, cancel=run.cancel)
             summary = {"solved": result.solved, "attempts_used": result.attempts_used, "stopped_reason": result.stopped_reason}
@@ -257,32 +257,26 @@ class RunManager:
             final[:] = [{"type": "run_finished", "solved": False, "stopped_reason": "server_error"}]
         return status, error, summary, final
 
-    def _worker_loop(self, run: Run, agent: Any) -> None:
-        cur_run: Run | None = run
-        cur_agent: Any = agent
-        while cur_run is not None:
-            status, error, summary, final = self._execute(cur_run, cur_agent)
-            cur_agent = None  # drop API key reference as soon as the run finishes
-            next_run: Run | None = None
-            next_agent: Any = None
-            with self._lock:
+    def _worker_loop(self, run: Run, box: list[Any]) -> None:
+        cur: Run | None = run
+        while cur is not None:
+            status, error, summary, final = self._execute(cur, box.pop())  # no reference to the API key outlives the call
+            with self._lock:  # a client reacting to run_finished blocks here until the queue has advanced
+                with cur.cond:
+                    cur.status, cur.error, cur.summary = status, error, summary
+                    cur.finished_at = time.monotonic()
+                    for ev in final:  # same acquisition (cond is reentrant): no reader sees "done" without run_finished
+                        cur.push(ev)
+                    cur.cond.notify_all()
                 if self._queue:
-                    next_run, next_agent = self._queue.popleft()
-                    self.active = next_run
-                    next_run.thread = self._worker
-                    with next_run.cond:
-                        next_run.status = "running"
-                        next_run.position = None
-                        next_run.cond.notify_all()
+                    cur, agent = self._queue.popleft()
+                    box.append(agent)
+                    del agent
+                    self.active = cur
+                    cur.thread = self._worker
+                    with cur.cond:
+                        cur.status, cur.position = "running", None
+                        cur.cond.notify_all()
                     self._update_positions_locked()
                 else:
-                    self.active = None
-                    self._worker = None
-                with cur_run.cond:  # status flips and queue advances before run_finished is visible
-                    cur_run.status, cur_run.error, cur_run.summary = status, error, summary
-                    cur_run.position = None
-                    cur_run.finished_at = time.monotonic()
-                    for ev in final:  # same acquisition (cond is reentrant): no reader sees "done" without run_finished
-                        cur_run.push(ev)
-                    cur_run.cond.notify_all()
-            cur_run, cur_agent = next_run, next_agent
+                    cur = self.active = self._worker = None
