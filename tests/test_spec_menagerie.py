@@ -228,6 +228,13 @@ def test_goal_templates_are_about_the_right_thing(goal, subject):
             load(base, objects=[{**ball, "movable": False}])
 
 
+@pytest.mark.parametrize("rid, min_z", [("booster_t1", 0.5), ("unitree_go2", 0.2)])
+def test_default_stand_height_fits_the_robot(rid, min_z):
+    """Too low and a fallen humanoid passes; too high and a standing quadruped fails."""
+    spec = load(STAND, rig=f"menagerie:{rid}")
+    assert [t["min_z"] for t in sp._walk(spec.check) if t["op"] == "above_height"] == [min_z]
+
+
 # ---- compiled task --------------------------------------------------------------------------------------------------
 def test_compiled_task_dir_is_portable_and_pinned(robots, tmp_path, monkeypatch):
     task = compile_task(load(X2))
