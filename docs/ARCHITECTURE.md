@@ -21,6 +21,7 @@ Status: everything in the component table below exists on main: the core harness
 | `envlock.py` | Parses `requirements.lock` (exact PEP 440 pins) and compares against `importlib.metadata` for `robocoder env-check`. | exists |
 | `audit.py` + `audit/<task>/` | Grader audit suite: committed per-task controllers (reference variant, near-miss, exploit) with an `audit.toml` of expected verdicts; `run_audit(tasks, seeds)` evaluates them through `evaluate` and `robocoder audit` prints the table (exit 1 on any mismatch). Lives outside `tasks/<task>/`, so `task_hash` is unaffected. | exists |
 | `export_lerobot.py` | Software-only SO-101 exporter (`robocoder export-lerobot`): exports a `so101_reach` controller (run through the sandbox + safety envelope) or verified eval `report.json` to the documented LeRobot v2.1 `so101_follower` dataset format (`meta/info.json`, `tasks.jsonl`, `episodes.jsonl`, `episodes_stats.jsonl`, plus `meta/robocoder_export.json` provenance). Optional `pyarrow` writes `.parquet` and optional `lerobot` calls `LeRobotDataset.create`; defaults to stdlib `.jsonl` when absent. Supports `normalized`, `degrees` (`use_degrees=True`, gripper `0..100`) and `radians` units. Sim only; see [REAL_ARM.md](REAL_ARM.md). | exists |
+| `menagerie_catalog.py` + `menagerie_manifest.json` | Pinned metadata (commit, SHA-256, license, actuators, bounds) for 5 MuJoCo Menagerie robots, strictly validated; no assets, no network. Not used by any task yet, see [TASKGEN.md](TASKGEN.md). | exists |
 | `web/` | Static viewer, see FRONTEND.md. | exists |
 
 ## Data flow

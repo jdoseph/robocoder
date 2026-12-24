@@ -1,12 +1,12 @@
 # TASKGEN: plain-English task builder + MuJoCo Menagerie robots
 
-Owner request, 2026-12-20 (Joseph Do): describe any task in plain English -> an agent builds the MuJoCo scene and grader -> user previews and approves in the web app -> coding agents attack it, using robots from [google-deepmind/mujoco_menagerie](https://github.com/google-deepmind/mujoco_menagerie) with zero repo bloat. **Docs only; nothing here is built yet** beyond the existing v1 custom-spec and serve foundation (`robocoder/spec.py`, `robocoder/customtasks.py`, `robocoder/specdraft.py`, `robocoder/serve.py`, `robocoder/webapi.py`). Sequenced after outside submissions (feature item 5a, whose slice 1 has landed on `main`).
+Owner request, 2026-12-20 (Joseph Do): describe any task in plain English -> an agent builds the MuJoCo scene and grader -> user previews and approves in the web app -> coding agents attack it, using robots from [google-deepmind/mujoco_menagerie](https://github.com/google-deepmind/mujoco_menagerie) with zero repo bloat. **Only TG1 (`robocoder/menagerie_manifest.json` + `robocoder/menagerie_catalog.py`) is built so far**, beyond the existing v1 custom-spec and serve foundation (`robocoder/spec.py`, `robocoder/customtasks.py`, `robocoder/specdraft.py`, `robocoder/serve.py`, `robocoder/webapi.py`). Sequenced after outside submissions (feature item 5a, whose slice 1 has landed on `main`).
 
 Related: [WEB_FIRST.md](WEB_FIRST.md) (UI principles P1-P14, `#/tasks/new`, W7a-W7c), [design/playground.md](design/playground.md) (D6 and `serve` threat model), [ARCHITECTURE.md](ARCHITECTURE.md) (sandbox, `task_hash`, replay), [MASCOT.md](MASCOT.md) (parallel lane), [HARNESS_ROADMAP.md](HARNESS_ROADMAP.md).
 
 ## Lean rules and size budget
 
-- **Zero vendored Menagerie assets in git.** Only one small JSON manifest (`robocoder/menagerie_manifest.json`, ~3 KiB for 5 robots) is committed. Meshes and XMLs are fetched on demand into the user cache directory and SHA-256 verified.
+- **Zero vendored Menagerie assets in git.** Only one small JSON manifest (`robocoder/menagerie_manifest.json`, ~7 KiB for 5 robots) is committed. Meshes and XMLs are fetched on demand into the user cache directory and SHA-256 verified.
 - **Zero new Python or JS dependencies.** On-demand fetching uses Python 3.12 stdlib (`urllib.request`, `hashlib`, `tarfile` + `lzma`, `fcntl`). LLM calls go through the existing agent adapter layer (`robocoder/agents/`). Any future dependency requires a one-line justification and size budget here before adding.
 - **Extend, do not fork.** Generated tasks are ordinary `CustomTaskSpec` JSON specs (`custom_<hash12>`) validated by `robocoder spec check`, stored in `results/custom_specs/`, built in `#/tasks/new`, and excluded from `results/index.json` / the main leaderboard.
 - **Measure:** repo size delta across all slices TG1-TG10 is ~0 bytes of assets (manifest + Python/JS code + tests only; checked by a pytest guard in TG10). Existing vendored `robocoder/tasks/so101_reach/assets/` (~2.6 MB decimated) is **not** modified here so built-in `so101_reach` / `so101_pick_place` `task_hash` values do not churn.
@@ -15,7 +15,7 @@ Related: [WEB_FIRST.md](WEB_FIRST.md) (UI principles P1-P14, `#/tasks/new`, W7a-
 
 At pinned commit [`c78175e250ba36b0c131b8886bdce64eb77bb22a`](https://github.com/google-deepmind/mujoco_menagerie/commit/c78175e250ba36b0c131b8886bdce64eb77bb22a) (2026-12-14), `google-deepmind/mujoco_menagerie` catalogs **74 models across 72 directories** ([`catalog.py`](https://github.com/google-deepmind/mujoco_menagerie/blob/c78175e250ba36b0c131b8886bdce64eb77bb22a/catalog.py)): 26 arms, 11 humanoids, 11 end-effectors, 8 quadrupeds, 8 mobile manipulators, 3 biomechanical, 2 drones, 2 dual arms, 1 biped, 1 mobile base, and 1 sensor (`realsense_d435i`). Upstream CI publishes reproducible per-robot `.tar.xz` archives on the [`assets` release](https://github.com/google-deepmind/mujoco_menagerie/releases/tag/assets), named `<dir>-<tree_oid16>.tar.xz`, containing only the XML/mesh file closure plus `README.md`, `LICENSE`, and `CHANGELOG.md` ([`build_registry.py`](https://github.com/google-deepmind/mujoco_menagerie/blob/c78175e250ba36b0c131b8886bdce64eb77bb22a/build_registry.py)).
 
-All five launch robots require MuJoCo `<= 3.1.3` (satisfied by `requirements.lock`'s `mujoco==4.1.0`), have permissive licenses, and total **9.52 MB compressed** (`9,521,844` bytes) if a user downloads all five:
+All five launch robots work with MuJoCo 3.1.3 or later (satisfied by `requirements.lock`'s `mujoco==4.1.0`), have permissive licenses, and total **9.52 MB compressed** (`9,521,844` bytes) if a user downloads all five:
 
 | Robot ID (`dir`) | Category | Entry XML / Scene | Actuated DoFs & default actuators | Keyframe / sites | License & source (at `c78175e250ba`) | Download `.tar.xz` (bytes) | Raw dir (runtime closure) |
 |---|---|---|---|---|---|---|---|
@@ -43,7 +43,7 @@ All five launch robots require MuJoCo `<= 3.1.3` (satisfied by `requirements.loc
 ## 2. Fetch, cache, and SHA-256 manifest design
 
 ### Committed manifest (`robocoder/menagerie_manifest.json`)
-Only this file (~3 KiB) is added to git (`pyproject.toml` `[tool.setuptools.package-data]` adds `"*.json"` so non-editable wheel installs ship it). Schema:
+Only this file (~7 KiB) is added to git (`pyproject.toml` `[tool.setuptools.package-data]` adds `"*.json"` so non-editable wheel installs ship it). Schema:
 - Top level: `schema_version` (`1`), `repo` (`"google-deepmind/mujoco_menagerie"`), `commit` (40-hex pinned SHA), `release_base_url` (`"https://github.com/google-deepmind/mujoco_menagerie/releases/download/assets"`), `robots` (map of `robot_id` -> entry).
 - Per robot: `display_name`, `category` (`arm|quadruped|humanoid|drone|hand`), `dir`, `tree_oid` (40-hex), `asset`, `download_bytes`, `sha256` (64-hex), `entry_xml`, `keyframe` (or `null`), `license`, `attribution`, `license_url`, `min_mujoco`, `allowed_goals`, `control_hz` (default `50`), `actuators` (`{count, type, ctrl_range}`), `subjects` (map of D6 subject name -> `{kind: "site"|"body", name}` such as `ee -> gripperframe` or `base -> imu`/`Trunk`), `workspace_box` (`{min: [x,y,z], max: [x,y,z]}`), `default_camera` (`{pos, xyaxes, fovy}`), and `safety_defaults` (per-category bounds matching `robocoder/safety.py`).
 
