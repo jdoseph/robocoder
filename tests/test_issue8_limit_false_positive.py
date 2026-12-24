@@ -319,7 +319,7 @@ def test_claude_timeout_after_error_document_is_limit() -> None:
 
 def test_claude_e2e_timeout_with_prose_is_agent_failed(bin_dir: Path, tmp_path: Path) -> None:
     write_cli(bin_dir, "claude", f"echo {shq(PROSE)}\nsleep 30\n")
-    agent = make_agent("claude", "default", 1.0, jail="none")
+    agent = make_agent("claude", "default", 3.0, jail="none")  # 3 s: a loaded host must still get to the echo
     run = solve(get_task("arm_reach"), agent, max_attempts=1, out_dir=tmp_path / "runs",
                 results_dir=tmp_path / "results", render=False, max_consecutive_agent_errors=1)
     log = next((tmp_path / "runs").rglob("agent.log")).read_text()
