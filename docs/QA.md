@@ -17,6 +17,12 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 | Real agent rounds | `robocoder run --agent claude` and `--agent agy`, results in `results/` | see LEADERBOARD.md |
 | Verification skill | `.cursor/skills/verify-robocoder/scripts/doctor.sh` | mujoco, 7 tasks (doctor fixed 2026-12-13 16:20 JST, it still expected 5), EGL render, Playwright and Chrome all OK |
 
+## Docs page fit and favicon 2026-12-24 (lane docsfit)
+
+- Bug: `docs/index.html` was 1117 px wide at 390, 375 and 320 px, because its tables overflowed the page. It also had no viewport meta tag, so a real phone would lay it out at desktop width. Now each table scrolls in its own named, focusable box and the page stays at the screen width. At 1280 px the Overall table still shows every column.
+- The docs page and `web/index.html` had an empty icon link; both now load the foreman icons (32 px 1.7 KB, 180 px 10.6 KB) with no failed request.
+- Tests: `tests/test_docs_page.py` and `web/tests/docs-page.spec.mjs`, both failing before the change.
+
 ## QA pass 2026-12-14 00:16 JST (lane qa)
 
 - verify-robocoder skill end to end: setup + doctor OK (mujoco 4.1.0, 7 tasks, EGL), `drive_eval.sh cartpole_balance` exit 0 with report + frames, `drive_viewer.mjs` leaderboard/run/attempt clicks OK, 0 page errors, 0 failed requests.

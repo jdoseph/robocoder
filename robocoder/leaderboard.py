@@ -625,11 +625,15 @@ def markdown_table(table: Table) -> str:
     return "\n".join(lines)
 
 
-def html_table(table: Table) -> str:
+def html_table(table: Table, name: str) -> str:
+    """The table in its own scroll box, so a wide one never widens the page; focusable so the keyboard can scroll it."""
     header, rows = table
     head = "".join(f"<th>{html.escape(h)}</th>" for h in header)
     body = "".join("<tr>" + "".join(f"<td>{html.escape(c)}</td>" for c in row) + "</tr>" for row in rows)
-    return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
+    return (
+        f'<div class="scroll" role="region" aria-label="{html.escape(name, quote=True)} table" tabindex="0">'
+        f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>"
+    )
 
 
 def stale_runs_count(runs: list[RunResult], registry_dir: Path | None = None) -> int:
@@ -830,8 +834,8 @@ def render_html(overall: Table, matrix: Table, trials: tuple[list[str], list[lis
                 ranking: Table | None = None, note: str = "", scope_note: str = "",
                 known_issues: Sequence[str] | None = None, csv_rel: str = "", web_rel: str = "") -> str:
     css = (
-        "body{font-family:sans-serif;margin:2em auto;max-width:60em;padding:0 1em}"
-        "table{border-collapse:collapse;margin-bottom:2em}"
+        "body{font-family:sans-serif;margin:2em auto;max-width:72em;padding:0 1em}"
+        ".scroll{overflow-x:auto;margin-bottom:2em}table{border-collapse:collapse}"
         "th,td{border:1px solid #ccc;padding:.3em .7em;text-align:left}th{background:#f3f3f3}"
     )
     if web_rel:
@@ -841,8 +845,16 @@ def render_html(overall: Table, matrix: Table, trials: tuple[list[str], list[lis
             "#hero-foreman img{display:block;width:100%;height:100%}"
             "@media (max-width:700px){.hero{flex-direction:column;text-align:center}#hero-foreman{width:min(100%,200px)}}"
         )
+    icons = '<link rel="icon" href="data:,">'
+    if web_rel:
+        mascot = html.escape(web_rel, quote=True) + "/mascot"
+        icons = (
+            f'<link rel="icon" type="image/png" sizes="32x32" href="{mascot}/favicon-32.png">'
+            f'<link rel="apple-touch-icon" href="{mascot}/favicon-180.png">'
+        )
     parts = [
-        f"<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>robocoder leaderboard</title><link rel=\"icon\" href=\"data:,\">"
+        '<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+        f"<title>robocoder leaderboard</title>{icons}"
         f"<style>{css}</style></head><body>\n"
     ]
     if gate_text:
@@ -853,7 +865,7 @@ def render_html(overall: Table, matrix: Table, trials: tuple[list[str], list[lis
     if ranking is not None:
         parts.append("<h2>Ranking (eligible results only)</h2>\n")
         if ranking[1]:
-            parts.append(f"{html_table(ranking)}\n")
+            parts.append(f"{html_table(ranking, 'Ranking')}\n")
         else:
             parts.append("<p><em>No ranking-eligible results yet (needs salted held-out seeds, provenance and a hash chain).</em></p>\n")
         if note:
@@ -861,10 +873,10 @@ def render_html(overall: Table, matrix: Table, trials: tuple[list[str], list[lis
     if csv_rel:
         esc = html.escape(csv_rel, quote=True)
         parts.append(f"<p>Per-trial ledger: <a href=\"{esc}\">{html.escape(Path(csv_rel).name)}</a></p>\n")
-    parts.append(f"<h2>Overall</h2>\n{html_table(overall)}\n<p>{html.escape(INCOMPLETE_NOTE)}</p>\n")
-    parts.append(f"<h2>Per task</h2>\n{html_table(matrix)}\n")
+    parts.append(f"<h2>Overall</h2>\n{html_table(overall, 'Overall')}\n<p>{html.escape(INCOMPLETE_NOTE)}</p>\n")
+    parts.append(f"<h2>Per task</h2>\n{html_table(matrix, 'Per task')}\n")
     if trials and trials[1]:
-        parts.append(f"<h2>Trials</h2>\n{html_table((trials[0], trials[1]))}\n<p>{html.escape(trials_note(trials[2]))}</p>\n")
+        parts.append(f"<h2>Trials</h2>\n{html_table((trials[0], trials[1]), 'Trials')}\n<p>{html.escape(trials_note(trials[2]))}</p>\n")
     if known_issues is not None:
         parts.append("<h2>Known issues</h2>\n")
         if known_issues:

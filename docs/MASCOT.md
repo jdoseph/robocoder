@@ -1,6 +1,6 @@
 # Mascot: foreman
 
-Status: Slices 1 (shared SVG component `web/mascot.js`, styles/motion `web/mascot.css`, and PNG assets in `web/mascot/`) and 3 (run viewer header) built, plus the interactive 3D foreman in the docs hero and on the workbench home ("3D on the site" below); other site pages are not wired yet. Placement and test plan: `INTEGRATION.md` in the kit (`/workspace/robocoder-spec/mascot/INTEGRATION.md`).
+Status: Slices 1 (shared SVG component `web/mascot.js`, styles/motion `web/mascot.css`, and PNG assets in `web/mascot/`) and 3 (run viewer header) built, plus the interactive 3D foreman in the docs hero and on the workbench home ("3D on the site" below); slice 6 (favicon) and the README foreman are built too. Slice 5 (leaderboard header) is partly built: the docs leaderboard has the hero and the web app brand shows the foreman head; still open is the small `#lb-foreman` in the web app's `#/leaderboard` header, tied to the preview gate (`web/workbench.js`), and the brand's hover hat tip. Other site pages are not wired yet. Placement and test plan: `INTEGRATION.md` in the kit (`/workspace/robocoder-spec/mascot/INTEGRATION.md`).
 
 ## Who foreman is
 
@@ -19,7 +19,8 @@ The kit lives in `/workspace/robocoder-spec/mascot/`, outside this repo. **Slice
 | `expr-focused.png`, `expr-happy.png`, `expr-confused.png`, `expr-sleepy.png`, `expr-determined.png` | the other five expressions |
 | `chest-pass.png`, `chest-running.png`, `chest-fail.png` | chest light states |
 | `pose-front.png`, `pose-three-quarter.png`, `pose-waving.png`, `pose-cube.png` | full-body poses for docs, README and the hero |
-| `favicon-512.png`, `favicon-32.png`, `favicon-16.png` | head icon |
+| `favicon-32.png`, `favicon-180.png` | head icon, cropped close from `favicon-512.png`: the tab icon and the `apple-touch-icon` of `web/index.html` and the docs page; the 180 px one is also the 28 px brand mark in the web app header |
+| `favicon-512.png`, `favicon-16.png` | head icon from the kit, not linked by any page |
 | `face.html` | the live SVG face: 6 expressions, blink, thinking scan, chest states, per-state hat motion (`data-motion`), hover tip, in pure HTML/CSS/SVG |
 | `INTEGRATION.md` | slice brief for Neon |
 | `gen/` | drafts and rejected variants; not part of the kit, never ship |
