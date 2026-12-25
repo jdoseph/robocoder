@@ -1,8 +1,6 @@
 // Central route table for the web-first shell (docs/WEB_FIRST.md section 3 & W0a).
-// Later page slices register by editing only this file (adding `load: () => import("./<page>.js")`)
+// Later page slices register by editing only this file (`load: () => import("./<page>.js")` in place of `placeholder`)
 // and their own page module under web/pages/, without touching workbench.js or app.js.
-
-import { show as showScene } from "../scenes3d.js";
 
 export const NAV_ENTRIES = [
   { id: "nav-runs", nav: "runs", href: "#/", label: "Runs" },
@@ -18,15 +16,6 @@ export const ROUTES = [
     nav: null,
     title: "First run — robocoder",
     load: () => import("./start.js"),
-    placeholder: {
-      heading: "First run",
-      body: "This page will offer a demo run that needs no API key. Until then, start a run with your own model and key, or view the saved runs.",
-      needsServer: true,
-      actionHref: "#/new",
-      actionLabel: "Start a run",
-      secondaryHref: "#/",
-      secondaryLabel: "View saved runs",
-    },
   },
   {
     name: "run",
@@ -69,13 +58,6 @@ export const ROUTES = [
     nav: "tasks",
     title: "New task — robocoder",
     load: () => import("./tasks.js"),
-    placeholder: {
-      heading: "New task",
-      body: "This page will turn a plain-English goal into a custom task. Until then, use the robocoder spec draft command.",
-      needsServer: true,
-      actionHref: "#/tasks",
-      actionLabel: "Back to tasks",
-    },
   },
   {
     name: "tasks",
@@ -83,15 +65,6 @@ export const ROUTES = [
     nav: "tasks",
     title: "Tasks — robocoder",
     load: () => import("./tasks.js"),
-    placeholder: {
-      scene: { name: "inspect", poster: "scenes/cartpole.png" },
-      heading: "Tasks",
-      body: "This page will list built-in and custom tasks. Until then, the leaderboard shows results by task.",
-      actionHref: "#/leaderboard",
-      actionLabel: "View leaderboard",
-      secondaryHref: "#/tasks/new",
-      secondaryLabel: "Create a task",
-    },
   },
   {
     name: "eval",
@@ -205,21 +178,14 @@ export function renderPlaceholder(ctx, parsed, withSession) {
   const { el } = ctx;
   const p = parsed.entry.placeholder;
   const heading = typeof p.heading === "function" ? p.heading(parsed) : p.heading;
-  // The 3D scene has a foreman of its own; pages.css hides the 2D one while it shows.
-  const scene = p.scene && el("div", { class: "scene3d with-foreman", "aria-hidden": "true" }, el("img", { src: p.scene.poster, alt: "" }));
   const kids = [
     ctx.figure("neutral", "idle", 120),
-    ...(scene ? [scene] : []),
     el("h1", {}, heading),
     el("p", { class: "wf-placeholder-body" }, p.body),
   ];
-  const actions = el("div", { class: "wf-actions" },
-    el("a", { class: "btn primary", href: p.actionHref }, p.actionLabel),
-    p.secondaryHref ? el("a", { class: "btn", href: p.secondaryHref }, p.secondaryLabel) : null,
-  );
+  const actions = el("div", { class: "wf-actions" }, el("a", { class: "btn primary", href: p.actionHref }, p.actionLabel));
   kids.push(actions);
   ctx.app.replaceChildren(el("section", { class: "card solo wf-placeholder", "data-route": parsed.name }, ...kids));
-  if (scene) showScene(scene, p.scene.name);
   if (p.needsServer) {
     withSession(ctx, (sess) => {
       if (!sess) actions.before(el("p", { class: "notice wf-serve-note" }, "Interactive actions on this page require ", el("code", {}, "robocoder serve"), "."));

@@ -8,6 +8,12 @@ const repo = resolve(import.meta.dirname, "..", "..");
 const PAGE = `/web/index.html?data=${encodeURIComponent("/web/fixtures/workbench.json")}`;
 const SERVER_PAGES = ["#/jobs", "#/job/demo-job-1", "#/eval", "#/suites", "#/integrity", "#/settings"];
 const NOTE = /require robocoder serve/;
+// Pages that are built: something only the real page has, without and with robocoder serve.
+const BUILT_PAGES = [
+  ["#/start", "The demo needs robocoder serve", "It runs the baseline"],
+  ["#/tasks", "it lists the built-in and custom tasks", "Built-in tasks"],
+  ["#/tasks/new", "it turns a plain-English goal into a custom task", "Drafted by"],
+];
 
 let proc;
 let origin;
@@ -77,6 +83,17 @@ for (const staticServer of [true, false]) {
       expect(errs).toEqual([]);
     });
 
+    test("the start and tasks routes show their real pages, not a placeholder text", async ({ page }) => {
+      const errs = watch(page, { staticServer });
+      for (const [hash, readOnly, served] of BUILT_PAGES) {
+        await page.goto("about:blank");
+        await page.goto(url(hash));
+        await expect(page.locator("#app"), hash).toContainText(staticServer ? readOnly : served);
+        await expect(page.locator("#app"), hash).not.toContainText(/This page will|Until then/);
+      }
+      expect(errs).toEqual([]);
+    });
+
     test("the heading takes focus on every route, with a ring only after keyboard navigation", async ({ page }) => {
       const errs = watch(page, { staticServer });
       const h1 = page.locator("#app h1");
@@ -119,3 +136,22 @@ for (const staticServer of [true, false]) {
     });
   });
 }
+
+test("only routes without a page module have a placeholder text", async ({ page }) => {
+  await page.goto(`${PAGE}#/`);
+  const names = await page.evaluate(async () => {
+    const { ROUTES } = await import("/web/pages/routes.js");
+    return { both: ROUTES.filter((r) => r.load && r.placeholder).map((r) => r.name), placeholder: ROUTES.filter((r) => r.placeholder).map((r) => r.name) };
+  });
+  expect(names).toEqual({ both: [], placeholder: ["job", "eval", "suites", "integrity", "settings"] });
+});
+
+test("a page module that does not load gives an error, not a placeholder text", async ({ page }) => {
+  await page.route(/\/pages\/(start|tasks)\.js$/, (r) => r.abort());
+  for (const [hash] of BUILT_PAGES) {
+    await page.goto("about:blank");
+    await page.goto(`${PAGE}${hash}`);
+    await expect(page.locator("#render-error"), hash).toContainText("Could not render");
+    await expect(page.locator("#app .wf-placeholder"), hash).toHaveCount(0);
+  }
+});
