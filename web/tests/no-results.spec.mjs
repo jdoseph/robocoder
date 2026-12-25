@@ -14,16 +14,20 @@ test.use({ reducedMotion: "reduce", actionTimeout: 10000 });
 let root;
 let proc;
 let origin;
+async function start(cmd, args, env, ready) {
+  const p = spawn(cmd, args, { cwd: root, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+  const found = await new Promise((ok, fail) => {
+    let out = "";
+    const timer = setTimeout(() => { p.kill(); fail(new Error("server did not start: " + out)); }, 30000);
+    p.on("exit", (c) => { clearTimeout(timer); fail(new Error(`server exited ${c}: ${out}`)); });
+    for (const s of [p.stdout, p.stderr]) s.on("data", (d) => { out += d; const m = out.match(ready); if (m) { clearTimeout(timer); ok(m[0]); } });
+  });
+  return [p, found];
+}
 test.beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), "robocoder_no_results_"));
   symlinkSync(join(repo, "web"), join(root, "web"));
-  proc = spawn(python, ["-c", SERVE, root], { cwd: root, env: { ...process.env, PYTHONPATH: repo }, stdio: ["ignore", "pipe", "pipe"] });
-  origin = await new Promise((ok, fail) => {
-    let out = "";
-    const timer = setTimeout(() => fail(new Error("serve did not start: " + out)), 30000);
-    proc.on("exit", (c) => { clearTimeout(timer); fail(new Error(`serve exited ${c}: ${out}`)); });
-    for (const s of [proc.stdout, proc.stderr]) s.on("data", (d) => { out += d; const m = out.match(/http:\/\/127\.0\.0\.1:\d+/); if (m) { clearTimeout(timer); ok(m[0]); } });
-  });
+  [proc, origin] = await start(python, ["-c", SERVE, root], { PYTHONPATH: repo }, /http:\/\/127\.0\.0\.1:\d+/);
 });
 test.afterEach(() => rmSync(join(root, "results"), { recursive: true, force: true }));
 test.afterAll(async () => {
@@ -61,9 +65,14 @@ for (const [hash, sel] of [["#/start", '[data-route="start"] h1'], ["#/new", "#n
 }
 
 test("the static server without results shows no runs too", async ({ page }) => {
-  await page.route("**/results/**", (r) => r.fulfill({ status: 404, body: "not found" })); // what web/server.mjs answers for a missing file
-  await page.goto("/web/index.html");
-  await noRuns(page);
+  const port = String(Number(process.env.PW_PORT || 4173) + 1000);
+  // the flag keeps the symlinked web/ as the script's place, so web/server.mjs serves the root without results
+  const [p] = await start(process.execPath, ["--preserve-symlinks-main", join(root, "web", "server.mjs")], { PORT: port }, /serving/);
+  try {
+    expect((await page.request.get(`http://localhost:${port}/results/index.json`)).status()).toBe(404);
+    await page.goto(`http://localhost:${port}/web/index.html`);
+    await noRuns(page);
+  } finally { p.kill(); }
 });
 
 test("bad JSON in results/index.json is still a load error", async ({ page }) => {
