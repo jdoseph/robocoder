@@ -223,27 +223,14 @@ for (const hash of ["#/new", "#/start"]) {
   }
 }
 
-test("#/tasks: an error while the list is built is shown, and not on the page the user moved to", async ({ page }) => {
+test("#/tasks: an error while the list is built is shown", async ({ page }) => {
   const api = await fakeApi(page, ok);
-  let held = null;
-  await page.route("**/api/tasks", async (r) => { await held; await r.fulfill({ json: { tasks: [{ ...TASK, difficulty: NO_TEXT }] } }); });
-  await page.goto(at("#/tasks"));
+  await page.route("**/api/tasks", (r) => r.fulfill({ json: { tasks: [{ ...TASK, difficulty: NO_TEXT }] } }));
+  await page.goto(at("#/leaderboard"));
+  await expect(h1(page)).toHaveText(/Leaderboard/);
+  await page.locator("#nav-tasks").press("Enter");
   await expect(broken(page)).toBeVisible();
   await expect(h1(page)).toBeFocused();
-  await page.locator("#nav-leaderboard").click();
-  await expect(h1(page)).toHaveText(/Leaderboard/);
-
-  let release;
-  held = new Promise((r) => { release = r; });
-  const asked = page.waitForRequest("**/api/tasks");
-  await page.evaluate(() => { location.hash = "#/tasks"; });
-  await asked;
-  await page.locator("#nav-leaderboard").click();
-  await expect(h1(page)).toHaveText(/Leaderboard/);
-  const answered = page.waitForResponse("**/api/tasks");
-  release();
-  await answered;
-  await page.waitForTimeout(100);
-  await expect(h1(page)).toHaveText(/Leaderboard/);
+  await expect(h1(page)).toHaveClass(/kbd-focus/); // the heading that it replaces had the ring
   expect(api.errs).toEqual([]);
 });

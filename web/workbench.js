@@ -180,11 +180,11 @@ export async function withSession(ctx, show, fail) {
   const build = async (sess) => {
     try { await show(sess); } catch (e) {
       if (ctx.isStale?.()) return;
-      const hadFocus = app.contains(document.activeElement);
-      const h1 = el("h1", { tabindex: "-1" }, "This page could not be shown");
+      const had = app.contains(document.activeElement) && document.activeElement;
+      const h1 = el("h1", { tabindex: "-1", class: had && had.matches(".kbd-focus") ? "kbd-focus" : "" }, "This page could not be shown");
       app.replaceChildren(el("section", { class: "card solo wf-placeholder", id: "render-error" }, ctx.figure("confused", "fail", 120), h1,
         el("p", { class: "error", role: "alert" }, `Could not render: ${e.message}`), el("div", { class: "wf-actions" }, el("a", { class: "btn primary", href: "#/" }, "View saved runs"))));
-      if (hadFocus) h1.focus();
+      if (had) h1.focus();
     }
   };
   const first = await ask();
