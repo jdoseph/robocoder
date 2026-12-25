@@ -95,7 +95,6 @@ class RunRequest:
     provider: str
     model: str
     max_attempts: int
-    custom: dict[str, TaskSpec]  # the custom ones of `tasks`, loaded once: the saved file may change before the run starts
 
 
 class Run:
@@ -107,7 +106,7 @@ class Run:
         self.task, self.provider, self.model, self.max_attempts = task, provider, model, max_attempts
         self.kind = kind
         self.tasks, self.trials = tasks or (task,), trials  # `task` is the first of them
-        self.custom = custom or {}
+        self.custom = custom or {}  # the custom ones of `tasks`, loaded once: a saved file may change before the run starts
         self.status = status  # queued | running | finished | cancelled | error
         self.position: int | None = position
         self.error: str | None = None
@@ -274,14 +273,28 @@ class RunManager:
         trials = payload.get("trials", 1)
         if isinstance(trials, bool) or not isinstance(trials, int) or not 1 <= trials <= MAX_TRIALS:
             raise RunError(400, "bad trials")
+        return RunRequest(tuple(tasks), trials, provider, model, attempts)
+
+    def _check_room_locked(self) -> None:
+        if self._closed:
+            raise RunError(503, "server is shutting down")
+        if self.active is not None and len(self._queue) >= MAX_QUEUE:
+            raise RunError(429, "queue is full")
+
+    def _load_custom(self, tasks: tuple[str, ...]) -> dict[str, TaskSpec]:
+        from robocoder.tasks import TASKS
+        from robocoder.webapi import load_custom_task
+        names = [name for name in tasks if name not in TASKS]
+        if names:
+            with self._lock:
+                self._check_room_locked()  # loading simulates episodes: not for a run that cannot start
         custom = {}
-        for name in tasks:
-            if name not in TASKS:  # last: this simulates episodes
-                from robocoder.webapi import load_custom_task
-                custom[name] = load_custom_task(self.root, name)
-                if custom[name] is None:
-                    raise RunError(400, "unknown task")
-        return RunRequest(tuple(tasks), trials, provider, model, attempts, custom)
+        for name in names:
+            task = load_custom_task(self.root, name)
+            if task is None:
+                raise RunError(400, "unknown task")
+            custom[name] = task
+        return custom
 
     def start(self, payload: dict, api_key: str | None) -> Run:
         request = self.validate(payload)
@@ -296,20 +309,15 @@ class RunManager:
                 agent = HttpLlmAgent(request.provider, request.model, api_key or "", transport=self.transport)
             except ValueError:
                 raise RunError(400, "missing or malformed api key") from None
+        custom = self._load_custom(request.tasks)
         self._expire()
         with self._lock:
-            if self._closed:
-                raise RunError(503, "server is shutting down")
-            if self.active is None:
-                status, pos = "running", None
-            elif len(self._queue) < MAX_QUEUE:
-                status, pos = "queued", len(self._queue) + 1
-            else:
-                raise RunError(429, "queue is full")
+            self._check_room_locked()
+            status, pos = ("running", None) if self.active is None else ("queued", len(self._queue) + 1)
             run_id = secrets.token_hex(24)
             run = Run(run_id, secrets.token_hex(24), self._base / run_id,
                       request.tasks[0], request.provider, request.model, request.max_attempts, kind="run", status=status,
-                      position=pos, tasks=request.tasks, trials=request.trials, custom=request.custom)
+                      position=pos, tasks=request.tasks, trials=request.trials, custom=custom)
             try:
                 for d in (run.dir.parent.parent, run.dir.parent):  # .robocoder/ and playground_runs/: run ids are capabilities
                     d.mkdir(exist_ok=True, mode=0o700)

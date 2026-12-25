@@ -524,8 +524,8 @@ def spec_approve_response(root: Path, payload: dict[str, Any]) -> tuple[int, dic
                 raise OSError("results/custom_specs cannot be opened")
             names = {f for f in os.listdir(dir_fd) if _CUSTOM_FILE_RE.fullmatch(f)}
             if f"{name}.json" not in names and len(names) >= MAX_CUSTOM_TASKS:  # the task list would not show it
-                return 409, {"error": f"{MAX_CUSTOM_TASKS} custom tasks are saved, the most that the web app lists. "
-                                      "Delete some files in results/custom_specs first."}
+                return 409, {"error": f"results/custom_specs has {MAX_CUSTOM_TASKS} task files, the most that the web app lists. "
+                                      "Delete some first."}
             register_spec(spec, Path("results") / REGISTRY_SUBDIR, dir_fd=dir_fd)
     except SpecError as exc:
         return 400, {"error": redact(str(exc))}

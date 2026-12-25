@@ -10,7 +10,7 @@ import pytest
 
 from robocoder import webapi
 from robocoder.customtasks import load_registered, register_spec
-from robocoder.runs import RunError, RunManager
+from robocoder.runs import MAX_QUEUE
 from robocoder.serve import make_server
 from robocoder.spec import CustomTaskSpec, spec_hash
 from robocoder.tasks import TASKS
@@ -144,10 +144,25 @@ def test_tasks_registered_elsewhere_do_not_run(srv, tmp_path):
     assert start_run(srv, body={**BODY, "task_id": task.name}) == (400, {"error": "unknown task"})
 
 
-def test_a_bad_field_is_refused_before_any_custom_task_is_loaded(tmp_path, monkeypatch):
-    monkeypatch.setattr(webapi, "load_custom_task", lambda *a: pytest.fail("loaded"))
-    with pytest.raises(RunError, match="bad trials"):
-        RunManager(tmp_path).validate({**BODY, "task_id": "custom_0123456789ab", "trials": 99})
+def test_a_refused_run_does_not_load_its_custom_task(srv, monkeypatch):
+    """Loading simulates episodes, so a request that cannot start must not cause it."""
+    _, reply = approve(srv, body_for(ARM_GOOD))
+    body = {**BODY, "task_id": reply["task_id"]}
+    loads = []
+    monkeypatch.setattr(webapi, "load_custom_task", lambda *a: loads.append(a))
+    assert start_run(srv, body={**body, "trials": 99}) == (400, {"error": "bad trials"})
+    assert start_run(srv, body=body, key="") == (400, {"error": "missing or malformed api key"})
+    gate = threading.Event()
+    srv.manager.transport = FakeTransport((BAD,), gate=gate)
+    try:
+        for _ in range(1 + MAX_QUEUE):
+            assert start_run(srv, body={**BODY, "max_attempts": 1})[0] == 202
+        assert start_run(srv, body=body) == (429, {"error": "queue is full"})
+    finally:
+        for run in srv.manager.runs.values():
+            run.cancel.set()
+        gate.set()
+    assert loads == []
 
 
 def test_menagerie_task_is_listed_and_runs_only_while_its_robot_is_downloaded(srv, robots, monkeypatch, tmp_path):
@@ -272,6 +287,6 @@ def test_no_more_tasks_than_the_list_shows(srv, monkeypatch):
     first = approve(srv, body_for(ARM_GOOD))
     monkeypatch.setattr(webapi, "MAX_CUSTOM_TASKS", 1)
     status, reply = approve(srv, body_for(PUSH_GOOD))
-    assert status == 409 and "results/custom_specs" in reply["error"] and str(srv.root) not in reply["error"]
+    assert (status, reply) == (409, {"error": "results/custom_specs has 1 task files, the most that the web app lists. Delete some first."})
     assert len(saved(srv)) == 1
     assert approve(srv, body_for(ARM_GOOD)) == first  # already saved
