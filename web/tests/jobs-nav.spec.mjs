@@ -29,6 +29,8 @@ test("Jobs is the current entry on #/jobs and #/job/<id> only", async ({ page })
 test("keyboard: Tab goes from Runs to Jobs, Enter opens it and focus moves to the heading", async ({ page }) => {
   await page.goto(at("#/leaderboard"));
   await expect(current(page)).toHaveText(["Leaderboard"]);
+  // The link is marked before the page is built; the heading takes the focus after that (#133).
+  await expect(page.locator("#app h1")).toBeFocused();
   await page.locator("#nav-runs").focus();
   await page.keyboard.press("Tab");
   await expect(page.locator("#nav-jobs")).toBeFocused();

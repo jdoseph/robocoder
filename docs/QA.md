@@ -24,6 +24,12 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 - [#132](https://github.com/jdoseph/robocoder/issues/132): `web/server.mjs` served dotfiles inside `web/`, `results/` and `docs/`. It now answers 404, as `robocoder serve` does, for a path segment that starts with a dot (also `%2e`, `.` and `..`) and for a symlink to a dotfile or into a dot-directory. Three tests in the same spec, seen failing before the change.
 - Known difference: a symlink into a directory without permission is 403 from `web/server.mjs` and can be 404 from `robocoder serve`. Neither sends the file.
 
+## Server keys and a flaky nav test 2026-12-26 (lanes envkeys, fix133)
+
+- `tests/test_serve_env_keys.py` (`robocoder serve --use-env-keys`, through the real CLI with a fake provider): with the flag a run without a key uses the server's key, without it the run is 400; the server refuses to start together with `--allow-non-loopback`; the key is in no checked response, log or file, also when a provider error quotes it.
+- `web/tests/env-keys.spec.mjs`: `#/new` needs no key for a provider that has a server key, and sends none; a typed key wins; the key stays required for other providers and without the flag; a server restarted without the flag makes the form ask for the key. One test against a real server checks that the key never reaches the browser.
+- [#133](https://github.com/jdoseph/robocoder/issues/133): the keyboard test in `web/tests/jobs-nav.spec.mjs` failed at random, because it pressed Tab before the page had moved the focus to its heading. It now waits for that focus first.
+
 ## New run form and saved custom tasks 2026-12-26 (lanes w4b, tg8)
 
 - `web/tests/new-run.spec.mjs` (fake API on the static server): the plain form sends the same request as before; several tasks and trials go as a `tasks` list and the form says how many runs that is; `claude` and `agy` send no key; required fields; pressing Start twice sends one request; a 403 says that the run needs the local server; a restarted server (new CSRF token) is asked again once; a server that does not answer is named. At 1440 and 390 px, keyboard only: the error summary and its links, and a CLI run of two tasks. The static server keeps the read-only text.
