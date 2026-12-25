@@ -17,13 +17,16 @@ const SCENES = {
   biped: { models: [["biped", [0, 0, 0], [2.5, 0.9]]], clips: [["biped", "recover", 0]], view: [[1.5, 1.45, 4.3], [0, 0.6, 0], 2.35, 1.5] },
   push: { models: [["push", [0, 0, 0], [2.3, 1.5]]], clips: [["push", "push", 0]], view: [[0.9, 2.5, 3.7], [0, 0.22, 0], 2.25, 1.5], hide: ["wall"] },
   push_wall: { models: [["push", [0, 0, 0], [2.3, 1.5]]], clips: [["push", "push", 0]], view: [[0.9, 2.5, 3.7], [0, 0.22, 0], 2.25, 1.5] },
+  swingup: { models: [["swingup", [0, 0, 0], [2.3, 0.6]]], clips: [["swingup", "swingup", 0]], view: [[0.9, 1.5, 4.6], [0, 0.63, 0], 2.25, 1.55] },
+  acrobot: { models: [["acrobot", [0, 0, 0], [1.5, 0.8]]], clips: [["acrobot", "acrobot", 0]], view: [[1.3, 1.35, 4.5], [0, 0.79, 0], 2.0, 1.8] },
+  gantry: { models: [["gantry", [0, 0, 0], [2.3, 1.0]]], clips: [["gantry", "gantry", 0]], view: [[0.8, 1.9, 4.1], [0, 0.5, 0], 2.3, 1.5] },
   inspect: {
     models: [["foreman", [-0.92, 0, 0.1], [1.0, 0.72]], ["cartpole", [0.74, 0, -0.4], [2.3, 0.6]]],
     clips: [["clipboard", "inspect", 0], ["cartpole", "balance", 1]],
     view: [[0.35, 1.55, 6], [0.1, 0.76, 0], 3.3, 1.8],
   },
 };
-const ROBOTS = { cartpole_balance: "cartpole", arm_reach: "reach", so101_reach: "reach", so101_pick_place: "pick_place", so101_stack: "pick_place", so101_stack_three: "pick_place", biped_balance: "biped", block_push: "push", block_push_wall: "push_wall" };
+const ROBOTS = { cartpole_balance: "cartpole", arm_reach: "reach", so101_reach: "reach", so101_pick_place: "pick_place", so101_stack: "pick_place", so101_stack_three: "pick_place", biped_balance: "biped", block_push: "push", block_push_wall: "push_wall", cartpole_swingup: "swingup", acrobot_swingup: "acrobot", pick_place: "gantry" };
 
 // The scene for a task, or null: tasks whose robot has no model keep their text.
 export const taskScene = (task) => (Object.hasOwn(ROBOTS, task) ? ROBOTS[task] : null);

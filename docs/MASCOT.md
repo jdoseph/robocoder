@@ -103,8 +103,11 @@ Small animated models built in Blender, shown by `web/scenes3d.js`. `show(host, 
 | `biped` | `#no-clip` of `biped_balance` | a ram pushes the biped from the left, he leans and steps forward; one from the right, he steps back |
 | `push` | `#no-clip` of `block_push` | a pusher under a gantry slides a block onto the goal, goes round it and pushes it back |
 | `push_wall` | `#no-clip` of `block_push_wall` | the same clip with the wall shown: the block goes through its gap |
+| `swingup` | `#no-clip` of `cartpole_swingup` | the cart swings its hanging pole up, balances it and swings it back down |
+| `acrobot` | `#no-clip` of `acrobot_swingup` | two links swing up by the elbow alone, stand with the tip over the glowing line, and swing back down (12 s loop) |
+| `gantry` | `#no-clip` of `pick_place` | a gantry gripper lifts the box over the wall onto the glowing pad, lets go, and takes it back when the other pad lights up |
 
-`#no-clip` is the stage of an attempt without a video. The caption says the robot illustrates the task, not the attempt. Other tasks have no model and keep their text.
+`#no-clip` is the stage of an attempt without a video. The caption says the robot illustrates the task, not the attempt. A task without a scene, such as a custom one, keeps its text.
 
 | file | KB | holds |
 |---|---|---|
@@ -112,9 +115,12 @@ Small animated models built in Blender, shown by `web/scenes3d.js`. `show(host, 
 | `web/scenes/arm.glb` | 108 | desk arm with the SO-101's joints, a cube and a target; clips `reach` and `pick_place` |
 | `web/scenes/biped.glb` | 137 | biped with the task's six joints, two rams on a rig; clip `recover` |
 | `web/scenes/push.glb` | 67 | table, gantry pusher, block, goal and a wall that `push` hides; clip `push` |
+| `web/scenes/swingup.glb` | 69 | the cart-pole with a higher rail and a shorter pole, so it can hang; clip `swingup` |
+| `web/scenes/acrobot.glb` | 59 | two links on a frame with the goal line; clip `acrobot` |
+| `web/scenes/gantry.glb` | 68 | table, wall, gantry with two fingers, box and two pads; clip `gantry` |
 | `web/scenes/clipboard.glb` | 27 | clipboard on foreman's bones, clip `inspect`; it moves the body from `foreman.glb`, so his model is not stored twice |
 
-`scripts/scenes_blender.py` builds all five with the materials, rig and curve fitting of `scripts/foreman_blender.py`. The same script gives the same bytes. After a change, rebuild the models, retake the posters and test:
+`scripts/scenes_blender.py` builds all eight with the materials, rig and curve fitting of `scripts/foreman_blender.py`. The same script gives the same bytes. After a change, rebuild the models, retake the posters and test:
 
 ```
 blender -b --factory-startup --python-exit-code 1 --python scripts/scenes_blender.py
@@ -122,13 +128,14 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/scenes_blende
 pytest tests/test_scenes_glb.py
 ```
 
+- **Swing-ups:** both follow the tasks' equations of motion without friction, in weaker gravity for the cart-pole. The way down is the way up played backwards. The cart pushes harder than the task's 3 N allows, so it needs fewer swings.
 - **One WebGL context:** all scenes share one canvas, which moves to the view that needs it. On home the 3D foreman has a context, so the robot stays a PNG there.
 - **Live runs:** while a run started in this tab is queued or running, the robot stays a PNG. Without a GPU, loading a scene holds up the page long enough for the live status to skip an attempt.
 - **Loading:** nothing is downloaded until the picture has been in view for 1 s. Shaders compile one material at a time behind the PNG, so the page can respond in between.
 - **PNG instead of 3D:** as for the 3D foreman. A scene that fails to load leaves the other scenes working. On Tasks the PNG is the cart-pole under the 2D foreman, who hides while the 3D one shows.
 - **Still:** the loop stops off screen and in hidden tabs, and one frame never counts for more than 0.1 s.
 
-Tests: `tests/test_scenes_glb.py` (without Blender), `web/tests/scenes3d.spec.mjs`, `web/tests/scenes3d-blender3.spec.mjs`.
+Tests: `tests/test_scenes_glb.py` (without Blender), `web/tests/scenes3d.spec.mjs`, `web/tests/scenes3d-blender3.spec.mjs`, `web/tests/scenes3d-blender4.spec.mjs`.
 
 ## Where foreman is
 

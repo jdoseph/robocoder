@@ -21,9 +21,15 @@ PARTS = {  # node -> parent; web/scenes3d.js and the clips rely on these names
         "foot_r": "shin_r", "ram_left": "root", "ram_right": "root", "status_light": "torso",
     },
     "push": {"root": "push_rig", "bridge": "root", "carriage": "bridge", "block": "root", "goal": "root", "wall": "root", "wall_mesh": "wall", "status_light": "carriage"},
+    "swingup": {"root": "swingup_rig", "cart": "root", "pole": "cart", "wheel_left": "cart", "wheel_right": "cart", "status_light": "cart"},
+    "acrobot": {"root": "acrobot_rig", "link1": "root", "link2": "link1", "goal_mesh": "root", "status_light": "root"},
+    "gantry": {
+        "root": "gantry_rig", "carriage": "root", "gripper": "carriage", "finger_l": "gripper", "finger_r": "gripper", "box": "root",
+        "pad_left": "root", "pad_right": "root", "wall_mesh": "root", "status_light": "carriage",
+    },
     "clipboard": {**{k: v or "clipboard_rig" for k, v in BONES.items()}, "clipboard": "arm_hand", "clipboard_mesh": "clipboard"},
 }  # fmt: skip
-CLIPS = {("cartpole", "balance"): 9.6, ("arm", "pick_place"): 9.6, ("arm", "reach"): 9.6, ("biped", "recover"): 9.6, ("push", "push"): 9.6, ("clipboard", "inspect"): 9.6}
+CLIPS = {("cartpole", "balance"): 9.6, ("arm", "pick_place"): 9.6, ("arm", "reach"): 9.6, ("biped", "recover"): 9.6, ("push", "push"): 9.6, ("swingup", "swingup"): 9.6, ("acrobot", "acrobot"): 12.0, ("gantry", "gantry"): 9.6, ("clipboard", "inspect"): 9.6}
 FILES = {name: Glb((SCENES / f"{name}.glb").read_bytes()) for name in PARTS}
 
 
@@ -97,7 +103,8 @@ def test_clips_loop_without_a_seam_and_never_jump(name, clip):
             continue  # a blink is meant to be quick
         frames = [at(curve, i / 60) for i in range(int(end * 60) + 1)]
         step = max(angle(a, b) if path == "rotation" else math.dist(a, b) for a, b in zip(frames, frames[1:]))
-        assert step < (8 if path == "rotation" else 0.03), (bone, path)
+        fast = 20 if (name, bone[:5]) == ("swingup", "wheel") else 8  # small wheels under a quick cart
+        assert step < (fast if path == "rotation" else 0.03), (bone, path)
 
 
 def test_the_cart_stays_on_its_rail_and_leans_the_pole_into_every_move():
@@ -253,6 +260,107 @@ def test_the_pusher_moves_the_block_by_contact_onto_the_goal_and_through_the_gap
             assert abs(z) + ball_r < gap - 0.01, t
 
 
+def tilt(glb, curves, node, t):
+    """How far a link that hangs down at rest is turned about z, in radians from -pi to pi."""
+    (x0, y0, _), (x1, y1, _) = world(glb, curves, node, t), world(glb, curves, node, t, (0, -1, 0))
+    return math.atan2(x1 - x0, y0 - y1)
+
+
+def rate(f, t, h=0.03):
+    """First derivative; f may return angles that wrap."""
+    return math.remainder(f(t + h) - f(t - h), 2 * math.pi) / (2 * h)
+
+
+def broken_law(momentum, force, end, window):
+    """How far a clip is from momentum' = force, relative to the force: 0 obeys it. Compared over windows of time, because
+    the sparse keys of a clip make second derivatives noisy."""
+    starts = [0.1 + i * (end - 0.2 - window) / 100 for i in range(100)]
+    gained = [momentum(t + window) - momentum(t) for t in starts]
+    given = [sum(force(t + window * (k + 0.5) / 40) for k in range(40)) * window / 40 for t in starts]
+    return math.dist(gained, given) / math.hypot(*given)
+
+
+def test_the_cart_swings_the_hanging_pole_up_balances_it_and_lets_it_down():
+    glb = FILES["swingup"]
+    curves = glb.curves("swingup")
+    x = lambda t: world(glb, curves, "cart", t)[0]  # noqa: E731
+    q = lambda t: tilt(glb, curves, "pole", t)  # noqa: E731
+    length = 0.55
+    assert abs(q(0)) < 0.01 and abs(x(0)) < 0.005
+    assert all(abs(q(4.3 + i / 10)) > math.pi - 0.02 for i in range(11))  # it stands for a second
+    assert max(q(i / 30) for i in range(120)) > 0.5 and min(q(i / 30) for i in range(100)) < -0.8  # it needs more than one swing
+    ball = 0.043
+    for i in range(288):
+        t = i / 30
+        assert abs(x(t)) < 0.875 - 0.025 - 0.186, t  # rail end, stop, half a cart
+        assert world(glb, curves, "pole", t, (0, -length, 0))[1] - ball > 0.04 + 0.01, t  # over the feet of the stand
+        assert at(curves["wheel_left", "rotation"], t) == pytest.approx(at(curves["wheel_right", "rotation"], t), abs=0.01)
+    # Only the cart moves the pole: length q'' = -g sin q - x'' cos q, for one gravity g.
+    g = length * (11 / 3.9) ** 2
+    pushed = lambda t: (rate(x, t + 0.02) - rate(x, t - 0.02)) / 0.04  # noqa: E731
+    force = lambda t: -g * math.sin(q(t)) - pushed(t) * math.cos(q(t))  # noqa: E731
+    assert broken_law(lambda t: length * rate(q, t), force, 9.6, 0.4) < 0.08
+    # wheels roll without slipping
+    turned = angle(at(curves["wheel_left", "rotation"], 2.0), at(curves["wheel_left", "rotation"], 2.2))
+    assert math.radians(turned) * 0.06 == pytest.approx(abs(x(2.2) - x(2.0)), abs=0.004)
+
+
+def test_the_acrobot_swings_its_tip_over_the_line_with_its_elbow_alone():
+    glb = FILES["acrobot"]
+    curves = glb.curves("acrobot")
+    link, pivot = 0.36, 0.84
+    q1, q12 = (lambda t: tilt(glb, curves, "link1", t)), (lambda t: tilt(glb, curves, "link2", t))
+    tip = lambda t: world(glb, curves, "link2", t, (0, -link, 0))  # noqa: E731
+    low, high = extent(glb, "goal_mesh", 1)
+    assert (low + high) / 2 == pytest.approx(pivot + 1.6 * link, abs=0.002)  # the task's line
+    assert tip(0)[1] == pytest.approx(pivot - 2 * link, abs=0.002)
+    assert all(tip(5.2 + i / 10)[1] > high + 0.1 for i in range(17))  # it stays up there
+    assert min(tip(i / 30)[1] for i in range(360)) - 0.034 > 0.04  # over the floor and the feet
+    # The link planes are apart, so the links pass each other, the frame and the line.
+    assert extent(glb, "link1_mesh", 2)[0] > extent(glb, "goal_mesh", 2)[1]
+    ball_back = 0.085 - 0.034
+    hub_front = max(p[2] for n, primitive, _ in primitives(glb) if n["name"] == "link1_mesh" for p in glb.read(primitive["attributes"]["POSITION"]) if p[1] > -link / 2)
+    assert hub_front < ball_back
+
+    # The shoulder has no motor: the angular momentum about the pivot changes by gravity alone.
+    def momentum(t):
+        a, b, wa, wb = q1(t), q12(t), rate(q1, t), rate(q12, t)
+        return (4 / 3) * wa + (1 / 3) * wb + 0.5 * math.cos(b - a) * (wa + wb)
+
+    g = (15 / 5.2) ** 2
+    assert broken_law(momentum, lambda t: -g * (1.5 * math.sin(q1(t)) + 0.5 * math.sin(q12(t))), 12.0, 0.6) < 0.1
+
+
+def test_the_gantry_lifts_the_box_over_the_wall_onto_the_pad_and_lets_go():
+    glb = FILES["gantry"]
+    curves = glb.curves("gantry")
+    half, thick, tall = 0.057, 0.019, 0.076  # box; finger
+    top = 0.12
+    wall_x, wall_y = extent(glb, "wall_mesh", 0)[1], extent(glb, "wall_mesh", 1)[1]
+    assert wall_y - top == pytest.approx(0.19, abs=0.002)
+    size = lambda pad, t: at(curves[pad, "scale"], t)[0]  # noqa: E731
+    for i in range(576):
+        t = i / 60
+        crate, left, right = (world(glb, curves, n, t) for n in ("box", "finger_l", "finger_r"))
+        gaps = (crate[0] - half - left[0] - thick, right[0] - thick - crate[0] - half)
+        assert min(gaps) > -0.003 or min(left[1], right[1]) - tall > crate[1] + half, t  # fingers never enter the box
+        assert min(left[1], right[1]) - tall > top + 0.002 and crate[1] - half > top - 0.002, t
+        if crate[1] - half > top + 0.004:
+            assert max(gaps) < 0.004 and abs(crate[1] - left[1]) < 0.04, t  # in the air only when held
+        bottom = min(crate[1] - half, left[1] - tall)
+        if min(abs(left[0]), abs(right[0]), abs(crate[0])) < wall_x + half + 0.01 or left[0] < 0 < right[0]:
+            assert bottom > wall_y + 0.02, t
+        if t > 0:
+            before = world(glb, curves, "box", t - 1 / 60)
+            if math.dist(before, crate) > 0.001:
+                assert max(gaps) < 0.004, t
+    for t, pad, other in ((3.7, "pad_right", "pad_left"), (8.5, "pad_left", "pad_right")):  # let go on the lit pad, resting
+        x, y, _ = world(glb, curves, "box", t + 0.3)
+        assert x == pytest.approx(world(glb, curves, pad, t)[0], abs=0.003) and y - half == pytest.approx(top, abs=0.002)
+        assert size(pad, t + 0.3) > 0.98 and abs(size(other, t)) < 0.02
+        assert x - half - world(glb, curves, "finger_l", t + 0.4)[0] - thick > 0.05
+
+
 def test_the_clipboard_clip_fits_foremans_own_skeleton():
     """The clip moves the bones of foreman.glb, so both files need the same rest pose."""
     foreman = Glb(GLB.read_bytes())
@@ -272,9 +380,9 @@ def test_foreman_watches_the_cart():
 def test_every_robot_scene_has_a_small_poster_and_every_model_exists():
     script = (SCENES.parent / "scenes3d.js").read_text(encoding="utf-8")
     scenes = set(re.findall(r'^  (\w+): \{(?: models|$)', script, re.M))
-    assert scenes == {"cartpole", "reach", "pick_place", "biped", "push", "push_wall", "inspect"}
+    assert scenes == {"cartpole", "reach", "pick_place", "biped", "push", "push_wall", "swingup", "acrobot", "gantry", "inspect"}
     assert set(re.findall(r'\["(\w+)", "(\w+)", \d\]', script)) == set(CLIPS)
-    assert set(re.findall(r'\["(\w+)", \[', script)) == {"cartpole", "arm", "biped", "push", "foreman"}  # the models that show
+    assert set(re.findall(r'\["(\w+)", \[', script)) == {"cartpole", "arm", "biped", "push", "swingup", "acrobot", "gantry", "foreman"}  # the models that show
     assert {p.stem for p in SCENES.glob("*.png")} == scenes - {"inspect"}  # there the 2D foreman and the cart-pole stand in
     for poster in SCENES.glob("*.png"):
         data = poster.read_bytes()

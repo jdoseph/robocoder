@@ -11,7 +11,7 @@ const server = spawn("node", ["server.mjs"], { cwd: web, env: { ...process.env, 
 await new Promise((ok) => server.stdout.once("data", ok));
 const browser = await chromium.launch({ channel: "chrome", args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 try {
-  for (const name of ["cartpole", "reach", "pick_place", "biped", "push", "push_wall"]) {
+  for (const name of ["cartpole", "reach", "pick_place", "biped", "push", "push_wall", "swingup", "acrobot", "gantry"]) {
     const page = await browser.newPage({ viewport: { width: 600, height: 400 } });
     await page.route("**/web/poster.html", (r) => r.fulfill({ contentType: "text/html", body: '<style>body{margin:0}canvas{display:block;width:600px;height:400px}</style><div id="host"></div>' }));
     await page.goto(`http://localhost:${port}/web/poster.html`);

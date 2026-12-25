@@ -53,42 +53,53 @@ def place(c, x=0.0, y=0.0, z=0.0):
 # --- cart-pole ------------------------------------------------------------------------------------
 
 RAIL_Y, WHEEL_R = 0.40, 0.06
-CART_Y = RAIL_Y + 0.02 + 2 * WHEEL_R + 0.055
-HINGE = (0.0, CART_Y + 0.03, 0.135)
 POLE = 0.70
-CARTPOLE = {
-    "root": (None, (0.0, 0.0, 0.0)),
-    "cart": ("root", (0.0, CART_Y, 0.0)),
-    "pole": ("cart", HINGE),
-    "wheel_left": ("cart", (-0.11, RAIL_Y + 0.02 + WHEEL_R, 0.0)),
-    "wheel_right": ("cart", (0.11, RAIL_Y + 0.02 + WHEEL_R, 0.0)),
-}
 
 
-def cartpole_parts():
-    stand = [box((0, RAIL_Y, 0), (1.74, 0.04, 0.17), "graphite", 0.008)]
-    stand += [box((s * 0.875, RAIL_Y + 0.045, 0), (0.05, 0.13, 0.19), "terracotta", 0.012) for s in (-1, 1)]
+def cart_bones(rail_y):
+    y = rail_y + 0.02 + 2 * WHEEL_R + 0.055
+    return {
+        "root": (None, (0.0, 0.0, 0.0)),
+        "cart": ("root", (0.0, y, 0.0)),
+        "pole": ("cart", (0.0, y + 0.03, 0.135)),
+        "wheel_left": ("cart", (-0.11, rail_y + 0.02 + WHEEL_R, 0.0)),
+        "wheel_right": ("cart", (0.11, rail_y + 0.02 + WHEEL_R, 0.0)),
+    }
+
+
+CARTPOLE = cart_bones(RAIL_Y)
+
+
+def cartpole_parts(rail_y=RAIL_Y, length=POLE, up=1):
+    """Cart, pole and rail; `up` is -1 for a pole that hangs at rest."""
+    bones = cart_bones(rail_y)
+    y, hinge = bones["cart"][1][1], bones["pole"][1]
+    stand = [box((0, rail_y, 0), (1.74, 0.04, 0.17), "graphite", 0.008)]
+    stand += [box((s * 0.875, rail_y + 0.045, 0), (0.05, 0.13, 0.19), "terracotta", 0.012) for s in (-1, 1)]
     for s in (-1, 1):
-        stand.append(box((s * 0.66, RAIL_Y / 2, 0), (0.06, RAIL_Y - 0.03, 0.09), "graphite", 0.01))
+        stand.append(box((s * 0.66, rail_y / 2, 0), (0.06, rail_y - 0.03, 0.09), "graphite", 0.01))
         stand.append(box((s * 0.66, 0.02, 0), (0.13, 0.04, 0.46), "graphite", 0.012))
-    stand += [box((x, RAIL_Y + 0.001, 0.0855), (0.008, 0.018 if x else 0.03, 0.004), "shell", 0) for x in np.arange(-6, 7) * 0.12]
-    y = CART_Y
+    stand += [box((x, rail_y + 0.001, 0.0855), (0.008, 0.018 if x else 0.03, 0.004), "shell", 0) for x in np.arange(-6, 7) * 0.12]
     cart = [
         box((0, y, 0), (0.36, 0.13, 0.21), "shell", 0.028),
         box((0, y - 0.045, 0), (0.372, 0.03, 0.222), "graphite", 0.008),
-        through(HINGE, -0.035, 0.004, 0.052, "graphite", 24, 0.008),
+        through(hinge, -0.035, 0.004, 0.052, "graphite", 24, 0.008),
     ]
+
+    def along(d):
+        return add(hinge, (0, up * d, 0.016))
+
     pole = [
-        through(HINGE, -0.002, 0.034, 0.042, "terracotta", 24, 0.008),
-        rod(add(HINGE, (0, 0.03, 0.016)), add(HINGE, (0, POLE - 0.02, 0.016)), 0.0185, "terracotta", n=16, bevel=0.004),
-        rod(add(HINGE, (0, 0.03, 0.016)), add(HINGE, (0, 0.085, 0.016)), 0.026, "graphite", n=16, bevel=0.005),
-        ball(add(HINGE, (0, POLE, 0.016)), 0.043, "graphite", 20, 11),
+        through(hinge, -0.002, 0.034, 0.042, "terracotta", 24, 0.008),
+        rod(along(0.03), along(length - 0.02), 0.0185, "terracotta", n=16, bevel=0.004),
+        rod(along(0.03), along(0.085), 0.026, "graphite", n=16, bevel=0.005),
+        ball(along(length), 0.043, "graphite", 20, 11),
     ]
     light = add((0, y, 0), (-0.125, 0.012, 0.106))
     lamp = [lathe([(0.016, -0.004), (0.016, 0.002), (0.011, 0.007), (0, 0.009)], light, (0, 0, 1), 16, "chest_light")]
     wheels = {}
     for name in ("wheel_left", "wheel_right"):
-        c = CARTPOLE[name][1]
+        c = bones[name][1]
         wheels[name] = [through(c, s * 0.075 - 0.016, s * 0.075 + 0.016, WHEEL_R, "rubber", 20, 0.007) for s in (-1, 1)]
         wheels[name].append(through(c, -0.096, 0.096, 0.02, "terracotta", 6, 0.003))
         for t in turns(3):  # off-centre bolts, so a turning wheel reads as turning
@@ -117,6 +128,154 @@ def balance():
         ("pole", "rotation_quaternion"): spin(c, z=-np.degrees(lean)),
         ("wheel_left", "rotation_quaternion"): spin(c, z=roll),
         ("wheel_right", "rotation_quaternion"): spin(c, z=roll),
+    }
+
+
+# --- swing-ups: hang, swing up, balance, swing back down ----------------------------------------------
+# Units here: gravity, mass and link length are 1. Without friction a swing-up played backwards obeys the same physics,
+# so the way down is the way up reversed and the loop has no seam. The *_SWING numbers come from a
+# search for gentle motions that reach the top.
+
+
+def shoot(slope, drive, goal, length, frames):
+    """The state at every frame, from hanging at rest to `goal`; `drive` holds the inputs at every half step."""
+    n = 8 * frames  # Runge-Kutta steps
+    h, states = length / n, [np.zeros(len(goal))]
+    for i in range(0, 2 * n, 2):
+        s = states[-1]
+        before, middle, after = drive[:, i], drive[:, i + 1], drive[:, i + 2]
+        k1 = slope(s, *before)
+        k2 = slope(s + h / 2 * k1, *middle)
+        k3 = slope(s + h / 2 * k2, *middle)
+        k4 = slope(s + h * k3, *after)
+        states.append(s + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4))
+    return np.array(states)[::8].T
+
+
+def settle(path, speed, goal, length):
+    """The motion ends within a degree of its goal; ease that rest, in place and speed, out over the last quarter."""
+    off, drift = path[-1] - goal, speed[-1]
+    assert abs(off) < 0.017 and abs(drift) < 0.017, "the swing-up misses the top"
+    s = np.clip(np.linspace(-3, 1, len(path)), 0, 1)
+    return path - off * (3 * s**2 - 2 * s**3) - drift * length / 4 * (s**3 - s**2)
+
+
+def half_steps(frames):
+    return np.arange(16 * frames + 1) / (16 * frames)
+
+
+def there_and_back(c, up, wait):
+    """`up` from `wait` seconds on, a hold, and the same backwards."""
+    half = len(c.t) // 2
+    start = round(wait * fb.FPS)
+    first = np.concatenate([np.full(start, up[0]), up, np.full(half + 1 - start - len(up), up[-1])])
+    return np.concatenate([first, first[-2::-1]])
+
+
+SWING_RAIL_Y, SWING_POLE = 0.47, 0.55
+CART_SWING = np.array([0.0189, 0.0745, 0.2657, -0.1908, -0.3034, 0.1884, -0.4009, 0.0103, 0.0946, -0.2226])  # its acceleration, as sines
+
+
+def swingup_parts():
+    """The cart-pole on a higher rail with a shorter pole, which can hang."""
+    return cartpole_parts(SWING_RAIL_Y, SWING_POLE, -1)
+
+
+def swingup():
+    c = Clip(9.6, True)
+    frames, length = round(3.9 * fb.FPS), 11.0
+
+    def slope(s, push):
+        _, v, q, w = s  # cart, its speed, pole from hanging, its speed
+        return np.array([v, push, w, -sin(q) - push * cos(q)])
+
+    waves = np.sin(np.outer(np.arange(1, len(CART_SWING) + 1), pi * half_steps(frames)))
+    x, v, q, w = shoot(slope, (CART_SWING @ waves)[None], (0, 0, pi, 0), length, frames)
+    x = there_and_back(c, SWING_POLE * settle(x, v, 0, length), 0.2)
+    q = there_and_back(c, settle(q, w, pi, length), 0.2)
+    roll = -np.degrees(x / WHEEL_R)
+    return c, {
+        ("cart", "location"): place(c, x=x),
+        ("pole", "rotation_quaternion"): spin(c, z=np.degrees(q)),
+        ("wheel_left", "rotation_quaternion"): spin(c, z=roll),
+        ("wheel_right", "rotation_quaternion"): spin(c, z=roll),
+    }
+
+
+# --- acrobot ---------------------------------------------------------------------------------------
+
+LINK = 0.36
+PIVOT = (0.0, 0.84, 0.0)
+FRAME_X, FRAME_Z, GOAL_Y = 0.46, -0.105, PIVOT[1] + 1.6 * LINK  # the task's line: 1.6 links above the pivot
+ACROBOT = {
+    "root": (None, (0.0, 0.0, 0.0)),
+    "link1": ("root", PIVOT),
+    "link2": ("link1", add(PIVOT, (0, -LINK, 0))),
+}
+ACROBOT_SWING = np.array([2.7399, -2.2741, 4.1184, -3.7178, 0.4492, -0.376, 0.5226, 0.0116, 0.1635, 0.0935, -0.0648, 0.0989, 0.038, 0.1108])
+
+
+def acrobot_parts():
+    """Two links in front of a frame that carries the pivot and the goal line. Only the elbow has a motor."""
+    z = FRAME_Z
+    frame = [
+        box((0, PIVOT[1], z), (2 * FRAME_X, 0.055, 0.05), "graphite", 0.008),
+        box((0, 0.045, z), (2 * FRAME_X, 0.04, 0.04), "graphite", 0.008),
+        box((0, PIVOT[1], z + 0.008), (0.24, 0.115, 0.086), "shell", 0.022),
+        through(PIVOT, z + 0.04, -0.012, 0.036, "graphite", 24, 0.005),
+    ]
+    for s in (-1, 1):
+        frame += [
+            box((s * FRAME_X, 0.02, z), (0.12, 0.04, 0.50), "graphite", 0.012),
+            box((s * FRAME_X, (GOAL_Y + 0.02) / 2, z), (0.05, GOAL_Y - 0.02, 0.06), "shell", 0.012),
+            box((s * FRAME_X, PIVOT[1], z), (0.07, 0.085, 0.08), "graphite", 0.012),
+            box((s * FRAME_X, GOAL_Y, z), (0.07, 0.07, 0.08), "terracotta", 0.012),
+        ]
+    goal = [across((0, GOAL_Y, z), FRAME_X - 0.036, 0.0095, "eyes", 12, 0)]
+    elbow = ACROBOT["link2"][1]
+    upper = [
+        through(PIVOT, -0.014, 0.026, 0.045, "graphite", 24, 0.008),
+        through(PIVOT, 0.02, 0.031, 0.024, "terracotta", 20, 0.004),
+        box(add(PIVOT, (0, -LINK / 2, 0.006)), (0.05, LINK - 0.09, 0.034), "shell", 0.012),
+        through(elbow, -0.034, 0.04, 0.05, "graphite", 28, 0.008),
+        through(elbow, -0.042, -0.03, 0.036, "terracotta", 24, 0.004),
+    ]
+
+    def along(d):
+        return add(elbow, (0, -d, 0.085))
+
+    lower = [
+        through(elbow, 0.044, 0.108, 0.040, "terracotta", 24, 0.008),
+        rod(along(0.03), along(LINK - 0.02), 0.0175, "terracotta", n=16, bevel=0.004),
+        rod(along(0.03), along(0.08), 0.0245, "graphite", n=16, bevel=0.005),
+        ball(along(LINK), 0.034, "graphite", 20, 11),
+    ]
+    lamp = [lathe([(0.013, -0.004), (0.013, 0.002), (0.009, 0.006), (0, 0.008)], (-0.085, PIVOT[1] + 0.02, z + 0.051), (0, 0, 1), 16, "chest_light")]
+    return {"root": ("frame_mesh", frame), "goal": ("goal_mesh", goal), "link1": ("link1_mesh", upper), "link2": ("link2_mesh", lower), "light": ("status_light", lamp)}
+
+
+def acrobot():
+    """The elbow follows its path; the shoulder has no motor, so its path follows from the task's equations of motion."""
+    c = Clip(12.0, True)
+    frames, length = round(5.2 * fb.FPS), 15.0
+    inertia = 1 / 12  # uniform rods
+
+    def slope(s, q2, w2, a2):
+        q1, w1 = s
+        bend = sin(q2) / 2
+        pull = (0.25 + cos(q2) / 2 + inertia) * a2 - bend * w2 * (w2 + 2 * w1) + 1.5 * sin(q1) + 0.5 * sin(q1 + q2)
+        return np.array([w1, -pull / (1.5 + cos(q2) + 2 * inertia)])
+
+    # The elbow's path is a sum of sin(k pi u) sin(pi u)^2, which starts and ends at rest; with its two time derivatives.
+    u = half_steps(frames)
+    k, r = np.arange(1, len(ACROBOT_SWING) + 1)[:, None] * pi / length, pi / length
+    a, da, dda = np.sin(k * length * u), k * np.cos(k * length * u), -k * k * np.sin(k * length * u)
+    b, db, ddb = np.sin(pi * u) ** 2, r * np.sin(2 * pi * u), 2 * r * r * np.cos(2 * pi * u)
+    elbow = np.array([ACROBOT_SWING @ x for x in (a * b, da * b + a * db, dda * b + 2 * da * db + a * ddb)])
+    q1, w1 = shoot(slope, elbow, (pi, 0), length, frames)
+    return c, {
+        ("link1", "rotation_quaternion"): spin(c, z=np.degrees(there_and_back(c, settle(q1, w1, pi, length), 0))),
+        ("link2", "rotation_quaternion"): spin(c, z=np.degrees(there_and_back(c, elbow[0, ::16], 0))),
     }
 
 
@@ -495,6 +654,108 @@ def push():
     }
 
 
+# --- gantry pick and place: the planar gripper of pick_place ---------------------------------------------
+
+SIZE = 1.9  # drawn size over task size, for all but the travel
+CRATE = 0.06 * SIZE
+GRIP_LOW, GRIP_HIGH = 0.045 * SIZE, 0.33  # finger centres above the table
+OPEN = 0.0665  # how far each finger moves in to touch the box
+SIDE_X = 0.52
+RAIL_Z = -0.09  # the beam runs behind the lifting rod
+GANTRY = {
+    "root": (None, (0.0, 0.0, 0.0)),
+    "carriage": ("root", (0.0, TOP + BEAM_Y, 0.0)),
+    "gripper": ("carriage", (0.0, TOP + GRIP_LOW, 0.0)),
+    "finger_l": ("gripper", (-0.075 * SIZE, TOP + GRIP_LOW, 0.0)),
+    "finger_r": ("gripper", (0.075 * SIZE, TOP + GRIP_LOW, 0.0)),
+    "box": ("root", (0.0, TOP + CRATE / 2, 0.0)),
+    "pad_left": ("root", (-SIDE_X, TOP, 0.0)),
+    "pad_right": ("root", (SIDE_X, TOP, 0.0)),
+}
+
+
+def gantry_parts():
+    beam = TOP + BEAM_Y
+    table = [box((0, TOP - 0.025, 0), (1.90, 0.05, 0.66), "shell", 0.014), box((0, TOP - 0.062, 0), (1.80, 0.03, 0.56), "graphite", 0.006)]
+    table += [box((x, 0.025, z), (0.10, 0.05, 0.10), "rubber", 0.012) for x in (-0.80, 0.80) for z in (-0.21, 0.21)]
+    table += [box((0, beam, RAIL_Z), (1.66, 0.06, 0.05), "graphite", 0.008), box((0, beam + 0.033, RAIL_Z), (1.52, 0.01, 0.018), "shell", 0.002)]
+    for s in (-1, 1):
+        table += [
+            box((s * 0.85, TOP + 0.012, RAIL_Z), (0.12, 0.024, 0.17), "graphite", 0.008),
+            box((s * 0.85, (TOP + beam) / 2, RAIL_Z), (0.05, beam - TOP - 0.02, 0.07), "shell", 0.013),
+            box((s * 0.85, beam, RAIL_Z), (0.08, 0.09, 0.09), "graphite", 0.012),
+            across((s * 0.85, beam, RAIL_Z), 0.047, 0.026, "terracotta", 20, 0.004),
+        ]
+    tall = 0.10 * SIZE
+    wall = [box((0, TOP + tall / 2 - 0.006, 0), (0.038, tall - 0.012, 0.52), "graphite", 0.006), box((0, TOP + tall - 0.006, 0), (0.044, 0.012, 0.524), "shell", 0.004)]
+    carriage = [
+        box((0, beam, -0.002), (0.16, 0.12, 0.11), "shell", 0.022),
+        box((0, beam + 0.058, RAIL_Z + 0.01), (0.13, 0.03, 0.11), "graphite", 0.008),
+        *(rod((0, beam + s * 0.055, 0), (0, beam + s * 0.075, 0), 0.036, "terracotta", n=24, bevel=0.004) for s in (-1, 1)),
+    ]
+    y = TOP + GRIP_LOW
+    palm = y + 0.05 * SIZE
+    gripper = [
+        rod((0, palm, 0), (0, beam + 0.12, 0), 0.0165, "graphite", n=16, bevel=0.004),
+        rod((0, palm + 0.01, 0), (0, palm + 0.04, 0), 0.032, "graphite", n=24, bevel=0.005),
+        box((0, palm, 0), (0.36, 0.036, 0.075), "shell", 0.011),
+        box((0, palm - 0.001, 0.036), (0.25, 0.012, 0.008), "graphite", 0.002),
+    ]
+    fingers = {}
+    for name, s in (("finger_l", -1), ("finger_r", 1)):
+        x, thick = s * 0.075 * SIZE, 0.02 * SIZE
+        fingers[name] = (f"{name}_mesh", [
+            box((x, y, 0), (thick, 0.076 * 2, 0.06 * SIZE), "graphite", 0.008),
+            box((x, palm - 0.012, 0), (0.05, 0.034, 0.09), "terracotta", 0.008),
+            box((x - s * (thick / 2 - 0.003), y - 0.028, 0), (0.0065, 0.08, 0.09), "rubber", 0.001),
+        ])  # fmt: skip
+    crate = [box((0, TOP + CRATE / 2 + 0.001, 0), (CRATE,) * 3, "terracotta", 0.011)]
+
+    def pad(x):
+        """A frame, as in the block push: it stays visible round the box that stands on it."""
+        wide, deep, w = 0.045 * SIZE, 0.105 * SIZE, 0.014
+        sides = [box((x + s * wide, TOP + 0.002, 0), (w, 0.004, 2 * deep + w), "eyes") for s in (-1, 1)]
+        return sides + [box((x, TOP + 0.002, s * deep), (2 * wide - w, 0.004, w), "eyes") for s in (-1, 1)]
+
+    lamp = [lathe([(0.013, -0.004), (0.013, 0.002), (0.009, 0.006), (0, 0.008)], (0.048, beam + 0.024, 0.053), (0, 0, 1), 16, "chest_light")]
+    return {"root": ("table_mesh", table), "wall": ("wall_mesh", wall), "carriage": ("carriage_mesh", carriage), "gripper": ("gripper_mesh", gripper), **fingers,
+            "box": ("box_mesh", crate), "pad_left": ("pad_left_mesh", pad(-SIDE_X)), "pad_right": ("pad_right_mesh", pad(SIDE_X)), "light": ("status_light", lamp)}  # fmt: skip
+
+
+def gantry():
+    """Lifts the box over the wall onto the pad and lets go. A new pad lights up on the other side, and it goes back."""
+    c = Clip(9.6, True)
+    half = c.seconds / 2
+
+    def twice(stops, sign=1):
+        return [*stops[:-1], *((t + half, sign * v) for t, v in stops)]
+
+    x = c.keys(*twice([(0, -SIDE_X), (1.7, -SIDE_X), (3.0, SIDE_X), (half, SIDE_X)], -1), soft=0.06)
+    high, low = GRIP_HIGH, GRIP_LOW
+    y = c.keys(*twice([(0, high), (0.15, high + 0.005), (0.95, low), (1.3, low), (2.0, high + 0.02), (2.7, high + 0.02), (3.5, low), (3.85, low), (4.65, high), (half, high)]), soft=0.04)
+    shut = c.keys(*twice([(0, 0), (0.9, 0), (1.2, 1), (3.6, 1), (3.9, 0), (half, 0)]), soft=0.025)
+    held = np.zeros_like(c.t)
+    where = np.where(c.t < 1.25, -SIDE_X, np.where(c.t < half + 1.25, SIDE_X, -SIDE_X))
+    for a, b in ((1.25, 3.55), (half + 1.25, half + 3.55)):
+        now = (c.t >= a) & (c.t <= b)
+        held[now], where[now] = np.maximum(y[now] - low, 0), x[now]
+
+    def lit(*stops):
+        return np.maximum(c.keys(*stops, soft=0.03), 1e-3)
+
+    right = lit((0, 1), (4.1, 1), (4.4, 0), (half + 4.35, 0), (half + 4.7, 1), (c.seconds, 1))
+    left = late(c, right, half)
+    return c, {
+        ("carriage", "location"): place(c, x=x),
+        ("gripper", "location"): place(c, y=y - low),
+        ("finger_l", "location"): place(c, x=OPEN * shut),
+        ("finger_r", "location"): place(c, x=-OPEN * shut),
+        ("box", "location"): place(c, x=where, y=held),
+        ("pad_left", "scale"): place(c, left, left, left),
+        ("pad_right", "scale"): place(c, right, right, right),
+    }
+
+
 # --- foreman's clipboard: a prop for his claw and a clip for the bones of web/mascot/foreman.glb --------------
 
 GRIP = (fb.WRIST[0], fb.WRIST[1] - 0.15, 0.0)
@@ -591,7 +852,7 @@ def build(name, bones, meshes, clips, lamp="root"):
     fb.build_materials()
     armature = fb.build_rig(f"{name}_rig", bones)
     for bone, (mesh, parts) in meshes().items():
-        assemble(mesh, parts, armature, {"light": lamp}.get(bone, bone))
+        assemble(mesh, parts, armature, {"light": lamp}.get(bone, bone if bone in bones else "root"))
     for bone in armature.pose.bones:
         bone.rotation_mode = "QUATERNION"
     for clip, make in clips.items():
@@ -607,6 +868,9 @@ def main():
     build("arm", ARM, arm_parts, {"pick_place": pick_place, "reach": reach})
     build("biped", BIPED, biped_parts, {"recover": recover}, "torso")
     build("push", PUSH, push_parts, {"push": push}, "carriage")
+    build("swingup", cart_bones(SWING_RAIL_Y), swingup_parts, {"swingup": swingup}, "cart")
+    build("acrobot", ACROBOT, acrobot_parts, {"acrobot": acrobot})
+    build("gantry", GANTRY, gantry_parts, {"gantry": gantry}, "carriage")
     build("clipboard", CLIPBOARD, clipboard_parts, {"inspect": clipboard_curves})
 
 
