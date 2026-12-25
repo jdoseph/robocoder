@@ -379,6 +379,142 @@ h1[tabindex="-1"]:not(.kbd-focus):focus {
   overflow-wrap: anywhere;
 }
 
+/* Tasks list (#/tasks): top-aligned, so that nothing above the list moves when it arrives */
+.card.tasks {
+  justify-content: flex-start;
+  overflow: auto;
+}
+
+.tasks-body {
+  width: 100%;
+  max-width: 760px;
+  text-align: left;
+}
+
+.tasks-body h2,
+.task-step h2 {
+  margin: 0;
+  font: 700 18px/1.3 var(--font);
+  color: var(--ink);
+}
+
+.task-list {
+  list-style: none;
+  margin: 0 0 24px;
+  padding: 0;
+}
+
+.task-list li {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px 0;
+  overflow-wrap: anywhere;
+}
+
+.task-list li + li {
+  border-top: 1px solid var(--line);
+}
+
+.task-list a {
+  display: inline-block;
+  padding: 4px 0;
+}
+
+.task-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+@media (min-width: 1101px) {
+  .card.tasks.listed {
+    display: grid;
+    grid-template: repeat(5, auto) 1fr / 480px minmax(0, 760px); /* the 3D canvas is 480px wide */
+    justify-items: center;
+    align-items: start;
+    gap: 16px 24px;
+  }
+
+  .tasks > .tasks-body {
+    grid-area: 1 / 2 / -1 / 3;
+  }
+}
+
+/* Task builder (#/tasks/new) */
+.card.task-builder {
+  flex: 1;
+  padding: 24px;
+  overflow: auto;
+}
+
+.task-column,
+.task-column form,
+.task-llm,
+.task-step {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.task-column {
+  max-width: 640px;
+  margin: 0 auto;
+}
+
+.task-column [hidden] {
+  display: none;
+}
+
+.task-column p,
+.task-column dl,
+.task-column dd,
+.task-column ul {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.task-column ul {
+  padding-left: 20px;
+}
+
+.task-column dt {
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.task-column dd + dt {
+  margin-top: 12px;
+}
+
+.task-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.task-title h1 {
+  margin: 0;
+  font: 700 22px/1.25 var(--font);
+  color: var(--ink);
+}
+
+.task-title .foreman {
+  width: 40px;
+}
+
+.task-step pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.task-step {
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
 /* Fixture layout helper (used by web/fixtures/ui-kit.html) */
 .wf-fixture {
   max-width: 720px;

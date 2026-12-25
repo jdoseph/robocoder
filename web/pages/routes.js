@@ -68,7 +68,7 @@ export const ROUTES = [
     pattern: /^\/tasks\/new\/?$/,
     nav: "tasks",
     title: "New task — robocoder",
-    load: null,
+    load: () => import("./tasks.js"),
     placeholder: {
       heading: "New task",
       body: "This page will turn a plain-English goal into a custom task. Until then, use the robocoder spec draft command.",
@@ -82,7 +82,7 @@ export const ROUTES = [
     pattern: /^\/tasks\/?$/,
     nav: "tasks",
     title: "Tasks — robocoder",
-    load: null,
+    load: () => import("./tasks.js"),
     placeholder: {
       scene: { name: "inspect", poster: "scenes/cartpole.png" },
       heading: "Tasks",

@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 const python = process.env.ROBOCODER_PYTHON || "python3";
 const repo = resolve(import.meta.dirname, "..", "..");
 const PAGE = `/web/index.html?data=${encodeURIComponent("/web/fixtures/workbench.json")}`;
-const SERVER_PAGES = ["#/jobs", "#/job/demo-job-1", "#/tasks/new", "#/eval", "#/suites", "#/integrity", "#/settings"];
+const SERVER_PAGES = ["#/jobs", "#/job/demo-job-1", "#/eval", "#/suites", "#/integrity", "#/settings"];
 const NOTE = /require robocoder serve/;
 
 let proc;
@@ -97,7 +97,7 @@ for (const staticServer of [true, false]) {
       await expect(link).toBeFocused();
       expect(await ring(link), "link after Tab").toBe("3px");
       await page.keyboard.press("Enter");
-      await expect(h1).toHaveText(/Leaderboard/);
+      await expect(h1).toHaveText("New task");
       await expect(h1).toBeFocused();
       expect(await ring(h1), "after Enter on a link").toBe("3px");
       // Clicking that same heading later is mouse use: no ring.

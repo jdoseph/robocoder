@@ -87,7 +87,7 @@ Side-by-side comparison of two agents on one task, accounts, and syntax highligh
 
 ## Web-first
 
-Owner request of 2026-12-20: every CLI flow must be reachable from the web app. [WEB_FIRST.md](WEB_FIRST.md) has the CLI-vs-web parity table, the UI principles with sources, the target pages (`#/start`, `#/jobs`, `#/tasks`, `#/eval`, `#/suites`, `#/integrity`, `#/settings`) and the build slices. Slices W0a-W0c are built: central route table with per-route titles and `h1` focus (`web/pages/routes.js`), shared UI kit (`web/pages/ui.js` `emptyState`/`errorSummary`/`statusLine` and `web/pages.css`), and `#/new` moved out of `workbench.js` into `web/pages/new.js`. The jobs list (W5a) and the start page (W6b) are built, see below. The remaining pages and backend slices are planned; the existing run viewer and leaderboard content stay.
+Owner request of 2026-12-20: every CLI flow must be reachable from the web app. [WEB_FIRST.md](WEB_FIRST.md) has the CLI-vs-web parity table, the UI principles with sources, the target pages (`#/start`, `#/jobs`, `#/tasks`, `#/eval`, `#/suites`, `#/integrity`, `#/settings`) and the build slices. Slices W0a-W0c are built: central route table with per-route titles and `h1` focus (`web/pages/routes.js`), shared UI kit (`web/pages/ui.js` `emptyState`/`errorSummary`/`statusLine` and `web/pages.css`), and `#/new` moved out of `workbench.js` into `web/pages/new.js`. The jobs list (W5a), the start page (W6b) and the tasks pages (W7c) are built, see below. The remaining pages and backend slices are planned; the existing run viewer and leaderboard content stay.
 
 ### Start page and demo (`#/start`, `web/pages/start.js`)
 
@@ -106,6 +106,20 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 - No jobs: a short text and New run. Under `--allow-non-loopback` (403) and when the list cannot be loaded: what to do. Under the static `web/server.mjs`: read-only text, with no call to `/api/runs`.
 - The header links here (`#nav-jobs`, after Runs). The link is marked current on `#/jobs` and on `#/job/<id>`.
 - Specs `tests/jobs.spec.mjs` (1440 and 390 px, keyboard only, expiry against the real server with a short TTL) and `tests/jobs-nav.spec.mjs` (the header link, down to 320 px).
+
+### Tasks (`#/tasks`, `web/pages/tasks.js`)
+
+- Lists the tasks of `GET /api/tasks`: built-in ones, then registered custom ones, each with its difficulty and goal. "Run <task>" opens `#/new?task=<id>`. It is shown only for tasks in `GET /api/session` `tasks`, which is what `#/new` offers; a custom task shows its `robocoder run --task` command instead.
+- The list is asked for only when the session has `capabilities`, which `robocoder serve` always sends. Under the static `web/server.mjs`: read-only text, with no call to `/api/tasks`.
+- "Create a task" opens the builder. The 3D scene stays beside the list from 1101 px, above it on smaller screens.
+
+### Task builder (`#/tasks/new`, `web/pages/tasks.js`)
+
+- Goal, robot (chosen from the goal by default, or `arm_reach` / `block_push`) and drafter go to `POST /api/spec/draft`. Keywords draft by default. `anthropic` and `openai` need an API key, which stays in its field and is sent only in the `X-Api-Key` header; changing the drafter empties it.
+- The preview shows the goal as typed, the task in English as compiled from the spec, the drafter's notes, the task id, the spec hash and the spec JSON.
+- Confirm sends the same spec to `POST /api/spec/check` and compares the hash. If the session lists the task id, "Run it" opens `#/new?task=custom_<hash12>`. Today it never does: no endpoint registers a spec and `POST /api/runs` takes built-in tasks only (TG8 and W4a). The page says so, and offers the spec file and the `robocoder run --spec` command.
+- One request at a time. Each request reads the session again, so a restarted server does not refuse the page. Errors go to the error summary, which takes focus; a finished step moves focus to its heading.
+- Spec `tests/tasks.spec.mjs` (1440 and 390 px, keyboard only, markup in server strings, and the real server with `robocoder spec check` on the downloaded file).
 
 ## Docs page on a phone
 

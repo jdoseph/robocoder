@@ -1,0 +1,202 @@
+// Tasks list (#/tasks) and task builder (#/tasks/new), docs/WEB_FIRST.md W7c.
+import { show as showScene } from "../scenes3d.js";
+import { sessionInfo } from "../workbench.js";
+import { el, errorSummary } from "./ui.js";
+
+const NO_ANSWER = "robocoder serve did not answer. Check that it is still running, then try again.";
+const text = (...kids) => el("p", { class: "wf-placeholder-body" }, ...kids);
+const code = (s) => el("code", {}, s);
+const count = (n, what) => `${n || "no"} ${what} ${n === 1 ? "task" : "tasks"}`;
+const runnable = (sess, id) => Array.isArray(sess.tasks) && sess.tasks.includes(id); // what #/new offers, and POST /api/runs accepts
+const newRunHref = (id) => `#/new?task=${encodeURIComponent(id)}`;
+const serveNote = () => el("p", { class: "notice wf-serve-note" }, "Interactive actions on this page require ", code("robocoder serve"), ".");
+
+export function render(ctx, parsed, stale) {
+  return parsed.name === "tasks-new" ? renderBuilder(ctx, stale) : renderList(ctx, stale);
+}
+
+// ---- #/tasks
+function row(sess, t) {
+  return el("li", {},
+    el("div", { class: "task-head" }, el("span", { class: "job-task" }, t.id), el("span", { class: "job-status" }, String(t.difficulty))),
+    el("p", {}, t.goal),
+    runnable(sess, t.id) ? el("a", { href: newRunHref(t.id) }, `Run ${t.id}`)
+      : el("p", { class: "muted" }, "The web app cannot run this task yet. In a terminal: ", code(`robocoder run --agent claude --task ${t.id}`)));
+}
+
+function renderList(ctx, stale) {
+  // The 3D scene has a foreman of its own; pages.css hides the 2D one while it shows.
+  const scene = el("div", { class: "scene3d with-foreman", "aria-hidden": "true" }, el("img", { src: "scenes/cartpole.png", alt: "" }));
+  const status = el("p", { class: "muted", role: "status" }, "Loading tasks…");
+  const actions = el("div", { class: "wf-actions" },
+    el("a", { class: "btn primary", href: "#/tasks/new" }, "Create a task"), el("a", { class: "btn", href: "#/leaderboard" }, "View leaderboard"));
+  const section = el("section", { class: "card solo wf-placeholder tasks", "data-route": "tasks" },
+    ctx.figure("neutral", "idle", 120), scene, el("h1", {}, "Tasks"), status, actions);
+  ctx.app.replaceChildren(section);
+  showScene(scene, "inspect");
+
+  sessionInfo().then(async (sess) => {
+    if (stale()) return;
+    if (!sess) {
+      status.textContent = "";
+      actions.before(text("This page is read-only. Opened from a running server, it lists the built-in and custom tasks."), serveNote());
+      return;
+    }
+    let tasks;
+    try {
+      // robocoder serve always sends capabilities. Specs that fake only the session do not, and have no list to ask for.
+      if (!sess.capabilities) throw new Error("not robocoder serve");
+      const res = await fetch("/api/tasks");
+      if (!res.ok) throw new Error(String(res.status));
+      tasks = (await res.json()).tasks.filter((t) => t && typeof t.id === "string" && typeof t.goal === "string");
+    } catch {
+      if (stale()) return;
+      status.textContent = "The task list could not be loaded.";
+      actions.before(text("Check that ", code("robocoder serve"), " is still running, then reload the page."));
+      return;
+    }
+    if (stale()) return;
+    const builtin = tasks.filter((t) => t.builtin === true), custom = tasks.filter((t) => t.builtin !== true);
+    const group = (title, rows) => (rows.length ? [el("h2", {}, title), el("ul", { class: "task-list" }, ...rows.map((t) => row(sess, t)))] : []);
+    status.textContent = `${count(builtin.length, "built-in")}, ${count(custom.length, "custom")}.`;
+    section.classList.add("listed");
+    section.append(el("div", { class: "tasks-body" }, ...group("Built-in tasks", builtin), ...group("Custom tasks", custom)));
+  });
+}
+
+// ---- #/tasks/new
+// POST with a fresh CSRF token, so a restarted server does not refuse a page that was open before.
+async function post(path, body, key) {
+  const sess = await sessionInfo();
+  if (!sess) throw new Error(NO_ANSWER);
+  let res, reply = null;
+  try {
+    res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": sess.csrf, ...(key ? { "X-Api-Key": key } : {}) },
+      body: JSON.stringify(body),
+    });
+  } catch { throw new Error(NO_ANSWER); }
+  try { reply = await res.json(); } catch { /* fixed text below */ }
+  if (!res.ok || !reply?.spec) throw new Error(reply && typeof reply.error === "string" ? reply.error : `The server answered ${res.status}.`);
+  return { sess, reply };
+}
+
+function saveJson(name, value) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2) + "\n"], { type: "application/json" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+async function renderBuilder(ctx, stale) {
+  const sess = await sessionInfo();
+  if (stale()) return; // the user already moved on while the session request was in flight
+  if (!sess) {
+    ctx.app.replaceChildren(el("section", { class: "card solo wf-placeholder", "data-route": "tasks-new" },
+      ctx.figure("neutral", "idle", 120), el("h1", {}, "New task"),
+      text("This page is read-only. Opened from a running server, it turns a plain-English goal into a custom task."), serveNote(),
+      el("div", { class: "wf-actions" }, el("a", { class: "btn primary", href: "#/tasks" }, "Back to tasks"))));
+    return;
+  }
+  const field = (id, label, control, hint) => {
+    control.id = id;
+    if (hint) control.setAttribute("aria-describedby", `${id}-hint`);
+    return el("div", { class: "wf-field" }, el("label", { for: id }, label), control, hint && el("p", { class: "muted", id: `${id}-hint` }, hint));
+  };
+  const option = (value, label) => el("option", { value }, label);
+  const llms = ["anthropic", "openai"].filter((p) => Array.isArray(sess.providers) && sess.providers.includes(p));
+  const goal = el("textarea", { maxlength: "1000", rows: "3" });
+  const rig = el("select", {}, option("", "Choose from the goal"), option("arm_reach", "arm_reach: 2-link arm, reach a point"), option("block_push", "block_push: push a block on a table"));
+  const drafter = el("select", {}, option("", "Keywords (no API key)"), ...llms.map((p) => option(p, `${p} model`)));
+  const key = el("input", { type: "password", autocomplete: "off" });
+  const model = el("input", { type: "text", autocomplete: "off", spellcheck: "false" });
+  const llmFields = el("div", { class: "task-llm", hidden: true },
+    field("task-key", "API key", key, "Kept in this tab only and sent in a request header with each draft. Never saved."),
+    field("task-model", "Model", model, "Leave empty for the default model."));
+  const errors = errorSummary({ id: "task-errors" });
+  const status = el("p", { class: "muted", role: "status" });
+  const preview = el("div", { id: "task-preview", class: "task-step", hidden: true });
+  const confirmed = el("div", { id: "task-confirmed", class: "task-step", hidden: true });
+  const form = el("form", { novalidate: true },
+    field("task-goal", "Goal", goal, "For example: push the block to (0.1, 0.2) within 4 cm in 8 seconds"),
+    field("task-rig", "Robot", rig),
+    field("task-drafter", "Drafted by", drafter, "Keywords read directions, points, distances and times. A model reads freer text."),
+    llmFields,
+    el("div", {}, el("button", { type: "submit", class: "btn primary" }, "Draft task")));
+  drafter.addEventListener("change", () => {
+    llmFields.hidden = !drafter.value;
+    key.value = model.value = ""; // they belong to the other provider
+  });
+
+  let busy = false; // not `disabled`, which would drop keyboard focus
+  const work = async (label, job) => {
+    if (busy) return;
+    busy = true;
+    errors.clearErrors();
+    confirmed.hidden = true;
+    status.textContent = label;
+    try {
+      const step = await job();
+      if (stale()) return;
+      step.hidden = false;
+      step.querySelector("h2").focus();
+    } catch (e) {
+      if (!stale()) errors.setErrors([{ message: e.message }]);
+    } finally {
+      status.textContent = "";
+      busy = false;
+    }
+  };
+  const fill = (step, title, ...kids) => {
+    step.replaceChildren(el("h2", { tabindex: "-1" }, title), ...kids);
+    return step;
+  };
+
+  const confirm = (draft) => work("Checking the task…", async () => {
+    const { sess: now, reply } = await post("/api/spec/check", { spec: draft.spec });
+    if (reply.spec_hash !== draft.spec_hash) throw new Error("The server's check gave another hash than the draft. Draft the task again.");
+    const id = String(reply.task_id);
+    if (runnable(now, id)) return fill(confirmed, "Task confirmed", el("p", {}, code(id), " is ready."), el("div", {}, el("a", { class: "btn primary", href: newRunHref(id) }, "Run it")));
+    const file = /^[0-9a-f]{64}$/.test(reply.spec_hash) ? `spec_${reply.spec_hash.slice(0, 12)}.json` : "spec.json";
+    const save = el("button", { type: "button", class: "btn primary" }, "Download spec");
+    save.addEventListener("click", () => saveJson(file, reply.spec));
+    return fill(confirmed, "Task checked, not saved",
+      el("p", {}, "The spec is valid, but the web app cannot save or run custom tasks yet. To run this one, download its spec file, then use a terminal:"),
+      el("pre", {}, `robocoder run --agent claude --spec ${file}`),
+      el("div", {}, save));
+  });
+
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (busy) return;
+    const missing = [];
+    if (!goal.value.trim()) missing.push({ fieldId: goal.id, message: "Enter a goal" });
+    if (drafter.value && !key.value.trim()) missing.push({ fieldId: key.id, message: "Enter an API key" });
+    if (missing.length) { errors.setErrors(missing); return; }
+    const asked = goal.value.trim();
+    const body = { goal: asked, ...(rig.value && { rig: rig.value }), ...(drafter.value && { drafter: drafter.value }), ...(model.value.trim() && { model: model.value.trim() }) };
+    preview.hidden = true;
+    work("Drafting the task…", async () => {
+      const { reply } = await post("/api/spec/draft", body, drafter.value && key.value.trim());
+      const button = el("button", { type: "button", class: "btn primary" }, "Confirm");
+      button.addEventListener("click", () => confirm(reply));
+      const fact = (name, ...value) => [el("dt", {}, name), el("dd", {}, ...value)];
+      const notes = Array.isArray(reply.notes) ? reply.notes.map(String) : [];
+      return fill(preview, "Check the task",
+        el("p", {}, "Runs are graded by the checked task below, not by your words. If it is not what you meant, change the goal and draft again."),
+        el("dl", {}, ...fact("Your goal", asked), ...fact("Checked task", el("strong", {}, String(reply.english))),
+          ...(notes.length ? fact("Drafter's notes", el("ul", {}, ...notes.map((n) => el("li", {}, n)))) : []),
+          ...fact("Task id", code(String(reply.task_id))), ...fact("Spec hash", code(String(reply.spec_hash)))),
+        el("details", {}, el("summary", {}, "Spec JSON"), el("pre", {}, JSON.stringify(reply.spec, null, 2))),
+        el("div", {}, button));
+    });
+  });
+
+  ctx.app.replaceChildren(el("section", { class: "card task-builder", "data-route": "tasks-new" }, el("div", { class: "task-column" },
+    el("div", { class: "task-title" }, ctx.figure("neutral", "idle", 40), el("h1", {}, "New task")),
+    el("p", {}, "Describe a goal in plain English. You get a draft to check; nothing is saved."),
+    errors, form, status, preview, confirmed)));
+}
