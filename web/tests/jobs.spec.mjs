@@ -72,6 +72,9 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         [many([true, false, true, true].map(row)), "Finished, 3 of 4 solved", "part"],
         [many([true, true, true, true].map(row), true), "Finished, solved", "ok"],
         [many([false, false, false, false].map(row)), "Finished, not solved", "error"],
+        // a job that did not finish keeps its own words and color
+        [{ ...many([true, false].map(row)), status: "cancelled" }, "Cancelled", "cancelled"],
+        [{ ...many([true, false].map(row)), status: "error", error: "ValueError" }, "Error: ValueError", "error"],
         // no list to count from: as before
         [many(undefined), "Finished, not solved", "error"],
         [many(null), "Finished, not solved", "error"],
@@ -80,7 +83,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         [many([null, row(true, 1), 7]), "Finished, not solved", "error"],
         [many([row(true, 0), { solved: "<img src=x>" }]), "Finished, not solved", "error"],
       ];
-      await fakeApi(page, cases.map(([over], i) => job(String(i), over)));
+      await fakeApi(page, cases.map(([over], i) => job(i.toString(16), over)));
       await page.goto(PAGE);
       const texts = page.locator("#jobs-list .job-status");
       await expect(texts).toHaveText(cases.map(([, text]) => text));
