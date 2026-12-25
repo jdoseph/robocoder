@@ -225,7 +225,7 @@ test("home keeps the robot a picture beside the 3D foreman; a task without a mod
   await expect(page.locator(`${ROBOT} img`)).toBeVisible();
   await expect(page.locator(`${ROBOT} canvas`)).toHaveCount(0);
   expect(await page.evaluate(() => window.contexts.size)).toBe(1);
-  for (const [name, scene] of [["so101_reach", "reach"], ["so101_stack", "pick_place"], ["biped_balance", null], ["constructor", null]]) {
+  for (const [name, scene] of [["so101_reach", "reach"], ["so101_stack", "pick_place"], ["so101_stack_three", "pick_place"], ["biped_balance", null], ["constructor", null]]) {
     task = name;
     await page.goto("about:blank");
     await page.goto(`${one}#/run/wb-agy-cartpole`);

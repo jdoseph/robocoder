@@ -99,7 +99,7 @@ Small animated models built in Blender, shown by `web/scenes3d.js`. `show(host, 
 | `inspect` | `#/tasks` | foreman reads his clipboard, looks up, follows the cart with head and eyes, nods, reads on |
 | `cartpole` | `#no-clip` of `cartpole_balance` | the cart moves along its rail and the pole leans into every move |
 | `reach` | `#no-clip` of `arm_reach`, `so101_reach` | the arm springs after a target that hops between four places |
-| `pick_place` | `#no-clip` of `so101_pick_place`, `so101_stack` | the arm carries a cube to the other side and back |
+| `pick_place` | `#no-clip` of `so101_pick_place`, `so101_stack`, `so101_stack_three` | the arm carries a cube to the other side and back |
 
 `#no-clip` is the stage of an attempt without a video. The caption says the robot illustrates the task, not the attempt. Other tasks have no model and keep their text.
 
