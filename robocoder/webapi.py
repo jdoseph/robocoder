@@ -539,12 +539,15 @@ def spec_approve_response(root: Path, payload: dict[str, Any]) -> tuple[int, dic
     return 200, {"task_id": name, "spec_hash": confirmed}
 
 
-def spec_draft_response(payload: dict[str, Any], keys: list[str], transport: Transport | None = None) -> tuple[int, dict[str, Any]]:
+def spec_draft_response(payload: dict[str, Any], keys: list[str], transport: Transport | None = None, *,
+                        use_env_keys: bool = False) -> tuple[int, dict[str, Any]]:
     """(status, payload) for `POST /api/spec/draft`, body `{"goal", "rig"?, "drafter"?, "model"?}`.
 
-    Same drafter as `robocoder spec draft`, by default without an LLM. `keys` are the request's X-Api-Key headers: a
-    model is called only with one of them, never with the server's own environment keys or CLI logins. The reply is only
-    a draft: nothing is registered or saved, and a Menagerie robot that is not cached is refused, not downloaded.
+    Same drafter as `robocoder spec draft`, by default without an LLM. `keys` are the request's X-Api-Key headers. A
+    model is called with one of them or, if there is none and `use_env_keys` is set, with the server's own key for the
+    named drafter; never with a CLI login. A key never picks the drafter: without a named one, a request with a key is
+    refused and one without a key is drafted by keywords, also when the server has keys. The reply is only a draft:
+    nothing is registered or saved, and a Menagerie robot that is not cached is refused, not downloaded.
     """
     if set(payload) - {"goal", "rig", "drafter", "model"}:
         return 400, {"error": "unknown field"}
@@ -563,8 +566,17 @@ def spec_draft_response(payload: dict[str, Any], keys: list[str], transport: Tra
         return 400, {"error": "name the drafter the api key is for: anthropic or openai"}
     completer = None
     if drafter in DEFAULT_MODELS:
+        if use_env_keys and not keys:
+            keys = [server_env_key(drafter)]
+
+        def refuse_key(text: str, what: str) -> None:  # JSON-escaped, so the redaction in `send` does not see it
+            if keys[0] in re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), text):
+                raise RuntimeError(f"the {what} contained the api key")
+
         def send(*request: Any) -> tuple[int, bytes]:
             status, raw = (transport or urllib_transport)(*request)
+            if status != 200:
+                refuse_key(redact_bytes(raw, keys).decode("utf-8", errors="replace"), "provider's error")
             return status, redact_bytes(raw, keys)  # before HttpLlmAgent shortens an error, which could cut the key in two
 
         try:
@@ -578,8 +590,7 @@ def spec_draft_response(payload: dict[str, Any], keys: list[str], transport: Tra
             _SPEC_CHECK_LOCK.release()  # held by the `with` below for the gate; do not hold it while the model answers
             try:
                 reply = complete_text(agent, system, user, timeout=60.0)
-                if keys[0] in re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), reply):
-                    raise RuntimeError("the model's reply contained the api key")  # JSON-escaped, so not redacted above
+                refuse_key(reply, "model's reply")
                 return reply
             finally:
                 _SPEC_CHECK_LOCK.acquire()

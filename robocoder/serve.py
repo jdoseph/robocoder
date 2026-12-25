@@ -10,7 +10,8 @@ environment; one run at a time, up to 5 wait; the scripted demo and the CLI agen
 allowed, everything but one HTTP-LLM run of one task with a key in the header is refused with 403),
 GET /api/runs (job list, loopback servers only), GET /api/runs/<id> (snapshot), GET /api/runs/<id>/events (SSE with Last-Event-ID), POST /api/runs/<id>/cancel (X-Cancel-Token); see robocoder/runs.py.
 POST /api/spec/check validates a custom task spec sent in the body (robocoder/webapi.py).
-POST /api/spec/draft drafts such a spec from a plain-English goal; it calls a model only with the request's X-Api-Key.
+POST /api/spec/draft drafts such a spec from a plain-English goal; a named model
+drafter is called with the request's X-Api-Key or, with use_env_keys, the server's key for it.
 POST /api/spec/approve saves a checked spec in results/custom_specs, so that it can be run (loopback servers only).
 POST /api/export/lerobot returns a saved so101_reach run as a LeRobot dataset zip (loopback servers only)."""
 from __future__ import annotations
@@ -350,10 +351,11 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(status, reply)
         if path == "/api/spec/draft":
             from robocoder import webapi
+            env_keys = self.server.use_env_keys and not (self.server.allow_non_loopback or self.server.ip_literals_ok)
             with webapi.NATIVE_WORK:
                 try:
                     status, reply = webapi.spec_draft_response(payload, self.headers.get_all("X-Api-Key") or [],
-                                                               self.server.manager.transport)
+                                                               self.server.manager.transport, use_env_keys=env_keys)
                 except Exception:
                     return self._fail(500)  # fixed text: the exception may carry the key
                 return self._json(status, reply)

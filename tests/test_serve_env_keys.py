@@ -98,7 +98,7 @@ def test_the_key_is_in_no_response_log_or_file(cli_serve, tmp_path, capfd, mode)
         assert status == 400
         seen.append(json.dumps(reply))
     status, _, reply = post(srv, path="/api/spec/draft", body=json.dumps({"goal": "reach", "drafter": "anthropic"}).encode())
-    assert status == 400  # drafting never uses the server's key
+    assert status == (400 if mode == "ok" else 502)  # the fake provider's reply is no spec; more in test_serve_draft_env_keys.py
     seen.append(reply.decode())
     out = capfd.readouterr()
     assert "POST /api/runs" in out.out + out.err  # the access log was captured

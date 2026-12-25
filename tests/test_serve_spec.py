@@ -404,7 +404,7 @@ def files(root):
 def test_spec_draft_is_offline_by_default_and_writes_nothing(srv, root, monkeypatch):
     monkeypatch.chdir(root)
     for var in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
-        monkeypatch.setenv(var, KEY)  # the CLI would use these; the server must not, even with use_env_keys
+        monkeypatch.setenv(var, KEY)  # the CLI would use these; without a named drafter the server must not, even with use_env_keys
     srv.use_env_keys = True
     provider = Provider(srv)
     before = files(root)
