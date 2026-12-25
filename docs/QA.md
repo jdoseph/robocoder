@@ -20,7 +20,7 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 ## Static file errors and dotfiles 2026-12-26 (lanes fix128, dotfiles)
 
 - `tests/test_serve_static_errors.py` ([#128](https://github.com/jdoseph/robocoder/issues/128), `robocoder serve`): 404 only for a missing or refused file, 403 without permission for the file or its directory, 500 for a symlink loop and other open errors. A refused path stays 404 when its file is unreadable.
-- `web/tests/server-errors.spec.mjs`: the same statuses from `web/server.mjs`, and the web app shows a load error for a 403, not "No runs yet."
+- `web/tests/server-errors.spec.mjs`: the same statuses from `web/server.mjs`, and the web app shows "Could not load results: 403" when `results/index.json` is unreadable.
 - [#132](https://github.com/jdoseph/robocoder/issues/132): `web/server.mjs` served dotfiles inside `web/`, `results/` and `docs/`. It now answers 404, as `robocoder serve` does, for a path segment that starts with a dot (also `%2e`, `.` and `..`) and for a symlink to a dotfile or into a dot-directory. Three tests in the same spec, seen failing before the change.
 - Known difference: a symlink into a directory without permission is 403 from `web/server.mjs` and can be 404 from `robocoder serve`. Neither sends the file.
 
