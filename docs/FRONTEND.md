@@ -93,7 +93,8 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 
 - `sessionInfo()` in `web/workbench.js` gives the session, or `null` for a 404, which means that there is no API (a static server): the pages show their read-only text. Any other failure (a 500, a dropped request, no reply within 10 s, a reply that is not a session) throws "robocoder serve did not answer".
 - Pages read it through `withSession()`. On a failure it shows that text (`role="alert"`) with a Retry button. Retry asks again: if it fails, focus stays on the button; if it works, the page shows and focus goes to its heading, unless the user had moved it to a control that is still there. The export button, the demo button and the task builder's requests show the same text, and pressing them again asks again.
-- Spec `tests/session-error.spec.mjs` (`#/new`, `#/start`, `#/jobs`, `#/tasks`, `#/tasks/new` and one placeholder page, `#/settings`, at 1440 and 390 px by keyboard; mouse, late and missing answers, and the export button).
+- An error while the page is built after the session was read is not about the session, so there is no Retry. `withSession()` replaces the page with a card (`#render-error`): the heading "This page could not be shown", the text `Could not render: <message>` (`role="alert"`) and a link to the saved runs. If focus was on the page, it goes to that heading and keeps the keyboard focus ring (`.kbd-focus`); after a Retry it goes there too.
+- Spec `tests/session-error.spec.mjs` (`#/new`, `#/start`, `#/jobs`, `#/tasks`, `#/tasks/new` and one placeholder page, `#/settings`, at 1440 and 390 px by keyboard; mouse, late and missing answers, the export button, and errors while a page is built).
 
 ### Start page and demo (`#/start`, `web/pages/start.js`)
 
@@ -102,7 +103,7 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 - When the demo has ended, the run page says what is next: a run with your own model at `#/new` (`#demo-next`).
 - Refusals are shown as text on the page: 403 (server started with `--allow-non-loopback`), 429 (queue full), any other reply, and no answer. Under the static `web/server.mjs` the page is read-only and has no demo button.
 - The empty runs page (`#no-runs`) has a "Try a demo" button that opens `#/start`; it does not start a run itself. Nothing redirects from `#/`.
-- A fresh install has no `results/index.json`: a 404 for that default file counts as no runs, on both servers, and the header says "no results/index.json" (`web/app.js`, `tests/no-results.spec.mjs`). Bad JSON, any other status, no answer, and a 404 for an explicit `?data=` show "Could not load results" on every page. Both servers also answer 404 for a file they cannot open, so that case reads as no runs.
+- A fresh install has no `results/index.json`: a 404 for that default file counts as no runs, on both servers, and the header says "no results/index.json" (`web/app.js`, `tests/no-results.spec.mjs`). Bad JSON, any other status, no answer, and a 404 for an explicit `?data=` show "Could not load results" on every page. Both servers answer 403 for a file without read permission and 500 for other errors than a missing file, so those cases do not read as no runs.
 - Spec `tests/start.spec.mjs` (real server; the whole path at 1440 and 390 px by keyboard, refusals, reload and Stop).
 
 ### New run with the server's key (`#/new`, `web/pages/new.js`)
