@@ -234,3 +234,30 @@ test("#/tasks: an error while the list is built is shown", async ({ page }) => {
   await expect(h1(page)).toHaveClass(/kbd-focus/); // the heading that it replaces had the ring
   expect(api.errs).toEqual([]);
 });
+
+// The list of #/tasks is held back until focus is where the user put it, then building it fails.
+for (const [who, focusLink, ring] of [
+  ["the keyboard put focus on a control: the new heading shows the ring", (page) => page.keyboard.press("Tab"), true],
+  ["the mouse put focus on a control: no ring", (page, link) => link.click({ modifiers: ["ControlOrMeta"] }), false],
+  ["focus is still on the heading from the page load: no ring", null, false],
+]) {
+  test(`#/tasks: an error while the list is built, when ${who}`, async ({ page }) => {
+    const api = await fakeApi(page, ok);
+    let release;
+    const held = new Promise((r) => { release = r; });
+    await page.route("**/api/tasks", async (r) => { await held; await r.fulfill({ json: { tasks: [{ ...TASK, difficulty: NO_TEXT }] } }); });
+    await page.goto(at("#/tasks"));
+    await expect(h1(page)).toBeFocused();
+    if (focusLink) {
+      const link = page.locator("#app").getByRole("link", { name: "Create a task" });
+      await focusLink(page, link);
+      await expect(link).toBeFocused();
+    }
+    release();
+    await expect(broken(page)).toBeVisible();
+    await expect(h1(page)).toHaveText("This page could not be shown");
+    await expect(h1(page)).toBeFocused();
+    await expect(h1(page)).toHaveCSS("outline-style", ring ? "solid" : "none");
+    expect(api.errs).toEqual([]);
+  });
+}

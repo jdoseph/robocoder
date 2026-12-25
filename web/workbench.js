@@ -181,7 +181,9 @@ export async function withSession(ctx, show, fail) {
     try { await show(sess); } catch (e) {
       if (ctx.isStale?.()) return;
       const had = app.contains(document.activeElement) && document.activeElement;
-      const h1 = el("h1", { tabindex: "-1", class: had && had.matches(".kbd-focus") ? "kbd-focus" : "" }, "This page could not be shown");
+      // a heading can match :focus-visible without the keyboard (see app.js), so for a heading only the class counts
+      const ring = had && had.matches(".kbd-focus, :focus-visible:not(h1)");
+      const h1 = el("h1", { tabindex: "-1", class: ring ? "kbd-focus" : "" }, "This page could not be shown");
       app.replaceChildren(el("section", { class: "card solo wf-placeholder", id: "render-error" }, ctx.figure("confused", "fail", 120), h1,
         el("p", { class: "error", role: "alert" }, `Could not render: ${e.message}`), el("div", { class: "wf-actions" }, el("a", { class: "btn primary", href: "#/" }, "View saved runs"))));
       if (had) h1.focus();
