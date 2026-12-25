@@ -26,8 +26,8 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 
 ## Server keys and a flaky nav test 2026-12-26 (lanes envkeys, fix133)
 
-- `tests/test_serve_env_keys.py` (`robocoder serve --use-env-keys`, through the real CLI with a fake provider): with the flag a run without a key uses the server's key, without it the run is 400; the server refuses to start together with `--allow-non-loopback`; the key is in no checked response, log or file, also when a provider error quotes it.
-- `web/tests/env-keys.spec.mjs`: `#/new` needs no key for a provider that has a server key, and sends none; a typed key wins; the key stays required for other providers and without the flag; a server restarted without the flag makes the form ask for the key. One test against a real server checks that the key never reaches the browser.
+- `tests/test_serve_env_keys.py` (`robocoder serve --use-env-keys`, through the real CLI with a fake provider): with the flag a run without a key uses the server's key, without it the run is 400; the server refuses to start together with `--allow-non-loopback`; the key is in no checked response, in no log and in no file under the server's root, also when a provider error quotes it.
+- `web/tests/env-keys.spec.mjs` (fake API): `#/new` needs no key for a provider that has a server key, and sends none; a typed key wins; the key stays required for other providers and without the flag; a server restarted without the flag makes the form ask for the key. One test against a real server checks that the key is not in the `/api/` replies, the page or the server's output.
 - [#133](https://github.com/jdoseph/robocoder/issues/133): the keyboard test in `web/tests/jobs-nav.spec.mjs` failed at random, because it pressed Tab before the page had moved the focus to its heading. It now waits for that focus first.
 
 ## New run form and saved custom tasks 2026-12-26 (lanes w4b, tg8)
