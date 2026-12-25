@@ -175,6 +175,7 @@ async function renderBuilder(ctx, stale) {
     const missing = [];
     if (!goal.value.trim()) missing.push({ fieldId: goal.id, message: "Enter a goal" });
     if (drafter.value && !key.value.trim()) missing.push({ fieldId: key.id, message: "Enter an API key" });
+    else if (drafter.value && !/^[!-~]+$/.test(key.value.trim())) missing.push({ fieldId: key.id, message: "Copy the API key again: it has a space or a character that keys do not have" });
     if (missing.length) { errors.setErrors(missing); return; }
     const asked = goal.value.trim();
     const body = { goal: asked, ...(rig.value && { rig: rig.value }), ...(drafter.value && { drafter: drafter.value }), ...(model.value.trim() && { model: model.value.trim() }) };

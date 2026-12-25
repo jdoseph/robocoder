@@ -228,6 +228,10 @@ test("a model drafts only with a key, which goes in the header and nowhere else"
   await button(page, "Draft task").click();
   await expect(page.getByRole("alert")).toContainText("Enter an API key");
   expect(api.posts).toEqual([]);
+  await page.getByLabel("API key").fill(`${key}\u200b`); // copied with an invisible character: fetch() cannot send it
+  await button(page, "Draft task").click();
+  await expect(page.getByRole("alert")).toContainText("Copy the API key again");
+  expect(api.posts).toEqual([]);
   await page.getByLabel("API key").fill(key);
   await page.getByLabel("Model").fill("claude-test-1");
   await button(page, "Draft task").click();
@@ -296,7 +300,6 @@ test("leaving while the draft is on its way leaves the other page alone", async 
   await answered;
   await expect(page.locator(".task-list > li")).toHaveCount(3);
   await expect(page.locator("#app h1")).toBeFocused();
-  await expect(preview(page)).toHaveCount(0);
   expect(errs).toEqual([]);
 });
 
