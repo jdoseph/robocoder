@@ -59,7 +59,10 @@ def send():
     headers = {"Content-Type": "application/json", "Origin": base, "X-CSRF-Token": server.csrf}
     if transport:
         headers["X-Api-Key"] = "sk-ant-api03-EXITCANARY0123456789abcdef"
-    urllib.request.urlopen(urllib.request.Request(base + path, data=body.encode() or None, headers=headers))
+    try:
+        urllib.request.urlopen(urllib.request.Request(base + path, data=body.encode() or None, headers=headers))
+    except Exception:
+        pass  # a traceback printed by this client thread during finalization could abort the process (134) by itself
 
 for _ in range(int(count)):
     threading.Thread(target=send, daemon=True).start()
