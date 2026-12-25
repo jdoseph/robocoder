@@ -141,7 +141,7 @@ export const NO_ANSWER = "robocoder serve did not answer. Check that it is still
 export async function sessionInfo() {
   let j = null;
   try {
-    const res = await fetch("/api/session");
+    const res = await fetch("/api/session", { signal: AbortSignal.timeout(10000) }); // a stalled server counts as no answer
     if (res.status === 404) return null;
     if (res.ok) j = await res.json();
   } catch { /* thrown below */ }

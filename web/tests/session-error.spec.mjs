@@ -128,6 +128,40 @@ test("one request per retry, and a late answer does not overwrite the page the u
   expect(api.errs).toEqual([]);
 });
 
+test("a server that never answers offers Retry, also when the retry gets no answer", async ({ page }) => {
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (ms) => timeout(ms / 20); // no need to wait the full time here
+  });
+  const api = await fakeApi(page, () => {});
+  await page.goto(at("#/new"));
+  await expect(alert(page)).toContainText("robocoder serve did not answer");
+  await retry(page).click();
+  await expect.poll(() => api.asked).toBe(2);
+  await expect(alert(page)).toContainText("robocoder serve did not answer");
+  api.session = ok;
+  await retry(page).click();
+  await expect(page.locator("#newrun-form")).toBeVisible();
+  expect(api.errs).toEqual([]);
+});
+
+test("a first request that fails late does not overwrite the page the user moved to", async ({ page }) => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const api = await fakeApi(page, async (r) => { await held; await FAIL["a 500"](r); });
+  await page.goto(at("#/new"));
+  await expect.poll(() => api.asked).toBe(1);
+  await page.locator("#nav-leaderboard").click();
+  await expect(h1(page)).toHaveText(/Leaderboard/);
+  const answered = page.waitForResponse("**/api/session");
+  release();
+  await answered;
+  await page.waitForTimeout(100);
+  await expect(h1(page)).toHaveText(/Leaderboard/);
+  await expect(retry(page)).toHaveCount(0);
+  expect(api.errs).toEqual([]);
+});
+
 test("focus that moved to another control during a retry stays there", async ({ page }) => {
   const api = await fakeApi(page, FAIL["a 500"]);
   await page.goto(at("#/jobs"));

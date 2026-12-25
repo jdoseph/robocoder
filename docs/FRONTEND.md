@@ -91,9 +91,9 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 
 ### When the session cannot be read
 
-- `sessionInfo()` in `web/workbench.js` gives the session, or `null` for a 404, which means that there is no API (a static server): the pages show their read-only text. Any other failure (a 500, a dropped request, a reply that is not a session) throws "robocoder serve did not answer".
+- `sessionInfo()` in `web/workbench.js` gives the session, or `null` for a 404, which means that there is no API (a static server): the pages show their read-only text. Any other failure (a 500, a dropped request, no reply within 10 s, a reply that is not a session) throws "robocoder serve did not answer".
 - Pages read it through `withSession()`. On a failure it shows that text (`role="alert"`) with a Retry button. Retry asks again: if it fails, focus stays on the button; if it works, the page shows and focus goes to its heading, unless the user had moved it to a control that is still there. The export button, the demo button and the task builder's requests show the same text, and pressing them again asks again.
-- Spec `tests/session-error.spec.mjs` (every page at 1440 and 390 px by keyboard; mouse, late answers and the export button).
+- Spec `tests/session-error.spec.mjs` (`#/new`, `#/start`, `#/jobs`, `#/tasks`, `#/tasks/new` and one placeholder page, `#/settings`, at 1440 and 390 px by keyboard; mouse, late and missing answers, and the export button).
 
 ### Start page and demo (`#/start`, `web/pages/start.js`)
 
