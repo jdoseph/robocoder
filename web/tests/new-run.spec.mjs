@@ -64,11 +64,11 @@ test("several tasks and trials are sent as a tasks list, and the form says how m
   await page.locator("#nr-task").selectOption("arm_reach"); // it is now the main task, so it must not be sent twice
   await expect(more.getByRole("checkbox", { name: "arm_reach" })).toHaveCount(0);
   await page.locator("#nr-trials").fill("3");
-  await expect(page.locator("#nr-plan")).toContainText("2 tasks, 3 trials each: 6 runs, up to 5 attempts each.");
+  await expect(page.locator("#nr-plan")).toHaveText("2 tasks, 3 trials each: 6 runs, up to 5 attempts each.");
   await start(page).click();
   await expect(page).toHaveURL(/#\/run\/live$/);
   expect(api.sent.map((s) => s.body)).toEqual([{ tasks: ["arm_reach", "block_push"], trials: 3, provider: "anthropic", model: "m1", max_attempts: 5 }]);
-  await expect(page.locator("#runcard h1")).toHaveText("arm_reach");
+  await expect(page.locator("#runcard h1")).toHaveText("arm_reach and 1 more task");
   expect(api.errs).toEqual([]);
 });
 

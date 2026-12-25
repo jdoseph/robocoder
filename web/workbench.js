@@ -26,11 +26,29 @@ function liveEnd(r) {
 }
 const endStatus = (solved, reason) => (solved ? "solved" : reason === "cancelled" ? "cancelled" : reason && reason !== "max_attempts" ? "error" : "out");
 
+// A run of several tasks or trials does one task after the other, each `trials` times. A job is one trial of one task, numbered from 0 in that order.
+const isMany = (r) => r.tasks.length * r.trials > 1;
+const jobOf = (r, d) => {
+  const task = r.tasks.indexOf(d.task);
+  return task >= 0 && Number.isInteger(d.trial) && d.trial >= 0 && d.trial < r.trials ? task * r.trials + d.trial : Math.max(0, r.job);
+};
+const jobTask = (r, job) => r.tasks[Math.floor(job / r.trials)];
+const jobName = (r, job) => [r.tasks.length > 1 && jobTask(r, job), r.trials > 1 && `trial ${(job % r.trials) + 1} of ${r.trials}`].filter(Boolean).join(", ");
+// The trials and tasks in a server reply or event, or what is known already.
+const shape = (d, r) => ({
+  tasks: Array.isArray(d.tasks) && d.tasks.length ? d.tasks.map(String) : r.tasks,
+  trials: Number.isInteger(d.trials) && d.trials > 0 ? d.trials : r.trials,
+});
+export const tasksName = (tasks) => (tasks.length > 1 ? `${tasks[0]} and ${tasks.length - 1} more ${tasks.length === 2 ? "task" : "tasks"}` : tasks[0]);
+
 function onLiveEvent(r, type, d) {
+  if (isMany(r) && Object.hasOwn(d, "trial")) r.job = jobOf(r, d); // on every event of a trial, so also when the first ones are lost
   const cur = () => r.attempts[r.attempts.length - 1];
   if (type === "queued") { if (r.status === "queued" && Number.isInteger(d.position)) r.position = d.position; } // replayed after a reload: a running run stays running
-  else if (type === "run_started") Object.assign(r, { status: r.status === "queued" ? "running" : r.status, task: d.task ?? r.task, agent: d.agent ?? r.agent, model: d.model ?? r.model, max: d.max_attempts ?? r.max });
-  else if (type === "attempt_started") { r.attempts.push({ attempt: d.attempt ?? r.attempts.length + 1, state: "run", passed: null }); r.phase = "writing"; }
+  else if (type === "run_started") Object.assign(r, { status: r.status === "queued" ? "running" : r.status, task: d.task ?? r.task, agent: d.agent ?? r.agent, model: d.model ?? r.model, max: d.max_attempts ?? r.max, ...shape(d, r) });
+  else if (type === "trial_started") r.phase = "writing";
+  else if (type === "trial_finished") { r.ends[r.job] = { status: endStatus(d.solved, d.stopped_reason), used: d.attempts_used ?? 0 }; r.phase = "between"; }
+  else if (type === "attempt_started") { r.attempts.push({ job: r.job, attempt: d.attempt ?? r.attempts.length + 1, state: "run", passed: null }); r.phase = "writing"; }
   else if (type === "agent_done") r.phase = "evaluating";
   else if (type === "eval_done" && cur()) cur().seeds = Array.isArray(d.seeds) ? d.seeds.filter((s) => s && typeof s === "object").map((s) => ({ seed: s.seed, passed: s.passed === true, failure_reason: s.failure_reason ?? null, message: String(s.message ?? "") })) : null;
   else if (type === "attempt_finished" && cur()) {
@@ -63,7 +81,7 @@ export async function startLive(csrf, form, key) {
       : `The server refused the run (${j && typeof j.error === "string" ? j.error : res.status}). Check the task, ${form.agent ? "agent" : "provider"} and model, then try again.`), { status: res.status });
   }
   // the reply does not say whether the run started or waits: "queued" without a position reads "starting" until the first event
-  const r = newRun({ id: j.run_id, status: "queued", position: null, task: form.task_id ?? form.tasks[0], agent: form.agent ?? form.provider, model: form.model ?? "default", max: form.max_attempts }, csrf, j.cancel_token);
+  const r = newRun({ id: j.run_id, status: "queued", position: null, task: form.task_id ?? form.tasks[0], tasks: form.tasks, trials: form.trials, agent: form.agent ?? form.provider, model: form.model ?? "default", max: form.max_attempts }, csrf, j.cancel_token);
   live.runs.push(r);
   saveTokens([...savedRuns(), { id: r.id, token: r.cancelToken }]);
   follow(r);
@@ -99,7 +117,8 @@ export async function startDemo(taskId) {
 const demoNext = (el, task) => el("p", { id: "demo-next" }, "This was the demo. It runs the baseline, which does nothing, and it is not added to the leaderboard. Next, ",
   el("a", { href: `#/new?${new URLSearchParams({ task })}` }, "start a run with your own model"), ".");
 
-const newRun = (meta, csrf, cancelToken) => ({ ...meta, attempts: [], phase: "writing", csrf, cancelToken, stopping: false, es: null });
+// job: the trial that the last event was about (-1: none yet); ends: how each finished trial ended.
+const newRun = (meta, csrf, cancelToken) => ({ ...meta, ...shape(meta, { tasks: [meta.task], trials: 1 }), job: -1, ends: {}, attempts: [], phase: "writing", csrf, cancelToken, stopping: false, es: null });
 
 // Open a run's event stream (the event buffer replays from the first event). A browser allows about 6 connections per host and
 // each stream holds one, so waiting runs that are not on screen are polled instead: a full queue would leave none for Stop.
@@ -107,7 +126,7 @@ function follow(r) {
   for (const o of live.runs) if (o !== r && o.status === "queued") liveEnd(o); // no attempts yet: a later replay repeats nothing
   if (!r.es) {
     const es = r.es = new EventSource(`/api/runs/${r.id}/events`);
-    for (const t of ["queued", "run_started", "attempt_started", "agent_done", "eval_done", "attempt_finished", "cancelled", "run_finished"]) {
+    for (const t of ["queued", "run_started", "trial_started", "attempt_started", "agent_done", "eval_done", "attempt_finished", "trial_finished", "cancelled", "run_finished"]) {
       es.addEventListener(t, (ev) => { if (r.es !== es) return; try { onLiveEvent(r, t, JSON.parse(ev.data)); } catch { /* malformed event: ignored */ } });
     }
     es.onerror = () => { if (r.es === es && isActive(r) && es.readyState === 2) { r.phase = "lost"; notify(); } };
@@ -208,7 +227,7 @@ async function reattach(ctx, saved) {
   if (gone.size) saveTokens(savedRuns().filter((t) => !gone.has(t.id)));
   const back = found.filter((f) => f.snap).map(({ id, token, snap }) => newRun({
     id, status: snap.status === "queued" || snap.status === "running" ? snap.status : endStatus(snap.summary?.solved, snap.summary ? snap.summary.stopped_reason : "server_error"),
-    position: Number.isInteger(snap.position) ? snap.position : null, task: String(snap.task ?? ""), agent: String(snap.provider ?? ""), model: String(snap.model ?? ""), max: Number.isInteger(snap.max_attempts) ? snap.max_attempts : 1,
+    position: Number.isInteger(snap.position) ? snap.position : null, task: String(snap.task ?? ""), tasks: snap.tasks, trials: snap.trials, agent: String(snap.provider ?? ""), model: String(snap.model ?? ""), max: Number.isInteger(snap.max_attempts) ? snap.max_attempts : 1,
   }, sess.csrf, token));
   if (!back.length) return;
   live.runs.unshift(...back);
@@ -233,16 +252,35 @@ const newHref = (agent, task) => `#/new?${new URLSearchParams({ agent, ...(task 
 function normSaved(r) {
   const prov = r.provenance && typeof r.provenance === "object" ? r.provenance : {};
   const max = Math.max(r.attempts.length, Number.isInteger(prov.max_attempts) && prov.max_attempts > 0 ? prov.max_attempts : 0, r.attempts_used, 1);
-  const attempts = r.attempts.map((a, i) => ({ ...a, attempt: a.attempt ?? i + 1, state: a.passed ? "pass" : "fail" }));
+  const attempts = r.attempts.map((a, i) => ({ ...a, attempt: a.attempt ?? i + 1, key: a.attempt ?? i + 1, state: a.passed ? "pass" : "fail" }));
   const status = r.solved ? "solved" : r.stopped_reason ? "error" : "out";
   return { id: r.run_id, saved: r, task: r.task, agent: r.agent, model: r.model, max: Math.min(max, 12), attempts, status, started: r.started_at || "" };
 }
 function normLive(l) {
   // the server sends no attempt_finished for an attempt cut short, so an attempt still open when its run has ended was stopped
-  const attempts = l.attempts.map((a) => ({ ...a, state: a.state === "run" && !isActive(l) ? "stop" : a.state }));
-  return { id: l.id, live: l, task: l.task, agent: l.agent, model: l.model, max: l.max, attempts, status: l.status, position: l.position };
+  const many = isMany(l);
+  const over = (a) => !isActive(l) || (many && (a.job !== l.job || l.ends[a.job]));
+  // key: the attempt's number in links; with several trials it counts on from one trial to the next
+  let attempts = l.attempts.map((a) => ({ ...a, key: many ? a.job * l.max + a.attempt : a.attempt, state: a.state === "run" && over(a) ? "stop" : a.state }));
+  if (many) attempts = [...new Map(attempts.map((a) => [a.key, a])).values()]; // the server starts an attempt again after a failed agent call
+  const v = { id: l.id, live: l, task: l.task, agent: l.agent, model: l.model, max: l.max, attempts, status: l.status, position: l.position };
+  return many ? { ...v, task: tasksName(l.tasks), jobs: jobList(l, attempts) } : v;
 }
+// One entry per trial. The server keeps only the last events of a run, so after a reload a past trial or attempt can have no record.
+function jobList(l, attempts) {
+  const words = { solved: "solved", out: "not solved", error: "stopped early", cancelled: "stopped" };
+  return Array.from({ length: l.tasks.length * l.trials }, (_, job) => {
+    const mine = attempts.filter((a) => a.job === job), end = l.ends[job];
+    const status = end?.status ?? (job > l.job ? null : l.status === "solved" ? "solved" : job < l.job ? "ended" : l.status);
+    const known = Math.max(end?.used ?? 0, mine.at(-1)?.attempt ?? 0, status === "ended" ? l.max : 0); // attempts up to this one did start
+    return { name: jobName(l, job), status, text: words[status] ?? status ?? "not started", attempts: mine, known };
+  });
+}
+const solvedText = ({ jobs }) => `solved ${jobs.some((j) => j.status === "ended") ? "at least " : ""}${jobs.filter((j) => j.status === "solved").length} of ${jobs.length} trials`;
+// The attempt under way, with several trials: its number within its trial, and that trial.
+const nowAt = (l) => ({ attempt: Math.max(1, l.attempts.findLast((a) => a.job === l.job)?.attempt ?? 1), name: jobName(l, Math.max(0, l.job)) });
 const queueText = (v) => (v.position == null ? "starting" : `queued, position ${v.position}`);
+const upper = (s) => (s.startsWith("trial ") ? `T${s.slice(1)}` : s); // "Trial 1 of 2", but a task name stays as it is
 const label = (v) => (v.model && v.model !== "default" ? `${v.agent} (${v.model})` : v.agent);
 
 function seedList(at) {
@@ -271,12 +309,14 @@ function diffStats(at) {
 }
 
 // ---- Run screen
+// Foreman reads a second attempt as a retry, so with several trials he gets the attempts of the current one only.
+const foremanState = (v) => runState(v.jobs ? { ...v, attempts: v.attempts.filter((a) => a.job === v.live.job) } : v);
 let shown = null; // run header on screen: {run, card, head, fm, h1, line, block}
 
 // Re-rendering the same run keeps its header connected: detaching the SVG would restart its one-shot motions and drop focus.
 function runHeader(ctx, cur, titleLine) {
   const run = cur.live || cur.saved;
-  const state = runState(cur);
+  const state = foremanState(cur);
   if (shown?.run === run && shown.card.parentNode === ctx.app) {
     const { fm, h1, line } = shown;
     const changed = fm.getAttribute("data-expr") !== state.expr;
@@ -313,7 +353,8 @@ function liveBlock(el, r) {
   const update = () => {
     const waiting = r.status === "queued";
     dot.className = waiting ? "mark-wait" : "dot";
-    set(strong, !waiting ? `Attempt ${Math.max(1, r.attempts.length)} is running.` : r.position == null ? "Starting." : `Queued, position ${r.position}.`);
+    const now = isMany(r) && !waiting ? nowAt(r) : null;
+    set(strong, now ? `${upper(now.name)}: attempt ${now.attempt} is running.` : !waiting ? `Attempt ${Math.max(1, r.attempts.length)} is running.` : r.position == null ? "Starting." : `Queued, position ${r.position}.`);
     set(step, r.stopping ? "Stopping…" : r.phase === "lost" ? "Lost the connection to the server."
       : waiting ? (r.position == null ? "Waiting for the server…" : "It starts when the runs ahead of it end.")
       : r.phase === "evaluating" ? "Running seeds in the sandbox…" : r.phase === "writing" ? "The agent is writing the controller…" : "Waiting for the next attempt…");
@@ -338,7 +379,7 @@ function homeForeman(el, cur) {
     const host = el("div", { id: "home-foreman" }, el("img", { src: "mascot/foreman-default.png", alt: "", loading: "lazy" }));
     home = { host, foreman: mountForeman3d(host) };
   }
-  home.foreman.setState(runState(cur));
+  home.foreman.setState(foremanState(cur));
   return home.host;
 }
 
@@ -355,9 +396,9 @@ function taskRobot(el, task, moving) {
   return [moving ? robot.host : make(), el("p", { class: "muted" }, "Illustration of the task, not this attempt.")];
 }
 
-// Redrawing the run list must not drop keyboard focus from the row it is on.
+// Redrawing the run list or the trials must not drop keyboard focus from the link it is on.
 function keepRowFocus(root, redraw) {
-  const href = document.activeElement?.closest("#runlist a")?.getAttribute("href");
+  const href = document.activeElement?.closest("#runlist a, #strip a")?.getAttribute("href");
   redraw();
   if (href) [...root.querySelectorAll("a")].find((a) => a.getAttribute("href") === href)?.focus({ preventScroll: true });
 }
@@ -386,7 +427,8 @@ function runScreen(ctx, id, params) {
   const mark = (v) => v.status === "running" ? el("span", { class: "mark-run", role: "img", "aria-label": "Running" })
     : v.status === "queued" ? el("span", { class: "mark-wait", role: "img", "aria-label": v.position == null ? "Starting" : "Queued" })
     : v.status === "solved" ? el("span", { class: "mark-ok", role: "img", "aria-label": "Solved" }, "✓") : el("span", { class: "mark-bad", role: "img", "aria-label": "Failed" }, "×");
-  const stateText = (v) => v.live?.phase === "lost" && isActive(v) ? "connection lost" : v.status === "running" ? `attempt ${Math.max(1, v.attempts.length)} of ${v.max}` : v.status === "queued" ? queueText(v)
+  const stateText = (v) => v.live?.phase === "lost" && isActive(v) ? "connection lost" : v.jobs && v.status === "running" ? `${nowAt(v.live).name}, attempt ${nowAt(v.live).attempt} of ${v.max}`
+    : v.jobs && v.status !== "queued" ? solvedText(v) : v.status === "running" ? `attempt ${Math.max(1, v.attempts.length)} of ${v.max}` : v.status === "queued" ? queueText(v)
     : v.status === "solved" ? `solved in ${v.saved ? v.saved.attempts_used : v.attempts.length}` : v.status === "error" ? "stopped early" : v.status === "cancelled" ? "stopped" : "failed";
   const rows = (vs) => vs.map((v) => el("li", {}, el("a", { href: runHref(v.id), ...(v.id === cur.id ? { "aria-current": "true" } : {}) },
     mark(v), el("span", { class: "task" }, v.task), el("span", { class: "sub" }, `${label(v)}, ${stateText(v)}`))));
@@ -396,26 +438,30 @@ function runScreen(ctx, id, params) {
   if (id == null) list.prepend(homeForeman(el, cur));
 
   // selected attempt
-  const attemptNos = cur.attempts.map((a) => a.attempt);
+  const attemptNos = cur.attempts.map((a) => a.key);
   let sel = posInt(params.get("a"));
   if (sel == null || !attemptNos.includes(sel)) sel = attemptNos.length ? attemptNos[attemptNos.length - 1] : null;
-  const at = cur.attempts.find((a) => a.attempt === sel) || null;
+  const at = cur.attempts.find((a) => a.key === sel) || null;
 
   const finished = !isActive(cur);
-  const titleLine = cur.status === "running" ? `${label(cur)} is ${cur.attempts.length >= cur.max ? "on its last attempt" : `on attempt ${Math.max(1, cur.attempts.length)} of ${cur.max}`}.`
+  const titleLine = cur.jobs && cur.status === "running" ? `${label(cur)} is on attempt ${nowAt(cur.live).attempt} of ${cur.max} (${nowAt(cur.live).name}).`
+    : cur.jobs && finished ? `${label(cur)} ${cur.status === "cancelled" ? "was stopped. It " : ""}${solvedText(cur)}.`
+    : cur.status === "running" ? `${label(cur)} is ${cur.attempts.length >= cur.max ? "on its last attempt" : `on attempt ${Math.max(1, cur.attempts.length)} of ${cur.max}`}.`
     : cur.status === "queued" ? `${label(cur)} is ${queueText(cur)}.`
     : cur.status === "solved" ? `${label(cur)} solved the task on attempt ${cur.saved ? cur.saved.attempts_used : cur.attempts.length}.`
     : cur.status === "error" ? `${label(cur)} stopped before the task was solved.` : cur.status === "cancelled" ? `${label(cur)} was stopped.` : `${label(cur)} ran out of attempts.`;
-  const tile = (n) => {
-    const a = cur.attempts.find((x) => x.attempt === n);
-    if (!a) return el("li", {}, el("span", { class: "t-idle", role: "img", "aria-label": `Attempt ${n}, not started` }, String(n)));
+  const tile = (n, attempts = cur.attempts, known = 0) => {
+    const a = attempts.find((x) => x.attempt === n);
+    if (!a) return el("li", {}, el("span", { class: "t-idle", role: "img", "aria-label": `Attempt ${n}, ${n <= known ? "no record" : "not started"}` }, String(n)));
     const st = a.state === "pass" ? "passed" : a.state === "run" ? "running" : a.state === "stop" ? "stopped" : "failed";
     const glyph = a.state === "pass" ? "✓" : a.state === "run" ? "…" : a.state === "stop" ? "–" : "×";
-    const showing = a.attempt === sel;
-    return el("li", {}, el("a", { class: a.state === "stop" ? "t-idle" : `t-${a.state}`, href: runHref(here, n), ...(showing ? { "aria-current": "step" } : {}), "aria-label": `Attempt ${n}, ${st}${showing ? ", showing" : ""}` },
+    const showing = a.key === sel;
+    return el("li", {}, el("a", { class: a.state === "stop" ? "t-idle" : `t-${a.state}`, href: runHref(here, a.key), ...(showing ? { "aria-current": "step" } : {}), "aria-label": `Attempt ${n}, ${st}${showing ? ", showing" : ""}` },
       el("span", { "aria-hidden": "true" }, `${n} ${glyph}`)));
   };
-  const strip = el("ol", { id: "strip" }, ...Array.from({ length: cur.max }, (_, i) => tile(i + 1)));
+  const tiles = (...of) => Array.from({ length: cur.max }, (_, i) => tile(i + 1, ...of));
+  const groups = cur.jobs?.map((j, i) => el("div", { role: "group", "aria-labelledby": `trial-${i}` },
+    el("p", { class: "trial-name", id: `trial-${i}` }, `${upper(j.name)}: ${j.text}`), el("ol", {}, ...tiles(j.attempts, j.known))));
 
   // result block
   const result = el("div", { id: "result" });
@@ -443,6 +489,7 @@ function runScreen(ctx, id, params) {
         ? `Passed ${Math.round(at.heldout_pass_rate * at.heldout_total)} of ${at.heldout_total} held-out seeds` : "Passed held-out seeds"));
     }
   }
+  if (cur.jobs && at) result.querySelector("h2").after(el("p", { class: "muted" }, upper(cur.jobs[at.job].name)));
   if (cur.status === "error" && cur.saved) {
     const errs = cur.saved.agent_errors || [];
     const e = errs[errs.length - 1];
@@ -451,7 +498,7 @@ function runScreen(ctx, id, params) {
       el("p", {}, el("a", { class: "btn", href: newHref(cur.agent, cur.task) }, "Resume run"))));
   }
 
-  if (cur.live && finished && cur.agent === "scripted") result.append(demoNext(el, cur.task));
+  if (cur.live && finished && cur.agent === "scripted") result.append(demoNext(el, cur.live.task));
 
   // simulator
   const sim = el("section", { id: "sim", class: "card", "aria-label": "Simulator" });
@@ -468,7 +515,7 @@ function runScreen(ctx, id, params) {
     if (Number.isInteger(at.clip_seed)) stage.append(el("span", { class: "chip" }, `Clip shows seed ${at.clip_seed}`));
   } else {
     const metrics = at ? [dur2(at.agent_seconds) && `agent ${dur2(at.agent_seconds)}`, dur2(at.eval_seconds) && `eval ${dur2(at.eval_seconds)}`, Number.isFinite(at.score) ? `partial credit ${ctx.pct(at.score)}` : null, Number.isFinite(at.cost_usd) ? `$${at.cost_usd.toFixed(2)}` : null].filter(Boolean) : [];
-    stage.append(el("div", { class: "empty", id: "no-clip" }, ...taskRobot(el, cur.task, id != null && !live.runs.some(isActive)), el("p", {}, "No video for this attempt. Rendering needs EGL (", el("code", {}, "MUJOCO_GL=egl"), ")."), metrics.length ? el("p", { class: "metrics" }, metrics.join(" · ")) : null));
+    stage.append(el("div", { class: "empty", id: "no-clip" }, ...taskRobot(el, cur.jobs ? jobTask(cur.live, at?.job ?? 0) : cur.task, id != null && !live.runs.some(isActive)), el("p", {}, "No video for this attempt. Rendering needs EGL (", el("code", {}, "MUJOCO_GL=egl"), ")."), metrics.length ? el("p", { class: "metrics" }, metrics.join(" · ")) : null));
     playbtn.disabled = true;
     scrub.disabled = true;
   }
@@ -537,19 +584,24 @@ function runScreen(ctx, id, params) {
     }));
     actions.append(b);
   }
-  if (cur.status === "out") actions.append(el("a", { class: "btn primary", href: newHref(cur.agent, cur.task) }, "Start a new run"));
+  if (cur.status === "out") actions.append(el("a", { class: "btn primary", href: newHref(cur.agent, (cur.live ?? cur).task) }, "Start a new run"));
 
   const kept = runHeader(ctx, cur, titleLine);
   const { card, head } = shown;
   const block = cur.live && isActive(cur) ? (shown.block ??= liveBlock(el, cur.live)) : null;
-  for (const n of [...card.children]) if (n !== head && n !== block?.node) n.remove();
-  head.after(strip, result, actions);
+  // With several trials the strip is a scroll box, one node for the whole run, so an update keeps its scroll position and focus.
+  const strip = !groups ? el("ol", { id: "strip" }, ...tiles())
+    : (shown.trials ??= el("div", { id: "strip", class: "trials", role: "region", "aria-label": "Attempts by task and trial", tabindex: "0" }));
+  for (const n of [...card.children]) if (n !== head && n !== block?.node && n !== shown.trials) n.remove();
+  if (strip.parentNode !== card) head.after(strip);
+  strip.after(result, actions);
+  if (groups) keepRowFocus(strip, () => strip.replaceChildren(...groups));
   if (block) {
     block.update();
     if (block.node.parentNode !== card) card.append(block.node);
   }
   // The shown run redraws the screen; any other live run only changes its row in the list, so Stop, panels and the clip are left alone.
-  const runKey = (r) => [r.id, r.status, r.position, r.phase === "lost", ...r.attempts.map((a) => a.state)].join();
+  const runKey = (r) => [r.id, r.status, r.position, r.phase === "lost", r.job, Object.keys(r.ends).length, ...r.attempts.map((a) => a.state)].join();
   const ownKey = () => (cur.live ? runKey(cur.live) : "");
   const listKey = () => live.runs.map(runKey).join("|");
   const drawn = ownKey();
@@ -568,6 +620,11 @@ function runScreen(ctx, id, params) {
     keepRowFocus(list, () => card.previousElementSibling.replaceWith(list));
     card.nextElementSibling.replaceWith(sim);
   } else ctx.app.replaceChildren(list, card, sim);
+  if (groups && shown.sel !== sel) { // show the tile of the attempt on screen, moving only the box, not the page
+    const tileNow = strip.querySelector("[aria-current=step]")?.closest("[role=group]");
+    if (tileNow) strip.scrollTop += tileNow.getBoundingClientRect().top - strip.getBoundingClientRect().top - strip.clientHeight / 3;
+    shown.sel = sel;
+  }
   // Left and right arrows move between attempts (one handler at a time, removed when another screen renders)
   keyHandler = (e) => {
     const curName = parseHash(location.hash).name;

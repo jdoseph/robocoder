@@ -1,5 +1,5 @@
 // Jobs list page (#/jobs, docs/WEB_FIRST.md W5a). Opening a job (#/job/<id>) is W5b.
-import { withSession } from "../workbench.js";
+import { tasksName, withSession } from "../workbench.js";
 import { el } from "./ui.js";
 
 const isDone = (job) => job.status !== "queued" && job.status !== "running";
@@ -30,12 +30,17 @@ function statusText({ status, position, summary, error }) {
   return status;
 }
 const look = ({ status, summary }) => (status === "finished" && summary?.solved === true ? "ok" : status === "finished" || status === "error" ? "error" : status);
+const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 function row(job) {
   const used = job.summary?.attempts_used;
-  const attempts = isDone(job) && Number.isInteger(used) ? `${used} of ${job.max_attempts} attempts` : `up to ${job.max_attempts} attempts`;
+  const tasks = Array.isArray(job.tasks) && job.tasks.length ? job.tasks.map(String) : [String(job.task)];
+  const trials = Number.isInteger(job.trials) && job.trials > 0 ? job.trials : 1;
+  const runs = tasks.length * trials, max = runs * job.max_attempts; // max_attempts is per trial, attempts_used is over all of them
+  const size = runs === 1 ? "" : `${count(tasks.length, "task")}, ${count(trials, "trial")}${tasks.length > 1 ? " each" : ""}, `;
+  const attempts = size + (isDone(job) && Number.isInteger(used) ? `${used} of ${max} attempts` : `up to ${max} attempts`);
   return el("li", {}, el("a", { href: `#/job/${job.run_id}` },
-    el("span", { class: "job-task" }, String(job.task)), " ",
+    el("span", { class: "job-task" }, tasksName(tasks)), " ",
     el("span", { class: "job-status", "data-look": look(job) }, statusText(job)), " ",
     el("span", { class: "job-sub" }, `${job.provider}, ${job.model}, ${attempts}`)));
 }

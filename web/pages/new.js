@@ -57,7 +57,7 @@ function show(ctx, params, stale, sess) {
     for (const c of more) c.parentElement.hidden = c.value === f.task.value; // the main task always runs
     const n = chosen().length, trials = inRange(f.trials) ? f.trials.valueAsNumber : 1;
     plan.textContent = n * trials === 1 ? "" : `${n} ${n === 1 ? "task" : "tasks"}, ${trials} ${trials === 1 ? "trial" : "trials"} each: ${n * trials} runs`
-      + `${inRange(f.attempts) ? `, up to ${f.attempts.value} ${f.attempts.valueAsNumber === 1 ? "attempt" : "attempts"} each` : ""}. The run page does not show yet which task or trial an attempt belongs to.`;
+      + `${inRange(f.attempts) ? `, up to ${f.attempts.value} ${f.attempts.valueAsNumber === 1 ? "attempt" : "attempts"} each` : ""}.`;
     plan.hidden = !plan.textContent;
   };
 

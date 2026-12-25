@@ -113,6 +113,15 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 - The header links here (`#nav-jobs`, after Runs). The link is marked current on `#/jobs` and on `#/job/<id>`.
 - Specs `tests/jobs.spec.mjs` (1440 and 390 px, keyboard only, expiry against the real server with a short TTL) and `tests/jobs-nav.spec.mjs` (the header link, down to 320 px).
 
+- A job of several tasks or trials names the first task and how many more, the number of tasks and trials, and its attempts against the limit of all trials together: `1 task, 2 trials, 4 of 4 attempts`.
+
+### A live run of several tasks or trials (`#/run/live`, `web/workbench.js`)
+
+- `#strip` holds one row of attempt tiles per task and trial, with its state in words (`arm_reach, trial 2 of 2: running`). It is a scroll box that keeps its scroll position and focus on updates. The heading, status text and run list name the task and trial under way; an ended run says how many trials it solved.
+- `?a=` counts on from one trial to the next, so the arrow keys move through all attempts. One task with one trial keeps the plain strip, and `?a=` is its attempt number.
+- The server keeps the last 2000 events of a run. After a reload, a trial or attempt whose events are gone reads `ended` or `no record`, and the run says "solved at least N".
+- Spec `tests/multi-run.spec.mjs` (1440 and 390 px, and a real server).
+
 ### Tasks (`#/tasks`, `web/pages/tasks.js`)
 
 - Lists the tasks of `GET /api/tasks`: built-in ones, then registered custom ones, each with its difficulty and goal. "Run <task>" opens `#/new?task=<id>`. It is shown for tasks in `GET /api/session` `tasks`, which is what `#/new` offers: the built-in tasks and the saved custom ones. Any other task shows its `robocoder run --task` command instead.
