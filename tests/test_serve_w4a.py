@@ -17,6 +17,12 @@ CLI = {"agent": "claude", "task_id": "cartpole_balance", "max_attempts": 1}
 MULTI = {k: v for k, v in BODY.items() if k != "task_id"}
 
 
+@pytest.fixture(autouse=True)
+def _no_version_probe(monkeypatch):
+    """Provenance runs `claude --version` outside the jail, once per process: here it would start the real or the fake CLI."""
+    monkeypatch.setattr("robocoder.provenance.cli_version", lambda binary: None)
+
+
 @pytest.fixture()
 def cli_calls(monkeypatch):
     """Replaces the process start of both CLI agents: records its arguments and writes a solving controller."""
