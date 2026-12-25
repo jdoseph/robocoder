@@ -24,7 +24,7 @@ Everything else below stays in the backlog in its existing order.
 - **Trust and ops:** per-trial bubblewrap jail (`e46954e`) with agent egress allowlist (`robocoder/egress.py`) and CLI env allowlist (`dad8f19`); CPU-time step timeouts T4 (`29daac4`, `b10abf8`); O5 static server allowlist (`bbd516c`); O2 GitHub Actions CI (`af86264`); T1 agent errors are not attempts (`7772371`); T7 mean-over-trials ranking (`5c0cc03`); T5 salted held-out seed rotation (`f716f4b`); T2 grader audit (`robocoder audit`); T3 task versioning and `robocoder regrade`; T6 leak audit; O1 `run --resume` and `robocoder suite`; O3 dependency lock and `env-check`; O10 log redaction.
 - **Scoring:** multi-trial `pass@1`, `pass^k`, Wilson CIs (`robocoder/stats.py`); domain randomization on held-out seeds; partial-credit `progress`; static and runtime anti-cheat (observation-perturbation check still open); deterministic replay with hash chain and `robocoder verify`; cost / tokens per solve.
 - **Agents and feedback:** A3 fork from best attempt plus attempt memory (`robocoder/memory.py`); F plus U6 reason-code explanations (`robocoder/explain.py`); config-driven adapters for Codex, Gemini CLI, Aider and Cursor (fake-CLI tests only).
-- **Tasks:** 7 original tasks including `so101_reach` and `so101_pick_place` in sim, plus the harder-task ladder entries listed under item 8.
+- **Tasks:** 7 original tasks including `so101_reach` and `so101_pick_place` in sim, the cube-stacking tasks `so101_stack` and `so101_stack_three`, plus the harder-task ladder entries listed under item 8.
 - **Playground:** typed custom task spec (D6 slice 2) with `robocoder spec check` and `run --spec`, and `robocoder serve` with run API, SSE and cancel, driven by the New run form (`#/new`).
 - **Fixed audit bugs:** clip shows first failing seed (`4943f21`), so101_reach reference for targets behind the base (`dc692e8`).
 
@@ -71,7 +71,7 @@ Next: a k >= 5 salted round for every agent x task pair.
 
 ## What exists today
 
-- **Tasks (10):** `cartpole_balance`, `arm_reach`, `block_push`, `pick_place`, `biped_balance`, `so101_reach`, `so101_pick_place`, plus the harder-task ladder entries `cartpole_swingup`, `block_push_wall`, `acrobot_swingup` — each with an MJCF, `README.md`, typed `TaskSpec`, and passing reference controller.
+- **Tasks (12):** `cartpole_balance`, `arm_reach`, `block_push`, `pick_place`, `biped_balance`, `so101_reach`, `so101_pick_place`, `so101_stack`, `so101_stack_three`, plus the harder-task ladder entries `cartpole_swingup`, `block_push_wall`, `acrobot_swingup` — each with an MJCF, `README.md`, typed `TaskSpec`, and passing reference controller.
 - **Sandboxed controller & agent jail:** controller child (`controller_host.py`, `sandbox.py`) runs in a bubblewrap mount/PID/network/IPC/UTS/user jail (`bwrap+audit_hook`, falling back to `unshare+audit_hook`/`audit_hook`) with rlimits, audit hook, and scrubbed env; agent CLIs (`robocoder/agents/base.py`) run under bubblewrap (`--jail auto|bwrap|none`) hiding `/workspace`, `$HOME`, and sibling attempts while keeping network and CLI auth/config binds ([ARCHITECTURE.md](ARCHITECTURE.md#sandbox-model)).
 - **Episodes and reports:** `episode.py` runs seeds and writes per-seed verdicts, metrics, traceback tails, frames, contact sheets, GIFs, and controller SHA-256 (`render.py` uses CPU EGL; render errors do not fail episodes).
 - **Attempt loop:** `loop.py` gives each attempt a fresh workdir with `TASK.md`, prior `controller.py`, and `FEEDBACK.md`, keeping code, diffs, failure reasons, timings, and clips.

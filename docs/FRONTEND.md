@@ -41,6 +41,7 @@ Leaderboard numbers are computed in the browser from the index: tasks solved ove
 - Task matrix below it: rows are agents, columns are tasks. A cell reads `✓ 2 att, 3m10s` or `✗ 4 att`. Clicking a cell opens the viewer for that run. If an agent has several runs of a task, the cell shows the best one and a count.
 - Trials table (`#trials`, below the matrix): one row per `(agent, model, task)` with trial count n, `pass@1 (95% CI)` such as `60% [23%, 88%]`, and `pass^k` (`-` when n < k); `#trials-note` states k. Computed by `trialsView` in `app.js`, mirroring `robocoder/stats.py`; covered by `tests/multi-trial.spec.mjs` with `fixtures/multi-trial.json` and by the Python/JS parity test in `tests/test_multitrial.py`.
 - Filters: task and agent. Nothing else.
+- Outside submissions (`#submissions`, last on the page, `web/pages/submissions.js`): "Show verdicts" reads `verdicts/index.json` next to the data file and lists each submission as verified or rejected, with the reasons. It is read-only and never changes the ranking. Nothing is fetched until the button is pressed. Publishing and the ranking rule: [SUBMISSIONS.md](SUBMISSIONS.md). Spec `tests/submissions-verdicts.spec.mjs`.
 
 ### Episode viewer (`#/run/<run id>`, rendered by `workbench.js`)
 
@@ -103,8 +104,8 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 - Lists the jobs of `GET /api/runs` newest first: task, status in words (`Queued, position 2`, `Running`, `Finished, solved`, `Finished, not solved`, `Cancelled`, `Error: <type>`), provider, model and attempts. Each row links to `#/job/<id>`, a placeholder until W5b. The list does not update by itself: Refresh reads it again and keeps focus, and a `role="status"` line gives the count and the time.
 - Expired jobs are left out. The server lists a finished job past its 1 h TTL until the next `GET /api/runs/<id>` or new run, and the list has no finish time to filter on. So when any job is done the page asks for one job, which makes the server drop every expired one, and reads the list again. It picks a waiting or running job if there is one; if all jobs are done and the newest has expired, the browser console shows one 404.
 - No jobs: a short text and New run. Under `--allow-non-loopback` (403) and when the list cannot be loaded: what to do. Under the static `web/server.mjs`: read-only text, with no call to `/api/runs`.
-- Nothing in the header links here yet; the page opens by address or from "Back to jobs" on `#/job/<id>`.
-- Spec `tests/jobs.spec.mjs` (1440 and 390 px, keyboard only, expiry against the real server with a short TTL).
+- The header links here (`#nav-jobs`, after Runs). The link is marked current on `#/jobs` and on `#/job/<id>`.
+- Specs `tests/jobs.spec.mjs` (1440 and 390 px, keyboard only, expiry against the real server with a short TTL) and `tests/jobs-nav.spec.mjs` (the header link, down to 320 px).
 
 ## Docs page on a phone
 
