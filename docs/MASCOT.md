@@ -148,7 +148,8 @@ At most one foreman per view in the web app. The brand mark in the header is the
 | `#/leaderboard` | `#lb-foreman` beside the heading, neutral; the chest shows the check only when every integrity check passes | 40 / 32 px |
 | `#/new` | `pose-waving.png` beside the heading, on the form and on the read-only notice | 104 / 80 px |
 | `#/tasks` | in the 3D scene `inspect`; with a PNG, the 2D one, neutral ("Scenes") | scene 480 px / page width less 48 px; 2D 120 / 96 px |
-| `#/tasks/new` and the other pages that are not built yet (`renderPlaceholder`) | neutral | 120 / 96 px |
+| `#/tasks/new` | neutral, beside the heading; above it on the read-only notice | 40 px; notice 120 / 96 px |
+| pages that are not built yet (`renderPlaceholder`) | neutral | 120 / 96 px |
 | `Loading…` | focused, chest running; fades in after 0.15 s so a fast load does not flash | 120 / 96 px |
 | `#no-runs`, `#no-results` | sleepy | 120 / 96 px |
 | `#ranking-empty` on `#/details` | sleepy, beside the sentence | 28 px |
