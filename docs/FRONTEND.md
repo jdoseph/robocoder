@@ -105,6 +105,13 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 - A fresh install has no `results/index.json`: a 404 for that default file counts as no runs, on both servers, and the header says "no results/index.json" (`web/app.js`, `tests/no-results.spec.mjs`). Bad JSON, any other status, no answer, and a 404 for an explicit `?data=` show "Could not load results" on every page. Both servers also answer 404 for a file they cannot open, so that case reads as no runs.
 - Spec `tests/start.spec.mjs` (real server; the whole path at 1440 and 390 px by keyboard, refusals, reload and Stop).
 
+### New run with the server's key (`#/new`, `web/pages/new.js`)
+
+- Under `robocoder serve --use-env-keys`, the key field is optional for each provider that `GET /api/session` marks `true` in `env_keys`, and the form says that the run uses the server's key. With an empty field no `X-Api-Key` header is sent; a key typed in the form is sent and wins. The page only gets booleans, never a key.
+- Without the flag, and for providers without a server key, the key is required as before. If the server was restarted without the flag, the form asks for a key.
+- The task builder (`#/tasks/new`) does not use the server's keys.
+- Spec `tests/env-keys.spec.mjs` (fake API, and a real server with a test key that must not reach the browser).
+
 ### Jobs (`#/jobs`, `web/pages/jobs.js`)
 
 - Lists the jobs of `GET /api/runs` newest first: task, status in words (`Queued, position 2`, `Running`, `Finished, solved`, `Finished, 3 of 4 solved` when only some trials were, `Finished, not solved`, `Cancelled`, `Error: <type>`), provider, model and attempts. Each row links to `#/job/<id>`, a placeholder until W5b. The list does not update by itself: Refresh reads it again and keeps focus, and a `role="status"` line gives the count and the time.

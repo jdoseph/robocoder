@@ -627,7 +627,7 @@ def test_usable_env_key_strictly_matches_http_llm_agent(root, monkeypatch):
 def test_session_non_loopback_bind_and_serve_refusal(root, capsys):
     # serve() CLI helper returns 2 when both allow_non_loopback and use_env_keys are True
     assert serve(host="127.0.0.1", port=0, allow_non_loopback=True, use_env_keys=True) == 2
-    assert "use_env_keys" in capsys.readouterr().err
+    assert "--use-env-keys" in capsys.readouterr().err
 
     # Actual non-loopback bind (0.0.0.0) with allow_non_loopback=True via IP-literal Host
     server = _start_server(root, host="0.0.0.0", allow_non_loopback=True)

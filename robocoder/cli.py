@@ -566,7 +566,7 @@ def cmd_leaderboard(args: argparse.Namespace) -> int:
 def cmd_serve(args: argparse.Namespace) -> int:
     from robocoder.serve import serve
 
-    return serve(args.host, args.port, args.allow_non_loopback)
+    return serve(args.host, args.port, args.allow_non_loopback, args.use_env_keys)
 
 
 def cmd_regrade(args: argparse.Namespace) -> int:
@@ -909,6 +909,8 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--host", default="127.0.0.1", help="bind address; only loopback unless --allow-non-loopback")
     p_serve.add_argument("--port", type=int, default=8000, help="port (0 picks a free one)")
     p_serve.add_argument("--allow-non-loopback", action="store_true", help="DANGEROUS: bind a non-loopback address")
+    p_serve.add_argument("--use-env-keys", action="store_true",
+                         help="runs started without a key use ANTHROPIC_API_KEY or OPENAI_API_KEY of this process; not with --allow-non-loopback")
     p_serve.set_defaults(func=cmd_serve)
 
     p_ref = sub.add_parser("reference", help="run every reference controller")

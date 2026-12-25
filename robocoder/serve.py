@@ -119,7 +119,7 @@ def make_server(root: Path | None = None, host: str = "127.0.0.1", port: int = 0
     if host not in LOOPBACK and not allow_non_loopback:
         raise ValueError(f"refusing to bind {host!r}: only loopback is allowed without allow_non_loopback")
     if allow_non_loopback and use_env_keys:
-        raise ValueError("refusing use_env_keys with allow_non_loopback: server env keys cannot be exposed to non-loopback clients")
+        raise ValueError("refusing --use-env-keys with --allow-non-loopback: anyone who can reach the server could start runs with its API keys")
     bind = "127.0.0.1" if host == "localhost" else host
     family = socket.AF_INET6 if ":" in bind else socket.AF_INET
     server = _Server((bind, port), _Handler, root, set(), secrets.token_hex(32), family)

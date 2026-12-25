@@ -46,14 +46,20 @@ function show(ctx, params, stale, sess) {
   const modelLabel = el("span", {}), keyHint = el("span", { class: "hint" });
   const plan = el("p", { class: "hint", id: "nr-plan", role: "status" });
   const chosen = () => [f.task.value, ...more.filter((c) => c.checked && c.value !== f.task.value).map((c) => c.value)];
+  // Providers the server has a key for (robocoder serve --use-env-keys): booleans only, the key itself never comes here.
+  let envKeys = sess.env_keys;
+  const serverKey = (provider = f.provider.value) => envKeys?.[provider] === true;
   const inRange = (input) => Number.isInteger(input.valueAsNumber) && input.valueAsNumber >= 1 && input.valueAsNumber <= MAX;
 
   const sync = () => {
     const cli = f.agent.value;
     f.provider.disabled = f.key.disabled = Boolean(cli);
-    f.model.required = f.key.required = !cli; // announced only: check() reports what is missing
+    f.model.required = !cli; // announced only: check() reports what is missing
+    f.key.required = !cli && !serverKey();
+    f.agent.options[0].textContent = `The provider above, with ${serverKey() && !f.key.value ? "the server's key" : "your API key"}`;
     modelLabel.textContent = cli ? "Model (optional)" : "Model";
-    keyHint.textContent = cli ? `Not needed: ${cli} uses its own login on this computer.` : "Kept in this tab only and sent only in a request header. Never saved or shown again.";
+    keyHint.textContent = cli ? `Not needed: ${cli} uses its own login on this computer.`
+      : (serverKey() ? "Optional: without a key here, the run uses the server's key. A key you enter is kept" : "Kept") + " in this tab only and sent only in a request header. Never saved or shown again.";
     for (const c of more) c.parentElement.hidden = c.value === f.task.value; // the main task always runs
     const n = chosen().length, trials = inRange(f.trials) ? f.trials.valueAsNumber : 1;
     plan.textContent = n * trials === 1 ? "" : `${n} ${n === 1 ? "task" : "tasks"}, ${trials} ${trials === 1 ? "trial" : "trials"} each: ${n * trials} runs`
@@ -67,7 +73,7 @@ function show(ctx, params, stale, sess) {
     if (!model && !cli) bad(f.model, "Enter a model name.");
     else if (model && !MODEL_RE.test(model)) bad(f.model, "Model: use up to 64 letters, digits and . _ : / - and start with a letter or digit.");
     if (!inRange(f.attempts)) bad(f.attempts, `Attempts: enter a whole number from 1 to ${MAX}.`);
-    if (!cli && !f.key.value) bad(f.key, "Enter your API key.");
+    if (!cli && !f.key.value && !serverKey()) bad(f.key, "Enter your API key.");
     if (!inRange(f.trials)) bad(f.trials, `Trials: enter a whole number from 1 to ${MAX}.`);
     return items;
   };
@@ -93,6 +99,9 @@ function show(ctx, params, stale, sess) {
       if (!now) throw new Error(NO_ANSWER);
       if (now.csrf !== csrf) { // the server was restarted since the page was opened: the refusal was about the old token
         csrf = now.csrf;
+        envKeys = now.env_keys;
+        sync();
+        if (!body.agent && !key && !serverKey(body.provider)) throw new Error(`The server was restarted and has no key for ${body.provider} now. Enter your API key, then try again.`);
         try { return await startLive(csrf, body, key); } catch (again) { if (again.status !== 403) throw again; ex = again; }
       }
       throw body.tasks || body.trials || body.agent ? new Error(LOCAL_ONLY) : ex;
