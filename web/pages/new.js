@@ -51,6 +51,7 @@ function show(ctx, params, stale, sess) {
   const sync = () => {
     const cli = f.agent.value;
     f.provider.disabled = f.key.disabled = Boolean(cli);
+    f.model.required = f.key.required = !cli; // announced only: check() reports what is missing
     modelLabel.textContent = cli ? "Model (optional)" : "Model";
     keyHint.textContent = cli ? `Not needed: ${cli} uses its own login on this computer.` : "Kept in this tab only and sent only in a request header. Never saved or shown again.";
     for (const c of more) c.parentElement.hidden = c.value === f.task.value; // the main task always runs

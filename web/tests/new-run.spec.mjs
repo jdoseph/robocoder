@@ -9,10 +9,10 @@ const accept = (r) => r.fulfill({ status: 202, json: { run_id: ID, cancel_token:
 const forbid = (r) => r.fulfill({ status: 403, json: { error: "forbidden" } });
 
 // api.post answers POST /api/runs; api.sent holds each request's body and the headers that matter.
-async function open(page, { post = accept, hash = "#/new", tasks = TASKS } = {}) {
+async function open(page, { post = accept, hash = "#/new", tasks = TASKS, loopback = true } = {}) {
   const api = { post, csrf: "csrf-1", sent: [], errs: [] };
   page.on("pageerror", (e) => api.errs.push(String(e)));
-  await page.route("**/api/session", (r) => r.fulfill({ json: { csrf: api.csrf, tasks, providers: ["anthropic", "openai"], capabilities: { loopback: true } } }));
+  await page.route("**/api/session", (r) => r.fulfill({ json: { csrf: api.csrf, tasks, providers: ["anthropic", "openai"], capabilities: { loopback } } }));
   await page.route("**/api/runs", (r) => {
     const h = r.request().headers();
     api.sent.push({ body: r.request().postDataJSON(), key: h["x-api-key"], csrf: h["x-csrf-token"] });
@@ -118,8 +118,35 @@ test("a server with one task shows the form without the list of more tasks", asy
   expect(api.errs).toEqual([]);
 });
 
+test("model and key are marked as required, unless a CLI agent does not need them", async ({ page }) => {
+  await open(page);
+  for (const id of ["#nr-model", "#nr-key"]) await expect(page.locator(id)).toHaveAttribute("required");
+  await advanced(page).click();
+  await page.locator("#nr-agent").selectOption("claude");
+  for (const id of ["#nr-model", "#nr-key"]) await expect(page.locator(id)).not.toHaveAttribute("required");
+});
+
+test("a refused CLI run names the agent, not a provider", async ({ page }) => {
+  await open(page, { post: (r) => r.fulfill({ status: 400, json: { error: "bad model" } }), hash: "#/new?agent=claude" });
+  await start(page).click();
+  await expect(alert(page)).toHaveText("The server refused the run (bad model). Check the task, agent and model, then try again.");
+});
+
+test("pressing Start twice sends one request", async ({ page }) => {
+  let release;
+  const held = new Promise((ok) => { release = ok; });
+  const api = await open(page, { post: async (r) => { await held; await accept(r); }, hash: "#/new?agent=claude" });
+  await start(page).focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await expect(start(page)).toHaveAttribute("aria-disabled", "true");
+  release();
+  await expect(page).toHaveURL(/#\/run\/live$/);
+  expect(api.sent.length).toBe(1);
+});
+
 test("a 403 says that the run needs the local server, keeps the form, and it can be sent again", async ({ page }) => {
-  const api = await open(page, { post: forbid });
+  const api = await open(page, { post: forbid, loopback: false });
   await advanced(page).click();
   await page.locator("#nr-agent").selectOption("claude");
   await start(page).focus();

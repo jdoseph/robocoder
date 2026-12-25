@@ -60,7 +60,7 @@ export async function startLive(csrf, form, key) {
   try { j = await res.json(); } catch { /* fixed text below */ }
   if (!res.ok || !j || !j.run_id) {
     throw Object.assign(new Error(res.status === 429 ? "The run queue is full. Wait for a run to finish or stop one, then try again."
-      : `The server refused the run (${j && typeof j.error === "string" ? j.error : res.status}). Check the task, provider and model, then try again.`), { status: res.status });
+      : `The server refused the run (${j && typeof j.error === "string" ? j.error : res.status}). Check the task, ${form.agent ? "agent" : "provider"} and model, then try again.`), { status: res.status });
   }
   // the reply does not say whether the run started or waits: "queued" without a position reads "starting" until the first event
   const r = newRun({ id: j.run_id, status: "queued", position: null, task: form.task_id ?? form.tasks[0], agent: form.agent ?? form.provider, model: form.model ?? "default", max: form.max_attempts }, csrf, j.cancel_token);
