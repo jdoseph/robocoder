@@ -1,5 +1,5 @@
 // Jobs list page (#/jobs, docs/WEB_FIRST.md W5a). Opening a job (#/job/<id>) is W5b.
-import { sessionInfo } from "../workbench.js";
+import { withSession } from "../workbench.js";
 import { el } from "./ui.js";
 
 const isDone = (job) => job.status !== "queued" && job.status !== "running";
@@ -42,7 +42,7 @@ function row(job) {
 
 const text = (...kids) => el("p", { class: "wf-placeholder-body" }, ...kids);
 
-export function render(ctx, parsed, stale) {
+export function render(ctx) {
   const status = el("p", { class: "muted", role: "status" }, "Loading jobs…");
   const body = el("div", { class: "jobs-body" });
   const newRun = el("a", { class: "btn primary", href: "#/new" }, "New run");
@@ -80,8 +80,7 @@ export function render(ctx, parsed, stale) {
   };
   refresh.addEventListener("click", load);
 
-  sessionInfo().then((sess) => {
-    if (stale()) return;
+  withSession(ctx, (sess) => {
     if (sess) {
       refresh.hidden = false;
       load();
@@ -92,5 +91,5 @@ export function render(ctx, parsed, stale) {
     refresh.remove();
     show("", null, text("This page will list jobs when it is opened from a running server. Until then, it is read-only."),
       el("p", { class: "notice wf-serve-note" }, "Interactive actions on this page require ", el("code", {}, "robocoder serve"), "."));
-  });
+  }, (box) => show("", null, box));
 }

@@ -70,9 +70,8 @@ export async function startLive(csrf, form, key) {
 // The keyless demo (#/start): the do-nothing baseline. No X-Api-Key header is sent. The session is read again on every start,
 // because a restarted server has a new CSRF token. Errors are texts for the page.
 export async function startDemo(taskId) {
-  const noAnswer = "robocoder serve did not answer. Check that it is still running, then try again.";
   const sess = await sessionInfo();
-  if (!sess) throw new Error(noAnswer);
+  if (!sess) throw new Error(NO_ANSWER);
   let res, j = null;
   try {
     res = await fetch("/api/runs", {
@@ -80,7 +79,7 @@ export async function startDemo(taskId) {
       headers: { "Content-Type": "application/json", "X-CSRF-Token": sess.csrf },
       body: JSON.stringify({ agent: "scripted", task_id: taskId }),
     });
-  } catch { throw new Error(noAnswer); }
+  } catch { throw new Error(NO_ANSWER); }
   try { j = await res.json(); } catch { /* fixed text below */ }
   if (!res.ok || !j || !j.run_id) {
     throw new Error(res.status === 429 ? "The run queue is full. Wait for a run to finish or stop one, then try again."
@@ -136,16 +135,56 @@ async function snapshot(id) {
   } catch { return { gone: false, snap: null }; }
 }
 
+export const NO_ANSWER = "robocoder serve did not answer. Check that it is still running, then try again.";
+
+// The session, or null when there is no API (404: a static server). Every other failure throws NO_ANSWER.
 export async function sessionInfo() {
+  let j = null;
   try {
     const res = await fetch("/api/session");
-    if (!res.ok) return null;
-    const j = await res.json();
-    return j && typeof j.csrf === "string" ? j : null;
-  } catch {
-    return null;
-  }
+    if (res.status === 404) return null;
+    if (res.ok) j = await res.json();
+  } catch { /* thrown below */ }
+  if (typeof j?.csrf !== "string") throw new Error(NO_ANSWER);
+  return j;
 }
+
+// Calls show(session or null) once the session is read. If the server did not answer, fail(box) puts a message with a Retry button
+// on the page; Retry asks again. When it works, focus goes to the heading, unless the user moved it to something that is still there.
+export async function withSession(ctx, show, fail) {
+  const { el, app } = ctx;
+  const ask = () => sessionInfo().then((sess) => ({ sess }), () => null);
+  const first = await ask();
+  if (ctx.isStale?.()) return; // the user already moved on while the request was in flight
+  if (first) { show(first.sess); return; }
+  const message = el("p", { class: "notice", role: "alert" }, NO_ANSWER);
+  const retry = el("button", { type: "button", class: "btn" }, "Retry");
+  const box = el("div", { class: "wf-retry" }, message, retry);
+  let busy = false; // not `disabled`, which would drop keyboard focus
+  retry.addEventListener("click", async (e) => {
+    if (busy) return;
+    busy = true;
+    message.textContent = "Trying again…";
+    const next = await ask();
+    busy = false;
+    if (ctx.isStale?.()) return;
+    if (!next) { message.textContent = NO_ANSWER; return; }
+    box.remove();
+    show(next.sess);
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const h1 = app.querySelector("h1");
+    h1.setAttribute("tabindex", "-1");
+    h1.classList.toggle("kbd-focus", e.detail === 0); // a click from the keyboard has no click count; same ring rule as app.js
+    h1.focus();
+  });
+  fail(box);
+  if (!app.querySelector(".btn.primary")) retry.classList.add("primary");
+}
+
+// The whole page while the session cannot be read, for pages that show nothing without it.
+export const noAnswerPage = ({ el, app, figure }, route, heading, href = "#/", label = "View saved runs") => (box) =>
+  app.replaceChildren(el("section", { class: "card solo wf-placeholder", "data-route": route },
+    figure("confused", "fail", 120), el("h1", {}, heading), box, el("div", { class: "wf-actions" }, el("a", { class: "btn", href }, label))));
 
 // The cancel tokens (never the API key) are kept in sessionStorage so a reload of this tab finds its runs again and Stop still works.
 const TOKEN_KEY = "robocoder.live";
@@ -159,7 +198,7 @@ let probed = false;
 // After a reload the module state is gone: show the runs this tab started again, finished ones too, while the server still has them.
 // Only the tab holding the cancel token does so: another client's run could not be stopped here, so it is not shown as ours.
 async function reattach(ctx, saved) {
-  const sess = await sessionInfo();
+  const sess = await sessionInfo().catch(() => null);
   if (!sess) return;
   const found = await Promise.all(saved.map(async (t) => ({ ...t, ...(await snapshot(t.id)) })));
   const gone = new Set(found.filter((f) => f.gone).map((f) => f.id));
@@ -660,6 +699,6 @@ export async function route(hash, ctx) {
     return await renderPage(ctx, r, stale);
   }
   if (r.name === "leaderboard") return leaderboardScreen(ctx, r.params);
-  if (r.entry && r.entry.placeholder) return renderPlaceholder(ctx, r, sessionInfo);
+  if (r.entry && r.entry.placeholder) return renderPlaceholder(ctx, r, withSession);
   return runScreen(ctx, r.name === "run" ? r.id : null, r.params);
 }

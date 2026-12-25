@@ -89,6 +89,12 @@ Side-by-side comparison of two agents on one task, accounts, and syntax highligh
 
 Owner request of 2026-12-20: every CLI flow must be reachable from the web app. [WEB_FIRST.md](WEB_FIRST.md) has the CLI-vs-web parity table, the UI principles with sources, the target pages (`#/start`, `#/jobs`, `#/tasks`, `#/eval`, `#/suites`, `#/integrity`, `#/settings`) and the build slices. Slices W0a-W0c are built: central route table with per-route titles and `h1` focus (`web/pages/routes.js`), shared UI kit (`web/pages/ui.js` `emptyState`/`errorSummary`/`statusLine` and `web/pages.css`), and `#/new` moved out of `workbench.js` into `web/pages/new.js`. The jobs list (W5a), the start page (W6b) and the tasks pages (W7c) are built, see below. The remaining pages and backend slices are planned; the existing run viewer and leaderboard content stay.
 
+### When the session cannot be read
+
+- `sessionInfo()` in `web/workbench.js` gives the session, or `null` for a 404, which means that there is no API (a static server): the pages show their read-only text. Any other failure (a 500, a dropped request, a reply that is not a session) throws "robocoder serve did not answer".
+- Pages read it through `withSession()`. On a failure it shows that text (`role="alert"`) with a Retry button. Retry asks again: if it fails, focus stays on the button; if it works, the page shows and focus goes to its heading. The export button, the demo button and the task builder's requests show the same text, and pressing them again asks again.
+- Spec `tests/session-error.spec.mjs` (1440 and 390 px, keyboard only).
+
 ### Start page and demo (`#/start`, `web/pages/start.js`)
 
 - One primary button, "Try a demo", a task choice (default `cartpole_balance`) and a link to `#/new`. The demo needs no API key: it runs the baseline, a controller that does nothing, so it does not solve the task.

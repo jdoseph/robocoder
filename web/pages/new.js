@@ -1,16 +1,17 @@
 // New run page (#/new), moved out of web/workbench.js (docs/WEB_FIRST.md W0c).
 // Pure move: #nr-* ids and behavior are unchanged; W4b/W4c will extend this form.
-import { sessionInfo, startLive } from "../workbench.js";
+import { noAnswerPage, startLive, withSession } from "../workbench.js";
 
 // The heading with foreman waving beside it, decorative (docs/MASCOT.md).
 const head = (el, text) => el("div", { class: "newhead" }, el("h1", {}, text), el("img", { src: "mascot/pose-waving.png", width: "104", height: "104", alt: "" }));
 
-export async function render(ctx, parsed, stale) {
-  const { el } = ctx;
-  const params = parsed.params;
+export function render(ctx, parsed, stale) {
   ctx.setNav(null);
-  const sess = await sessionInfo();
-  if (stale()) return; // the user already moved on while the session request was in flight
+  return withSession(ctx, (sess) => show(ctx, parsed.params, stale, sess), noAnswerPage(ctx, "new", "New run"));
+}
+
+function show(ctx, params, stale, sess) {
+  const { el } = ctx;
   if (!sess) {
     ctx.app.replaceChildren(el("section", { class: "card", id: "newrun" }, el("div", { id: "newrun-static" }, head(el, "Start a run"),
       el("p", { class: "notice" }, "Starting a run needs ", el("code", {}, "robocoder serve"), ". This page is read-only."),

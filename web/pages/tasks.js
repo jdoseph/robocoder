@@ -1,9 +1,8 @@
 // Tasks list (#/tasks) and task builder (#/tasks/new), docs/WEB_FIRST.md W7c.
 import { show as showScene } from "../scenes3d.js";
-import { sessionInfo } from "../workbench.js";
+import { NO_ANSWER, noAnswerPage, sessionInfo, withSession } from "../workbench.js";
 import { el, errorSummary } from "./ui.js";
 
-const NO_ANSWER = "robocoder serve did not answer. Check that it is still running, then try again.";
 const text = (...kids) => el("p", { class: "wf-placeholder-body" }, ...kids);
 const code = (s) => el("code", {}, s);
 const count = (n, what) => `${n || "no"} ${what} ${n === 1 ? "task" : "tasks"}`;
@@ -35,13 +34,13 @@ function renderList(ctx, stale) {
   ctx.app.replaceChildren(section);
   showScene(scene, "inspect");
 
-  sessionInfo().then(async (sess) => {
-    if (stale()) return;
+  withSession(ctx, async (sess) => {
     if (!sess) {
       status.textContent = "";
       actions.before(text("This page is read-only. Opened from a running server, it lists the built-in and custom tasks."), serveNote());
       return;
     }
+    status.textContent = "Loading tasks…"; // empty after a retry
     let tasks;
     try {
       // robocoder serve always sends capabilities. Specs that fake only the session do not, and have no list to ask for.
@@ -61,6 +60,9 @@ function renderList(ctx, stale) {
     status.textContent = `${count(builtin.length, "built-in")}, ${count(custom.length, "custom")}.`;
     section.classList.add("listed");
     section.append(el("div", { class: "tasks-body" }, ...group("Built-in tasks", builtin), ...group("Custom tasks", custom)));
+  }, (box) => {
+    status.textContent = "";
+    actions.before(box);
   });
 }
 
@@ -91,9 +93,11 @@ function saveJson(name, value) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
-async function renderBuilder(ctx, stale) {
-  const sess = await sessionInfo();
-  if (stale()) return; // the user already moved on while the session request was in flight
+function renderBuilder(ctx, stale) {
+  return withSession(ctx, (sess) => showBuilder(ctx, stale, sess), noAnswerPage(ctx, "tasks-new", "New task", "#/tasks", "Back to tasks"));
+}
+
+function showBuilder(ctx, stale, sess) {
   if (!sess) {
     ctx.app.replaceChildren(el("section", { class: "card solo wf-placeholder", "data-route": "tasks-new" },
       ctx.figure("neutral", "idle", 120), el("h1", {}, "New task"),

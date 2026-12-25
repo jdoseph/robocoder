@@ -200,8 +200,8 @@ export function renderNotFound({ el, app, figure }) {
     el("a", { class: "btn", href: "#/" }, "Back to runs")));
 }
 
-// `sessionInfo` (web/workbench.js) is null when the page is not served by `robocoder serve`.
-export function renderPlaceholder(ctx, parsed, sessionInfo) {
+// `withSession` (web/workbench.js) gives null when the page is not served by `robocoder serve`.
+export function renderPlaceholder(ctx, parsed, withSession) {
   const { el } = ctx;
   const p = parsed.entry.placeholder;
   const heading = typeof p.heading === "function" ? p.heading(parsed) : p.heading;
@@ -221,8 +221,8 @@ export function renderPlaceholder(ctx, parsed, sessionInfo) {
   ctx.app.replaceChildren(el("section", { class: "card solo wf-placeholder", "data-route": parsed.name }, ...kids));
   if (scene) showScene(scene, p.scene.name);
   if (p.needsServer) {
-    sessionInfo().then((sess) => {
+    withSession(ctx, (sess) => {
       if (!sess) actions.before(el("p", { class: "notice wf-serve-note" }, "Interactive actions on this page require ", el("code", {}, "robocoder serve"), "."));
-    });
+    }, (box) => actions.before(box));
   }
 }

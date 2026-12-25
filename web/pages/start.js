@@ -1,13 +1,15 @@
 // Start page (#/start, docs/WEB_FIRST.md W6b): one button that starts the keyless demo.
-import { sessionInfo, startDemo } from "../workbench.js";
+import { noAnswerPage, startDemo, withSession } from "../workbench.js";
 import { el } from "./ui.js";
 
 const DEFAULT_TASK = "cartpole_balance";
 const text = (...kids) => el("p", { class: "wf-placeholder-body" }, ...kids);
 
-export async function render(ctx, parsed, stale) {
-  const sess = await sessionInfo();
-  if (stale()) return; // the user already moved on while the session request was in flight
+export function render(ctx, parsed, stale) {
+  return withSession(ctx, (sess) => showStart(ctx, stale, sess), noAnswerPage(ctx, "start", "First run"));
+}
+
+function showStart(ctx, stale, sess) {
   const show = (...kids) => ctx.app.replaceChildren(el("section", { class: "card solo wf-placeholder", "data-route": "start" },
     ctx.figure("neutral", "idle", 120), el("h1", {}, "First run"), ...kids));
   if (!sess) {

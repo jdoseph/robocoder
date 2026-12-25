@@ -47,6 +47,15 @@ h1[tabindex="-1"]:not(.kbd-focus):focus {
   max-width: 52ch;
 }
 
+/* "The server did not answer" and its Retry button (withSession in web/workbench.js) */
+.wf-retry {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 52ch;
+}
+
 .wf-actions {
   display: flex;
   flex-wrap: wrap;
