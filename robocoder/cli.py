@@ -910,7 +910,7 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--port", type=int, default=8000, help="port (0 picks a free one)")
     p_serve.add_argument("--allow-non-loopback", action="store_true", help="DANGEROUS: bind a non-loopback address")
     p_serve.add_argument("--use-env-keys", action="store_true",
-                         help="runs started without a key use ANTHROPIC_API_KEY or OPENAI_API_KEY of this process; not with --allow-non-loopback")
+                         help="runs and model drafts (anthropic or openai drafter) without a key use ANTHROPIC_API_KEY or OPENAI_API_KEY of this process; not with --allow-non-loopback")
     p_serve.set_defaults(func=cmd_serve)
 
     p_ref = sub.add_parser("reference", help="run every reference controller")
