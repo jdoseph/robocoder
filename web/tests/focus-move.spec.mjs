@@ -20,7 +20,8 @@ async function tabToJobs(page) {
 }
 
 test.beforeEach(({ page }) => page.addInitScript(() => {
-  window.headingFocuses = 0;
+  window.headingFocuses = window.hashchanges = 0;
+  addEventListener("hashchange", () => { window.hashchanges++; });
   addEventListener("focusin", (e) => { if (e.target.matches("h1")) window.headingFocuses++; });
 }));
 
@@ -66,8 +67,22 @@ test("a link opened while the results load moves the focus to the heading of its
   await page.goto(at("#/leaderboard"));
   await tabToJobs(page);
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(/#\/jobs$/);
+  await page.waitForFunction(() => window.hashchanges === 1); // the event comes a little after the new URL
   release();
   await expect(h1(page)).toHaveText("Jobs");
   await expect(h1(page)).toBeFocused();
+});
+
+test("a link opened while the results load: Tab pressed after it keeps its focus", async ({ page }) => {
+  const release = await hold(page, "**/web/fixtures/workbench.json");
+  await page.goto(at("#/leaderboard"));
+  await tabToJobs(page);
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => window.hashchanges === 1); // the event comes a little after the new URL
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#nav-leaderboard")).toBeFocused();
+  release();
+  await expect(h1(page)).toHaveText("Jobs");
+  await expect(page.locator("#nav-leaderboard")).toBeFocused();
+  expect(await headingFocuses(page)).toBe(0);
 });

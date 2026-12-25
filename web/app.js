@@ -757,7 +757,9 @@ function clean(data) {
 
 async function main() {
   let runs;
-  const firstHash = location.hash;
+  let from = document.body; // what had focus when the first navigation started: a link, if one is opened while the results load
+  const early = () => { from = document.activeElement; };
+  addEventListener("hashchange", early);
   const mascotIn = import("./mascot.js").then((m) => {
     mascot = m;
     document.getElementById("loading")?.prepend(figure("focused", "running", 120)); // the first render replaces #loading
@@ -885,7 +887,8 @@ async function main() {
       if (document.activeElement === from) { e.preventDefault(); to.focus(); }
     }
   });
+  removeEventListener("hashchange", early);
   addEventListener("hashchange", () => render(true));
-  render(true, location.hash === firstHash ? document.body : document.activeElement); // a link may have been opened while the results loaded
+  render(true, from);
 }
 main();
