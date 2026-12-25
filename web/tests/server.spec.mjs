@@ -37,10 +37,10 @@ test("static server serves allowlisted directories only and blocks repo exposure
     expect(await rawGet(baseURL, blocked), `expected 404 for ${blocked}`).toBe(404);
   }
 
-  const linkPath = resolve(import.meta.dirname, "../.tmp-test-symlink-git-config");
-  symlinkSync(resolve(import.meta.dirname, "../../.git/config"), linkPath);
+  const linkPath = resolve(import.meta.dirname, "../tmp-test-symlink-outside");
+  symlinkSync(resolve(import.meta.dirname, "../../README.md"), linkPath);
   try {
-    expect(await rawGet(baseURL, "/web/.tmp-test-symlink-git-config")).toBe(404);
+    expect(await rawGet(baseURL, "/web/tmp-test-symlink-outside")).toBe(404);
   } finally {
     unlinkSync(linkPath);
   }

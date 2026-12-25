@@ -17,6 +17,13 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 | Real agent rounds | `robocoder run --agent claude` and `--agent agy`, results in `results/` | see LEADERBOARD.md |
 | Verification skill | `.cursor/skills/verify-robocoder/scripts/doctor.sh` | mujoco, 7 tasks (doctor fixed 2026-12-13 16:20 JST, it still expected 5), EGL render, Playwright and Chrome all OK |
 
+## Static file errors and dotfiles 2026-12-26 (lanes fix128, dotfiles)
+
+- `tests/test_serve_static_errors.py` ([#128](https://github.com/jdoseph/robocoder/issues/128), `robocoder serve`): 404 only for a missing or refused file, 403 without permission for the file or its directory, 500 for a symlink loop and other open errors. A refused path stays 404 when its file is unreadable.
+- `web/tests/server-errors.spec.mjs`: the same statuses from `web/server.mjs`, and the web app shows a load error for a 403, not "No runs yet."
+- [#132](https://github.com/jdoseph/robocoder/issues/132): `web/server.mjs` served dotfiles inside `web/`, `results/` and `docs/`. It now answers 404, as `robocoder serve` does, for a path segment that starts with a dot (also `%2e`, `.` and `..`) and for a symlink to a dotfile or into a dot-directory. Three tests in the same spec, seen failing before the change.
+- Known difference: a symlink into a directory without permission is 403 from `web/server.mjs` and can be 404 from `robocoder serve`. Neither sends the file.
+
 ## New run form and saved custom tasks 2026-12-26 (lanes w4b, tg8)
 
 - `web/tests/new-run.spec.mjs` (fake API on the static server): the plain form sends the same request as before; several tasks and trials go as a `tasks` list and the form says how many runs that is; `claude` and `agy` send no key; required fields; pressing Start twice sends one request; a 403 says that the run needs the local server; a restarted server (new CSRF token) is asked again once; a server that does not answer is named. At 1440 and 390 px, keyboard only: the error summary and its links, and a CLI run of two tasks. The static server keeps the read-only text.
