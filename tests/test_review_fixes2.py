@@ -131,9 +131,9 @@ def _pid_alive(pid: int) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    try:  # the process can exit between kill(0) and this read (exists()-then-read raced under load)
+    try:  # the process can exit after kill(0)
         fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):  # gone before the open, or between the open and the read
         return False
     return not (fields and fields[0] == "Z")
 
@@ -166,6 +166,28 @@ def _descendant_pids(root_pid: int) -> set[int]:
             seen.add(pid)
             stack.extend(children.get(pid, ()))
     return seen
+
+
+def test_pid_alive_when_process_exits_between_open_and_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    child = subprocess.Popen(["sleep", "60"])
+    raced = False
+
+    def read_text(path: Path) -> str:
+        nonlocal raced
+        assert path == Path(f"/proc/{child.pid}/stat")
+        with open(path) as f:
+            child.kill()
+            child.wait()
+            raced = True
+            return f.read()  # the kernel raises ESRCH here
+
+    try:
+        monkeypatch.setattr(Path, "read_text", read_text)
+        assert _pid_alive(child.pid) is False  # issue #131
+        assert raced
+    finally:
+        child.kill()
+        child.wait()
 
 
 def test_controller_process_kills_grandchild_on_exit(tmp_path: Path) -> None:
