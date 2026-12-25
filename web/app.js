@@ -765,8 +765,13 @@ async function main() {
   try {
     if (!dataUrl) throw new Error("data must be a same-origin relative path");
     const res = await fetch(dataUrl);
-    if (!res.ok) throw new Error(`${res.status} ${dataUrl.pathname}`);
-    runs = clean(await res.json());
+    if (res.status === 404 && !params.get("data")) { // a fresh install has no results file yet: no runs, not an error
+      runs = [];
+      document.getElementById("source").textContent = "no results/index.json";
+    } else {
+      if (!res.ok) throw new Error(`${res.status} ${dataUrl.pathname}`);
+      runs = clean(await res.json());
+    }
   } catch (e) {
     await mascotReady;
     app.replaceChildren(errorView("load-error", `Could not load results: ${e.message}`));

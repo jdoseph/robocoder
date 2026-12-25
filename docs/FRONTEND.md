@@ -95,7 +95,7 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 - When the demo has ended, the run page says what is next: a run with your own model at `#/new` (`#demo-next`).
 - Refusals are shown as text on the page: 403 (server started with `--allow-non-loopback`), 429 (queue full), any other reply, and no answer. Under the static `web/server.mjs` the page is read-only and has no demo button.
 - The empty runs page (`#no-runs`) has a "Try a demo" button that opens `#/start`; it does not start a run itself. Nothing redirects from `#/`.
-- Without a `results/index.json` every page, this one too, shows "Could not load results" instead (`web/app.js`).
+- A fresh install has no `results/index.json`: a 404 for that default file counts as no runs, on both servers, and the header says "no results/index.json" (`web/app.js`, `tests/no-results.spec.mjs`). Bad JSON, any other status, no answer, and a 404 for an explicit `?data=` show "Could not load results" on every page. Both servers also answer 404 for a file they cannot open, so that case reads as no runs.
 - Spec `tests/start.spec.mjs` (real server; the whole path at 1440 and 390 px by keyboard, refusals, reload and Stop).
 
 ### Jobs (`#/jobs`, `web/pages/jobs.js`)
