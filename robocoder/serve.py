@@ -5,8 +5,9 @@ Guards, in order, on every request: exact Host allowlist (DNS rebinding), then f
 present; for mutating routes: exact Origin, application/json, per-process CSRF token, Content-Length cap. No CORS
 headers are ever sent. Static files come only from web/, results/ and docs/ (no dotfiles, no symlinks out, no
 backslash/NUL/".."). Errors carry fixed text and never echo request data; the access log has method, path (no query)
-and status only. Runs: POST /api/runs (key only in the X-Api-Key header; one run at a time, up to 5 wait; the keyless
-scripted demo may omit the header and is refused with 403 when non-loopback is allowed),
+and status only. Runs: POST /api/runs (key only in the X-Api-Key header or, with use_env_keys, the server's
+environment; one run at a time, up to 5 wait; the scripted demo and the CLI agents take no key; when non-loopback is
+allowed, everything but one HTTP-LLM run of one task with a key in the header is refused with 403),
 GET /api/runs (job list, loopback servers only), GET /api/runs/<id> (snapshot), GET /api/runs/<id>/events (SSE with Last-Event-ID), POST /api/runs/<id>/cancel (X-Cancel-Token); see robocoder/runs.py.
 POST /api/spec/check validates a custom task spec sent in the body (robocoder/webapi.py).
 POST /api/spec/draft drafts such a spec from a plain-English goal; it calls a model only with the request's X-Api-Key.
@@ -344,14 +345,17 @@ class _Handler(BaseHTTPRequestHandler):
             from robocoder import webapi
             with webapi.NATIVE_WORK:
                 return self._export_lerobot(payload)
-        demo = payload.get("agent") == "scripted"
-        if demo and (self.server.allow_non_loopback or self.server.ip_literals_ok):
-            return self._fail(403)  # it needs no key, so anyone who can reach the port could start one
+        from robocoder.runs import RunError, is_try_out
+        if (self.server.allow_non_loopback or self.server.ip_literals_ok) and (self.server.use_env_keys or not is_try_out(payload)):
+            return self._fail(403)  # /api/session gives anyone who can reach the port the CSRF token
         keys = self.headers.get_all("X-Api-Key") or []
-        if len(keys) > 1 or not (keys or demo):
+        env_key = self.server.use_env_keys and not keys and "agent" not in payload
+        if len(keys) > 1 or not (keys or env_key or "agent" in payload):  # agents take no key
             return self._fail(400)
-        from robocoder.runs import RunError
         try:
+            if env_key:
+                from robocoder.webapi import server_env_key
+                keys = [server_env_key(payload.get("provider"))]
             run = self.server.manager.start(payload, keys[0] if keys else None)
         except RunError as exc:
             return self._json(exc.status, {"error": exc.reason})

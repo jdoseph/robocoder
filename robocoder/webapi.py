@@ -332,6 +332,12 @@ def _usable_env_key(var: str, env: Mapping[str, str] | None = None) -> bool:
     return bool(val) and len(val) <= MAX_KEY_LEN and all(33 <= ord(c) <= 126 for c in val)
 
 
+def server_env_key(provider: object) -> str:
+    """The server's own key for a provider, for `--use-env-keys` starts; "" without a usable one."""
+    var = PROVIDER_KEY_ENV.get(provider, "") if isinstance(provider, str) else ""
+    return os.environ[var] if _usable_env_key(var) else ""
+
+
 def provider_env_keys(
     *,
     use_env_keys: bool,

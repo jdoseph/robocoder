@@ -4,7 +4,9 @@ One worker at a time (MuJoCo/EGL and hide_salt_env are process-wide), backed by 
 then 429). The API key lives only on the HttpLlmAgent instance until its run completes or is cancelled: it is never
 written to disk by this module, never logged, and every event/snapshot/error that leaves the manager goes through
 redact_obj. A body with `"agent": "scripted"` is the keyless demo: the zero-action baseline, with no provider, model or
-network, on the same queue and solve() path. Events are buffered (bounded) so an SSE client can resume with
+network, on the same queue and solve() path. `"agent": "claude"` or `"agy"` starts that CLI with the host's own login, no
+API key, and the `robocoder run` defaults (jail auto, which refuses to start without bwrap, and the egress allowlist);
+neither can be changed by a request. A body may name several `tasks` and `trials`: one job runs them all in order. Events are buffered (bounded) so an SSE client can resume with
 Last-Event-ID. Runs write to .robocoder/playground_runs/<run_id>/ only, never to results/index.json.
 
 Cleanup: a new manager deletes run dirs left by an earlier process, unless another live server holds the flock on
@@ -25,6 +27,7 @@ import shutil
 import threading
 import time
 import weakref
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
@@ -32,23 +35,28 @@ from robocoder.redact import redact, redact_obj
 
 MAX_EVENTS = 2000
 MAX_ATTEMPTS = 8
+MAX_TRIALS = 8
 MAX_QUEUE = 5
 FINISHED_TTL_S = 3600.0
 CLOSE_WAIT_S = 30.0  # an evaluation sees a cancel within a step or one MuJoCo call; this only bounds a hang
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$")
 RUN_ID_RE = re.compile(r"[0-9a-f]{48}")  # secrets.token_hex(24)
-BODY_KEYS = {"task_id", "provider", "model", "max_attempts"}
-DEMO_BODY_KEYS = {"task_id", "agent", "max_attempts"}
+BODY_KEYS = {"kind", "task_id", "tasks", "trials", "max_attempts"}  # what every kind "run" body may have; by who solves it:
+HTTP_BODY_KEYS = BODY_KEYS | {"provider", "model"}
+AGENT_BODY_KEYS = {"scripted": BODY_KEYS | {"agent"}, "claude": BODY_KEYS | {"agent", "model"}, "agy": BODY_KEYS | {"agent", "model"}}
+TRY_OUT_KEYS = {"kind", "task_id", "provider", "model", "max_attempts"}
 # event type -> fields that may leave the server (solve()'s own run_id stays internal; ids here are server-minted)
 EVENT_FIELDS: dict[str, tuple[str, ...]] = {
     "queued": ("position",),
-    "run_started": ("task", "agent", "model", "max_attempts"),
+    "run_started": ("task", "tasks", "trials", "agent", "model", "max_attempts"),
+    "trial_started": ("agent", "model", "max_attempts"),
     "attempt_started": ("attempt", "call"),
     "agent_done": ("attempt", "ok", "seconds", "input_tokens", "output_tokens", "cost_usd"),
     "eval_progress": ("attempt", "seed", "passed", "score", "index", "total"),
     "eval_done": ("attempt", "passed", "seconds", "seeds"),
     "attempt_finished": ("attempt", "passed", "score", "error", "message"),
     "cancelled": ("attempts_used",),
+    "trial_finished": ("solved", "attempts_used", "stopped_reason"),
     "run_finished": ("solved", "attempts_used", "stopped_reason"),
 }
 
@@ -72,12 +80,30 @@ class RunError(Exception):
         self.status, self.reason = status, reason
 
 
+def is_try_out(payload: dict) -> bool:
+    """One HTTP-LLM run of one task: the only start a server with --allow-non-loopback accepts. Anything else, a field or
+    kind added later included, is refused there until it is listed here."""
+    return payload.get("kind", "run") == "run" and set(payload) <= TRY_OUT_KEYS
+
+
+@dataclass(frozen=True)
+class RunRequest:
+    """A validated POST /api/runs body of kind "run". `provider` is the agent name when an agent, not a provider, solves it."""
+    tasks: tuple[str, ...]
+    trials: int
+    provider: str
+    model: str
+    max_attempts: int
+
+
 class Run:
     def __init__(self, run_id: str, cancel_token: str, run_dir: Path, task: str, provider: str, model: str, max_attempts: int,
-                 *, kind: str = "run", status: str = "running", position: int | None = None) -> None:
+                 *, kind: str = "run", status: str = "running", position: int | None = None,
+                 tasks: tuple[str, ...] = (), trials: int = 1) -> None:
         self.id, self.cancel_token, self.dir = run_id, cancel_token, run_dir
         self.task, self.provider, self.model, self.max_attempts = task, provider, model, max_attempts
         self.kind = kind
+        self.tasks, self.trials = tasks or (task,), trials  # `task` is the first of them
         self.status = status  # queued | running | finished | cancelled | error
         self.position: int | None = position
         self.error: str | None = None
@@ -113,7 +139,7 @@ class Run:
     def snapshot(self) -> dict:
         with self.cond:
             return {"run_id": self.id, "kind": self.kind, "status": self.status, "position": self.position,
-                    "task": self.task, "provider": self.provider, "model": self.model, "max_attempts": self.max_attempts,
+                    "task": self.task, "tasks": list(self.tasks), "trials": self.trials, "provider": self.provider, "model": self.model, "max_attempts": self.max_attempts,
                     "error": self.error, "summary": self.summary,
                     "events": len(self.events), "last_event_id": self.next_id - 1}
 
@@ -209,39 +235,53 @@ class RunManager:
                     queued_run.push({"type": "queued", "position": idx})
 
     # --- start
-    def validate(self, payload: dict) -> tuple[str, str, str, int]:
+    def validate(self, payload: dict) -> RunRequest:
         from robocoder.agents.http_llm import ENDPOINTS
         from robocoder.tasks import TASKS
-        demo = "agent" in payload
-        if set(payload) - (DEMO_BODY_KEYS if demo else BODY_KEYS):
-            raise RunError(400, "unknown field")
-        if demo and payload["agent"] != "scripted":
+        if payload.get("kind", "run") != "run":  # the only kind so far; each new one brings its own field whitelist
+            raise RunError(400, "unknown kind")
+        agent = payload.get("agent")
+        if "agent" in payload and (not isinstance(agent, str) or agent not in AGENT_BODY_KEYS):
             raise RunError(400, "unknown agent")
-        task_id, provider, model = payload.get("task_id"), payload.get("provider"), payload.get("model")
-        attempts = payload.get("max_attempts", 1 if demo else 3)  # the scripted agent never changes its controller
-        if not isinstance(task_id, str) or task_id not in TASKS:
+        if set(payload) - (AGENT_BODY_KEYS[agent] if agent else HTTP_BODY_KEYS):
+            raise RunError(400, "unknown field")
+        if "tasks" in payload:
+            if "task_id" in payload:
+                raise RunError(400, "pass task_id or tasks, not both")
+            tasks = payload["tasks"]
+            if not isinstance(tasks, list) or not tasks:
+                raise RunError(400, "bad tasks")
+        else:
+            tasks = [payload.get("task_id")]
+        if any(not isinstance(t, str) or t not in TASKS for t in tasks):
             raise RunError(400, "unknown task")
-        if demo:
-            provider, model = "scripted", "default"  # what the snapshot shows; "scripted" is never a valid provider in a body
-        elif not isinstance(provider, str) or provider not in ENDPOINTS:
+        if len(set(tasks)) != len(tasks):
+            raise RunError(400, "bad tasks")
+        provider = agent or payload.get("provider")  # an agent name is never a valid provider in a body
+        model = payload.get("model", "default" if agent else None)
+        if not agent and (not isinstance(provider, str) or provider not in ENDPOINTS):
             raise RunError(400, "unknown provider")
-        elif not isinstance(model, str) or not MODEL_RE.fullmatch(model):
+        if not isinstance(model, str) or not MODEL_RE.fullmatch(model):
             raise RunError(400, "bad model")
+        attempts = payload.get("max_attempts", 1 if agent == "scripted" else 3)  # it never changes its controller
         if isinstance(attempts, bool) or not isinstance(attempts, int) or not 1 <= attempts <= MAX_ATTEMPTS:
             raise RunError(400, "bad max_attempts")
-        return task_id, provider, model, attempts
+        trials = payload.get("trials", 1)
+        if isinstance(trials, bool) or not isinstance(trials, int) or not 1 <= trials <= MAX_TRIALS:
+            raise RunError(400, "bad trials")
+        return RunRequest(tuple(tasks), trials, provider, model, attempts)
 
     def start(self, payload: dict, api_key: str | None) -> Run:
-        task_id, provider, model, attempts = self.validate(payload)
-        if provider == "scripted":
+        request = self.validate(payload)
+        if request.provider in AGENT_BODY_KEYS:
             if api_key:
-                raise RunError(400, "the scripted agent takes no api key")
+                raise RunError(400, f"the {request.provider} agent takes no api key")
             from robocoder.agents import make_agent
-            agent = make_agent(provider, model)
+            agent = make_agent(request.provider, request.model)  # default jail and egress, as in `robocoder run`
         else:
             from robocoder.agents.http_llm import HttpLlmAgent
             try:
-                agent = HttpLlmAgent(provider, model, api_key or "", transport=self.transport)
+                agent = HttpLlmAgent(request.provider, request.model, api_key or "", transport=self.transport)
             except ValueError:
                 raise RunError(400, "missing or malformed api key") from None
         self._expire()
@@ -256,7 +296,8 @@ class RunManager:
                 raise RunError(429, "queue is full")
             run_id = secrets.token_hex(24)
             run = Run(run_id, secrets.token_hex(24), self._base / run_id,
-                      task_id, provider, model, attempts, kind="run", status=status, position=pos)
+                      request.tasks[0], request.provider, request.model, request.max_attempts, kind="run", status=status,
+                      position=pos, tasks=request.tasks, trials=request.trials)
             try:
                 for d in (run.dir.parent.parent, run.dir.parent):  # .robocoder/ and playground_runs/: run ids are capabilities
                     d.mkdir(exist_ok=True, mode=0o700)
@@ -313,17 +354,22 @@ class RunManager:
     def _execute(self, run: Run, agent: Any) -> tuple[str, str | None, dict[str, Any] | None, list[dict]]:
         key = tuple(getattr(agent, "secrets", ()))  # the scripted agent has none
         final: list[dict] = []
+        jobs = [(task, trial) for task in run.tasks for trial in range(run.trials)]
+        many = len(jobs) > 1
+        where: dict[str, Any] = {}  # with several jobs: the task and trial that each event belongs to
+        renamed = {"run_started": "trial_started", "run_finished": "trial_finished"} if many else {}
 
         def on_event(ev: dict) -> None:
             if ev.get("type") in ("attempt_started", "agent_done"):  # solve() sends these right around the model call
                 run.in_agent_call = ev["type"] == "attempt_started"
-            fields = EVENT_FIELDS.get(ev.get("type", ""))
+            kind = renamed.get(ev.get("type", ""), ev.get("type", ""))
+            fields = EVENT_FIELDS.get(kind)
             if fields is None:
                 return
-            out = redact_obj({"type": ev["type"], **{k: ev[k] for k in fields if k in ev}}, key)
+            out = redact_obj({"type": kind, **where, **{k: ev[k] for k in fields if k in ev}}, key)
             # run_finished is held back until status and queue state have flipped: a client that reacts to it by
             # starting another run or fetching the snapshot must not see "running" or stale active_run_id
-            (final.append if ev["type"] == "run_finished" else run.push)(out)
+            (final.append if kind == "run_finished" else run.push)(out)
 
         status, error, summary = "error", None, None
         try:
@@ -331,12 +377,29 @@ class RunManager:
             if solve is None:
                 from robocoder.loop import solve
             from robocoder.tasks import TASKS
-            result = solve(TASKS[run.task], agent, run.max_attempts, run.dir / "work", results_dir=run.dir / "results",
-                           render=self.render, on_event=on_event, cancel=run.cancel)
-            summary = {"solved": result.solved, "attempts_used": result.attempts_used, "stopped_reason": result.stopped_reason}
-            status = "cancelled" if result.stopped_reason == "cancelled" else "finished"
+            if many:
+                run.push(redact_obj({"type": "run_started", "task": run.task, "tasks": list(run.tasks), "trials": run.trials,
+                                     "agent": agent.name, "model": agent.model, "max_attempts": run.max_attempts}, key))
+            rows: list[dict[str, Any]] = []
+            for task, trial in jobs:
+                if many:
+                    where.update(task=task, trial=trial)
+                result = solve(TASKS[task], agent, run.max_attempts, run.dir / "work" / (f"{task}_t{trial}" if many else ""),
+                               results_dir=run.dir / "results", render=self.render, on_event=on_event, cancel=run.cancel,
+                               **({"trial": trial} if many else {}))
+                rows.append({"task": task, "trial": trial, "solved": result.solved, "attempts_used": result.attempts_used,
+                             "stopped_reason": result.stopped_reason})
+                if result.stopped_reason == "cancelled":
+                    break  # any other incomplete trial does not stop the rest, as in `robocoder run`
+            reasons = [r["stopped_reason"] for r in rows if r["stopped_reason"] and not r["solved"]]
+            stopped = "cancelled" if "cancelled" in reasons else reasons[0] if reasons else rows[-1]["stopped_reason"]
+            summary = {"solved": all(r["solved"] for r in rows), "attempts_used": sum(r["attempts_used"] for r in rows),
+                       "stopped_reason": stopped}
+            status = "cancelled" if stopped == "cancelled" else "finished"
             if not final:
                 final.append(redact_obj({"type": "run_finished", **summary}, key))
+            if many:
+                summary["results"] = rows
         except BaseException as exc:  # never echo the exception text: it may carry request data
             error = redact(type(exc).__name__, key)
             final[:] = [{"type": "run_finished", "solved": False, "stopped_reason": "server_error"}]

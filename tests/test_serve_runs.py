@@ -462,7 +462,7 @@ def test_demo_waits_in_the_same_queue_as_llm_runs(mk):
 
 
 @pytest.mark.parametrize("body,reason", [
-    ({**DEMO, "agent": "claude"}, "unknown agent"), ({**DEMO, "agent": None}, "unknown agent"),
+    ({**DEMO, "agent": "evil"}, "unknown agent"), ({**DEMO, "agent": None}, "unknown agent"),
     ({**DEMO, "agent": ["scripted"]}, "unknown agent"), ({**BODY, "agent": "scripted"}, "unknown field"),
     ({**DEMO, "api_key": "x"}, "unknown field"), ({**DEMO, "task_id": "nope"}, "unknown task"),
     ({**DEMO, "max_attempts": 9}, "bad max_attempts"),
