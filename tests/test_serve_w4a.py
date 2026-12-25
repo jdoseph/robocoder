@@ -170,6 +170,23 @@ def test_an_incomplete_trial_does_not_stop_the_others_and_is_named_in_the_summar
     assert snap["status"] == "finished" and snap["summary"]["stopped_reason"] == "agent_error"
 
 
+def test_a_crash_keeps_the_results_of_the_trials_before_it(mk, tmp_path):
+    good = recording_solver([])
+
+    def solve(*args, trial=0, **kw):
+        if trial == 1:
+            raise RuntimeError(f"boom {CANARY}")
+        return good(*args, trial=trial, **kw)
+    srv = mk(FakeTransport())
+    srv.manager = RunManager(tmp_path, transport=FakeTransport(), solve_fn=solve)
+    _, d = start_run(srv, body={**BODY, "trials": 3})
+    snap = wait_done(srv, d["run_id"])
+    assert (snap["status"], snap["error"]) == ("error", "RuntimeError") and "CANARY" not in json.dumps(snap)
+    row = {"task": "cartpole_balance", "trial": 0, "solved": True, "attempts_used": 1, "stopped_reason": None}
+    assert snap["summary"] == {"solved": False, "attempts_used": 1, "stopped_reason": "server_error", "results": [row]}
+    assert sse(srv, d["run_id"])[-1][2] == {"type": "run_finished", "solved": False, "stopped_reason": "server_error"}
+
+
 def test_trials_really_solve_and_save_their_trial_number(mk, tmp_path):
     srv = mk(FakeTransport())
     _, d = start_run(srv, body={**MULTI, "tasks": ["cartpole_balance"], "trials": 2, "max_attempts": 1})

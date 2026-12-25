@@ -356,6 +356,7 @@ class RunManager:
         final: list[dict] = []
         jobs = [(task, trial) for task in run.tasks for trial in range(run.trials)]
         many = len(jobs) > 1
+        rows: list[dict[str, Any]] = []
         where: dict[str, Any] = {}  # with several jobs: the task and trial that each event belongs to
         renamed = {"run_started": "trial_started", "run_finished": "trial_finished"} if many else {}
 
@@ -380,7 +381,6 @@ class RunManager:
             if many:
                 run.push(redact_obj({"type": "run_started", "task": run.task, "tasks": list(run.tasks), "trials": run.trials,
                                      "agent": agent.name, "model": agent.model, "max_attempts": run.max_attempts}, key))
-            rows: list[dict[str, Any]] = []
             for task, trial in jobs:
                 if many:
                     where.update(task=task, trial=trial)
@@ -403,6 +403,9 @@ class RunManager:
         except BaseException as exc:  # never echo the exception text: it may carry request data
             error = redact(type(exc).__name__, key)
             final[:] = [{"type": "run_finished", "solved": False, "stopped_reason": "server_error"}]
+            if many:  # the trials before the crash did finish
+                summary = {"solved": False, "attempts_used": sum(r["attempts_used"] for r in rows),
+                           "stopped_reason": "server_error", "results": rows}
         return status, error, summary, final
 
     def _worker_loop(self, run: Run, box: list[Any]) -> None:
