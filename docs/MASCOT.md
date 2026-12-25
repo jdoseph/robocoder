@@ -128,7 +128,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/scenes_blende
 pytest tests/test_scenes_glb.py
 ```
 
-- **Swing-ups:** both follow the tasks' equations of motion without friction, in weaker gravity for the cart-pole. The way down is the way up played backwards. The cart pushes harder than the task's 3 N allows, so it needs fewer swings.
+- **Swing-ups:** both follow the tasks' equations of motion without friction, slowed down: the cart-pole plays in under half the real gravity, the acrobot 1.09 times slower than real. The way down is the way up played backwards. Both use more force than the tasks allow: the cart pushes harder than 3 N, so it needs fewer swings, and the elbow peaks at 8.5 N·m (limit 8).
 - **One WebGL context:** all scenes share one canvas, which moves to the view that needs it. On home the 3D foreman has a context, so the robot stays a PNG there.
 - **Live runs:** while a run started in this tab is queued or running, the robot stays a PNG. Without a GPU, loading a scene holds up the page long enough for the live status to skip an attempt.
 - **Loading:** nothing is downloaded until the picture has been in view for 1 s. Shaders compile one material at a time behind the PNG, so the page can respond in between.

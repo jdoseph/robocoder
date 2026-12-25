@@ -251,7 +251,7 @@ def acrobot_parts():
         ball(along(LINK), 0.034, "graphite", 20, 11),
     ]
     lamp = [lathe([(0.013, -0.004), (0.013, 0.002), (0.009, 0.006), (0, 0.008)], (-0.085, PIVOT[1] + 0.02, z + 0.051), (0, 0, 1), 16, "chest_light")]
-    return {"root": ("frame_mesh", frame), "goal": ("goal_mesh", goal), "link1": ("link1_mesh", upper), "link2": ("link2_mesh", lower), "light": ("status_light", lamp)}
+    return {"root": ("frame_mesh", frame), "root:goal": ("goal_mesh", goal), "link1": ("link1_mesh", upper), "link2": ("link2_mesh", lower), "light": ("status_light", lamp)}
 
 
 def acrobot():
@@ -718,7 +718,7 @@ def gantry_parts():
         return sides + [box((x, TOP + 0.002, s * deep), (2 * wide - w, 0.004, w), "eyes") for s in (-1, 1)]
 
     lamp = [lathe([(0.013, -0.004), (0.013, 0.002), (0.009, 0.006), (0, 0.008)], (0.048, beam + 0.024, 0.053), (0, 0, 1), 16, "chest_light")]
-    return {"root": ("table_mesh", table), "wall": ("wall_mesh", wall), "carriage": ("carriage_mesh", carriage), "gripper": ("gripper_mesh", gripper), **fingers,
+    return {"root": ("table_mesh", table), "root:wall": ("wall_mesh", wall), "carriage": ("carriage_mesh", carriage), "gripper": ("gripper_mesh", gripper), **fingers,
             "box": ("box_mesh", crate), "pad_left": ("pad_left_mesh", pad(-SIDE_X)), "pad_right": ("pad_right_mesh", pad(SIDE_X)), "light": ("status_light", lamp)}  # fmt: skip
 
 
@@ -851,8 +851,8 @@ def build(name, bones, meshes, clips, lamp="root"):
     bpy.context.scene.render.fps = fb.FPS
     fb.build_materials()
     armature = fb.build_rig(f"{name}_rig", bones)
-    for bone, (mesh, parts) in meshes().items():
-        assemble(mesh, parts, armature, {"light": lamp}.get(bone, bone if bone in bones else "root"))
+    for bone, (mesh, parts) in meshes().items():  # "root:wall" is a second mesh on root
+        assemble(mesh, parts, armature, {"light": lamp}.get(bone, bone.split(":")[0]))
     for bone in armature.pose.bones:
         bone.rotation_mode = "QUATERNION"
     for clip, make in clips.items():
