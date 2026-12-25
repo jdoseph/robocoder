@@ -134,7 +134,7 @@ To publish verdicts:
 2. Under "Publish new verdicts", choose the `index.json` from the `submission-verdicts` workflow artifact (or from your own verification run), or paste its text.
 3. Press "Publish verdicts". The list then shows what was published.
 
-This sends the file to `POST /api/submissions/verdicts`, which saves it unchanged as `results/verdicts/index.json`.
+This sends the text to `POST /api/submissions/verdicts`, which checks it and saves it as `results/verdicts/index.json`.
 
 - It replaces the published index; it does not merge. The artifact of a pull request has only the submissions of that pull request.
 - The server applies the checks of `robocoder leaderboard --verdicts`: an index that is malformed, over 16 MiB, not `schema_version: 1`, or that has `scope_errors` is refused with the reason, and the published one stays.

@@ -315,6 +315,14 @@ test.describe("publishing", () => {
     await expect(text(page)).toHaveValue(/schema_version/);
   });
 
+  test("a file that is not UTF-8 is refused, not repaired", async ({ page }) => {
+    await show(page);
+    const [head, tail] = JSON.stringify(index([verdict({ submission: "SPLIT" })])).split("SPLIT");
+    await file(page).setInputFiles({ name: "index.json", mimeType: "application/json", buffer: Buffer.concat([Buffer.from(head + "a"), Buffer.from([0xff]), Buffer.from(tail)]) });
+    await expect(result(page)).toHaveText("Not published: the file could not be read as UTF-8 text.");
+    await expect(text(page)).toHaveValue("");
+  });
+
   test("not offered where publishing is refused or would not change this list", async ({ page }) => {
     await page.route("**/api/session", async (r) => {
       const json = await (await r.fetch()).json();

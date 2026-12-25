@@ -120,9 +120,9 @@ function publishForm(refresh) {
     result.clearStatus();
     if (f.size > MAX_BYTES) return fail("the file is larger than 16 MB.");
     try {
-      const t = await f.text();
+      const t = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await f.arrayBuffer()); // f.text() would repair bad bytes
       if (file.files[0] === f) text.value = t;
-    } catch { fail("the file could not be read."); }
+    } catch { fail("the file could not be read as UTF-8 text."); }
   });
   const form = el("form", { id: "verdicts-publish", novalidate: true, "aria-labelledby": "verdicts-publish-title" },
     el("h3", { id: "verdicts-publish-title" }, "Publish new verdicts"),
