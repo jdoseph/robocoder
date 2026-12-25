@@ -61,6 +61,7 @@ test.describe("robocoder serve", () => {
       await expect(section.locator("h1")).toBeFocused();
       await expect(section).toContainText("needs no API key");
       await expect(section).toContainText("does not solve the task");
+      await expect(section, "no read-only note while the server runs").not.toContainText("robocoder serve");
       await expect(section.locator(".btn.primary")).toHaveText(["Try a demo"]);
       await noSideScroll(page);
       expect(posts, "opening the page starts nothing").toEqual([]);

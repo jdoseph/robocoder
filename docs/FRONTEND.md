@@ -96,7 +96,7 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 - Refusals are shown as text on the page: 403 (server started with `--allow-non-loopback`), 429 (queue full), any other reply, and no answer. Under the static `web/server.mjs` the page is read-only and has no demo button.
 - The empty runs page (`#no-runs`) has a "Try a demo" button that opens `#/start`; it does not start a run itself. Nothing redirects from `#/`.
 - Without a `results/index.json` every page, this one too, shows "Could not load results" instead (`web/app.js`).
-- Spec `tests/start.spec.mjs` (real server; 1440 and 390 px, keyboard only).
+- Spec `tests/start.spec.mjs` (real server; the whole path at 1440 and 390 px by keyboard, refusals, reload and Stop).
 
 ### Jobs (`#/jobs`, `web/pages/jobs.js`)
 
