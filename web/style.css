@@ -312,5 +312,6 @@ img, video { max-width:100% }
   #gate { grid-template-columns:1fr } #gate .meter { grid-column:1; grid-row:auto }
   .doc { padding:16px 12px; overflow-x:auto }
 }
-@media (max-width: 360px) { #top nav a { padding:8px 10px } } /* the four header links fit one row at 320 px */
+/* four links and New run: one row above 700 px, and at 390 px the nav and New run share a row */
+@media (max-width: 800px) { #top nav { gap:0 } #top nav a { padding:8px } #source:empty { display:none } }
 #result #explanation { color:var(--ink-2); font-size:15px }

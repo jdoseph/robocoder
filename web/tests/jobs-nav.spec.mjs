@@ -59,3 +59,26 @@ for (const width of [390, 320]) {
     await expect(page).toHaveURL(/#\/jobs$/);
   });
 }
+
+test("701px, just above the phone layout: the header does not scroll the page sideways", async ({ page }) => {
+  await page.setViewportSize({ width: 701, height: 844 });
+  await page.goto(at("#/jobs"));
+  await expect(current(page)).toHaveText(["Jobs"]);
+  await expect(page.locator("#source")).toHaveText("fixture data");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(701);
+});
+
+test("390px with real results: New run stays on the nav's row", async ({ page }) => {
+  // Real results have no "fixture data" label in the header.
+  await page.route("**/web/fixtures/workbench.json", async (r) => {
+    const body = await (await r.fetch()).text();
+    await r.fulfill({ contentType: "application/json", body: body.replace(/"fixture":\s*true/g, '"fixture": false') });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(at("#/jobs"));
+  await expect(current(page)).toHaveText(["Jobs"]);
+  await expect(page.locator("#source")).toBeEmpty();
+  const [n, b] = [await nav(page).boundingBox(), await page.locator("#new-run").boundingBox()];
+  expect(b.x).toBeGreaterThanOrEqual(n.x + n.width);
+  expect(b.y).toBeLessThan(n.y + n.height);
+});
