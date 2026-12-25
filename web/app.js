@@ -757,6 +757,7 @@ function clean(data) {
 
 async function main() {
   let runs;
+  const firstHash = location.hash;
   const mascotIn = import("./mascot.js").then((m) => {
     mascot = m;
     document.getElementById("loading")?.prepend(figure("focused", "running", 120)); // the first render replaces #loading
@@ -815,9 +816,12 @@ async function main() {
   let keyboard = false;
   addEventListener("keydown", () => { keyboard = true; }, true);
   addEventListener("pointerdown", () => { keyboard = false; }, true);
-  const focusH1 = () => {
+  // from: what had focus when the navigation started. If the user has moved the focus since, it stays there.
+  const focusH1 = (from) => {
     const h1 = app.querySelector("h1");
     if (!h1) return;
+    const at = document.activeElement;
+    if (at && ![document.body, from, h1].includes(at)) return;
     if (!h1.hasAttribute("tabindex")) h1.setAttribute("tabindex", "-1");
     h1.classList.toggle("kbd-focus", keyboard);
     h1.focus();
@@ -837,7 +841,7 @@ async function main() {
     if (!list.contains(document.activeElement)) drawerToggle.focus();
   };
   const drawerOpen = () => Boolean(document.getElementById("runlist")?.classList.contains("open"));
-  const render = async (moveFocus = true) => {
+  const render = async (moveFocus = true, from = document.activeElement) => {
     const my = ++gen;
     setDrawer(false);
     try {
@@ -853,7 +857,7 @@ async function main() {
         wbMod?.leave?.();
         doc(parsed.id != null ? runView(runs, parsed.id) : [el("p", {}, el("a", { href: "#/leaderboard" }, "← Leaderboard")), ...leaderboard(runs)]);
         lastPath = parsed.path;
-        if (shouldFocus) focusH1();
+        if (shouldFocus) focusH1(from);
         return;
       }
       wbMod = await import("./workbench.js");
@@ -861,7 +865,7 @@ async function main() {
       await wbMod.route(location.hash, { runs, el, figure, sameOriginUrl, dataUrl, baseUrl, agentKey, isIncomplete, bestRun, cellInfo, gate, wilson, pct, fmtDur, fmtNum, agentStats, diffView, REASON_LABELS, app, setNav, isStale: () => my !== gen, rerender: () => render(false) });
       if (my !== gen) return;
       lastPath = parsed.path;
-      if (shouldFocus) focusH1();
+      if (shouldFocus) focusH1(from);
     } catch (e) {
       if (my === gen) {
         lastPath = null;
@@ -882,6 +886,6 @@ async function main() {
     }
   });
   addEventListener("hashchange", () => render(true));
-  render(true);
+  render(true, location.hash === firstHash ? document.body : document.activeElement); // a link may have been opened while the results loaded
 }
 main();
