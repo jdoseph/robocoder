@@ -100,6 +100,9 @@ Small animated models built in Blender, shown by `web/scenes3d.js`. `show(host, 
 | `cartpole` | `#no-clip` of `cartpole_balance` | the cart moves along its rail and the pole leans into every move |
 | `reach` | `#no-clip` of `arm_reach`, `so101_reach` | the arm springs after a target that hops between four places |
 | `pick_place` | `#no-clip` of `so101_pick_place`, `so101_stack`, `so101_stack_three` | the arm carries a cube to the other side and back |
+| `biped` | `#no-clip` of `biped_balance` | a ram pushes the biped from the left, he leans and steps forward; one from the right, he steps back |
+| `push` | `#no-clip` of `block_push` | a pusher under a gantry slides a block onto the goal, goes round it and pushes it back |
+| `push_wall` | `#no-clip` of `block_push_wall` | the same clip with the wall shown: the block goes through its gap |
 
 `#no-clip` is the stage of an attempt without a video. The caption says the robot illustrates the task, not the attempt. Other tasks have no model and keep their text.
 
@@ -107,9 +110,11 @@ Small animated models built in Blender, shown by `web/scenes3d.js`. `show(host, 
 |---|---|---|
 | `web/scenes/cartpole.glb` | 64 | cart-pole, clip `balance` |
 | `web/scenes/arm.glb` | 108 | desk arm with the SO-101's joints, a cube and a target; clips `reach` and `pick_place` |
+| `web/scenes/biped.glb` | 137 | biped with the task's six joints, two rams on a rig; clip `recover` |
+| `web/scenes/push.glb` | 67 | table, gantry pusher, block, goal and a wall that `push` hides; clip `push` |
 | `web/scenes/clipboard.glb` | 27 | clipboard on foreman's bones, clip `inspect`; it moves the body from `foreman.glb`, so his model is not stored twice |
 
-`scripts/scenes_blender.py` builds all three with the materials, rig and curve fitting of `scripts/foreman_blender.py`. The same script gives the same bytes. After a change, rebuild the models, retake the posters and test:
+`scripts/scenes_blender.py` builds all five with the materials, rig and curve fitting of `scripts/foreman_blender.py`. The same script gives the same bytes. After a change, rebuild the models, retake the posters and test:
 
 ```
 blender -b --factory-startup --python-exit-code 1 --python scripts/scenes_blender.py
@@ -123,7 +128,7 @@ pytest tests/test_scenes_glb.py
 - **PNG instead of 3D:** as for the 3D foreman. A scene that fails to load leaves the other scenes working. On Tasks the PNG is the cart-pole under the 2D foreman, who hides while the 3D one shows.
 - **Still:** the loop stops off screen and in hidden tabs, and one frame never counts for more than 0.1 s.
 
-Tests: `tests/test_scenes_glb.py` (without Blender), `web/tests/scenes3d.spec.mjs`.
+Tests: `tests/test_scenes_glb.py` (without Blender), `web/tests/scenes3d.spec.mjs`, `web/tests/scenes3d-blender3.spec.mjs`.
 
 ## Where foreman is
 

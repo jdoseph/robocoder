@@ -293,6 +293,208 @@ def reach():
     }
 
 
+# --- biped on its test rig ---------------------------------------------------------------------------
+
+DECK, ANKLE_Y, THIGH, SHIN = 0.03, 0.105, 0.35, 0.34
+HIP = (0.0, ANKLE_Y + THIGH + SHIN, 0.0)
+LEG_Z, CHEST, CHEST_X = 0.105, 0.27, 0.092  # leg from the middle; chest above the hips; half its depth
+PAD_X, PAD_HALF = 0.40, 0.03  # where the pads wait
+ROD_END, SLEEVE = 0.94, 0.55  # a rod runs back into a fixed sleeve
+RAM_Y = HIP[1] - 0.045 + CHEST  # he stands with bent knees
+BIPED = {
+    "root": (None, (0.0, 0.0, 0.0)),
+    "torso": ("root", HIP),
+    "ram_left": ("root", (-PAD_X, RAM_Y, 0.0)),
+    "ram_right": ("root", (PAD_X, RAM_Y, 0.0)),
+}
+for _s, _z in (("l", LEG_Z), ("r", -LEG_Z)):
+    BIPED[f"thigh_{_s}"] = ("torso", (0.0, HIP[1], _z))
+    BIPED[f"shin_{_s}"] = (f"thigh_{_s}", (0.0, HIP[1] - THIGH, _z))
+    BIPED[f"foot_{_s}"] = (f"shin_{_s}", (0.0, ANKLE_Y, _z))
+
+
+def biped_parts():
+    """Hips, knees and ankles that bend in one plane, like the task's; two rams stand in for its two pushes."""
+    rig = [box((0, DECK / 2, 0), (2.06, DECK, 0.52), "graphite", 0.01)]
+    rig += [box((x, DECK, 0.235), (0.008, 0.004, 0.03), "shell", 0) for x in np.arange(-5, 6) * 0.12]
+    for s in (-1, 1):
+        rig += [
+            box((s * 0.88, 0.055, 0), (0.17, 0.06, 0.24), "graphite", 0.012),
+            box((s * 0.88, (RAM_Y + 0.05) / 2, 0), (0.07, RAM_Y - 0.05, 0.09), "graphite", 0.012),
+            box((s * 0.86, RAM_Y, 0), (0.20, 0.13, 0.14), "shell", 0.022),
+            rod((s * SLEEVE, RAM_Y, 0), (s * 0.80, RAM_Y, 0), 0.028, "graphite", n=20, bevel=0.004),
+            rod((s * (SLEEVE - 0.004), RAM_Y, 0), (s * (SLEEVE + 0.02), RAM_Y, 0), 0.034, "terracotta", n=24, bevel=0.005),
+        ]
+    out = {"root": ("rig_mesh", rig)}
+    for name, s in (("ram_left", -1), ("ram_right", 1)):
+        out[name] = (f"{name}_mesh", [
+            rod((s * (PAD_X + 0.02), RAM_Y, 0), (s * ROD_END, RAM_Y, 0), 0.017, "shell", n=16, bevel=0.003),
+            rod((s * (PAD_X + 0.005), RAM_Y, 0), (s * (PAD_X + 0.035), RAM_Y, 0), 0.05, "terracotta", n=24, bevel=0.007),
+            rod((s * (PAD_X - PAD_HALF), RAM_Y, 0), (s * (PAD_X + 0.012), RAM_Y, 0), 0.062, "rubber", n=24, bevel=0.012),
+        ])  # fmt: skip
+    x, y, _ = HIP
+    out["torso"] = ("torso_mesh", [
+        through(HIP, -0.062, 0.062, 0.058, "graphite", 24, 0.01),
+        box((x, y + 0.075, 0), (0.115, 0.08, 0.13), "graphite", 0.014),
+        box((x, y + 0.245, 0), (0.165, 0.28, 0.25), "shell", 0.034, 1.06),
+        box((x, y + 0.12, 0), (0.172, 0.022, 0.245), "terracotta", 0.006),
+        box((x + 0.079, y + CHEST, 0), (0.026, 0.13, 0.15), "graphite", 0.008),
+        box((x - 0.079, y + CHEST, 0), (0.026, 0.13, 0.15), "graphite", 0.008),
+        rod((x, y + 0.375, 0), (x, y + 0.408, 0), 0.045, "graphite", n=24, bevel=0.005),
+        box((x, y + 0.44, 0), (0.12, 0.07, 0.19), "shell", 0.022),
+        box((x + 0.054, y + 0.44, 0), (0.02, 0.032, 0.15), "screen", 0.006),
+    ])  # fmt: skip
+    out["light"] = ("status_light", [lathe([(0.014, -0.004), (0.014, 0.002), (0.01, 0.006), (0, 0.008)], (x, y + 0.31, 0.1285), (0, 0, 1), 16, "chest_light")])
+    for side, z in (("l", LEG_Z), ("r", -LEG_Z)):
+        hip, knee, ankle = (x, y, z), (x, y - THIGH, z), (x, ANKLE_Y, z)
+        out[f"thigh_{side}"] = (f"thigh_{side}_mesh", [
+            through(hip, -0.042, 0.042, 0.056, "graphite", 24, 0.01),
+            through(hip, -0.047, 0.047, 0.032, "terracotta", 20, 0.005),
+            box(add(hip, (0, -THIGH / 2 - 0.004, 0)), (0.092, THIGH - 0.115, 0.076), "shell", 0.02, 1.14),
+            box(add(hip, (0.047, -THIGH / 2 + 0.01, 0)), (0.012, 0.13, 0.036), "graphite", 0.004),
+            through(knee, -0.027, 0.027, 0.047, "shell", 24, 0.008),
+        ])  # fmt: skip
+        out[f"shin_{side}"] = (f"shin_{side}_mesh", [
+            through(knee, -0.041, -0.029, 0.045, "graphite", 24, 0.004),
+            through(knee, 0.029, 0.041, 0.045, "graphite", 24, 0.004),
+            through(knee, -0.046, 0.046, 0.025, "terracotta", 20, 0.004),
+            box(add(knee, (0, -SHIN / 2 - 0.012, 0)), (0.062, SHIN - 0.10, 0.074), "graphite", 0.014, 1.15),
+            box(add(knee, (0.03, -SHIN / 2 - 0.005, 0)), (0.024, 0.17, 0.056), "shell", 0.009),
+            through(ankle, -0.024, 0.024, 0.033, "graphite", 20, 0.006),
+        ])  # fmt: skip
+        out[f"foot_{side}"] = (f"foot_{side}_mesh", [
+            box((x, DECK + 0.011, z), (0.27, 0.022, 0.108), "rubber", 0.006),
+            box((x, DECK + 0.034, z), (0.25, 0.03, 0.096), "shell", 0.011, 0.86),
+            *(box(add(ankle, (0, -0.012, s * 0.034)), (0.06, 0.082, 0.014), "graphite", 0.006) for s in (-1, 1)),
+            through(ankle, -0.045, 0.045, 0.017, "terracotta", 16, 0.003),
+        ])  # fmt: skip
+    return out
+
+
+def recover():
+    """Pushed from the left he leans, bends his knees and steps forward; pushed from the right he steps back."""
+    c = Clip(9.6, True)
+    first, second = 1.3, 6.1
+    pushed = c.keys((0, 0), (first, 0), (first + 0.3, 1), (second, 1), (second + 0.3, 0), (c.seconds, 0), soft=0.05)
+    lean = -20 * c.lag(pushed, 0.62, 0.42) + 0.5 * c.wave(3)  # away from the push, a little too far back, upright
+    hips = -0.065 + 0.13 * c.keys((0, 0), (first + 0.05, 0), (first + 0.95, 1), (second + 0.05, 1), (second + 0.95, 0), (c.seconds, 0), soft=0.08)
+    hips = hips + 0.6 * c.lag(hips, 1.1, 0.5) + 0.004 * c.wave(5, 0.2)
+    dips = [(t0 + t, v) for t0 in (first, second) for t, v in ((0.1, 0), (0.5, 1), (0.8, 0.8), (1.6, 0))]
+    drop = 0.045 + 0.035 * c.keys((0, 0), *dips, (c.seconds, 0), soft=0.07) + 0.003 * c.wave(4)
+    # The far foot steps between 0.13 behind and 0.13 in front of the near one.
+    on, off = first + 0.35, second + 0.35
+    step = -0.13 + 0.26 * c.keys((0, 0), (on, 0), (on + 0.45, 1), (off, 1), (off + 0.45, 0), (c.seconds, 0), soft=0.03)
+    lift = c.keys((0, 0), (on, 0), (on + 0.22, 1), (on + 0.45, 0), (off, 0), (off + 0.22, 1), (off + 0.45, 0), (c.seconds, 0), soft=0.03)
+    curves = {("torso", "location"): place(c, x=hips, y=-drop), ("torso", "rotation_quaternion"): spin(c, z=-lean)}
+    for side, x, y in (("l", 0 * step, 0 * lift), ("r", step, 0.055 * lift)):
+        out, down = x - hips, HIP[1] - drop - (ANKLE_Y + y)
+        d = np.hypot(out, down)
+        assert d.max() < THIGH + SHIN - 0.002, "a leg is too short"
+        thigh = np.degrees(np.arctan2(out, down) + np.arccos((THIGH**2 + d**2 - SHIN**2) / (2 * THIGH * d)))
+        knee = np.degrees(np.arccos((THIGH**2 + SHIN**2 - d**2) / (2 * THIGH * SHIN))) - 180
+        curves["thigh_" + side, "rotation_quaternion"] = spin(c, z=thigh + lean)
+        curves["shin_" + side, "rotation_quaternion"] = spin(c, z=knee)
+        curves["foot_" + side, "rotation_quaternion"] = spin(c, z=-thigh - knee)
+    chest = hips + CHEST * np.sin(np.radians(lean))
+    for name, s, t in (("ram_left", 1, first), ("ram_right", -1, second)):
+        reach = c.keys((0, 0), (t - 0.55, 0), (t + 0.22, 1), (t + 0.38, 1), (t + 1.25, 0), (c.seconds, 0), soft=0.05)
+        gap = s * chest - CHEST_X - PAD_HALF + PAD_X  # from the waiting pad to his chest
+        stroke = c.soften(np.minimum(0.42 * reach, gap), 0.02)  # never into him
+        assert stroke.max() < ROD_END - SLEEVE - 0.02, "the rod leaves its sleeve"
+        curves[name, "location"] = place(c, x=s * stroke)
+    return c, curves
+
+
+# --- block push: a planar pusher under a gantry -------------------------------------------------------
+
+TOP, BEAM_Y = 0.12, 0.56  # table top, gantry beam
+BLOCK, BLOCK_Y, BALL = 0.17, 0.10, 0.042
+LINE = 12.0  # degrees between the pushing line and the beam
+FAR = 0.40  # the block goes from -FAR to FAR along that line
+PUSH = {
+    "root": (None, (0.0, 0.0, 0.0)),
+    "bridge": ("root", (0.0, TOP, 0.0)),
+    "carriage": ("bridge", (0.0, BEAM_Y, 0.0)),
+    "block": ("root", (0.0, TOP + BLOCK_Y / 2, 0.0)),
+    "goal": ("root", (0.0, TOP, 0.0)),
+    "wall": ("root", (0.0, TOP, 0.0)),
+}
+GAP = 0.31
+
+
+def push_parts():
+    table = [box((0, TOP - 0.025, 0), (1.80, 0.05, 1.10), "shell", 0.014), box((0, TOP - 0.062, 0), (1.70, 0.03, 1.0), "graphite", 0.006)]
+    table += [box((x, 0.025, z), (0.10, 0.05, 0.10), "rubber", 0.012) for x in (-0.76, 0.76) for z in (-0.42, 0.42)]
+    for s in (-1, 1):
+        table.append(box((s * 0.82, TOP + 0.014, 0), (0.05, 0.028, 1.04), "graphite", 0.007))
+        table += [box((s * 0.82, TOP + 0.022, z), (0.066, 0.044, 0.03), "terracotta", 0.008) for z in (-0.52, 0.52)]
+    bridge = [box((0, BEAM_Y, 0), (1.60, 0.055, 0.055), "graphite", 0.008), box((0, BEAM_Y, 0.029), (1.46, 0.012, 0.008), "shell", 0.002)]
+    for s in (-1, 1):
+        bridge += [
+            box((s * 0.82, TOP + 0.055, 0), (0.09, 0.06, 0.17), "shell", 0.016),
+            box((s * 0.82, (TOP + BEAM_Y) / 2 + 0.03, 0), (0.05, BEAM_Y - TOP - 0.03, 0.07), "shell", 0.013),
+            box((s * 0.82, BEAM_Y, 0), (0.08, 0.09, 0.09), "graphite", 0.012),
+            across((s * 0.82, BEAM_Y, 0), 0.047, 0.026, "terracotta", 20, 0.004),
+        ]
+    foot = (0.0, TOP + BALL + 0.006, 0.0)
+    carriage = [
+        box((0, BEAM_Y, 0), (0.15, 0.11, 0.12), "shell", 0.022),
+        rod((0, BEAM_Y - 0.05, 0), (0, BEAM_Y - 0.085, 0), 0.036, "graphite", n=24, bevel=0.005),
+        rod((0, BEAM_Y - 0.075, 0), (0, BEAM_Y - 0.09, 0), 0.041, "terracotta", n=24, bevel=0.004),
+        rod((0, BEAM_Y - 0.08, 0), add(foot, (0, 0.03, 0)), 0.0155, "graphite", n=16, bevel=0.003),
+        ball(foot, BALL, "rubber", 24, 13),
+    ]
+    block = [box((0, TOP + BLOCK_Y / 2 + 0.001, 0), (BLOCK, BLOCK_Y, BLOCK), "terracotta", 0.012)]
+    half, w = BLOCK / 2 + 0.028, 0.014  # a frame, so it stays visible round the block that stands on it
+    goal = [box((s * half, TOP + 0.002, 0), (w, 0.004, 2 * half + w), "eyes") for s in (-1, 1)]
+    goal += [box((0, TOP + 0.002, s * half), (2 * half - w, 0.004, w), "eyes") for s in (-1, 1)]
+    deep = 0.5 - GAP / 2
+    wall = []
+    for s in (-1, 1):
+        z = s * (GAP / 2 + deep / 2)
+        wall += [box((0, TOP + 0.05, z), (0.055, 0.10, deep), "graphite", 0.008), box((0, TOP + 0.103, z), (0.061, 0.012, deep + 0.004), "shell", 0.004)]
+    lamp = [lathe([(0.013, -0.004), (0.013, 0.002), (0.009, 0.006), (0, 0.008)], (0.045, BEAM_Y + 0.022, 0.06), (0, 0, 1), 16, "chest_light")]
+    return {"root": ("table_mesh", table), "bridge": ("bridge_mesh", bridge), "carriage": ("carriage_mesh", carriage), "block": ("block_mesh", block),
+            "goal": ("goal_mesh", goal), "wall": ("wall_mesh", wall), "light": ("status_light", lamp)}  # fmt: skip
+
+
+def push():
+    """Pushes the block onto the goal; the goal moves to the other side, the pusher goes round and pushes it back.
+    The second half is the first one turned by 180 degrees. With the wall shown, the line runs through its gap."""
+    c = Clip(9.6, True)
+    half, touch = c.seconds / 2, BLOCK / 2 + BALL
+    n = round(half * fb.FPS)
+
+    def twice(stops, sign=-1):
+        return [*stops[:-1], *((t + half, sign * v) for t, v in stops)]
+
+    behind = -FAR - touch
+    along = c.keys(*twice([(0, behind - 0.05), (0.35, behind), (0.5, behind), (2.85, FAR - touch), (3.0, FAR - touch), (3.35, FAR - touch - 0.06), (3.65, FAR - touch - 0.05), (4.5, FAR + touch + 0.05), (half, FAR + touch + 0.05)]), soft=0.045)
+    aside = c.keys(*twice([(0, 0), (3.05, 0), (3.75, 0.215), (3.95, 0.215), (4.65, 0), (half, 0)]), soft=0.06)
+    block = np.maximum(along[: n + 1] + touch, -FAR)
+    block = np.minimum(np.maximum.accumulate(block), FAR)  # the ball never pulls
+    block = np.concatenate([block, -block[1:]])
+    block[-1] = block[0]
+    goal = c.keys(*twice([(0, FAR), (3.35, FAR), (4.3, -FAR), (half, -FAR)]), soft=0.06)
+    veer = 2.5 * c.keys(*twice([(0, 0), (0.5, 0), (1.2, 1), (2.1, -1), (2.85, 0), (half, 0)], 1), soft=0.08)  # sliding is never quite straight
+    u = np.radians(LINE)
+
+    def on_line(a, b=0.0):
+        return a * cos(u) + b * sin(u), -a * sin(u) + b * cos(u)  # x, z
+
+    x, z = on_line(along, aside)
+    bx, bz = on_line(block)
+    gx, gz = on_line(goal)
+    return c, {
+        ("bridge", "location"): place(c, z=z),
+        ("carriage", "location"): place(c, x=x),
+        ("block", "location"): place(c, x=bx, z=bz),
+        ("block", "rotation_quaternion"): spin(c, y=LINE + veer),
+        ("goal", "location"): place(c, x=gx, z=gz),
+        ("goal", "rotation_quaternion"): spin(c, y=LINE),
+    }
+
+
 # --- foreman's clipboard: a prop for his claw and a clip for the bones of web/mascot/foreman.glb --------------
 
 GRIP = (fb.WRIST[0], fb.WRIST[1] - 0.15, 0.0)
@@ -383,13 +585,13 @@ def mend_turns(path):
 # --- files ----------------------------------------------------------------------------------------
 
 
-def build(name, bones, meshes, clips):
+def build(name, bones, meshes, clips, lamp="root"):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.scene.render.fps = fb.FPS
     fb.build_materials()
     armature = fb.build_rig(f"{name}_rig", bones)
     for bone, (mesh, parts) in meshes().items():
-        assemble(mesh, parts, armature, {"light": "cart" if "cart" in bones else "root"}.get(bone, bone))
+        assemble(mesh, parts, armature, {"light": lamp}.get(bone, bone))
     for bone in armature.pose.bones:
         bone.rotation_mode = "QUATERNION"
     for clip, make in clips.items():
@@ -401,8 +603,10 @@ def build(name, bones, meshes, clips):
 
 def main():
     OUT.mkdir(exist_ok=True)
-    build("cartpole", CARTPOLE, cartpole_parts, {"balance": balance})
+    build("cartpole", CARTPOLE, cartpole_parts, {"balance": balance}, "cart")
     build("arm", ARM, arm_parts, {"pick_place": pick_place, "reach": reach})
+    build("biped", BIPED, biped_parts, {"recover": recover}, "torso")
+    build("push", PUSH, push_parts, {"push": push}, "carriage")
     build("clipboard", CLIPBOARD, clipboard_parts, {"inspect": clipboard_curves})
 
 
