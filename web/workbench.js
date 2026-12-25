@@ -277,8 +277,10 @@ function jobList(l, attempts) {
   });
 }
 const solvedText = ({ jobs }) => `solved ${jobs.some((j) => j.status === "ended") ? "at least " : ""}${jobs.filter((j) => j.status === "solved").length} of ${jobs.length} trials`;
-// The attempt under way, with several trials: its number within its trial, and that trial.
-const nowAt = (l) => ({ attempt: Math.max(1, l.attempts.findLast((a) => a.job === l.job)?.attempt ?? 1), name: jobName(l, Math.max(0, l.job)) });
+// What cut a run of several trials short. A trial that fails by itself does not: the others still run.
+const cutText = (v) => (v.status === "cancelled" ? "stopped" : v.live.stopped_reason === "server_error" ? "stopped early" : "");
+// The attempt under way, with several trials: its number within its trial, and that trial, which may have just ended.
+const nowAt = (l) => ({ ended: Boolean(l.ends[l.job]), attempt: Math.max(1, l.attempts.findLast((a) => a.job === l.job)?.attempt ?? 1), name: jobName(l, Math.max(0, l.job)) });
 const queueText = (v) => (v.position == null ? "starting" : `queued, position ${v.position}`);
 const upper = (s) => (s.startsWith("trial ") ? `T${s.slice(1)}` : s); // "Trial 1 of 2", but a task name stays as it is
 const label = (v) => (v.model && v.model !== "default" ? `${v.agent} (${v.model})` : v.agent);
@@ -354,7 +356,7 @@ function liveBlock(el, r) {
     const waiting = r.status === "queued";
     dot.className = waiting ? "mark-wait" : "dot";
     const now = isMany(r) && !waiting ? nowAt(r) : null;
-    set(strong, now ? `${upper(now.name)}: attempt ${now.attempt} is running.` : !waiting ? `Attempt ${Math.max(1, r.attempts.length)} is running.` : r.position == null ? "Starting." : `Queued, position ${r.position}.`);
+    set(strong, now?.ended ? `${upper(now.name)} has ended.` : now ? `${upper(now.name)}: attempt ${now.attempt} is running.` : !waiting ? `Attempt ${Math.max(1, r.attempts.length)} is running.` : r.position == null ? "Starting." : `Queued, position ${r.position}.`);
     set(step, r.stopping ? "Stopping…" : r.phase === "lost" ? "Lost the connection to the server."
       : waiting ? (r.position == null ? "Waiting for the server…" : "It starts when the runs ahead of it end.")
       : r.phase === "evaluating" ? "Running seeds in the sandbox…" : r.phase === "writing" ? "The agent is writing the controller…" : "Waiting for the next attempt…");
@@ -427,8 +429,9 @@ function runScreen(ctx, id, params) {
   const mark = (v) => v.status === "running" ? el("span", { class: "mark-run", role: "img", "aria-label": "Running" })
     : v.status === "queued" ? el("span", { class: "mark-wait", role: "img", "aria-label": v.position == null ? "Starting" : "Queued" })
     : v.status === "solved" ? el("span", { class: "mark-ok", role: "img", "aria-label": "Solved" }, "✓") : el("span", { class: "mark-bad", role: "img", "aria-label": "Failed" }, "×");
-  const stateText = (v) => v.live?.phase === "lost" && isActive(v) ? "connection lost" : v.jobs && v.status === "running" ? `${nowAt(v.live).name}, attempt ${nowAt(v.live).attempt} of ${v.max}`
-    : v.jobs && v.status !== "queued" ? solvedText(v) : v.status === "running" ? `attempt ${Math.max(1, v.attempts.length)} of ${v.max}` : v.status === "queued" ? queueText(v)
+  const nowText = ({ ended, name, attempt }, max) => (ended ? `${name} has ended` : `${name}, attempt ${attempt} of ${max}`);
+  const stateText = (v) => v.live?.phase === "lost" && isActive(v) ? "connection lost" : v.jobs && v.status === "running" ? nowText(nowAt(v.live), v.max)
+    : v.jobs && v.status !== "queued" ? [cutText(v), solvedText(v)].filter(Boolean).join(", ") : v.status === "running" ? `attempt ${Math.max(1, v.attempts.length)} of ${v.max}` : v.status === "queued" ? queueText(v)
     : v.status === "solved" ? `solved in ${v.saved ? v.saved.attempts_used : v.attempts.length}` : v.status === "error" ? "stopped early" : v.status === "cancelled" ? "stopped" : "failed";
   const rows = (vs) => vs.map((v) => el("li", {}, el("a", { href: runHref(v.id), ...(v.id === cur.id ? { "aria-current": "true" } : {}) },
     mark(v), el("span", { class: "task" }, v.task), el("span", { class: "sub" }, `${label(v)}, ${stateText(v)}`))));
@@ -444,8 +447,9 @@ function runScreen(ctx, id, params) {
   const at = cur.attempts.find((a) => a.key === sel) || null;
 
   const finished = !isActive(cur);
-  const titleLine = cur.jobs && cur.status === "running" ? `${label(cur)} is on attempt ${nowAt(cur.live).attempt} of ${cur.max} (${nowAt(cur.live).name}).`
-    : cur.jobs && finished ? `${label(cur)} ${cur.status === "cancelled" ? "was stopped. It " : ""}${solvedText(cur)}.`
+  const now = cur.jobs && nowAt(cur.live);
+  const titleLine = now && cur.status === "running" ? `${label(cur)} ${now.ended ? `has finished ${now.name}` : `is on attempt ${now.attempt} of ${cur.max} (${now.name})`}.`
+    : now && finished ? `${label(cur)} ${{ stopped: "was stopped. It ", "stopped early": "stopped early. It " }[cutText(cur)] ?? ""}${solvedText(cur)}.`
     : cur.status === "running" ? `${label(cur)} is ${cur.attempts.length >= cur.max ? "on its last attempt" : `on attempt ${Math.max(1, cur.attempts.length)} of ${cur.max}`}.`
     : cur.status === "queued" ? `${label(cur)} is ${queueText(cur)}.`
     : cur.status === "solved" ? `${label(cur)} solved the task on attempt ${cur.saved ? cur.saved.attempts_used : cur.attempts.length}.`

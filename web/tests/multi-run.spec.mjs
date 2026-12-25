@@ -112,6 +112,32 @@ test("a trial that ended without a verdict reads stopped while the next one runs
   await expect(strip(page).locator(".trial-name")).toHaveText([/stopped early$/, /trial 2 of 2: stopped$/, /not started$/, /not started$/]);
 });
 
+test("a run that a server error or Stop cut short says so, next to the trials it solved", async ({ page }) => {
+  const { push } = await open(page);
+  const sub = page.locator("#runlist a[aria-current=true] .sub");
+  await push(started, ...trial(A0, [true], SOLVED), ["trial_started", A1], ["attempt_started", { ...A1, attempt: 1 }], ["run_finished", { solved: false, stopped_reason: "server_error" }]);
+  await expect(line(page)).toHaveText("claude stopped early. It solved 1 of 4 trials.");
+  await expect(sub).toHaveText("claude, stopped early, solved 1 of 4 trials");
+  await expect(strip(page).locator(".trial-name")).toHaveText([/solved$/, /stopped early$/, /not started$/, /not started$/]);
+});
+
+test("a run cancelled while it waited reads stopped, with no trial started", async ({ page }) => {
+  const { push } = await open(page, { status: "queued", position: 1 });
+  await expect(line(page)).toHaveText("claude is queued, position 1.");
+  await push(["cancelled", { attempts_used: 0 }], ["run_finished", { solved: false, attempts_used: 0, stopped_reason: "cancelled" }]);
+  await expect(line(page)).toHaveText("claude was stopped. It solved 0 of 4 trials.");
+  await expect(page.locator("#runlist a[aria-current=true] .sub")).toHaveText("claude, stopped, solved 0 of 4 trials");
+  await expect(strip(page).locator(".trial-name")).toHaveText(Array(4).fill(/not started$/));
+});
+
+test("between two trials nothing is called running", async ({ page }) => {
+  const { push } = await open(page);
+  await push(started, ...trial(A0, [false, true], SOLVED));
+  await expect(line(page)).toHaveText("claude has finished arm_reach, trial 1 of 2.");
+  await expect(page.locator("#live strong")).toHaveText("arm_reach, trial 1 of 2 has ended.");
+  await expect(page.locator("#runlist a[aria-current=true] .sub")).toHaveText("claude, arm_reach, trial 1 of 2 has ended");
+});
+
 test("after a reload that lost the oldest events, a past trial is not called not started", async ({ page }) => {
   const { push } = await open(page); // the server keeps the last 2000 events
   await push(["attempt_finished", { ...A1, attempt: 1, passed: false }], ["attempt_started", { ...A1, attempt: 2 }]);
@@ -140,6 +166,8 @@ test("many trials scroll in their own box: the running one is in view, and focus
   await expect(tiles(page, /^block_push, trial 1 of 8/).first()).toHaveAttribute("aria-label", "Attempt 1, failed, showing");
   await expect(first).toBeFocused();
   expect(await strip(page).evaluate((n) => n.scrollTop)).toBe(top);
+  // the 3 px focus ring with its 2 px offset fits between a tile and the edge that cuts it off
+  expect(await first.evaluate((n) => n.getBoundingClientRect().left - document.querySelector("#strip").getBoundingClientRect().left)).toBeGreaterThanOrEqual(5);
   await strip(page).focus();
   await expect(strip(page)).toBeFocused(); // the keyboard can scroll it
   await noSideScroll(page);

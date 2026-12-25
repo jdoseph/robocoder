@@ -658,8 +658,8 @@ h1[tabindex="-1"]:not(.kbd-focus):focus {
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   max-height: min(340px, 45vh);
-  margin: -4px;
-  padding: 4px;
+  margin: -6px;
+  padding: 6px; /* room for the focus ring of the tiles at the edge */
   overflow-y: auto;
 }
 
