@@ -69,9 +69,11 @@ function renderList(ctx, stale) {
 
 // ---- #/tasks/new
 // POST with a fresh CSRF token, so a restarted server does not refuse a page that was open before.
-async function post(path, body, key) {
+// check(session) may throw to send nothing.
+async function post(path, body, key, check) {
   const sess = await sessionInfo();
   if (!sess) throw new Error(NO_ANSWER);
+  check?.(sess);
   let res, reply = null;
   try {
     res = await fetch(path, {
@@ -118,8 +120,8 @@ function showBuilder(ctx, stale, sess) {
   const drafter = el("select", {}, option("", "Keywords (no API key)"), ...llms.map((p) => option(p, `${p} model`)));
   const key = el("input", { type: "password", autocomplete: "off" });
   const model = el("input", { type: "text", autocomplete: "off", spellcheck: "false" });
-  const llmFields = el("div", { class: "task-llm", hidden: true },
-    field("task-key", "API key", key, "Kept in this tab only and sent in a request header with each draft. Never saved."),
+  const keyField = field("task-key", "API key", key, " ");
+  const llmFields = el("div", { class: "task-llm", hidden: true }, keyField,
     field("task-model", "Model", model, "Leave empty for the default model."));
   const errors = errorSummary({ id: "task-errors" });
   const status = el("p", { class: "muted", role: "status" });
@@ -131,9 +133,19 @@ function showBuilder(ctx, stale, sess) {
     field("task-drafter", "Drafted by", drafter, "Keywords read directions, points, distances and times. A model reads freer text."),
     llmFields,
     el("div", {}, el("button", { type: "submit", class: "btn primary" }, "Draft task")));
+  // Drafters the server has a key for (robocoder serve --use-env-keys): booleans only, the key itself never comes here.
+  let envKeys = sess.env_keys;
+  const serverKey = () => envKeys?.[drafter.value] === true;
+  const showKey = () => {
+    key.required = Boolean(drafter.value) && !serverKey();
+    keyField.querySelector(".muted").textContent = (serverKey() ? "Optional: without a key here, the draft uses the server's key. A key you enter is kept" : "Kept")
+      + " in this tab only and sent in a request header with each draft. Never saved.";
+  };
+  showKey();
   drafter.addEventListener("change", () => {
     llmFields.hidden = !drafter.value;
     key.value = model.value = ""; // they belong to the other provider
+    showKey();
   });
 
   let busy = false; // not `disabled`, which would drop keyboard focus
@@ -181,14 +193,19 @@ function showBuilder(ctx, stale, sess) {
     if (busy) return;
     const missing = [];
     if (!goal.value.trim()) missing.push({ fieldId: goal.id, message: "Enter a goal" });
-    if (drafter.value && !key.value.trim()) missing.push({ fieldId: key.id, message: "Enter an API key" });
-    else if (drafter.value && !/^[!-~]+$/.test(key.value.trim())) missing.push({ fieldId: key.id, message: "Copy the API key again: it has a space or a character that keys do not have" });
+    if (drafter.value && !key.value.trim() && !serverKey()) missing.push({ fieldId: key.id, message: "Enter an API key" });
+    else if (drafter.value && !/^[!-~]*$/.test(key.value.trim())) missing.push({ fieldId: key.id, message: "Copy the API key again: it has a space or a character that keys do not have" });
     if (missing.length) { errors.setErrors(missing); return; }
     const asked = goal.value.trim();
     const body = { goal: asked, ...(rig.value && { rig: rig.value }), ...(drafter.value && { drafter: drafter.value }), ...(model.value.trim() && { model: model.value.trim() }) };
+    const typed = drafter.value && key.value.trim();
     preview.hidden = true;
     work("Drafting the task…", async () => {
-      const { sess: now, reply } = await post("/api/spec/draft", body, drafter.value && key.value.trim());
+      const { sess: now, reply } = await post("/api/spec/draft", body, typed, (fresh) => {
+        envKeys = fresh.env_keys;
+        showKey();
+        if (body.drafter && !typed && envKeys?.[body.drafter] !== true) throw new Error(`The server was restarted and has no key for ${body.drafter} now. Enter your API key, then try again.`);
+      });
       const button = el("button", { type: "button", class: "btn primary" }, "Confirm");
       button.addEventListener("click", () => confirm(reply));
       const fact = (name, ...value) => [el("dt", {}, name), el("dd", {}, ...value)];
