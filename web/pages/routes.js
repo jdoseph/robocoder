@@ -6,6 +6,7 @@ import { show as showScene } from "../scenes3d.js";
 
 export const NAV_ENTRIES = [
   { id: "nav-runs", nav: "runs", href: "#/", label: "Runs" },
+  { id: "nav-jobs", nav: "jobs", href: "#/jobs", label: "Jobs" },
   { id: "nav-leaderboard", nav: "leaderboard", href: "#/leaderboard", label: "Leaderboard" },
   { id: "nav-tasks", nav: "tasks", href: "#/tasks", label: "Tasks" },
 ];
@@ -44,14 +45,14 @@ export const ROUTES = [
   {
     name: "jobs",
     pattern: /^\/jobs\/?$/,
-    nav: null,
+    nav: "jobs",
     title: "Jobs — robocoder",
     load: () => import("./jobs.js"),
   },
   {
     name: "job",
     pattern: /^\/job\/(.+?)\/?$/,
-    nav: null,
+    nav: "jobs",
     title: ({ id }) => `Job ${id} — robocoder`,
     load: null,
     placeholder: {
