@@ -1,5 +1,5 @@
 """Payloads for `robocoder serve`: `/api/tasks`, `/api/agents`, `/api/health`, session capabilities, `POST /api/spec/check`,
-`POST /api/spec/draft`, `POST /api/spec/approve` and `POST /api/export/lerobot`.
+`POST /api/spec/draft`, `POST /api/spec/approve`, `POST /api/export/lerobot` and `POST /api/submissions/verdicts`.
 
 Everything returned here is safe to send to a same-origin browser page: no secret values, no environment variable
 contents, and no host filesystem paths (binary paths, TOML file paths, or spec registry paths).
@@ -30,6 +30,7 @@ from robocoder.customtasks import (
     REGISTRY_SUBDIR,
     CustomTaskError,
     _read_entry,
+    _write_entry,
     custom_name,
     load_registered,
     register_spec,
@@ -41,6 +42,7 @@ from robocoder.redact import redact, redact_bytes, redact_obj
 from robocoder.runs import MODEL_RE
 from robocoder.spec import CustomTaskSpec, SpecError, _menagerie_robot, render_english, spec_hash, validate_gate
 from robocoder.specdraft import DEFAULT_MODELS, KEY_ENV, DraftError, draft
+from robocoder.submissions import parse_verdicts_index
 from robocoder.tasks import TASKS, ladder
 from robocoder.types import TaskSpec
 
@@ -537,6 +539,28 @@ def spec_approve_response(root: Path, payload: dict[str, Any]) -> tuple[int, dic
         if dir_fd is not None:
             os.close(dir_fd)
     return 200, {"task_id": name, "spec_hash": confirmed}
+
+
+def publish_verdicts_response(root: Path, raw: bytes) -> tuple[int, dict[str, Any]]:
+    """(status, payload) for `POST /api/submissions/verdicts`; the body is the verdicts index itself.
+
+    An index that `robocoder leaderboard --verdicts` accepts replaces `root/results/verdicts/index.json`, byte for byte.
+    """
+    try:
+        count = len(parse_verdicts_index(raw))
+    except ValueError as exc:
+        return 400, {"error": redact(str(exc))[:300]}
+    dir_fd = _open_subdir_nofollow(Path(root), ("results", "verdicts"), create=True)
+    try:
+        if dir_fd is None:
+            raise OSError("results/verdicts cannot be opened")
+        _write_entry(dir_fd, "index.json", raw.decode("utf-8"))
+    except (CustomTaskError, OSError):  # fixed text: the real one may have a path
+        return 500, {"error": "the verdicts could not be saved in results/verdicts on the server"}
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+    return 200, {"published": count}
 
 
 def spec_draft_response(payload: dict[str, Any], keys: list[str], transport: Transport | None = None, *,

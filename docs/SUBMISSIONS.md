@@ -126,9 +126,22 @@ robocoder leaderboard --submissions-dir submissions --verdicts verdicts/index.js
 
 ## Verdicts in the Web Viewer
 
-The leaderboard page (`#/leaderboard`) ends with an "Outside submissions" section (`web/pages/submissions.js`). "Show verdicts" lists each submission's name, agent, model, task and status, with the reasons for each rejected one. It is read-only and does not change the ranking.
+The leaderboard page (`#/leaderboard`) ends with an "Outside submissions" section (`web/pages/submissions.js`). "Show verdicts" lists each submission's name, agent, model, task and status, with the reasons for each rejected one. It does not change the ranking.
 
-To publish verdicts, put the `index.json` at `results/verdicts/index.json`. The viewer looks for `verdicts/index.json` next to the results file it loaded, so with `?data=<dir>/index.json` it reads `<dir>/verdicts/index.json`. Nothing writes that file for you: copy it from the `submission-verdicts` workflow artifact, or write it with `write_verdicts_index` in `robocoder/submissions.py`. Without it, the section says that no verdicts are published.
+To publish verdicts:
+
+1. Start `robocoder serve`, open the leaderboard page and press "Show verdicts".
+2. Under "Publish new verdicts", choose the `index.json` from the `submission-verdicts` workflow artifact (or from your own verification run), or paste its text.
+3. Press "Publish verdicts". The list then shows what was published.
+
+This sends the file to `POST /api/submissions/verdicts`, which saves it unchanged as `results/verdicts/index.json`.
+
+- It replaces the published index; it does not merge. The artifact of a pull request has only the submissions of that pull request.
+- The server applies the checks of `robocoder leaderboard --verdicts`: an index that is malformed, over 16 MiB, not `schema_version: 1`, or that has `scope_errors` is refused with the reason, and the published one stays.
+- It is loopback only. The form is not shown on a static server, with `--allow-non-loopback`, or when `?data=` makes the page read another folder; the endpoint answers 403 with `--allow-non-loopback`.
+- To show the verdicts on a static site, copy `results/verdicts/index.json` there with the other results.
+
+The viewer looks for `verdicts/index.json` next to the results file it loaded, so with `?data=<dir>/index.json` it reads `<dir>/verdicts/index.json`. Without that file, the section says that no verdicts are published.
 
 - "Verified, ranking-eligible" uses the same rule as `can_rank`. It is only a label: the ranking still comes from `robocoder leaderboard`.
 - Malformed entries are left out and counted. `robocoder leaderboard` refuses an index that has one, so no other submission in it is shown as ranking-eligible.

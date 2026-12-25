@@ -1,6 +1,8 @@
-// "Outside submissions" at the bottom of #/leaderboard: read-only verdicts from verdicts/index.json next to the data file.
+// "Outside submissions" at the bottom of #/leaderboard: verdicts from verdicts/index.json next to the data file, and the
+// form that publishes that file under `robocoder serve`.
 // The format and the ranking rule are in docs/SUBMISSIONS.md. The JSON is untrusted: text nodes only, bad entries are left out.
-import { el } from "./ui.js";
+import { el, statusLine } from "./ui.js";
+import { NO_ANSWER, sessionInfo } from "../workbench.js";
 
 const REASONS = new Map([
   ["invalid_submission_name", "The folder name is not allowed"],
@@ -52,9 +54,12 @@ function row(v, blocked) {
 }
 
 // Returns { status, nodes } for the page. A missing index is normal: most checkouts publish none.
-async function load(url) {
+function load(res) {
+  return read(res).catch(() => ({ status: "The submission verdicts could not be read.", nodes: [] }));
+}
+async function read(res) {
   const none = { status: "No submission verdicts are published here.", nodes: [] };
-  const res = await fetch(url);
+  if (!res) throw new Error("no answer");
   if (res.status === 404) return none;
   if (!res.ok) throw new Error(`${res.status}`);
   const index = await res.json();
@@ -80,9 +85,77 @@ async function load(url) {
   };
 }
 
+const MAX_BYTES = 16 * 1024 * 1024; // MAX_RESULT_BYTES in robocoder/submissions.py; the server checks again
+
+async function publish(text) {
+  const sess = await sessionInfo(); // a fresh token, so a restarted server does not refuse a page that was open before
+  if (!sess) throw new Error(NO_ANSWER);
+  const res = await fetch("/api/submissions/verdicts", {
+    method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": sess.csrf }, body: text,
+  }).catch(() => { throw new Error(NO_ANSWER); });
+  const reply = await res.json().catch(() => null);
+  if (!res.ok || !Number.isInteger(reply?.published)) throw new Error(typeof reply?.error === "string" ? clean(reply.error) : `The server answered ${res.status}.`);
+  return reply.published;
+}
+
+// Publishing writes results/verdicts/index.json, so it is offered only if this list is that file, on a server that allows it.
+// A static server is not asked for a session: Chrome would log the 404 as an error.
+async function canPublish(url, res) {
+  if (url.origin !== location.origin || url.pathname !== "/results/verdicts/index.json" || !/^robocoder\b/.test(res?.headers.get("Server") ?? "")) return false;
+  const sess = await sessionInfo().catch(() => null);
+  return sess?.capabilities?.loopback === true;
+}
+
+function publishForm(refresh) {
+  const file = el("input", { type: "file", id: "verdicts-file", accept: ".json,application/json" });
+  const text = el("textarea", { id: "verdicts-text", rows: "4", spellcheck: "false", autocomplete: "off" });
+  const send = el("button", { type: "submit", class: "btn" }, "Publish verdicts");
+  const result = statusLine({ id: "verdicts-status" });
+  const fail = (why) => result.setStatus(`Not published: ${why}`, { kind: "error" });
+  file.addEventListener("click", () => { file.value = ""; }); // so that choosing a corrected file again is a change
+  file.addEventListener("change", async () => {
+    const f = file.files[0];
+    if (!f) return;
+    text.value = ""; // never leave another file's text next to this name
+    result.clearStatus();
+    if (f.size > MAX_BYTES) return fail("the file is larger than 16 MB.");
+    try {
+      const t = await f.text();
+      if (file.files[0] === f) text.value = t;
+    } catch { fail("the file could not be read."); }
+  });
+  const form = el("form", { id: "verdicts-publish", novalidate: true, "aria-labelledby": "verdicts-publish-title" },
+    el("h3", { id: "verdicts-publish-title" }, "Publish new verdicts"),
+    el("p", {}, "Use the index.json from the submission-verdicts artifact of the pull request check, or from your own verification. It replaces the verdicts that are published now."),
+    el("div", { class: "wf-field" }, el("label", { for: "verdicts-file" }, "Verdicts file (index.json)"), file),
+    el("div", { class: "wf-field" }, el("label", { for: "verdicts-text" }, "Verdicts JSON"), text),
+    send, result);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (send.getAttribute("aria-disabled") === "true") return;
+    const sent = text.value;
+    if (!sent.trim()) return fail("choose the file or paste its text first.");
+    send.setAttribute("aria-disabled", "true"); // not `disabled`: that would drop keyboard focus
+    result.setStatus("Publishing…", { kind: "running" });
+    try {
+      const n = await publish(sent);
+      if (text.value === sent) form.reset();
+      await refresh();
+      result.setStatus(`Published ${n} verdict${n === 1 ? "" : "s"}.`, { kind: "ok" });
+    } catch (ex) {
+      fail(ex.message);
+    } finally {
+      send.removeAttribute("aria-disabled");
+    }
+  });
+  return form;
+}
+
 export function mountSubmissions(box, dataUrl) {
+  const url = new URL("verdicts/index.json", dataUrl);
   const status = el("p", { role: "status" });
-  const body = el("div", { id: "submissions-body" });
+  const list = el("div");
+  const body = el("div", { id: "submissions-body" }, list);
   // Loaded on request: Chrome logs an error for every missing file, and most checkouts have no verdicts.
   const btn = el("button", { type: "button", class: "btn", "aria-expanded": "false", "aria-controls": "submissions-body" }, "Show verdicts");
   let opened = 0; // raised by every press, so an answer that comes after closing is dropped
@@ -91,13 +164,20 @@ export function mountSubmissions(box, dataUrl) {
     const open = btn.getAttribute("aria-expanded") !== "true";
     btn.setAttribute("aria-expanded", String(open));
     btn.textContent = open ? "Hide verdicts" : "Show verdicts";
-    body.replaceChildren();
+    list.replaceChildren();
+    body.replaceChildren(list);
     status.textContent = open ? "Loading verdicts…" : "";
     if (!open) return;
-    const view = await load(new URL("verdicts/index.json", dataUrl)).catch(() => ({ status: "The submission verdicts could not be read.", nodes: [] }));
-    if (my !== opened) return;
-    status.textContent = view.status;
-    body.replaceChildren(...view.nodes);
+    const show = async () => {
+      const res = await fetch(url).catch(() => null);
+      const view = await load(res);
+      if (my !== opened) return null;
+      status.textContent = view.status;
+      list.replaceChildren(...view.nodes);
+      return res;
+    };
+    const res = await show();
+    if (res && await canPublish(url, res) && my === opened) body.append(publishForm(show));
   });
   box.append(el("section", { id: "submissions", "aria-labelledby": "submissions-title" },
     el("h2", { id: "submissions-title" }, "Outside submissions"),

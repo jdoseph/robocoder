@@ -1,5 +1,7 @@
 // "Outside submissions" at the bottom of #/leaderboard (web/pages/submissions.js, docs/SUBMISSIONS.md).
 import { test, expect } from "@playwright/test";
+import { spawn } from "node:child_process";
+import { resolve } from "node:path";
 
 const PAGE = `/web/index.html?data=${encodeURIComponent("/web/fixtures/workbench.json")}#/leaderboard`;
 const INDEX = "**/web/fixtures/verdicts/index.json"; // next to the data file, like results/verdicts/index.json
@@ -25,7 +27,7 @@ function watch(page) {
 const publish = (page, json) => page.route(INDEX, (r) => r.fulfill({ json }));
 const button = (page) => page.locator("#submissions").getByRole("button", { name: "Show verdicts" });
 const items = (page) => page.locator("#submissions-list > li");
-const status = (page) => page.locator("#submissions [role=status]");
+const status = (page) => page.locator("#submissions > [role=status]");
 async function open(page) {
   await page.goto(PAGE);
   await button(page).click();
@@ -203,5 +205,141 @@ test.describe("390px", () => {
     expect(over).toEqual([]);
     expect((await page.locator("#submissions button").boundingBox()).height).toBeGreaterThanOrEqual(44);
     if (process.env.SHOTS_DIR) await page.locator("#submissions").screenshot({ path: `${process.env.SHOTS_DIR}/390.png` });
+  });
+});
+
+// "Publish verdicts", against the real endpoint on a temporary root (tests/support/export_serve.py).
+test.describe("publishing", () => {
+  test.describe.configure({ mode: "serial" }); // one server: the first test needs it without verdicts
+  let proc, origin;
+  test.beforeAll(async () => {
+    proc = spawn(process.env.ROBOCODER_PYTHON || "python3", [resolve(import.meta.dirname, "support", "export_serve.py")], { stdio: ["ignore", "pipe", "pipe"] });
+    origin = await new Promise((ok, fail) => {
+      let out = "";
+      const timer = setTimeout(() => fail(new Error("serve did not start: " + out)), 30000);
+      proc.on("exit", (c) => fail(new Error("serve exited " + c + ": " + out)));
+      for (const s of [proc.stdout, proc.stderr]) s.on("data", (d) => {
+        out += d;
+        const m = out.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+        if (m) { clearTimeout(timer); ok(m[0]); }
+      });
+    });
+  });
+  test.afterAll(() => proc?.kill("SIGINT")); // SIGINT so the temp root is removed
+
+  const send = (page) => page.getByRole("button", { name: "Publish verdicts" });
+  const file = (page) => page.getByLabel("Verdicts file (index.json)");
+  const text = (page) => page.getByLabel("Verdicts JSON");
+  const result = (page) => page.locator("#verdicts-status");
+  const show = async (page, query = "") => {
+    await page.goto(`${origin}/web/index.html${query}#/leaderboard`);
+    await button(page).click();
+  };
+  const upload = (json, name = "index.json") => ({ name, mimeType: "application/json", buffer: Buffer.from(typeof json === "string" ? json : JSON.stringify(json)) });
+
+  for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+    test(`choosing the file and publishing it by keyboard shows the verdicts (${viewport.width}px)`, async ({ page }) => {
+      const errs = [];
+      page.on("pageerror", (e) => errs.push(String(e)));
+      await page.setViewportSize(viewport);
+      await show(page);
+      if (viewport.width === 390) await expect(status(page)).toHaveText("No submission verdicts are published here.");
+      await expect(page.locator("#verdicts-publish")).toContainText("replaces the verdicts that are published now");
+      await file(page).setInputFiles(upload(index([verdict(), rejected()])));
+      await expect(text(page)).toHaveValue(/alice_cartpole/);
+      await file(page).focus();
+      await page.keyboard.press("Tab");
+      await expect(text(page)).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(send(page)).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(result(page)).toHaveText("Published 2 verdicts.");
+      await expect(result(page)).toHaveAttribute("role", "status");
+      await expect(send(page)).toBeFocused();
+      await expect(items(page)).toHaveCount(2);
+      await expect(status(page)).toHaveText("2 submissions: 1 verified, 1 rejected.");
+      await expect(text(page)).toHaveValue("");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+      const over = await page.locator("#submissions").evaluate((s) => [...s.querySelectorAll("*")].filter((n) => n.getBoundingClientRect().right > s.getBoundingClientRect().right + 1).map((n) => n.outerHTML.slice(0, 80)));
+      expect(over).toEqual([]);
+      for (const c of [file(page), text(page), send(page)]) expect((await c.boundingBox()).height).toBeGreaterThanOrEqual(44);
+      expect(errs).toEqual([]);
+      if (process.env.SHOTS_DIR) await page.locator("#submissions").screenshot({ path: `${process.env.SHOTS_DIR}/publish-${viewport.width}.png` });
+      await page.reload();
+      await button(page).click();
+      await expect(items(page)).toHaveCount(2); // it is in the file, not only on the page
+    });
+  }
+
+  test("pasted JSON is published; an error is shown as text and keeps the pasted text and the published verdicts", async ({ page }) => {
+    await show(page);
+    await text(page).fill(JSON.stringify(index([verdict({ submission: "pasted" })])));
+    await send(page).click();
+    await expect(result(page)).toHaveText("Published 1 verdict.");
+    const bad = JSON.stringify(index([verdict({ status: "<img src=x onerror=window.pwned=1>" })]));
+    await text(page).fill(bad);
+    await send(page).click();
+    await expect(result(page)).toContainText("Not published: ");
+    await expect(result(page)).toContainText("<img src=x");
+    await expect(result(page)).toHaveAttribute("data-kind", "error");
+    await expect(page.locator("#submissions img")).toHaveCount(0);
+    await expect(text(page)).toHaveValue(bad);
+    await expect(items(page).locator("h3")).toHaveText(["pasted"]);
+  });
+
+  test("nothing is sent without text, or twice while the server is busy", async ({ page }) => {
+    let calls = 0, release;
+    const held = new Promise((ok) => { release = ok; });
+    await page.route("**/api/submissions/verdicts", async (r) => { calls++; await held; await r.fulfill({ status: 400, json: { error: "no" } }); });
+    await show(page);
+    await send(page).click();
+    await expect(result(page)).toContainText("choose the file or paste its text first");
+    expect(calls).toBe(0);
+    await text(page).fill("{}");
+    await send(page).click();
+    await expect(send(page)).toHaveAttribute("aria-disabled", "true");
+    await send(page).press("Enter");
+    release();
+    await expect(result(page)).toHaveText("Not published: no");
+    expect(calls).toBe(1);
+  });
+
+  test("the same file can be chosen again after it was corrected", async ({ page }) => {
+    await show(page);
+    await file(page).setInputFiles(upload("{"));
+    await expect(text(page)).toHaveValue("{");
+    const chooser = page.waitForEvent("filechooser");
+    await file(page).click();
+    await expect(file(page)).toHaveValue(""); // otherwise Chrome sends no change event for the same path
+    await (await chooser).setFiles(upload(index([])));
+    await expect(text(page)).toHaveValue(/schema_version/);
+  });
+
+  test("not offered where publishing is refused or would not change this list", async ({ page }) => {
+    await page.route("**/api/session", async (r) => {
+      const json = await (await r.fetch()).json();
+      await r.fulfill({ json: { ...json, capabilities: { ...json.capabilities, loopback: false } } });
+    });
+    const asked = page.waitForResponse("**/api/session");
+    await show(page);
+    await (await asked).finished();
+    await expect(status(page)).not.toHaveText("Loading verdicts…");
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 200))); // time to add the form, if it wrongly would
+    await expect(send(page)).toHaveCount(0);
+    await page.unroute("**/api/session");
+    await show(page, `?data=${encodeURIComponent("/web/fixtures/workbench.json")}`); // this list is not results/verdicts/index.json
+    await expect(status(page)).toHaveText("No submission verdicts are published here.");
+    await expect(send(page)).toHaveCount(0);
+  });
+
+  test("not offered on a static server, which is not asked for a session", async ({ page }) => {
+    const asked = [];
+    page.on("request", (r) => { if (r.url().includes("/api/")) asked.push(r.url()); });
+    await page.route("**/results/verdicts/index.json", (r) => r.fulfill({ json: index([verdict()]) }));
+    await page.goto("/web/index.html#/leaderboard");
+    await button(page).click();
+    await expect(items(page)).toHaveCount(1);
+    await expect(send(page)).toHaveCount(0);
+    expect(asked).toEqual([]);
   });
 });

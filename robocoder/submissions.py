@@ -77,9 +77,12 @@ def _opt_finite_float(data: dict[str, Any], key: str) -> float | None:
     val = data.get(key)
     if val is None:
         return None
-    if type(val) not in (int, float) or not math.isfinite(float(val)):
-        raise ValueError(f"verdict {key!r} must be a finite number or null")
-    return float(val)
+    try:
+        if type(val) in (int, float) and math.isfinite(float(val)):
+            return float(val)
+    except OverflowError:  # an integer too large for a float
+        pass
+    raise ValueError(f"verdict {key!r} must be a finite number or null")
 
 
 @dataclass(frozen=True)
@@ -845,11 +848,15 @@ def load_verdicts_index(path: Path | str) -> list[SubmissionVerdict]:
         raise FileNotFoundError(f"verdicts index not found: {p}")
     if p.stat().st_size > MAX_RESULT_BYTES:
         raise ValueError(f"verdicts index exceeds {MAX_RESULT_BYTES} byte limit: {p}")
+    return parse_verdicts_index(p.read_bytes())
+
+
+def parse_verdicts_index(raw: bytes) -> list[SubmissionVerdict]:
+    """The checks of ``load_verdicts_index`` on the content of the file. Raises ValueError."""
     try:
-        raw_text = p.read_text(encoding="utf-8")
-        data = json.loads(raw_text, parse_constant=_reject_json_constant)
-    except (UnicodeDecodeError, RecursionError) as exc:
-        raise ValueError(f"unreadable verdicts index {p}: {exc}") from exc
+        data = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError(f"verdicts index is not valid JSON: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError("verdicts index must be a JSON object")
     schema_version = data.get("schema_version")

@@ -13,7 +13,8 @@ POST /api/spec/check validates a custom task spec sent in the body (robocoder/we
 POST /api/spec/draft drafts such a spec from a plain-English goal; a named model
 drafter is called with the request's X-Api-Key or, with use_env_keys, the server's key for it.
 POST /api/spec/approve saves a checked spec in results/custom_specs, so that it can be run (loopback servers only).
-POST /api/export/lerobot returns a saved so101_reach run as a LeRobot dataset zip (loopback servers only)."""
+POST /api/export/lerobot returns a saved so101_reach run as a LeRobot dataset zip (loopback servers only).
+POST /api/submissions/verdicts saves a checked verdicts index as results/verdicts/index.json (loopback servers only)."""
 from __future__ import annotations
 
 import errno
@@ -37,6 +38,7 @@ from robocoder.redact import redact_obj
 
 _BAD_HEADER = (_eerr.MissingHeaderBodySeparatorDefect, _eerr.MalformedHeaderDefect, _eerr.FirstHeaderLineIsContinuationDefect)
 MAX_BODY = 64 * 1024
+VERDICTS_PATH = "/api/submissions/verdicts"
 DRAIN_LIMIT = 1024 * 1024
 STATIC_DIRS = ("web", "results", "docs")
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
@@ -302,10 +304,16 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get("Transfer-Encoding") is not None:
             return self._fail(411)
         cancel = re.fullmatch(r"/api/runs/([0-9a-f]{48})/cancel", path)
-        if path not in ("/api/runs", "/api/spec/check", "/api/spec/draft", "/api/spec/approve", "/api/export/lerobot") and not cancel:
+        if path not in ("/api/runs", "/api/spec/check", "/api/spec/draft", "/api/spec/approve", "/api/export/lerobot", VERDICTS_PATH) and not cancel:
             return self._fail(404)
         if "?" in self.path:
             return self._fail(400)  # nothing may travel in a query string (a key there would land in proxies and logs)
+        max_body = MAX_BODY
+        if path == VERDICTS_PATH:
+            if self.server.allow_non_loopback or self.server.ip_literals_ok:
+                return self._fail(403)  # it writes results/; refused before the larger body is read
+            from robocoder import submissions
+            max_body = submissions.MAX_RESULT_BYTES  # the cap of `robocoder leaderboard --verdicts`
         lens = self.headers.get_all("Content-Length") or []
         if len(lens) > 1:
             return self._fail(400)
@@ -315,7 +323,7 @@ class _Handler(BaseHTTPRequestHandler):
         if not raw_len.isascii() or not raw_len.isdigit():
             return self._fail(400)
         length = int(raw_len)
-        if length > MAX_BODY:
+        if length > max_body:
             if length <= DRAIN_LIMIT:
                 self.rfile.read(length)
             return self._fail(413)
@@ -323,6 +331,8 @@ class _Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(length)
             if len(body) != length:
                 return self._fail(400)
+            if path == VERDICTS_PATH:
+                return self._publish_verdicts(body)
             # spec check: leave ints unconverted, so an over-long one gets the spec parser's reason, not a bare 400
             payload = json.loads(body.decode("utf-8"), parse_int=str if path == "/api/spec/check" else None)
         except (ValueError, RecursionError):
@@ -388,6 +398,14 @@ class _Handler(BaseHTTPRequestHandler):
         if run is None or len(tokens) != 1 or not self.server.manager.cancel(run, tokens[0]):
             return self._fail(404 if run is None else 403)
         self._headers(204, "text/plain", 0)
+
+    def _publish_verdicts(self, body: bytes) -> None:
+        from robocoder import webapi
+        try:
+            status, reply = webapi.publish_verdicts_response(self.server.root, body)
+        except Exception:
+            return self._fail(500)
+        self._json(status, reply)
 
     def _export_lerobot(self, payload: dict) -> None:
         if self.server.allow_non_loopback or self.server.ip_literals_ok:
