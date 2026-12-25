@@ -589,3 +589,64 @@ h1[tabindex="-1"]:not(.kbd-focus):focus {
     animation: none;
   }
 }
+
+/* New run (#/new): Advanced. The base form styles are in style.css. */
+#nr-advanced > summary {
+  min-height: 44px;
+  align-content: center;
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+#nr-advanced > label:not(:first-of-type) {
+  margin-top: 14px;
+}
+
+#nr-advanced fieldset {
+  min-width: 0;
+  margin: 14px 0 0;
+  padding: 4px 12px;
+  border: 1.5px solid var(--control-border);
+  border-radius: 8px;
+}
+
+#nr-advanced legend {
+  padding: 0 4px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+#nr-advanced fieldset label {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+#nr-advanced fieldset label[hidden] {
+  display: none;
+}
+
+#nr-advanced input[type="checkbox"] {
+  flex: none;
+  width: 20px;
+  min-height: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--ink);
+}
+
+#newrun :is(input, select):disabled {
+  opacity: 0.55;
+}
+
+#newrun [aria-invalid="true"] {
+  border-color: var(--fail);
+}
+
+#nr-start[aria-disabled="true"] {
+  opacity: 0.6;
+}

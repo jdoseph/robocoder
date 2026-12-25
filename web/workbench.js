@@ -47,20 +47,23 @@ function onLiveEvent(r, type, d) {
   notify();
 }
 
+// form is the request body. The CLI agents use the host's login: no key, no X-Api-Key header. Errors are texts for the page, with the status.
 export async function startLive(csrf, form, key) {
-  const res = await fetch("/api/runs", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf, "X-Api-Key": key },
-    body: JSON.stringify(form),
-  });
-  let j = null;
+  let res, j = null;
+  try {
+    res = await fetch("/api/runs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf, ...(key ? { "X-Api-Key": key } : {}) },
+      body: JSON.stringify(form),
+    });
+  } catch { throw new Error(NO_ANSWER); }
   try { j = await res.json(); } catch { /* fixed text below */ }
   if (!res.ok || !j || !j.run_id) {
-    throw new Error(res.status === 429 ? "The run queue is full. Wait for a run to finish or stop one, then try again."
-      : `The server refused the run (${j && typeof j.error === "string" ? j.error : res.status}). Check the task, provider and model, then try again.`);
+    throw Object.assign(new Error(res.status === 429 ? "The run queue is full. Wait for a run to finish or stop one, then try again."
+      : `The server refused the run (${j && typeof j.error === "string" ? j.error : res.status}). Check the task, provider and model, then try again.`), { status: res.status });
   }
   // the reply does not say whether the run started or waits: "queued" without a position reads "starting" until the first event
-  const r = newRun({ id: j.run_id, status: "queued", position: null, task: form.task_id, agent: form.provider, model: form.model, max: form.max_attempts }, csrf, j.cancel_token);
+  const r = newRun({ id: j.run_id, status: "queued", position: null, task: form.task_id ?? form.tasks[0], agent: form.agent ?? form.provider, model: form.model ?? "default", max: form.max_attempts }, csrf, j.cancel_token);
   live.runs.push(r);
   saveTokens([...savedRuns(), { id: r.id, token: r.cancelToken }]);
   follow(r);
