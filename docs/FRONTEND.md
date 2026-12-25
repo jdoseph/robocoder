@@ -115,7 +115,7 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 
 ### Tasks (`#/tasks`, `web/pages/tasks.js`)
 
-- Lists the tasks of `GET /api/tasks`: built-in ones, then registered custom ones, each with its difficulty and goal. "Run <task>" opens `#/new?task=<id>`. It is shown only for tasks in `GET /api/session` `tasks`, which is what `#/new` offers; a custom task shows its `robocoder run --task` command instead.
+- Lists the tasks of `GET /api/tasks`: built-in ones, then registered custom ones, each with its difficulty and goal. "Run <task>" opens `#/new?task=<id>`. It is shown for tasks in `GET /api/session` `tasks`, which is what `#/new` offers: the built-in tasks and the saved custom ones. Any other task shows its `robocoder run --task` command instead.
 - The list is asked for only when the session has `capabilities`, which `robocoder serve` always sends. Under the static `web/server.mjs`: read-only text, with no call to `/api/tasks`.
 - "Create a task" opens the builder. The 3D scene stays beside the list from 1101 px, above it on smaller screens.
 
@@ -123,9 +123,10 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 
 - Goal, robot (chosen from the goal by default, or `arm_reach` / `block_push`) and drafter go to `POST /api/spec/draft`. Keywords draft by default. `anthropic` and `openai` need an API key, which stays in its field and is sent only in the `X-Api-Key` header; changing the drafter empties it.
 - The preview shows the goal as typed, the task in English as compiled from the spec, the drafter's notes, the task id, the spec hash and the spec JSON.
-- Confirm sends the same spec to `POST /api/spec/check` and compares the hash. If the session lists the task id, "Run it" opens `#/new?task=custom_<hash12>`. Today it never does: no endpoint registers a spec and `POST /api/runs` takes built-in tasks only (TG8 and W4a). The page says so, and offers the spec file and the `robocoder run --spec` command.
+- Confirm sends the spec and the hash shown to `POST /api/spec/approve`, which checks both again and saves the task in `results/custom_specs/` ([TASKGEN.md](TASKGEN.md) section 5). Then the page shows "Task saved", the task id, "Run it" (`#/new?task=custom_<hash12>`) and, as a second choice, "Download spec".
+- Under `--allow-non-loopback` the server does not save. The preview says so and has the spec file and the `robocoder run --spec` command in place of Confirm.
 - One request at a time. Each request reads the session again, so a restarted server does not refuse the page. Errors go to the error summary, which takes focus; a finished step moves focus to its heading.
-- Spec `tests/tasks.spec.mjs` (1440 and 390 px, keyboard only, markup in server strings, and the real server with `robocoder spec check` on the downloaded file).
+- Spec `tests/tasks.spec.mjs` (1440 and 390 px, keyboard only, markup in server strings, and a real server with its own root: save, "Run it", a run of the saved task, and `robocoder spec check` on the downloaded file).
 
 ## Docs page on a phone
 

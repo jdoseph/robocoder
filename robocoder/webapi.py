@@ -1,5 +1,5 @@
 """Payloads for `robocoder serve`: `/api/tasks`, `/api/agents`, `/api/health`, session capabilities, `POST /api/spec/check`,
-`POST /api/spec/draft` and `POST /api/export/lerobot`.
+`POST /api/spec/draft`, `POST /api/spec/approve` and `POST /api/export/lerobot`.
 
 Everything returned here is safe to send to a same-origin browser page: no secret values, no environment variable
 contents, and no host filesystem paths (binary paths, TOML file paths, or spec registry paths).
@@ -31,14 +31,18 @@ from robocoder.customtasks import (
     CustomTaskError,
     _read_entry,
     custom_name,
+    load_registered,
+    register_spec,
 )
 from robocoder.envlock import LockFileError, all_locked_ok, check_lock
 from robocoder.heldout import resolve_heldout_config
+from robocoder.menagerie import MenagerieStore
 from robocoder.redact import redact, redact_bytes, redact_obj
 from robocoder.runs import MODEL_RE
-from robocoder.spec import CustomTaskSpec, SpecError, render_english, spec_hash, validate_gate
+from robocoder.spec import CustomTaskSpec, SpecError, _menagerie_robot, render_english, spec_hash, validate_gate
 from robocoder.specdraft import DEFAULT_MODELS, KEY_ENV, DraftError, draft
 from robocoder.tasks import TASKS, ladder
+from robocoder.types import TaskSpec
 
 _CUSTOM_FILE_RE = re.compile(r"^(custom_[0-9a-f]{12})\.json$")
 MAX_CUSTOM_TASKS = 500
@@ -115,7 +119,7 @@ _HTTP_PROVIDER_DESC: dict[str, str] = {
 }
 
 
-def _open_subdir_nofollow(base: Path, parts: tuple[str, ...]) -> int | None:
+def _open_subdir_nofollow(base: Path, parts: tuple[str, ...], *, create: bool = False) -> int | None:
     """Open `base / parts...` walking every relative component with O_NOFOLLOW (no uid-0 symlink exemption)."""
     dir_flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
     step_flags = dir_flags | getattr(os, "O_NOFOLLOW", 0)
@@ -125,6 +129,11 @@ def _open_subdir_nofollow(base: Path, parts: tuple[str, ...]) -> int | None:
         return None
     try:
         for part in parts:
+            if create:
+                try:
+                    os.mkdir(part, 0o755, dir_fd=fd)
+                except FileExistsError:
+                    pass
             nxt = os.open(part, step_flags, dir_fd=fd)
             os.close(fd)
             fd = nxt
@@ -171,9 +180,13 @@ def _registered_custom_tasks(root: Path) -> list[dict[str, Any]]:
                 spec = CustomTaskSpec.from_json(text)
                 if custom_name(spec) != task_id:
                     continue
-                base = TASKS.get(spec.rig)
-                if base is None:
-                    continue
+                robot = _menagerie_robot(spec.rig)
+                if robot is None:
+                    control_hz, action_dim = TASKS[spec.rig].control_hz, TASKS[spec.rig].action_dim
+                elif MenagerieStore().path(robot.robot_id) is None:
+                    continue  # it cannot run without its robot, and nothing here starts a download
+                else:
+                    control_hz, action_dim = robot.control_hz, robot.actuators["count"]
                 goal = render_english(spec)
             except (CustomTaskError, SpecError, OSError, KeyError, ValueError, RecursionError):
                 continue
@@ -185,12 +198,27 @@ def _registered_custom_tasks(root: Path) -> list[dict[str, Any]]:
                 "builtin": False,
                 "source": "custom",
                 "time_limit": spec.time_limit,
-                "control_hz": base.control_hz,
-                "action_dim": base.action_dim,
+                "control_hz": control_hz,
+                "action_dim": action_dim,
             })
     finally:
         os.close(dir_fd)
     return out
+
+
+def load_custom_task(root: Path, name: str) -> TaskSpec | None:
+    """The saved custom task `name` ready to run (checked and gated again), from the same directory as the list above."""
+    dir_fd = _open_subdir_nofollow(Path(root), ("results", REGISTRY_SUBDIR))
+    if dir_fd is None:
+        return None
+    try:
+        with _SPEC_CHECK_LOCK:
+            NATIVE_WORK.check()
+            return load_registered(name, Path(root) / "results" / REGISTRY_SUBDIR, dir_fd=dir_fd)
+    except CustomTaskError:
+        return None
+    finally:
+        os.close(dir_fd)
 
 
 def tasks_payload(root: Path) -> dict[str, Any]:
@@ -378,9 +406,11 @@ def session_payload(server: Any) -> dict[str, Any]:
     """Payload for `GET /api/session`: csrf, tasks, providers, active_run_id, isolation_mode, env_keys, capabilities."""
     allow_non_loopback = bool(getattr(server, "allow_non_loopback", False) or getattr(server, "ip_literals_ok", False))
     use_env_keys = bool(getattr(server, "use_env_keys", False)) and not allow_non_loopback
+    root = getattr(server, "root", None)
+    custom = [row["id"] for row in _registered_custom_tasks(root)] if root is not None else []
     return {
         "csrf": server.csrf,
-        "tasks": sorted(TASKS),
+        "tasks": sorted(TASKS) + custom,
         "providers": sorted(ENDPOINTS),
         "active_run_id": None if allow_non_loopback else server.manager.active_id(),  # ids are capabilities
         "isolation_mode": str(sandbox.isolation_mode()),
@@ -463,6 +493,50 @@ def spec_check_response(text: str) -> tuple[int, dict[str, Any]]:
     except SpecError as exc:
         return 400, {"valid": False, "error": redact(str(exc))}
     return 200, _spec_payload(spec)
+
+
+def spec_approve_response(root: Path, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """(status, payload) for `POST /api/spec/approve`, body `{"spec": <as in check>, "confirmed_spec_hash": <64 hex>}`.
+
+    Saves the spec as `root/results/custom_specs/custom_<hash12>.json` after the same checks as `POST /api/spec/check`,
+    if it is the one the user confirmed. The file name comes from the hash. Saving the same spec again changes nothing.
+    """
+    if set(payload) - {"spec", "confirmed_spec_hash"}:
+        return 400, {"error": "unknown field"}
+    for field in ("spec", "confirmed_spec_hash"):
+        if field not in payload:
+            return 400, {"error": f"missing {field}"}
+    confirmed = payload["confirmed_spec_hash"]
+    if not isinstance(confirmed, str) or not re.fullmatch(r"[0-9a-f]{64}", confirmed):
+        return 400, {"error": "confirmed_spec_hash must be 64 lowercase hex digits"}
+    raw = payload["spec"]
+    dir_fd = None
+    try:
+        with _SPEC_CHECK_LOCK:
+            NATIVE_WORK.check()
+            spec = CustomTaskSpec.from_json(raw if isinstance(raw, str) else json.dumps(raw))
+            if spec_hash(spec) != confirmed:
+                return 409, {"error": "this spec does not have the confirmed hash. Draft the task again."}
+            validate_gate(spec)
+            name = custom_name(spec)
+            dir_fd = _open_subdir_nofollow(Path(root), ("results", REGISTRY_SUBDIR), create=True)
+            if dir_fd is None:
+                raise OSError("results/custom_specs cannot be opened")
+            names = {f for f in os.listdir(dir_fd) if _CUSTOM_FILE_RE.fullmatch(f)}
+            if f"{name}.json" not in names and len(names) >= MAX_CUSTOM_TASKS:  # the task list would not show it
+                return 409, {"error": f"{MAX_CUSTOM_TASKS} custom tasks are saved, the most that the web app lists. "
+                                      "Delete some files in results/custom_specs first."}
+            register_spec(spec, Path("results") / REGISTRY_SUBDIR, dir_fd=dir_fd)
+    except SpecError as exc:
+        return 400, {"error": redact(str(exc))}
+    except RecursionError:
+        return 400, {"error": "bad request"}
+    except (CustomTaskError, OSError):  # fixed text: the real one may have a path
+        return 500, {"error": "the task could not be saved in results/custom_specs on the server"}
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+    return 200, {"task_id": name, "spec_hash": confirmed}
 
 
 def spec_draft_response(payload: dict[str, Any], keys: list[str], transport: Transport | None = None) -> tuple[int, dict[str, Any]]:

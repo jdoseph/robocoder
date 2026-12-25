@@ -29,12 +29,12 @@ function watch(page, allow) {
   page.on("pageerror", (e) => errs.push(String(e)));
   return errs;
 }
-// A fake API on the static server. Tests replace `draft`, `check`, `tasks` and `session`; `posts` holds the requests.
+// A fake API on the static server. Tests replace `draft`, `approve`, `tasks` and `session`; `posts` holds the requests.
 async function fakeApi(page, over = {}) {
-  const api = { posts: [], session: SESSION, tasks: { json: { tasks: TASKS } }, draft: { json: DRAFT }, check: { json: DRAFT }, ...over };
+  const api = { posts: [], session: SESSION, tasks: { json: { tasks: TASKS } }, draft: { json: DRAFT }, approve: { json: { task_id: ID, spec_hash: HASH } }, ...over };
   await page.route("**/api/session", (r) => r.fulfill({ json: api.session }));
   await page.route("**/api/tasks", (r) => r.fulfill(api.tasks));
-  for (const name of ["draft", "check"]) {
+  for (const name of ["draft", "approve"]) {
     await page.route(`**/api/spec/${name}`, async (r) => {
       api.posts.push({ name, body: r.request().postDataJSON(), headers: r.request().headers() });
       const reply = typeof api[name] === "function" ? await api[name]() : api[name];
@@ -133,11 +133,16 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       expect(api.posts[0].headers).not.toHaveProperty("x-api-key");
       await noSideScroll(page);
 
-      api.session = { ...SESSION, tasks: [...SESSION.tasks, ID] }; // a server that can run the task
+      await expect(page.locator("#app")).not.toContainText("nothing is saved");
+      api.session = { ...SESSION, tasks: [...SESSION.tasks, ID] }; // as the server answers once the task is saved
       await button(page, "Confirm").focus();
       await page.keyboard.press("Enter");
       await expect(outcome(page).locator("h2")).toBeFocused();
-      expect(api.posts[1]).toMatchObject({ name: "check", body: { spec: DRAFT.spec } });
+      expect(api.posts).toHaveLength(2);
+      expect(api.posts[1].name).toBe("approve");
+      expect(api.posts[1].body).toEqual({ spec: DRAFT.spec, confirmed_spec_hash: HASH });
+      await expect(outcome(page).locator("h2")).toHaveText("Task saved");
+      await expect(outcome(page)).toContainText(ID);
       await noSideScroll(page);
       await page.keyboard.press("Tab");
       await expect(page.getByRole("link", { name: "Run it" })).toBeFocused();
@@ -147,19 +152,19 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       expect(errs).toEqual([]);
     });
 
-    test("a server that cannot run the confirmed task: the page says so, and gives the spec file and the command", async ({ page }) => {
+    test("saving is off under --allow-non-loopback: no Confirm, but the spec file and the command", async ({ page }) => {
       const errs = watch(page);
-      await drafted(page);
-      await button(page, "Confirm").click();
-      await expect(outcome(page).locator("h2")).toBeFocused();
-      await expect(outcome(page)).toContainText("cannot save or run custom tasks yet");
-      await expect(page.getByRole("link", { name: "Run it" })).toHaveCount(0);
-      await expect(outcome(page)).toContainText("robocoder run --agent claude --spec spec_ab12cd34ef56.json");
+      const api = await drafted(page, { session: { ...SESSION, capabilities: { loopback: false } } });
+      await expect(preview(page)).toContainText("Saving is off on this server");
+      await expect(preview(page)).toContainText("--allow-non-loopback");
+      await expect(button(page, "Confirm")).toHaveCount(0);
+      await expect(preview(page)).toContainText("robocoder run --agent claude --spec spec_ab12cd34ef56.json");
       const wait = page.waitForEvent("download");
       await button(page, "Download spec").click();
       const file = await wait;
       expect(file.suggestedFilename()).toBe("spec_ab12cd34ef56.json");
       expect(JSON.parse(readFileSync(await file.path(), "utf8"))).toEqual(DRAFT.spec);
+      expect(api.posts.map((p) => p.name)).toEqual(["draft"]);
       await noSideScroll(page);
       expect(errs).toEqual([]);
     });
@@ -186,10 +191,11 @@ test("server strings are text, never markup", async ({ page }) => {
   await page.unrouteAll();
   const evil = { ...DRAFT, english: XSS, notes: [XSS], spec_hash: XSS, task_id: XSS, spec: { rig: XSS } };
   await page.goto("about:blank");
-  await drafted(page, { draft: { json: evil }, check: { json: evil } });
+  await drafted(page, { draft: { json: evil }, approve: { json: evil } });
   await expect(preview(page)).toContainText(XSS);
   await button(page, "Confirm").click();
-  await expect(outcome(page)).toBeVisible();
+  await expect(outcome(page)).toContainText(XSS);
+  await expect(page.getByRole("link", { name: "Run it" })).toHaveAttribute("href", `#/new?task=${encodeURIComponent(XSS)}`);
   expect(await page.locator("#app b, #app img[src=x]").count()).toBe(0);
   expect(await page.evaluate(() => window.pwned)).toBeUndefined();
 });
@@ -268,19 +274,24 @@ test("one request at a time, and a new draft takes the old preview and confirmat
   release();
   await expect(preview(page)).toContainText("Second draft.");
   await expect(preview(page)).toContainText("push the block to (0.1, 0.2)");
-  expect(api.posts.map((p) => p.name)).toEqual(["draft", "check", "draft"]);
+  expect(api.posts.map((p) => p.name)).toEqual(["draft", "approve", "draft"]);
 });
 
-test("Confirm fails when the check refuses the spec or answers with another hash", async ({ page }) => {
-  const api = await drafted(page, { check: { status: 400, json: { valid: false, error: "the task is already done at the start" } } });
-  await button(page, "Confirm").click();
-  await expect(page.getByRole("alert")).toContainText("the task is already done at the start");
-  await expect(outcome(page)).toBeHidden();
-  api.check = { json: { ...DRAFT, spec_hash: "f".repeat(64) } };
+test("Confirm shows why the server did not save the task, and can be pressed again", async ({ page }) => {
+  const api = await drafted(page, { approve: { status: 409, json: { error: "this spec does not have the confirmed hash. Draft the task again." } } });
   await button(page, "Confirm").click();
   await expect(page.getByRole("alert")).toContainText("Draft the task again");
-  await expect(outcome(page)).toBeHidden();
+  for (const [reply, text] of [[{ json: {} }, "The server answered 200."], [{ status: 500, body: "" }, "The server answered 500."], ["abort", "robocoder serve did not answer"]]) {
+    api.approve = reply;
+    await button(page, "Confirm").click();
+    await expect(page.getByRole("alert")).toContainText(text);
+    await expect(outcome(page)).toBeHidden();
+  }
   await expect(preview(page)).toBeVisible();
+  api.approve = { json: { task_id: ID, spec_hash: HASH } };
+  await button(page, "Confirm").click();
+  await expect(outcome(page).locator("h2")).toHaveText("Task saved");
+  await expect(page.getByRole("alert")).toBeHidden();
 });
 
 test("leaving while the draft is on its way leaves the other page alone", async ({ page }) => {
@@ -304,9 +315,20 @@ test("leaving while the draft is on its way leaves the other page alone", async 
 });
 
 test.describe("robocoder serve", () => {
+  // Its own root: Confirm writes to results/custom_specs, which must not be the repo's.
+  const script = `
+import sys, tempfile
+from pathlib import Path
+from robocoder.serve import make_server
+with tempfile.TemporaryDirectory() as d:
+    (Path(d) / "web").symlink_to(Path("web").resolve())
+    s = make_server(root=Path(d), port=0)
+    print(f"http://127.0.0.1:{s.server_address[1]}", flush=True)
+    s.serve_forever(poll_interval=0.05)
+`;
   let proc, origin;
   test.beforeAll(async () => {
-    proc = spawn(python, ["-m", "robocoder.cli", "serve", "--port", "0"], { cwd: repo, env: { ...process.env, PYTHONPATH: repo }, stdio: ["ignore", "pipe", "pipe"] });
+    proc = spawn(python, ["-c", script], { cwd: repo, env: { ...process.env, PYTHONPATH: repo }, stdio: ["ignore", "pipe", "pipe"] });
     origin = await new Promise((ok, fail) => {
       let out = "";
       const timer = setTimeout(() => { proc.kill(); fail(new Error("serve did not start: " + out)); }, 30000);
@@ -316,7 +338,7 @@ test.describe("robocoder serve", () => {
   });
   test.afterAll(() => proc?.kill());
 
-  test("the real server lists its tasks, drafts and confirms; the CLI reads the downloaded spec with the same hash", async ({ page }, info) => {
+  test("the real server saves a confirmed task, and Run it opens the new run page with it; the CLI reads the downloaded spec with the same hash", async ({ page }, info) => {
     test.setTimeout(90000);
     const errs = watch(page);
     await page.goto(origin + at("#/tasks"));
@@ -329,13 +351,26 @@ test.describe("robocoder serve", () => {
     await expect(preview(page)).toContainText("within 0.04 m of the point (0.1, 0.2) m on the table, within 8 seconds", { timeout: 45000 });
     const hash = (await preview(page).textContent()).match(/[0-9a-f]{64}/)[0];
     await button(page, "Confirm").click();
-    await expect(outcome(page)).toContainText("cannot save or run custom tasks yet", { timeout: 45000 });
+    const id = `custom_${hash.slice(0, 12)}`;
+    await expect(outcome(page).locator("h2")).toHaveText("Task saved", { timeout: 45000 });
+    await expect(outcome(page)).toContainText(id);
     const wait = page.waitForEvent("download");
     await button(page, "Download spec").click();
     const file = info.outputPath("spec.json");
     await (await wait).saveAs(file);
     const out = execFileSync(python, ["-m", "robocoder.cli", "spec", "check", file], { cwd: repo, env: { ...process.env, PYTHONPATH: repo }, encoding: "utf8" });
     expect(out).toContain(hash);
+    await page.getByRole("link", { name: "Run it" }).click();
+    await expect(page).toHaveURL(new RegExp(`#/new\\?task=${id}$`));
+    await expect(page.locator("#nr-task")).toHaveValue(id);
+    const status = await page.evaluate(async (task) => {
+      const { csrf } = await (await fetch("/api/session")).json();
+      return (await fetch("/api/runs", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify({ task_id: task, agent: "scripted" }) })).status;
+    }, id);
+    expect(status).toBe(202);
+    await page.locator("#nav-tasks").click();
+    await expect(page.locator(".task-list").last()).toContainText(id);
+    await expect(page.getByRole("link", { name: `Run ${id}` })).toHaveAttribute("href", `#/new?task=${id}`);
     expect(errs).toEqual([]);
   });
 });

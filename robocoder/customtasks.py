@@ -206,16 +206,17 @@ def _write_entry(dir_fd: int, name: str, text: str) -> None:
         raise
 
 
-def register_spec(spec: CustomTaskSpec, registry_dir: Path | None = None) -> tuple[TaskSpec, Path]:
+def register_spec(spec: CustomTaskSpec, registry_dir: Path | None = None, *, dir_fd: int | None = None) -> tuple[TaskSpec, Path]:
     """Persist the canonical spec JSON under its hash name and return (compiled task, registry file).
 
     Safe to call concurrently from many processes for the same spec: writes are temp+rename of identical content.
+    `dir_fd`: the registry directory if the caller has it open; `registry_dir` is then only its name in errors.
     """
     reg = Path(registry_dir) if registry_dir is not None else default_registry_dir()
     name = custom_name(spec)
     text = spec.to_json()
     task = _compile(spec)  # first: a spec that cannot run here is not registered
-    dir_fd = _open_registry_dir(reg, create=True)
+    dir_fd = _open_registry_dir(reg, create=True) if dir_fd is None else os.dup(dir_fd)
     try:
         try:
             current = _read_entry(dir_fd, f"{name}.json", reg / f"{name}.json")
@@ -241,15 +242,16 @@ def register_spec(spec: CustomTaskSpec, registry_dir: Path | None = None) -> tup
     return task, reg / f"{name}.json"
 
 
-def load_registered(name: str, registry_dir: Path | None = None, *, gate: bool = True) -> TaskSpec:
+def load_registered(name: str, registry_dir: Path | None = None, *, gate: bool = True, dir_fd: int | None = None) -> TaskSpec:
     """Compile the registered custom task `name`. Raises CustomTaskError on any problem (missing, tampered, mismatch,
-    or a spec the zero-action gate rejects: the registry is untrusted input, so entries are re-gated on every load)."""
+    or a spec the zero-action gate rejects: the registry is untrusted input, so entries are re-gated on every load).
+    `dir_fd`: as in register_spec()."""
     if not is_custom_name(name):
         raise CustomTaskError(f"{name!r} is not a custom task name (expected custom_ followed by 12 hex digits)")
     reg = Path(registry_dir) if registry_dir is not None else default_registry_dir()
     path = reg / f"{name}.json"
     missing = CustomTaskError(f"custom task {name!r} is not registered (no {path}); run it once with `robocoder run --spec PATH`")
-    dir_fd = _open_registry_dir(reg, create=False)
+    dir_fd = _open_registry_dir(reg, create=False) if dir_fd is None else os.dup(dir_fd)
     if dir_fd is None:
         raise missing
     try:

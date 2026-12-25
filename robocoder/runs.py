@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from robocoder.redact import redact, redact_obj
+from robocoder.types import TaskSpec
 
 MAX_EVENTS = 2000
 MAX_ATTEMPTS = 8
@@ -94,16 +95,19 @@ class RunRequest:
     provider: str
     model: str
     max_attempts: int
+    custom: dict[str, TaskSpec]  # the custom ones of `tasks`, loaded once: the saved file may change before the run starts
 
 
 class Run:
     def __init__(self, run_id: str, cancel_token: str, run_dir: Path, task: str, provider: str, model: str, max_attempts: int,
                  *, kind: str = "run", status: str = "running", position: int | None = None,
-                 tasks: tuple[str, ...] = (), trials: int = 1) -> None:
+                 tasks: tuple[str, ...] = (), trials: int = 1,
+                 custom: dict[str, TaskSpec] | None = None) -> None:
         self.id, self.cancel_token, self.dir = run_id, cancel_token, run_dir
         self.task, self.provider, self.model, self.max_attempts = task, provider, model, max_attempts
         self.kind = kind
         self.tasks, self.trials = tasks or (task,), trials  # `task` is the first of them
+        self.custom = custom or {}
         self.status = status  # queued | running | finished | cancelled | error
         self.position: int | None = position
         self.error: str | None = None
@@ -237,6 +241,7 @@ class RunManager:
     # --- start
     def validate(self, payload: dict) -> RunRequest:
         from robocoder.agents.http_llm import ENDPOINTS
+        from robocoder.customtasks import is_custom_name
         from robocoder.tasks import TASKS
         if payload.get("kind", "run") != "run":  # the only kind so far; each new one brings its own field whitelist
             raise RunError(400, "unknown kind")
@@ -253,7 +258,7 @@ class RunManager:
                 raise RunError(400, "bad tasks")
         else:
             tasks = [payload.get("task_id")]
-        if any(not isinstance(t, str) or t not in TASKS for t in tasks):
+        if any(not isinstance(t, str) or not (t in TASKS or is_custom_name(t)) for t in tasks):
             raise RunError(400, "unknown task")
         if len(set(tasks)) != len(tasks):
             raise RunError(400, "bad tasks")
@@ -269,7 +274,14 @@ class RunManager:
         trials = payload.get("trials", 1)
         if isinstance(trials, bool) or not isinstance(trials, int) or not 1 <= trials <= MAX_TRIALS:
             raise RunError(400, "bad trials")
-        return RunRequest(tuple(tasks), trials, provider, model, attempts)
+        custom = {}
+        for name in tasks:
+            if name not in TASKS:  # last: this simulates episodes
+                from robocoder.webapi import load_custom_task
+                custom[name] = load_custom_task(self.root, name)
+                if custom[name] is None:
+                    raise RunError(400, "unknown task")
+        return RunRequest(tuple(tasks), trials, provider, model, attempts, custom)
 
     def start(self, payload: dict, api_key: str | None) -> Run:
         request = self.validate(payload)
@@ -297,7 +309,7 @@ class RunManager:
             run_id = secrets.token_hex(24)
             run = Run(run_id, secrets.token_hex(24), self._base / run_id,
                       request.tasks[0], request.provider, request.model, request.max_attempts, kind="run", status=status,
-                      position=pos, tasks=request.tasks, trials=request.trials)
+                      position=pos, tasks=request.tasks, trials=request.trials, custom=request.custom)
             try:
                 for d in (run.dir.parent.parent, run.dir.parent):  # .robocoder/ and playground_runs/: run ids are capabilities
                     d.mkdir(exist_ok=True, mode=0o700)
@@ -384,7 +396,7 @@ class RunManager:
             for task, trial in jobs:
                 if many:
                     where.update(task=task, trial=trial)
-                result = solve(TASKS[task], agent, run.max_attempts, run.dir / "work" / (f"{task}_t{trial}" if many else ""),
+                result = solve(run.custom.get(task) or TASKS[task], agent, run.max_attempts, run.dir / "work" / (f"{task}_t{trial}" if many else ""),
                                results_dir=run.dir / "results", render=self.render, on_event=on_event, cancel=run.cancel,
                                **({"trial": trial} if many else {}))
                 rows.append({"task": task, "trial": trial, "solved": result.solved, "attempts_used": result.attempts_used,

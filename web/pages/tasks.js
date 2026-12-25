@@ -20,7 +20,7 @@ function row(sess, t) {
     el("div", { class: "task-head" }, el("span", { class: "job-task" }, t.id), el("span", { class: "job-status" }, String(t.difficulty))),
     el("p", {}, t.goal),
     runnable(sess, t.id) ? el("a", { href: newRunHref(t.id) }, `Run ${t.id}`)
-      : el("p", { class: "muted" }, "The web app cannot run this task yet. In a terminal: ", code(`robocoder run --agent claude --task ${t.id}`)));
+      : el("p", { class: "muted" }, "To run it, in a terminal: ", code(`robocoder run --agent claude --task ${t.id}`)));
 }
 
 function renderList(ctx, stale) {
@@ -80,7 +80,7 @@ async function post(path, body, key) {
     });
   } catch { throw new Error(NO_ANSWER); }
   try { reply = await res.json(); } catch { /* fixed text below */ }
-  if (!res.ok || !reply?.spec) throw new Error(reply && typeof reply.error === "string" ? reply.error : `The server answered ${res.status}.`);
+  if (!res.ok || typeof reply?.task_id !== "string") throw new Error(reply && typeof reply.error === "string" ? reply.error : `The server answered ${res.status}.`);
   return { sess, reply };
 }
 
@@ -159,19 +159,22 @@ function showBuilder(ctx, stale, sess) {
     return step;
   };
 
-  const confirm = (draft) => work("Checking the task…", async () => {
-    const { sess: now, reply } = await post("/api/spec/check", { spec: draft.spec });
-    if (reply.spec_hash !== draft.spec_hash) throw new Error("The server's check gave another hash than the draft. Draft the task again.");
-    const id = String(reply.task_id);
-    if (runnable(now, id)) return fill(confirmed, "Task confirmed", el("p", {}, code(id), " is ready."), el("div", {}, el("a", { class: "btn primary", href: newRunHref(id) }, "Run it")));
-    const file = /^[0-9a-f]{64}$/.test(reply.spec_hash) ? `spec_${reply.spec_hash.slice(0, 12)}.json` : "spec.json";
-    const save = el("button", { type: "button", class: "btn primary" }, "Download spec");
-    save.addEventListener("click", () => saveJson(file, reply.spec));
-    return fill(confirmed, "Task checked, not saved",
-      el("p", {}, "The spec is valid, but the web app cannot save or run custom tasks yet. To run this one, download its spec file, then use a terminal:"),
-      el("pre", {}, `robocoder run --agent claude --spec ${file}`),
-      el("div", {}, save));
+  const fileName = (draft) => (/^[0-9a-f]{64}$/.test(draft.spec_hash) ? `spec_${draft.spec_hash.slice(0, 12)}.json` : "spec.json");
+  const download = (draft) => {
+    const button = el("button", { type: "button", class: "btn" }, "Download spec");
+    button.addEventListener("click", () => saveJson(fileName(draft), draft.spec));
+    return button;
+  };
+  const confirm = (draft) => work("Saving the task…", async () => {
+    const { reply } = await post("/api/spec/approve", { spec: draft.spec, confirmed_spec_hash: draft.spec_hash });
+    return fill(confirmed, "Task saved", el("p", {}, code(reply.task_id), " is now in the task list."),
+      el("div", { class: "wf-actions" }, el("a", { class: "btn primary", href: newRunHref(reply.task_id) }, "Run it"), download(draft)));
   });
+  // Under --allow-non-loopback the server refuses to save (403), so there is no Confirm.
+  const savingOff = (draft) => [
+    el("p", {}, "Saving is off on this server, because it was started with ", code("--allow-non-loopback"), ". To run this task, download its spec file, then use a terminal:"),
+    el("pre", {}, `robocoder run --agent claude --spec ${fileName(draft)}`),
+    el("div", {}, download(draft))];
 
   form.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -185,7 +188,7 @@ function showBuilder(ctx, stale, sess) {
     const body = { goal: asked, ...(rig.value && { rig: rig.value }), ...(drafter.value && { drafter: drafter.value }), ...(model.value.trim() && { model: model.value.trim() }) };
     preview.hidden = true;
     work("Drafting the task…", async () => {
-      const { reply } = await post("/api/spec/draft", body, drafter.value && key.value.trim());
+      const { sess: now, reply } = await post("/api/spec/draft", body, drafter.value && key.value.trim());
       const button = el("button", { type: "button", class: "btn primary" }, "Confirm");
       button.addEventListener("click", () => confirm(reply));
       const fact = (name, ...value) => [el("dt", {}, name), el("dd", {}, ...value)];
@@ -196,12 +199,12 @@ function showBuilder(ctx, stale, sess) {
           ...(notes.length ? fact("Drafter's notes", el("ul", {}, ...notes.map((n) => el("li", {}, n)))) : []),
           ...fact("Task id", code(String(reply.task_id))), ...fact("Spec hash", code(String(reply.spec_hash)))),
         el("details", {}, el("summary", {}, "Spec JSON"), el("pre", {}, JSON.stringify(reply.spec, null, 2))),
-        el("div", {}, button));
+        ...(now.capabilities?.loopback === false ? savingOff(reply) : [el("div", {}, button)]));
     });
   });
 
   ctx.app.replaceChildren(el("section", { class: "card task-builder", "data-route": "tasks-new" }, el("div", { class: "task-column" },
     el("div", { class: "task-title" }, ctx.figure("neutral", "idle", 40), el("h1", {}, "New task")),
-    el("p", {}, "Describe a goal in plain English. You get a draft to check; nothing is saved."),
+    el("p", {}, "Describe a goal in plain English. You get a draft to check. Confirm saves it as a task that you can run."),
     errors, form, status, preview, confirmed)));
 }

@@ -11,6 +11,7 @@ allowed, everything but one HTTP-LLM run of one task with a key in the header is
 GET /api/runs (job list, loopback servers only), GET /api/runs/<id> (snapshot), GET /api/runs/<id>/events (SSE with Last-Event-ID), POST /api/runs/<id>/cancel (X-Cancel-Token); see robocoder/runs.py.
 POST /api/spec/check validates a custom task spec sent in the body (robocoder/webapi.py).
 POST /api/spec/draft drafts such a spec from a plain-English goal; it calls a model only with the request's X-Api-Key.
+POST /api/spec/approve saves a checked spec in results/custom_specs, so that it can be run (loopback servers only).
 POST /api/export/lerobot returns a saved so101_reach run as a LeRobot dataset zip (loopback servers only)."""
 from __future__ import annotations
 
@@ -237,11 +238,13 @@ class _Handler(BaseHTTPRequestHandler):
             if not self._origin_ok(required=False):
                 return self._fail(403)
             if path == "/api/session":
-                from robocoder.webapi import session_payload
-                try:
-                    return self._json(200, session_payload(self.server))
-                except Exception:
-                    return self._fail(500)
+                from robocoder.webapi import NATIVE_WORK, session_payload
+                with NATIVE_WORK:  # it lists the custom tasks too
+                    try:
+                        NATIVE_WORK.check()
+                        return self._json(200, session_payload(self.server))
+                    except Exception:
+                        return self._fail(500)
             if path == "/api/tasks":
                 from robocoder.webapi import NATIVE_WORK, tasks_payload
                 with NATIVE_WORK:  # a custom arm_reach spec loads the scene
@@ -295,7 +298,7 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get("Transfer-Encoding") is not None:
             return self._fail(411)
         cancel = re.fullmatch(r"/api/runs/([0-9a-f]{48})/cancel", path)
-        if path not in ("/api/runs", "/api/spec/check", "/api/spec/draft", "/api/export/lerobot") and not cancel:
+        if path not in ("/api/runs", "/api/spec/check", "/api/spec/draft", "/api/spec/approve", "/api/export/lerobot") and not cancel:
             return self._fail(404)
         if "?" in self.path:
             return self._fail(400)  # nothing may travel in a query string (a key there would land in proxies and logs)
@@ -332,6 +335,16 @@ class _Handler(BaseHTTPRequestHandler):
                 except Exception:
                     return self._fail(500)
                 return self._json(status, reply)
+        if path == "/api/spec/approve":
+            if self.server.allow_non_loopback or self.server.ip_literals_ok:
+                return self._fail(403)  # it writes results/ (docs/WEB_FIRST.md section 4)
+            from robocoder import webapi
+            with webapi.NATIVE_WORK:
+                try:
+                    status, reply = webapi.spec_approve_response(self.server.root, payload)
+                except Exception:
+                    return self._fail(500)
+                return self._json(status, reply)
         if path == "/api/spec/draft":
             from robocoder import webapi
             with webapi.NATIVE_WORK:
@@ -352,16 +365,17 @@ class _Handler(BaseHTTPRequestHandler):
         env_key = self.server.use_env_keys and not keys and "agent" not in payload
         if len(keys) > 1 or not (keys or env_key or "agent" in payload):  # agents take no key
             return self._fail(400)
-        try:
-            if env_key:
-                from robocoder.webapi import server_env_key
-                keys = [server_env_key(payload.get("provider"))]
-            run = self.server.manager.start(payload, keys[0] if keys else None)
-        except RunError as exc:
-            return self._json(exc.status, {"error": exc.reason})
-        except Exception:
-            return self._fail(500)  # fixed text: the exception may carry the key or request data
-        self._json(202, {"run_id": run.id, "cancel_token": run.cancel_token})
+        from robocoder import webapi
+        with webapi.NATIVE_WORK:  # a custom task is checked before the run starts
+            try:
+                if env_key:
+                    keys = [webapi.server_env_key(payload.get("provider"))]
+                run = self.server.manager.start(payload, keys[0] if keys else None)
+            except RunError as exc:
+                return self._json(exc.status, {"error": exc.reason})
+            except Exception:
+                return self._fail(500)  # fixed text: the exception may carry the key or request data
+            self._json(202, {"run_id": run.id, "cancel_token": run.cancel_token})
 
     def _cancel(self, run_id: str) -> None:
         run = self.server.manager.get(run_id)
