@@ -69,6 +69,11 @@ server.server_close()
 """
 
 
+def _statuses(p: subprocess.CompletedProcess) -> list[str]:
+    """Reply codes from the access log. Exit waits for the log line too: a thread ended while it holds stderr aborts (134)."""
+    return sorted(re.findall(r"^serve [A-Z]+ /api/\S+ (\d+)$", p.stderr, re.M))
+
+
 def _exit_during(root: Path, path: str, body: dict | None, target: str, *, count: int = 1, transport: bool = False,
                  delay: float = 0.0) -> subprocess.CompletedProcess:
     argv = [str(root), path, json.dumps(body) if body else "", target, str(count), "1" if transport else "", str(delay)]
@@ -88,7 +93,7 @@ def test_exit_during_spec_checks_never_segfaults(root: Path):
     with ThreadPoolExecutor(3) as pool:
         done = list(pool.map(lambda i: _exit_during(root, "/api/spec/check", {"spec": ARM_GOOD}, "validate_gate", delay=i * 0.02),
                              range(12)))
-    assert [(p.returncode, p.stdout.strip()) for p in done] == [(0, "calls 1 inside 0")] * 12, done[0].stderr
+    assert [(p.returncode, p.stdout.strip(), _statuses(p)) for p in done] == [(0, "calls 1 inside 0", ["200"])] * 12, done[0].stderr
 
 
 @pytest.mark.parametrize("path, body, target", [
@@ -104,12 +109,13 @@ def test_exit_waits_for_the_other_handlers_that_simulate(root: Path, path: str, 
         spec = webapi.CustomTaskSpec.from_json(json.dumps({**ARM_GOOD, "target": [0.5, 0.0, 0.3 + i / 1000]}))
         (registry / f"{webapi.custom_name(spec)}.json").write_text(spec.to_json(), encoding="utf-8")
     p = _exit_during(root, path, body, target)
-    assert (p.returncode, p.stdout.strip()) == (0, "calls 1 inside 0"), p.stderr
+    # 200: the exit hook of weakref.finalize must not delete the temporary directories of work that is still running
+    assert (p.returncode, p.stdout.strip(), _statuses(p)) == (0, "calls 1 inside 0", ["200"]), p.stderr
 
 
 def test_exit_does_not_run_the_spec_checks_that_wait_their_turn(root: Path):
     p = _exit_during(root, "/api/spec/check", {"spec": ARM_GOOD}, "validate_gate", count=5, delay=0.1)
-    assert (p.returncode, p.stdout.strip()) == (0, "calls 1 inside 0"), p.stderr
+    assert (p.returncode, p.stdout.strip(), _statuses(p)) == (0, "calls 1 inside 0", ["200"] + ["500"] * 4), p.stderr
 
 
 def test_exit_does_not_wait_for_a_drafting_model_call(root: Path):
@@ -147,15 +153,18 @@ def test_ctrl_c_on_robocoder_serve_during_a_spec_check():
 
 
 def test_the_wait_is_bounded_and_new_work_is_refused():
-    gate = webapi.NativeWork()
-    with gate:
+    work = webapi.NativeWork()
+    work.check()
+    with work:
         t0 = time.monotonic()
-        gate.close(timeout=0.2)
+        work.close(timeout=0.2)
         assert 0.15 < time.monotonic() - t0 < 5
-        with pytest.raises(webapi.ShuttingDown), gate:
-            pass
-        gate.pause()
-        gate.close(timeout=60)  # paused work is not waited for
         with pytest.raises(webapi.ShuttingDown):
-            gate.resume()
-    gate.close(timeout=60)  # the count is back to zero, and close() is idempotent
+            work.check()
+        work.pause()
+        t0 = time.monotonic()
+        work.close(timeout=60)  # paused work is not waited for
+        with pytest.raises(webapi.ShuttingDown):
+            work.resume()
+    work.close(timeout=60)  # the count is back to zero
+    assert time.monotonic() - t0 < 30

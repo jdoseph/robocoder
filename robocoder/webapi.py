@@ -15,6 +15,7 @@ import stat
 import tempfile
 import threading
 import tomllib
+import weakref
 import zipfile
 from collections.abc import Mapping
 from pathlib import Path
@@ -57,11 +58,12 @@ class ShuttingDown(Exception):
 
 
 class NativeWork:
-    """Counts the request handlers that are in MuJoCo (`with NATIVE_WORK:`), so that the process can wait for them at exit.
+    """Counts the requests that run MuJoCo in their handler thread, so that the process can wait for them at exit.
 
     Handler threads are daemons. When the interpreter finalizes, CPython 3.12 ends a daemon thread with pthread_exit() as
     soon as it asks for the GIL, and unwinding MuJoCo's C++ frames that way segfaults (#125; #121 for the run worker).
-    Take it after any lock, so that a request still waiting for its turn at exit is refused instead of run."""
+    serve.py holds `with NATIVE_WORK:` until the reply is logged and sent: a thread ended while it holds the lock of
+    stderr aborts the process. Code about to enter MuJoCo calls check(), again after it waited for a lock."""
 
     def __init__(self) -> None:
         self._cond = threading.Condition()
@@ -70,33 +72,36 @@ class NativeWork:
 
     def __enter__(self) -> None:
         with self._cond:
-            if self._closed:
-                raise ShuttingDown
             self._count += 1
 
     def __exit__(self, *exc: object) -> None:
-        self.pause()
-
-    def pause(self) -> None:
-        """Inside the `with`: exit need not wait for what follows (a model call: minutes, and no C++ frames)."""
         with self._cond:
             self._count -= 1
             self._cond.notify_all()
 
+    def check(self) -> None:
+        if self._closed:
+            raise ShuttingDown
+
+    def pause(self) -> None:
+        """Exit need not wait for what follows, until resume(): a model call takes minutes and has no C++ frames."""
+        self.__exit__()
+
     def resume(self) -> None:
-        with self._cond:
-            self._count += 1  # even when refused: the `with` that this belongs to still counts down
-            if self._closed:
-                raise ShuttingDown
+        self.__enter__()
+        self.check()
 
     def close(self, timeout: float = EXIT_WAIT_S) -> None:
         """Refuse new work and wait for the current work, at most `timeout` seconds."""
         with self._cond:
             self._closed = True
-            self._cond.wait_for(lambda: self._count == 0, timeout)
+            self._cond.wait_for(lambda: self._count <= 0, timeout)
 
 
 NATIVE_WORK = NativeWork()
+# Exit hooks run last in, first out. weakref.finalize adds its own with the first finalizer, and that one deletes every
+# TemporaryDirectory and compiled task, also those in use. Have it added now, so that close() comes before it.
+weakref.finalize(NATIVE_WORK, int)
 atexit.register(NATIVE_WORK.close)
 
 _BUILTIN_AGENT_META: dict[str, tuple[str, str | None]] = {
@@ -444,9 +449,10 @@ def spec_check_response(text: str) -> tuple[int, dict[str, Any]]:
     if spec_text.startswith('"'):
         spec_text = json.loads(spec_text)
     try:
-        with NATIVE_WORK:  # the first arm_reach spec loads the scene
-            spec = CustomTaskSpec.from_json(spec_text)
-        with _SPEC_CHECK_LOCK, NATIVE_WORK:
+        NATIVE_WORK.check()
+        spec = CustomTaskSpec.from_json(spec_text)
+        with _SPEC_CHECK_LOCK:
+            NATIVE_WORK.check()
             validate_gate(spec)
     except SpecError as exc:
         return 400, {"valid": False, "error": redact(str(exc))}
@@ -500,7 +506,8 @@ def spec_draft_response(payload: dict[str, Any], keys: list[str], transport: Tra
                 NATIVE_WORK.resume()
 
     try:
-        with _SPEC_CHECK_LOCK, NATIVE_WORK:
+        with _SPEC_CHECK_LOCK:
+            NATIVE_WORK.check()
             d = draft(goal, completer=completer, rig=rig)
     except DraftError as exc:
         return 400, {"error": redact(str(exc), keys)}

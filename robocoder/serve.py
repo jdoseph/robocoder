@@ -243,12 +243,12 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._fail(500)
             if path == "/api/tasks":
                 from robocoder.webapi import NATIVE_WORK, tasks_payload
-                try:
-                    with NATIVE_WORK:  # custom arm_reach specs load the scene
-                        payload = tasks_payload(self.server.root)
-                    return self._json(200, payload)
-                except Exception:
-                    return self._fail(500)
+                with NATIVE_WORK:  # a custom arm_reach spec loads the scene
+                    try:
+                        NATIVE_WORK.check()
+                        return self._json(200, tasks_payload(self.server.root))
+                    except Exception:
+                        return self._fail(500)
             if path == "/api/agents":
                 from robocoder.webapi import agents_payload
                 try:
@@ -325,21 +325,25 @@ class _Handler(BaseHTTPRequestHandler):
             return self._cancel(cancel.group(1))
         if path == "/api/spec/check":
             from robocoder import webapi
-            try:
-                status, reply = webapi.spec_check_response(body.decode("utf-8"))
-            except Exception:
-                return self._fail(500)
-            return self._json(status, reply)
+            with webapi.NATIVE_WORK:
+                try:
+                    status, reply = webapi.spec_check_response(body.decode("utf-8"))
+                except Exception:
+                    return self._fail(500)
+                return self._json(status, reply)
         if path == "/api/spec/draft":
             from robocoder import webapi
-            try:
-                status, reply = webapi.spec_draft_response(payload, self.headers.get_all("X-Api-Key") or [],
-                                                           self.server.manager.transport)
-            except Exception:
-                return self._fail(500)  # fixed text: the exception may carry the key
-            return self._json(status, reply)
+            with webapi.NATIVE_WORK:
+                try:
+                    status, reply = webapi.spec_draft_response(payload, self.headers.get_all("X-Api-Key") or [],
+                                                               self.server.manager.transport)
+                except Exception:
+                    return self._fail(500)  # fixed text: the exception may carry the key
+                return self._json(status, reply)
         if path == "/api/export/lerobot":
-            return self._export_lerobot(payload)
+            from robocoder import webapi
+            with webapi.NATIVE_WORK:
+                return self._export_lerobot(payload)
         demo = payload.get("agent") == "scripted"
         if demo and (self.server.allow_non_loopback or self.server.ip_literals_ok):
             return self._fail(403)  # it needs no key, so anyone who can reach the port could start one
@@ -368,8 +372,8 @@ class _Handler(BaseHTTPRequestHandler):
         from robocoder import webapi
         with tempfile.TemporaryFile() as fh:
             try:
-                with webapi.NATIVE_WORK:
-                    status, reply = webapi.lerobot_export_response(self.server.root, payload, fh)
+                webapi.NATIVE_WORK.check()
+                status, reply = webapi.lerobot_export_response(self.server.root, payload, fh)
             except Exception:
                 return self._fail(500)
             if status != 200:
