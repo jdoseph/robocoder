@@ -15,6 +15,7 @@ POST /api/spec/approve saves a checked spec in results/custom_specs, so that it 
 POST /api/export/lerobot returns a saved so101_reach run as a LeRobot dataset zip (loopback servers only)."""
 from __future__ import annotations
 
+import errno
 import hmac
 import ipaddress
 import json
@@ -23,6 +24,7 @@ import re
 import socket
 import secrets
 import shutil
+import stat
 import sys
 import tempfile
 from email import errors as _eerr
@@ -50,6 +52,7 @@ CSP = ("default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 's
 REASONS = {400: "bad request", 403: "forbidden", 404: "not found", 405: "method not allowed", 411: "length required",
            413: "payload too large", 415: "unsupported media type", 429: "queue is full", 500: "server error",
            501: "run flow not implemented"}
+MISSING = (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG)  # no file can have this path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -437,6 +440,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     # --- static
     def _resolve(self, raw_url: str) -> Path | None:
+        """The file to serve, or None when the path is refused. Raises OSError when the file cannot be looked at."""
         raw = raw_url.split("?", 1)[0].split("#", 1)[0]
         if not raw.startswith("/") or "\\" in raw or "\x00" in raw:
             return None
@@ -453,29 +457,26 @@ class _Handler(BaseHTTPRequestHandler):
             return None
         if trailing:
             parts.append("index.html")
-        base = (self.server.root / parts[0]).resolve()
-        try:
-            target = (self.server.root.joinpath(*parts)).resolve()
-        except (OSError, RuntimeError):
-            return None
-        if not target.is_relative_to(base) or not target.is_file():
+        base = Path(os.path.realpath(self.server.root / parts[0]))  # realpath: Path.resolve() raises RuntimeError on a symlink loop
+        target = Path(os.path.realpath(self.server.root.joinpath(*parts)))
+        if not target.is_relative_to(base):
             return None
         if any(p.startswith(".") for p in target.relative_to(base).parts):
             return None  # a symlink must not reach a dotfile either
-        return target
+        return target if stat.S_ISREG(target.stat().st_mode) else None  # is_file() hides some errors
 
     def _static(self, raw_url: str) -> None:
         if raw_url.split("?", 1)[0] == "/":
             self._headers(302, "text/plain", 0, {"Location": "/web/index.html"})
             return
-        target = self._resolve(raw_url)
-        if target is None:
-            return self._fail(404)
         try:
+            target = self._resolve(raw_url)
+            if target is None:
+                raise FileNotFoundError(errno.ENOENT, "refused path")
             fh = target.open("rb")
             size = os.fstat(fh.fileno()).st_size
-        except OSError:
-            return self._fail(404)
+        except OSError as exc:  # the web app reads 404 as "no runs yet", so only a missing file may be 404 (#128)
+            return self._fail(404 if exc.errno in MISSING else 403 if isinstance(exc, PermissionError) else 500)
         ctype = TYPES.get(target.suffix, "application/octet-stream")
         if target.suffix in (".html", ".js") and target.parent.resolve() != (self.server.root / "web").resolve() \
                 and not target.is_relative_to((self.server.root / "web").resolve()):

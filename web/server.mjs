@@ -40,7 +40,10 @@ createServer(async (req, res) => {
     }
     const body = await readFile(file);
     res.writeHead(200, { "content-type": types[extname(file)] || "application/octet-stream" }).end(body);
-  } catch {
-    res.writeHead(404).end("not found");
+  } catch (err) {
+    // the web app reads 404 as "no runs yet", so only a missing file may be 404 (#128)
+    if (["ENOENT", "ENOTDIR", "ENAMETOOLONG"].includes(err.code)) res.writeHead(404).end("not found");
+    else if (["EACCES", "EPERM"].includes(err.code)) res.writeHead(403).end("forbidden");
+    else res.writeHead(500).end("server error");
   }
 }).listen(port, () => console.log(`serving /web/, /results/, /docs/ from ${root} on ${port}`));
