@@ -173,12 +173,23 @@ export async function sessionInfo() {
 
 // Calls show(session or null) once the session is read. If the server did not answer, fail(box) puts a message with a Retry button
 // on the page; Retry asks again. When it works, focus goes to the heading, unless the user moved it to something that is still there.
+// An error in show() itself is not about the session: it is shown as such, without Retry.
 export async function withSession(ctx, show, fail) {
   const { el, app } = ctx;
   const ask = () => sessionInfo().then((sess) => ({ sess }), () => null);
+  const build = async (sess) => {
+    try { await show(sess); } catch (e) {
+      if (ctx.isStale?.()) return;
+      const hadFocus = app.contains(document.activeElement);
+      const h1 = el("h1", { tabindex: "-1" }, "This page could not be shown");
+      app.replaceChildren(el("section", { class: "card solo wf-placeholder", id: "render-error" }, ctx.figure("confused", "fail", 120), h1,
+        el("p", { class: "error", role: "alert" }, `Could not render: ${e.message}`), el("div", { class: "wf-actions" }, el("a", { class: "btn primary", href: "#/" }, "View saved runs"))));
+      if (hadFocus) h1.focus();
+    }
+  };
   const first = await ask();
   if (ctx.isStale?.()) return; // the user already moved on while the request was in flight
-  if (first) { show(first.sess); return; }
+  if (first) return build(first.sess);
   const message = el("p", { class: "notice", role: "alert" }, NO_ANSWER);
   const retry = el("button", { type: "button", class: "btn" }, "Retry");
   const box = el("div", { class: "wf-retry" }, message, retry);
@@ -192,7 +203,7 @@ export async function withSession(ctx, show, fail) {
     if (ctx.isStale?.()) return;
     if (!next) { message.textContent = NO_ANSWER; return; }
     box.remove();
-    show(next.sess);
+    build(next.sess); // not awaited: the heading is there before a list is loaded
     if (document.activeElement && document.activeElement !== document.body) return;
     const h1 = app.querySelector("h1");
     h1.setAttribute("tabindex", "-1");

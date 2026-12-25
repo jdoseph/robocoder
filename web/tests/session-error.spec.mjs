@@ -197,3 +197,53 @@ test("export: a 500 says that the server did not answer, and the button works ag
   await button.click();
   await expect(status).toContainText("Downloaded x.zip");
 });
+
+// The page itself fails while it is built from a reply that was read: String() throws on this value.
+const NO_TEXT = { toString: null, valueOf: null };
+const broken = (page) => page.locator("#app").getByRole("alert").filter({ hasText: "Could not render" });
+
+for (const hash of ["#/new", "#/start"]) {
+  for (const first of ["the first load", "a retry"]) {
+    test(`${hash}: an error while the page is built after ${first} is shown`, async ({ page }) => {
+      const bad = (r) => r.fulfill({ json: { ...SESSION, tasks: [NO_TEXT] } });
+      const api = await fakeApi(page, first === "a retry" ? FAIL["a 500"] : bad);
+      await page.goto(at(hash));
+      if (first === "a retry") {
+        await expect(retry(page)).toBeVisible();
+        api.session = bad;
+        await retry(page).click();
+      }
+      await expect(broken(page)).toBeVisible();
+      await expect(page.locator("#app")).not.toContainText(/did not answer|Trying again/);
+      await expect(retry(page)).toHaveCount(0);
+      await expect(h1(page)).toHaveCount(1);
+      await expect(h1(page)).toBeFocused();
+      expect(api.errs).toEqual([]);
+    });
+  }
+}
+
+test("#/tasks: an error while the list is built is shown, and not on the page the user moved to", async ({ page }) => {
+  const api = await fakeApi(page, ok);
+  let held = null;
+  await page.route("**/api/tasks", async (r) => { await held; await r.fulfill({ json: { tasks: [{ ...TASK, difficulty: NO_TEXT }] } }); });
+  await page.goto(at("#/tasks"));
+  await expect(broken(page)).toBeVisible();
+  await expect(h1(page)).toBeFocused();
+  await page.locator("#nav-leaderboard").click();
+  await expect(h1(page)).toHaveText(/Leaderboard/);
+
+  let release;
+  held = new Promise((r) => { release = r; });
+  const asked = page.waitForRequest("**/api/tasks");
+  await page.evaluate(() => { location.hash = "#/tasks"; });
+  await asked;
+  await page.locator("#nav-leaderboard").click();
+  await expect(h1(page)).toHaveText(/Leaderboard/);
+  const answered = page.waitForResponse("**/api/tasks");
+  release();
+  await answered;
+  await page.waitForTimeout(100);
+  await expect(h1(page)).toHaveText(/Leaderboard/);
+  expect(api.errs).toEqual([]);
+});
