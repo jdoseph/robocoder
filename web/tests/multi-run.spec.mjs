@@ -183,6 +183,50 @@ test("one task with one trial keeps the plain strip and texts", async ({ page })
   await expect(page.locator("#runcard")).not.toContainText("trial");
 });
 
+test("one task with one trial: an attempt started again after a failed agent call is not a new attempt (#130)", async ({ page }) => {
+  const { errs, push } = await open(page, { tasks: ["arm_reach"], trials: 1, max_attempts: 3 });
+  const sub = page.locator("#runlist a[aria-current=true] .sub");
+  const strong = page.locator("#live strong");
+  const all = () => strip(page).locator("li > *").evaluateAll((ns) => ns.map((n) => n.getAttribute("aria-label")));
+  const failedCall = (attempt, call) => [["attempt_started", { attempt, call }], ["agent_done", { attempt, ok: false }], ["attempt_finished", { attempt, passed: false, error: "agent_failed", message: "first call" }]];
+  await push(["run_started", { task: "arm_reach", agent: "claude", model: "default", max_attempts: 3 }], ...failedCall(1, 1));
+  await expect.poll(all).toEqual(["Attempt 1, failed, showing", "Attempt 2, not started", "Attempt 3, not started"]);
+  await push(["attempt_started", { attempt: 1, call: 2 }]);
+  await expect(line(page)).toHaveText("claude is on attempt 1 of 3.");
+  await expect.poll(all).toEqual(["Attempt 1, running, showing", "Attempt 2, not started", "Attempt 3, not started"]);
+  await expect(page.locator("#result")).toHaveText("Attempt 1 is running");
+  await expect(strong).toHaveText("Attempt 1 is running.");
+  await expect(sub).toHaveText("claude, attempt 1 of 3");
+  await expect(page.locator("#run-foreman")).toHaveAttribute("data-expr", "focused"); // not a retry
+
+  await push(["attempt_finished", { attempt: 1, passed: false, message: "graded" }], ...failedCall(2, 3), ["attempt_started", { attempt: 2, call: 4 }]);
+  await expect(line(page)).toHaveText("claude is on attempt 2 of 3."); // 4 calls, but not the last attempt
+  await expect.poll(all).toEqual(["Attempt 1, failed", "Attempt 2, running, showing", "Attempt 3, not started"]);
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.locator("#result")).toContainText("graded");
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator("#result h2")).toHaveText("Attempt 2 is running");
+  await push(["attempt_finished", { attempt: 2, passed: true }], ["run_finished", { solved: true, attempts_used: 2, stopped_reason: "solved" }]);
+  await expect(line(page)).toHaveText("claude solved the task on attempt 2.");
+  await expect(sub).toHaveText("claude, solved in 2");
+  expect(errs).toEqual([]);
+});
+
+test("one task with one trial and one attempt: the heading calls it the last one only once it started", async ({ page }) => {
+  const { push } = await open(page, { tasks: ["arm_reach"], trials: 1, max_attempts: 1 });
+  await expect(line(page)).toHaveText("claude is on attempt 1 of 1.");
+  await push(["attempt_started", { attempt: 1, call: 1 }]);
+  await expect(line(page)).toHaveText("claude is on its last attempt.");
+});
+
+test("one task with one trial: after a reload that lost the oldest events, the attempt keeps its number (#130)", async ({ page }) => {
+  const { push } = await open(page, { tasks: ["arm_reach"], trials: 1 });
+  await push(["attempt_started", { attempt: 2, call: 2 }]);
+  await expect(line(page)).toHaveText("claude is on its last attempt.");
+  await expect(page.locator("#live strong")).toHaveText("Attempt 2 is running.");
+  await expect(page.locator("#runlist a[aria-current=true] .sub")).toHaveText("claude, attempt 2 of 2");
+});
+
 test("task names from the server are shown as text", async ({ page }) => {
   const evil = "<img src=x onerror=alert(1)>";
   const { errs, push } = await open(page, { task: evil, tasks: [evil, "arm_reach"], trials: 1 });
