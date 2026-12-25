@@ -7,6 +7,7 @@ const text = (...kids) => el("p", { class: "wf-placeholder-body" }, ...kids);
 const code = (s) => el("code", {}, s);
 const count = (n, what) => `${n || "no"} ${what} ${n === 1 ? "task" : "tasks"}`;
 const runnable = (sess, id) => Array.isArray(sess.tasks) && sess.tasks.includes(id); // what #/new offers, and POST /api/runs accepts
+const canSave = (sess) => sess.capabilities?.loopback !== false; // POST /api/spec/approve is 403 under --allow-non-loopback
 const newRunHref = (id) => `#/new?task=${encodeURIComponent(id)}`;
 const serveNote = () => el("p", { class: "notice wf-serve-note" }, "Interactive actions on this page require ", code("robocoder serve"), ".");
 
@@ -168,9 +169,8 @@ function showBuilder(ctx, stale, sess) {
   const confirm = (draft) => work("Saving the task…", async () => {
     const { reply } = await post("/api/spec/approve", { spec: draft.spec, confirmed_spec_hash: draft.spec_hash });
     return fill(confirmed, "Task saved", el("p", {}, code(reply.task_id), " is now in the task list."),
-      el("div", { class: "wf-actions" }, el("a", { class: "btn primary", href: newRunHref(reply.task_id) }, "Run it"), download(draft)));
+      el("div", {}, el("a", { class: "btn primary", href: newRunHref(reply.task_id) }, "Run it"), " ", download(draft)));
   });
-  // Under --allow-non-loopback the server refuses to save (403), so there is no Confirm.
   const savingOff = (draft) => [
     el("p", {}, "Saving is off on this server, because it was started with ", code("--allow-non-loopback"), ". To run this task, download its spec file, then use a terminal:"),
     el("pre", {}, `robocoder run --agent claude --spec ${fileName(draft)}`),
@@ -199,12 +199,12 @@ function showBuilder(ctx, stale, sess) {
           ...(notes.length ? fact("Drafter's notes", el("ul", {}, ...notes.map((n) => el("li", {}, n)))) : []),
           ...fact("Task id", code(String(reply.task_id))), ...fact("Spec hash", code(String(reply.spec_hash)))),
         el("details", {}, el("summary", {}, "Spec JSON"), el("pre", {}, JSON.stringify(reply.spec, null, 2))),
-        ...(now.capabilities?.loopback === false ? savingOff(reply) : [el("div", {}, button)]));
+        ...(!canSave(now) ? savingOff(reply) : [el("div", {}, button)]));
     });
   });
 
   ctx.app.replaceChildren(el("section", { class: "card task-builder", "data-route": "tasks-new" }, el("div", { class: "task-column" },
     el("div", { class: "task-title" }, ctx.figure("neutral", "idle", 40), el("h1", {}, "New task")),
-    el("p", {}, "Describe a goal in plain English. You get a draft to check. Confirm saves it as a task that you can run."),
+    el("p", {}, "Describe a goal in plain English. You get a draft to check.", canSave(sess) && " Confirm saves it as a task that you can run."),
     errors, form, status, preview, confirmed)));
 }

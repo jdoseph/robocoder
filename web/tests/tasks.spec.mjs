@@ -143,6 +143,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       expect(api.posts[1].body).toEqual({ spec: DRAFT.spec, confirmed_spec_hash: HASH });
       await expect(outcome(page).locator("h2")).toHaveText("Task saved");
       await expect(outcome(page)).toContainText(ID);
+      const left = async (box) => Math.round((await box.boundingBox()).x);
+      expect(await left(page.getByRole("link", { name: "Run it" }))).toBe(await left(button(page, "Confirm")));
       await noSideScroll(page);
       await page.keyboard.press("Tab");
       await expect(page.getByRole("link", { name: "Run it" })).toBeFocused();
@@ -158,6 +160,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       await expect(preview(page)).toContainText("Saving is off on this server");
       await expect(preview(page)).toContainText("--allow-non-loopback");
       await expect(button(page, "Confirm")).toHaveCount(0);
+      await expect(page.locator("#app")).not.toContainText("Confirm");
       await expect(preview(page)).toContainText("robocoder run --agent claude --spec spec_ab12cd34ef56.json");
       const wait = page.waitForEvent("download");
       await button(page, "Download spec").click();
