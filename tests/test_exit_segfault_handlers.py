@@ -138,7 +138,9 @@ def test_native_code_is_loaded_before_the_first_request(root: Path):
 
 
 def test_ctrl_c_on_robocoder_serve_during_a_spec_check():
-    p = subprocess.Popen([sys.executable, "-m", "robocoder.cli", "serve", "--port", "0"], cwd=REPO, text=True,
+    code = ("from robocoder import cli, webapi; real = webapi.validate_gate; "
+            "webapi.validate_gate = lambda spec: (print('simulating', flush=True), real(spec))[1]; cli.main(['serve', '--port', '0'])")
+    p = subprocess.Popen([sys.executable, "-c", code], cwd=REPO, text=True,
                          env={**os.environ, "PYTHONPATH": str(REPO)}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         base = re.search(r"http://[^/]+", p.stdout.readline())[0]
@@ -146,13 +148,15 @@ def test_ctrl_c_on_robocoder_serve_during_a_spec_check():
         request = urllib.request.Request(base + "/api/spec/check", data=json.dumps({"spec": ARM_GOOD}).encode(), headers={
             "Content-Type": "application/json", "Origin": base, "X-CSRF-Token": csrf})
         ThreadPoolExecutor(1).submit(urllib.request.urlopen, request)  # its reply may be cut off by the exit
-        time.sleep(0.2)
+        while (line := p.stdout.readline()) and line != "simulating\n":
+            pass
         p.send_signal(signal.SIGINT)
         _, err = p.communicate(timeout=60)
     finally:
         p.kill()
     assert p.returncode == 0, err
     assert "Traceback" not in err
+    assert "serve POST /api/spec/check 200" in err  # the exit waited for the check
 
 
 def test_the_wait_is_bounded_and_new_work_is_refused():
