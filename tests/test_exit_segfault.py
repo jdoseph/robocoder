@@ -57,6 +57,27 @@ def test_exit_waits_for_a_worker_inside_mujoco(tmp_path: Path):
     assert (p.returncode, p.stdout.strip()) == (0, "worker_alive False cancelled True"), p.stderr
 
 
+def test_exit_keeps_temporary_directories_until_the_worker_has_stopped(tmp_path: Path):
+    """The exit hook of weakref.finalize deletes them all, also the one that solve() works in."""
+    p = _exit_with_live_run(tmp_path, """
+        import tempfile
+        from types import SimpleNamespace
+        inside = threading.Event()
+
+        def solve(*args, cancel, **kwargs):
+            with tempfile.TemporaryDirectory() as scratch:
+                inside.set()
+                cancel.wait(60)
+                print("scratch", Path(scratch).exists(), flush=True)
+            return SimpleNamespace(solved=False, attempts_used=0, stopped_reason="cancelled")
+
+        mgr = RunManager(Path(sys.argv[1]), solve_fn=solve)
+        run = mgr.start(BODY, KEY)
+        assert inside.wait(60)
+        """)
+    assert (p.returncode, p.stdout.split()) == (0, ["scratch", "True", "worker_alive", "False", "cancelled", "True"]), p.stderr
+
+
 def test_exit_does_not_wait_for_a_pending_model_call(tmp_path: Path):
     """A provider call can take minutes. It holds no native frames, and solve() sees the cancel before it evaluates."""
     p = _exit_with_live_run(tmp_path, """

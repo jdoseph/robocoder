@@ -455,6 +455,10 @@ class RunManager:
 
 _MANAGERS: weakref.WeakSet[RunManager] = weakref.WeakSet()
 
+# Exit hooks run last in, first out. weakref.finalize adds its own with the first finalizer, and that one deletes every
+# TemporaryDirectory and compiled task. Have it added now, so that the worker, which uses them, is stopped before it.
+weakref.finalize(RunManager, int)
+
 
 @atexit.register
 def _close_managers() -> None:
