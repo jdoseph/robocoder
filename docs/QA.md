@@ -17,6 +17,19 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 | Real agent rounds | `robocoder run --agent claude` and `--agent agy`, results in `results/` | see LEADERBOARD.md |
 | Verification skill | `.cursor/skills/verify-robocoder/scripts/doctor.sh` | mujoco, 7 tasks (doctor fixed 2026-12-13 16:20 JST, it still expected 5), EGL render, Playwright and Chrome all OK |
 
+## New run form and saved custom tasks 2026-12-26 (lanes w4b, tg8)
+
+- `web/tests/new-run.spec.mjs` (fake API on the static server): the plain form sends the same request as before; several tasks and trials go as a `tasks` list and the form says how many runs that is; `claude` and `agy` send no key; required fields; pressing Start twice sends one request; a 403 says that the run needs the local server; a restarted server (new CSRF token) is asked again once; a server that does not answer is named. At 1440 and 390 px, keyboard only: the error summary and its links, and a CLI run of two tasks. The static server keeps the read-only text.
+- `tests/test_serve_spec_approve.py`: `POST /api/spec/approve` saves a checked spec under its hash name and lists it; approving twice or 6 times at once leaves one file; the saved task runs through `POST /api/runs`, alone or beside a built-in task; a queued run keeps its task when the file is deleted; a changed, symlinked or unknown file cannot run; a request that cannot start does not load the task; a Menagerie task is listed only while its robot is downloaded. Refused, with nothing saved: bad bodies, another hash than the confirmed one, invalid specs, a spec that the zero-action gate refuses, missing guards, `--allow-non-loopback` (403), symlinked directories.
+- `web/tests/tasks.spec.mjs`: `#/tasks` and `#/tasks/new` with a fake API at 1440 and 390 px, and one test against a real server, from goal to draft, Confirm and "Run it"; `robocoder spec check` reads the downloaded spec with the same hash.
+- Not covered: a real `claude` or `agy` run started from the form (the specs fake the server's reply).
+
+## More 3D scenes 2026-12-25 and 2026-12-26 (lanes blender3, blender4)
+
+- `web/tests/scenes3d-blender3.spec.mjs` (`biped_balance`, `block_push`, `block_push_wall`) and `web/tests/scenes3d-blender4.spec.mjs` (`acrobot_swingup`, `cartpole_swingup`, `pick_place`): on the run page of an attempt without a clip, the task's picture becomes a moving canvas, only that task's model is downloaded, and there are no console errors. With reduced motion the picture stays and no model is downloaded.
+- `tests/test_scenes_glb.py` reads the committed files, without Blender. For every model: size, part names, clip names and lengths, seamless loops, no jumps; every robot scene has a poster of 600 x 400 px. For blender3: the biped is pushed twice, steps and stays up; the rams touch him and never enter him; the block moves only while the pusher touches it, ends on the goal and fits through the gap in the wall. For blender4: the cart alone swings the pole up, and the elbow alone swings the acrobot's tip over the line (both checked against the equations of motion); the gantry carries the box over the wall, holds it whenever it is in the air and lets go on the lit pad.
+- Not measured: frame rate and loading time of these scenes on a machine with a GPU.
+
 ## 3D scenes 2026-12-25 (lane blenderscenes)
 
 - Animated robots on run pages without a clip, and foreman with a clipboard on Tasks ([MASCOT.md](MASCOT.md), "Scenes").
