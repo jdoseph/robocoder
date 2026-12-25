@@ -107,7 +107,7 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 
 ### Jobs (`#/jobs`, `web/pages/jobs.js`)
 
-- Lists the jobs of `GET /api/runs` newest first: task, status in words (`Queued, position 2`, `Running`, `Finished, solved`, `Finished, not solved`, `Cancelled`, `Error: <type>`), provider, model and attempts. Each row links to `#/job/<id>`, a placeholder until W5b. The list does not update by itself: Refresh reads it again and keeps focus, and a `role="status"` line gives the count and the time.
+- Lists the jobs of `GET /api/runs` newest first: task, status in words (`Queued, position 2`, `Running`, `Finished, solved`, `Finished, 3 of 4 solved` when only some trials were, `Finished, not solved`, `Cancelled`, `Error: <type>`), provider, model and attempts. Each row links to `#/job/<id>`, a placeholder until W5b. The list does not update by itself: Refresh reads it again and keeps focus, and a `role="status"` line gives the count and the time.
 - Expired jobs are left out. The server lists a finished job past its 1 h TTL until the next `GET /api/runs/<id>` or new run, and the list has no finish time to filter on. So when any job is done the page asks for one job, which makes the server drop every expired one, and reads the list again. It picks a waiting or running job if there is one; if all jobs are done and the newest has expired, the browser console shows one 404.
 - No jobs: a short text and New run. Under `--allow-non-loopback` (403) and when the list cannot be loaded: what to do. Under the static `web/server.mjs`: read-only text, with no call to `/api/runs`.
 - The header links here (`#nav-jobs`, after Runs). The link is marked current on `#/jobs` and on `#/job/<id>`.
@@ -119,6 +119,7 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 
 - `#strip` holds one row of attempt tiles per task and trial, with its state in words (`arm_reach, trial 2 of 2: running`). It is a scroll box that keeps its scroll position and focus on updates. The heading, status text and run list name the task and trial under way; an ended run says how many trials it solved.
 - `?a=` counts on from one trial to the next, so the arrow keys move through all attempts. One task with one trial keeps the plain strip, and `?a=` is its attempt number.
+- An attempt that starts again after a failed agent call keeps its number and its tile, also with one trial.
 - The server keeps the last 2000 events of a run. After a reload, a trial or attempt whose events are gone reads `ended` or `no record`, and the run says "solved at least N".
 - Spec `tests/multi-run.spec.mjs` (1440 and 390 px, and a real server).
 

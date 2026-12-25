@@ -21,15 +21,24 @@ async function loadJobs() {
   return getList();
 }
 
-function statusText({ status, position, summary, error }) {
+// "3 of 4 solved" when only some trials were solved, else "". Only runs of several tasks or trials have `results`, one row per trial.
+function partText({ status, summary }) {
+  const rows = summary?.results;
+  if (status !== "finished" || summary?.solved === true || !Array.isArray(rows) || !rows.every((r) => typeof r?.solved === "boolean")) return "";
+  const solved = rows.filter((r) => r.solved).length;
+  return solved > 0 && solved < rows.length ? `${solved} of ${rows.length} solved` : "";
+}
+function statusText(job) {
+  const { status, position, summary, error } = job;
   if (status === "queued") return Number.isInteger(position) ? `Queued, position ${position}` : "Queued";
   if (status === "running") return "Running";
-  if (status === "finished") return summary ? `Finished, ${summary.solved === true ? "solved" : "not solved"}` : "Finished";
+  if (status === "finished") return summary ? `Finished, ${summary.solved === true ? "solved" : partText(job) || "not solved"}` : "Finished";
   if (status === "cancelled") return "Cancelled";
   if (status === "error") return error ? `Error: ${error}` : "Error";
   return status;
 }
-const look = ({ status, summary }) => (status === "finished" && summary?.solved === true ? "ok" : status === "finished" || status === "error" ? "error" : status);
+const look = (job) => (partText(job) ? "part" : lookOf(job)); // "part": neither the pass nor the fail color
+const lookOf = ({ status, summary }) => (status === "finished" && summary?.solved === true ? "ok" : status === "finished" || status === "error" ? "error" : status);
 const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 function row(job) {

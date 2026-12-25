@@ -64,6 +64,32 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       expect(errs).toEqual([]);
     });
 
+    test("a finished job of several trials says how many were solved when only some were", async ({ page }) => {
+      const errs = watch(page, null);
+      const row = (solved, trial) => ({ task: "cartpole_balance", trial, solved, attempts_used: 1, stopped_reason: solved ? null : "max_attempts" });
+      const many = (results, solved = false) => ({ trials: 4, summary: { solved, attempts_used: 4, stopped_reason: "max_attempts", results } });
+      const cases = [
+        [many([true, false, true, true].map(row)), "Finished, 3 of 4 solved", "part"],
+        [many([true, true, true, true].map(row), true), "Finished, solved", "ok"],
+        [many([false, false, false, false].map(row)), "Finished, not solved", "error"],
+        // no list to count from: as before
+        [many(undefined), "Finished, not solved", "error"],
+        [many(null), "Finished, not solved", "error"],
+        [many("3 of 4"), "Finished, not solved", "error"],
+        [many([]), "Finished, not solved", "error"],
+        [many([null, row(true, 1), 7]), "Finished, not solved", "error"],
+        [many([row(true, 0), { solved: "<img src=x>" }]), "Finished, not solved", "error"],
+      ];
+      await fakeApi(page, cases.map(([over], i) => job(String(i), over)));
+      await page.goto(PAGE);
+      const texts = page.locator("#jobs-list .job-status");
+      await expect(texts).toHaveText(cases.map(([, text]) => text));
+      expect(await texts.evaluateAll((ns) => ns.map((n) => n.dataset.look))).toEqual(cases.map(([, , look]) => look));
+      await expect(items(page).first().getByRole("link")).toHaveAccessibleName(/^cartpole_balance Finished, 3 of 4 solved anthropic/);
+      await noSideScroll(page);
+      expect(errs).toEqual([]);
+    });
+
     test("a long list and long names stay on the page, and the last job can be reached", async ({ page }) => {
       const rows = Array.from({ length: 40 }, (_, i) => job("d", { run_id: String(i).padStart(48, "0"), model: "m".repeat(64) }));
       await fakeApi(page, rows);
