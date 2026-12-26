@@ -80,6 +80,66 @@ def test_suite_results_show_the_name(cwd, named, capsys):  # noqa: F811
     assert f"{LABEL} unsolved" in capsys.readouterr().out
 
 
+def test_suite_errors_and_skips_show_the_name(cwd, named, capsys, monkeypatch):  # noqa: F811
+    def toml(agent):
+        (cwd / "s.toml").write_text(f'[[job]]\nagent = "{agent}"\ntasks = ["{named}"]\nmax_attempts = 1\n')
+
+    def boom(job):
+        raise RuntimeError("boom")
+
+    toml("nope")
+    suite.run_suite(cwd / "s.toml")
+    assert f"{LABEL} ERROR      " in capsys.readouterr().out
+    toml("scripted")
+    with monkeypatch.context() as m:
+        m.setattr(cli, "_run_trial_job", boom)
+        suite.run_suite(cwd / "s.toml")
+    assert f"{LABEL} ERROR      RuntimeError: boom" in capsys.readouterr().out
+    suite.run_suite(cwd / "s.toml")
+    capsys.readouterr()
+    suite.run_suite(cwd / "s.toml")
+    assert f"{LABEL} unsolved  SKIPPED" in capsys.readouterr().out
+    assert all(NAME not in p.read_text() for p in (cwd / "results" / "suites").glob("*.json"))
+
+
+def test_regrade_shows_the_name(cwd, reg, spec_file, named, capsys, monkeypatch):  # noqa: F811
+    run_spec()
+    result = next(p for p in (cwd / "results").glob("*.json") if p.name != "index.json")
+    (cwd / "elsewhere").mkdir()
+    monkeypatch.chdir(cwd / "elsewhere")  # the name is in the results directory, not in this one
+
+    def regrade(*argv):
+        capsys.readouterr()
+        assert cli.main(["regrade", "--results-dir", str(cwd / "results"), *argv]) == 0
+        return capsys.readouterr().out
+
+    assert f"{result.name}  {LABEL}  SKIP (up to date" in regrade()
+    assert f"{result.name}  {LABEL}  unsolved -> unsolved" in regrade("--all")
+    assert NAME not in result.read_text() and json.loads(result.read_text())["task"] == named
+    whole = result.read_text()
+    for change, reason in [({"stopped_reason": "x"}, "incomplete: stopped_reason=x"), ({"attempts_used": 0}, "incomplete: zero attempts")]:
+        result.write_text(json.dumps({**json.loads(whole), **change}))
+        assert f"{result.name}  {LABEL}  SKIP ({reason})" in regrade()
+    result.write_text(whole)
+    (reg / f"{named}.json").unlink()
+    assert f"{result.name}  {LABEL}  SKIP (custom task spec not registered" in regrade()
+
+
+def test_verify_of_an_outside_submission_shows_the_name(cwd, spec_file, named, capsys):  # noqa: F811
+    run_spec()
+    result = next(p for p in (cwd / "results").glob("*.json") if p.name != "index.json")
+    bundle = cwd / "submissions" / "demo"
+    bundle.mkdir(parents=True)
+    (bundle / "result.json").write_text(result.read_text())
+    capsys.readouterr()
+    argv = ["verify", str(bundle), "--submission", "--no-replay", "--verdict-out", str(cwd / "v.json")]
+    assert cli.main(argv) == 2
+    assert f" task={LABEL} agent=" in capsys.readouterr().out
+    assert cli.main([*argv, "--json"]) == 2
+    assert json.loads(capsys.readouterr().out)["task"] == named
+    assert json.loads((cwd / "v.json").read_text())["task"] == named
+
+
 def test_usage_errors_show_the_name(reg, named, capsys):
     for argv in (["reference", "--task", named], ["audit", "--task", named]):
         with pytest.raises(SystemExit):

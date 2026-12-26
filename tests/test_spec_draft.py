@@ -194,15 +194,17 @@ def test_cli_bad_key_chars_exit_2_no_traceback(monkeypatch, tmp_path, capsys):
     assert "draft failed" in capsys.readouterr().err
 
 
-def test_cli_eof_at_prompt_is_not_saved(monkeypatch, tmp_path):
+@pytest.mark.parametrize("stop", [EOFError, KeyboardInterrupt])  # Ctrl-D, Ctrl-C
+def test_cli_ctrl_d_or_ctrl_c_at_prompt_is_not_saved(monkeypatch, tmp_path, capsys, stop):
     monkeypatch.chdir(tmp_path)
     for v in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
         monkeypatch.delenv(v, raising=False)
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
-    def eof(*_):
-        raise EOFError
-    monkeypatch.setattr("builtins.input", eof)
+    def leave(*_):
+        raise stop
+    monkeypatch.setattr("builtins.input", leave)
     assert cli.main(["spec", "draft", "reach the target"]) == 1
+    assert "not saved" in capsys.readouterr().out
     assert not list(tmp_path.glob("spec_*.json"))
 
 

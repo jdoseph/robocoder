@@ -247,6 +247,51 @@ def register_spec(spec: CustomTaskSpec, registry_dir: Path | None = None, *, dir
     return task, reg / f"{name}.json"
 
 
+def _read_registered(dir_fd: int, name: str, path: Path) -> CustomTaskSpec | None:
+    """The spec saved for the task `name` in the open registry directory; None when absent. CustomTaskError if it is not valid
+    or does not hash to `name`."""
+    text = _read_entry(dir_fd, f"{name}.json", path)
+    if text is None:
+        return None
+    try:
+        spec = CustomTaskSpec.from_json(text)
+    except SpecError as exc:
+        raise CustomTaskError(str(exc)) from None
+    actual = custom_name(spec)
+    if actual != name:
+        raise CustomTaskError(f"{path}: spec hashes to {actual}, not {name}; the registry entry was modified")
+    return spec
+
+
+def list_registered(registry_dir: Path | None = None) -> tuple[list[tuple[str, str | None, str, float]], list[tuple[str, str]]]:
+    """Saved custom tasks as (id, display name or None, rig, time the spec file was written), and the entries that are not valid
+    as (id, reason), both in id order. Nothing is compiled, so a task is listed also when its Menagerie robot is not downloaded.
+    Raises CustomTaskError or OSError if the registry directory cannot be read; a missing one has no tasks."""
+    reg = Path(registry_dir) if registry_dir is not None else default_registry_dir()
+    tasks: list[tuple[str, str | None, str, float]] = []
+    bad: list[tuple[str, str]] = []
+    dir_fd = _open_registry_dir(reg, create=False)
+    if dir_fd is None:
+        return tasks, bad
+    try:
+        for name in sorted(f.removesuffix(".json") for f in os.listdir(dir_fd) if f.endswith(".json")):
+            if not is_custom_name(name):
+                continue
+            try:
+                written = os.lstat(f"{name}.json", dir_fd=dir_fd).st_mtime
+                spec = _read_registered(dir_fd, name, reg / f"{name}.json")
+            except FileNotFoundError:  # deleted meanwhile
+                continue
+            except (CustomTaskError, OSError) as exc:
+                bad.append((name, str(exc)))
+                continue
+            if spec is not None:
+                tasks.append((name, read_display_name(dir_fd, name), spec.rig, written))
+    finally:
+        os.close(dir_fd)
+    return tasks, bad
+
+
 def load_registered(name: str, registry_dir: Path | None = None, *, gate: bool = True, dir_fd: int | None = None) -> TaskSpec:
     """Compile the registered custom task `name`. Raises CustomTaskError on any problem (missing, tampered, mismatch,
     or a spec the zero-action gate rejects: the registry is untrusted input, so entries are re-gated on every load).
@@ -260,20 +305,16 @@ def load_registered(name: str, registry_dir: Path | None = None, *, gate: bool =
     if dir_fd is None:
         raise missing
     try:
-        text = _read_entry(dir_fd, f"{name}.json", path)
+        spec = _read_registered(dir_fd, name, path)
     finally:
         os.close(dir_fd)
-    if text is None:
+    if spec is None:
         raise missing
     try:
-        spec = CustomTaskSpec.from_json(text)
         if gate:
             validate_gate(spec)
     except SpecError as exc:
         raise CustomTaskError(str(exc)) from None
-    actual = custom_name(spec)
-    if actual != name:
-        raise CustomTaskError(f"{path}: spec hashes to {actual}, not {name}; the registry entry was modified")
     return _compile(spec)
 
 

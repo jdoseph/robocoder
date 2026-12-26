@@ -39,6 +39,12 @@ def parse_seeds(text: str | list[int]) -> list[int]:
     return seeds
 
 
+def _shown(display: str) -> str:
+    """A saved name as stdout can show it: one the terminal cannot show must not stop a command."""
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    return display.encode(encoding, "backslashreplace").decode(encoding)
+
+
 def _task_label(name: str, registry: Path | None = None) -> str:
     """`name` as text output shows it: `saved name (id)` for a custom task that has a saved name, else as it is."""
     from robocoder.customtasks import CustomTaskError, _open_registry_dir, default_registry_dir, is_custom_name, read_display_name
@@ -57,8 +63,7 @@ def _task_label(name: str, registry: Path | None = None) -> str:
         os.close(dir_fd)
     if display is None:
         return name
-    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"  # a name the terminal cannot show must not stop a run
-    return f"{display.encode(encoding, 'backslashreplace').decode(encoding)} ({name})"
+    return f"{_shown(display)} ({name})"
 
 
 def _task_name(text: str) -> str:
@@ -234,7 +239,7 @@ def cmd_spec_draft(args: argparse.Namespace) -> int:
             return 1
         try:
             answer = input(f"Save to {out}? [y/N] ")
-        except EOFError:
+        except (EOFError, KeyboardInterrupt):
             answer = ""
         if answer.strip().lower() not in ("y", "yes"):
             print("not saved")
@@ -246,6 +251,28 @@ def cmd_spec_draft(args: argparse.Namespace) -> int:
         return 2
     print(f"saved {out}; next: robocoder spec check {out}")
     return 0
+
+
+def cmd_spec_list(args: argparse.Namespace) -> int:
+    from datetime import datetime
+
+    from robocoder.customtasks import CustomTaskError, default_registry_dir, list_registered
+
+    try:
+        tasks, bad = list_registered()
+    except (CustomTaskError, OSError) as exc:
+        print(f"not listed: {exc}", file=sys.stderr)
+        return 2
+    if tasks:
+        width = max(len(rig) for _, _, rig, _ in tasks)
+        print(f"{'id':<19} {'created':<16} {'robot':<{width}} name")
+        for task_id, display, rig, written in tasks:
+            print(f"{task_id} {datetime.fromtimestamp(written):%Y-%m-%d %H:%M} {rig:<{width}} {_shown(display or '')}".rstrip())
+    elif not bad:
+        print(f"no saved custom tasks in {default_registry_dir()}")
+    for task_id, reason in bad:
+        print(f"not listed: {task_id}: {reason}", file=sys.stderr)
+    return 1 if bad else 0
 
 
 @contextlib.contextmanager
@@ -843,7 +870,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
         if args.json:
             print(verdict.to_json())
         else:
-            print(format_verdict(verdict))
+            label = verdict.task and _task_label(verdict.task, registry_for_results(results_dir))
+            print(format_verdict(dataclasses.replace(verdict, task=label)))
         return 0 if verdict.status == STATUS_VERIFIED else 2
 
     path = resolve_result(args.target, results_dir)
@@ -994,6 +1022,11 @@ def main(argv: list[str] | None = None) -> int:
     who.add_argument("--offline", action="store_true", help="never call an LLM; same as --drafter keywords (a Menagerie --rig is still downloaded if not cached)")
     p_draft.add_argument("--model", default=None, help="model id for the LLM path")
     p_draft.set_defaults(func=cmd_spec_draft)
+
+    exits = "exit 0 listed, 1 some entries could not be read, 2 failed"
+    p_list_saved = spec_sub.add_parser("list", help=f"list the saved custom tasks: id, created, robot and name ({exits})",
+                                       description=f"List the saved custom tasks in results/custom_specs (or ROBOCODER_CUSTOM_SPECS_DIR): id, created (when its file was written), robot and name; {exits}.")
+    p_list_saved.set_defaults(func=cmd_spec_list)
 
     p_rename = spec_sub.add_parser("rename", help="give a saved custom task a name, as in the web app; its id stays (exit 0 renamed, 2 failed)")
     p_rename.add_argument("task_id", help="id of the saved task, custom_<hash12>")
