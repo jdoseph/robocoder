@@ -1,5 +1,5 @@
 """Payloads for `robocoder serve`: `/api/tasks`, `/api/agents`, `/api/health`, session capabilities, `POST /api/spec/check`,
-`POST /api/spec/draft`, `POST /api/spec/approve`, `POST /api/spec/preview`, `POST /api/tasks/rename`, `POST /api/tasks/delete`, `POST /api/export/lerobot` and `POST /api/submissions/verdicts`.
+`POST /api/spec/draft`, `POST /api/spec/approve`, `POST /api/spec/preview`, `GET /api/menagerie`, `POST /api/menagerie/<robot_id>/fetch`, `POST /api/tasks/rename`, `POST /api/tasks/delete`, `POST /api/export/lerobot` and `POST /api/submissions/verdicts`.
 
 Everything returned here is safe to send to a same-origin browser page: no secret values, no environment variable
 contents, and no host filesystem paths (binary paths, TOML file paths, or spec registry paths).
@@ -24,6 +24,7 @@ from typing import IO, Any
 import mujoco
 import mujoco.gl_context
 
+from robocoder import menagerie_catalog as catalog
 from robocoder import sandbox, submissions
 from robocoder.agents.base import BUILTIN_AGENT_NAMES
 from robocoder.agents.generic import AgentConfig, AgentConfigError, agents_dir, parse_config
@@ -45,10 +46,10 @@ from robocoder.customtasks import (
 )
 from robocoder.envlock import LockFileError, all_locked_ok, check_lock
 from robocoder.heldout import resolve_heldout_config
-from robocoder.menagerie import MenagerieStore
+from robocoder.menagerie import ROOT_ENV, MenagerieError, MenagerieStore
 from robocoder.redact import redact, redact_bytes, redact_obj
 from robocoder.runs import MODEL_RE
-from robocoder.spec import GATE_SEEDS, CustomTaskSpec, SpecError, _menagerie_robot, render_english, spec_hash, validate_gate
+from robocoder.spec import GATE_SEEDS, MENAGERIE_PREFIX, CustomTaskSpec, SpecError, _menagerie_robot, render_english, spec_hash, validate_gate
 from robocoder.specdraft import DEFAULT_MODELS, KEY_ENV, DraftError, draft
 from robocoder.specpreview import PREVIEWS, PreviewError, render_preview
 from robocoder.submissions import merge_verdicts, parse_verdicts_index, verdicts_index_text
@@ -253,6 +254,48 @@ def tasks_payload(root: Path) -> dict[str, Any]:
     ]
     rows.extend(_registered_custom_tasks(root))
     return {"tasks": rows}
+
+
+def menagerie_payload() -> dict[str, Any]:
+    """Payload for `GET /api/menagerie`: the pinned robots and whether each is on this computer. Downloads nothing."""
+    manifest, store = catalog.load_manifest(), MenagerieStore()
+    return {"repo": manifest.repo, "commit": manifest.commit, "robots": [
+        {
+            "robot_id": r.robot_id,
+            "rig": MENAGERIE_PREFIX + r.robot_id,
+            "display_name": r.display_name,
+            "category": r.category,
+            "dof": r.actuators["count"],
+            "license": r.license,
+            "attribution": r.attribution,
+            "license_url": r.license_url,
+            "download_bytes": r.download_bytes,
+            "cached": store.path(r.robot_id) is not None,
+        }
+        for r in manifest.robots.values()
+    ]}
+
+
+def menagerie_fetch_response(robot_id: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """(status, payload) for `POST /api/menagerie/<robot_id>/fetch`, body `{}`: the only request that downloads a robot.
+
+    What is downloaded comes from the manifest alone. A robot that is already there is not downloaded again.
+    """
+    if payload:
+        return 400, {"error": "unknown field"}
+    try:
+        robot = catalog.get_robot(robot_id)
+    except catalog.ManifestError:
+        return 404, {"error": "unknown Menagerie robot"}
+    try:
+        MenagerieStore().ensure(robot_id)
+    except MenagerieError as exc:
+        if os.environ.get(ROOT_ENV):  # fixed text here and below: the real one has a path
+            return 409, {"error": f"This server uses a local Menagerie checkout ({ROOT_ENV}) without a usable {robot.display_name}. Unset it to download."}
+        if exc.__cause__ is not None:
+            return 502, {"error": f"{robot.display_name} could not be downloaded. Check the server's internet connection and disk space, then try again."}
+        return 502, {"error": str(exc)}  # the archive was refused; the reason has no path
+    return 200, {"robot_id": robot_id, "cached": True, "sha256": robot.sha256, "bytes": robot.download_bytes}
 
 
 def _read_regular_file(dir_fd: int, fname: str, limit: int) -> str | None:

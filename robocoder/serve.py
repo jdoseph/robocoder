@@ -14,6 +14,8 @@ POST /api/spec/draft drafts such a spec from a plain-English goal; a named model
 drafter is called with the request's X-Api-Key or, with use_env_keys, the server's key for it.
 POST /api/spec/approve saves a checked spec in results/custom_specs, so that it can be run (loopback servers only).
 POST /api/spec/preview checks such a spec and draws it; GET /api/spec/preview/<token>/<file> serves the three pictures.
+GET /api/menagerie lists the MuJoCo Menagerie robots and which are downloaded; POST /api/menagerie/<robot_id>/fetch
+downloads one into the user's cache (loopback servers only). No other request starts a download.
 POST /api/tasks/rename and /api/tasks/delete give such a saved task a display name, or delete it (loopback servers only).
 POST /api/export/lerobot returns a saved so101_reach run as a LeRobot dataset zip (loopback servers only).
 POST /api/submissions/verdicts merges a checked verdicts index into results/verdicts/index.json, or replaces it (loopback servers only)."""
@@ -45,6 +47,7 @@ DRAIN_LIMIT = 1024 * 1024
 STATIC_DIRS = ("web", "results", "docs")
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 PREVIEW_RE = re.compile(r"/api/spec/preview/([0-9a-f]{48})/(still\.png|do_nothing\.gif|contact_sheet\.png)")
+FETCH_RE = re.compile(r"/api/menagerie/([a-z][a-z0-9_]{0,63})/fetch")
 RUN_ID_RE = re.compile(r"^[0-9a-f]{48}$")
 KEEPALIVE_S = 15.0
 STREAM_CHUNK = 64 * 1024
@@ -262,6 +265,12 @@ class _Handler(BaseHTTPRequestHandler):
                         return self._json(200, tasks_payload(self.server.root))
                     except Exception:
                         return self._fail(500)
+            if path == "/api/menagerie":
+                from robocoder.webapi import menagerie_payload
+                try:
+                    return self._json(200, menagerie_payload())
+                except Exception:
+                    return self._fail(500)
             if path == "/api/agents":
                 from robocoder.webapi import agents_payload
                 try:
@@ -320,9 +329,10 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get("Transfer-Encoding") is not None:
             return self._fail(411)
         cancel = re.fullmatch(r"/api/runs/([0-9a-f]{48})/cancel", path)
+        fetch = FETCH_RE.fullmatch(path)
         if path not in ("/api/runs", "/api/spec/check", "/api/spec/draft", "/api/spec/approve", "/api/spec/preview",
                         "/api/tasks/rename", "/api/tasks/delete",
-                        "/api/export/lerobot", VERDICTS_PATH) and not cancel:
+                        "/api/export/lerobot", VERDICTS_PATH) and not cancel and not fetch:
             return self._fail(404)
         if "?" in self.path:
             return self._fail(400)  # nothing may travel in a query string (a key there would land in proxies and logs)
@@ -359,6 +369,15 @@ class _Handler(BaseHTTPRequestHandler):
             return self._fail(400)
         if cancel:
             return self._cancel(cancel.group(1))
+        if fetch:
+            if self.server.allow_non_loopback or self.server.ip_literals_ok:
+                return self._fail(403)  # it downloads and writes to the disk (docs/WEB_FIRST.md section 4)
+            from robocoder import webapi
+            try:
+                status, reply = webapi.menagerie_fetch_response(fetch.group(1), payload)
+            except Exception:
+                return self._fail(500)
+            return self._json(status, reply)
         if path == "/api/spec/check":
             from robocoder import webapi
             with webapi.NATIVE_WORK:
