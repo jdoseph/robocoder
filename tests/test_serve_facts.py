@@ -579,7 +579,7 @@ def test_tasks_rejects_symlinked_results_dir_and_caps_scan(root, tmp_path, monke
         server.shutdown()
         server.server_close()
 
-    # Scan cap: a registry with more task files than this is not read at all
+    # Scan cap: of a registry with more task files than this, the first ones are read, in id order
     (root / "results").unlink()
     reg_dir = root / "results" / "custom_specs"
     reg_dir.mkdir(parents=True)
@@ -592,12 +592,15 @@ def test_tasks_rejects_symlinked_results_dir_and_caps_scan(root, tmp_path, monke
     reads = []
     orig_read = customtasks_mod._read_entry
     monkeypatch.setattr(customtasks_mod, "_read_entry", lambda *a: reads.append(a[1]) or orig_read(*a))
-    assert webapi_mod.tasks_payload(root)["tasks"][-1]["id"] == custom_name(spec)
-    assert reads
-    reads.clear()
+    first = [f"custom_{0:012x}.json", f"custom_{1:012x}.json", f"{custom_name(spec)}.json"]
+    for more in (None, f"custom_{'f' * 12}.json"):  # at the cap, then above it
+        if more:
+            (reg_dir / more).write_text("{bad", encoding="utf-8")
+        reads.clear()
+        assert webapi_mod.tasks_payload(root)["tasks"][-1]["id"] == custom_name(spec)
+        assert [r for r in reads if r.endswith(".json")] == first  # each once
     (reg_dir / f"custom_{2:012x}.json").write_text("{bad", encoding="utf-8")
     assert all(t["builtin"] for t in webapi_mod.tasks_payload(root)["tasks"])
-    assert reads == []
 
 
 def test_usable_env_key_strictly_matches_http_llm_agent(root, monkeypatch):

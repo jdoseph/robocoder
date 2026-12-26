@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from robocoder import customtasks
-from robocoder.customtasks import CustomTaskError, load_registered, register_spec
+from robocoder.customtasks import CustomTaskError, list_registered, load_registered, register_spec
 from robocoder.spec import CustomTaskSpec
 
 SPEC = CustomTaskSpec.from_json(json.dumps({"rig": "arm_reach", "goal": "reach", "target": [0.4, 0.0, 0.5], "tolerance": 0.04, "time_limit": 6.0}))
@@ -118,3 +118,37 @@ def test_a_registry_path_that_is_not_a_directory_is_named_as_what_it_is(tmp_path
         with pytest.raises(CustomTaskError) as exc:
             customtasks._open_registry_dir(path / below, create=create)
         assert str(exc.value) == f"{path}: registry directory (or an ancestor) is {what}, not a directory"
+
+
+def test_list_limit_is_the_number_of_task_files_read_in_id_order(tmp_path, monkeypatch):
+    specs = [CustomTaskSpec.from_json(json.dumps({**json.loads(SPEC.to_json()), "time_limit": 2.0 + i})) for i in range(4)]
+    for spec in specs:
+        register_spec(spec, tmp_path)
+    (tmp_path / "a.json").write_text("{}")  # not a task file: not counted
+    (tmp_path / "custom_000000000000.json").write_text("{bad")
+    everything, bad = list_registered(tmp_path)
+    assert len(everything) == 4 and [task[0] for task in everything] == sorted(task[0] for task in everything)
+    reads = []
+    read_entry = customtasks._read_entry
+    monkeypatch.setattr(customtasks, "_read_entry", lambda *a: reads.append(a[1]) or read_entry(*a))
+    assert list_registered(tmp_path, limit=3) == (everything[:2], bad)  # the one that is not valid counts
+    assert [r for r in reads if r.endswith(".json")] == ["custom_000000000000.json", *(f"{task[0]}.json" for task in everything[:2])]
+    assert list_registered(tmp_path, limit=0) == ([], [])
+    assert list_registered(tmp_path, limit=99) == (everything, bad)
+
+
+def test_list_with_the_specs(tmp_path):
+    name = register_spec(SPEC, tmp_path)[0].name
+    [plain], _ = list_registered(tmp_path)
+    assert list_registered(tmp_path, with_spec=True) == ([(*plain, SPEC)], [])
+    assert plain[:3] == (name, None, SPEC.rig)
+
+
+def test_list_of_an_open_directory(tmp_path):
+    name = register_spec(SPEC, tmp_path)[0].name
+    dir_fd = os.open(tmp_path, os.O_RDONLY)
+    try:
+        for _ in range(2):  # it stays open, and is read from its start
+            assert [task[0] for task in list_registered(tmp_path / "only a label", dir_fd=dir_fd)[0]] == [name]
+    finally:
+        os.close(dir_fd)

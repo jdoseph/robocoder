@@ -194,7 +194,7 @@ def test_the_list_is_the_one_of_the_cli_without_the_tasks_whose_robot_is_not_dow
     (reg / f"{ids['arm_reach']}.name").write_text("Reach high")
     (reg / "custom_000000000000.json").write_text("{bad")
     calls = []
-    monkeypatch.setattr(webapi, "list_registered", lambda d: calls.append(d) or list_registered(d))
+    monkeypatch.setattr(webapi, "list_registered", lambda d, **kw: calls.append(d) or list_registered(d, **kw))
 
     def shown():
         rows = [t for t in get(srv, "/api/tasks")["tasks"] if not t["builtin"]]
@@ -214,10 +214,22 @@ def test_the_list_is_the_one_of_the_cli_without_the_tasks_whose_robot_is_not_dow
     assert calls == [reg] * 6
 
 
+def test_hidden_tasks_do_not_take_the_place_of_others_in_a_long_list(srv, robots, monkeypatch, tmp_path):
+    approve(srv, body_for(GO2))
+    for i in range(3):
+        approve(srv, body_for({**GO2, "time_limit": 5.0 + i}))
+        approve(srv, body_for({**ARM_GOOD, "time_limit": 5.0 + i}))
+    ids = [task[0] for task in list_registered(srv.root / "results" / "custom_specs")[0] if task[2] == "arm_reach"]
+    monkeypatch.setenv("ROBOCODER_MENAGERIE_ROOT", str(tmp_path / "gone"))
+    monkeypatch.setattr(webapi, "MAX_CUSTOM_TASKS", 2)
+    assert len(ids) == 3
+    assert [t["id"] for t in get(srv, "/api/tasks")["tasks"] if not t["builtin"]] == ids[:2]
+
+
 def test_a_registry_that_cannot_be_read_leaves_the_built_in_tasks(srv, monkeypatch):
     approve(srv, body_for(ARM_GOOD))
     for error in (webapi.CustomTaskError("/secret: a symlink"), PermissionError("/secret")):
-        def refuse(d, error=error):
+        def refuse(d, error=error, **kw):
             raise error
         monkeypatch.setattr(webapi, "list_registered", refuse)
         assert all(t["builtin"] for t in get(srv, "/api/tasks")["tasks"])

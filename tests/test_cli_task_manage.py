@@ -1,6 +1,7 @@
 """`robocoder spec list` lists saved custom tasks; `spec rename` and `spec delete` change them."""
 from __future__ import annotations
 
+import errno
 import io
 import json
 import os
@@ -245,6 +246,26 @@ def test_list_reports_a_bad_entry_and_shows_the_others(cwd, reg, named, capsys, 
     assert rc == 1 and [row[0] for row in listed(out)] == [named]
     assert err.startswith(f"not listed: {UNKNOWN}: ") and err.count("\n") == 1
     assert {"changed": "was modified", "not json": "invalid JSON", "symlink": "symlink", "fifo": "not a regular file"}[kind] in err
+
+
+def test_list_shows_a_task_whose_name_cannot_be_read_without_its_name(reg, named, capsys, monkeypatch):
+    from robocoder import customtasks
+    from robocoder.spec import CustomTaskSpec
+
+    other = {**ARM, "time_limit": 7.0}
+    customtasks.register_spec(CustomTaskSpec.from_json(json.dumps(other)), reg)
+    (reg / f"{name_of(other)}.name").write_text("Slow reach")
+    read_fd = customtasks._read_fd
+
+    def broken_disk(fd, path, limit):
+        if path.name == f"{named}.name":
+            raise OSError(errno.EIO, "Input/output error")
+        return read_fd(fd, path, limit)
+
+    monkeypatch.setattr(customtasks, "_read_fd", broken_disk)
+    rc, out, err = spec_cmd(capsys, "list", "--json")
+    assert (rc, err) == (0, "")
+    assert {row["id"]: row["name"] for row in json.loads(out)} == {named: None, name_of(other): "Slow reach"}
 
 
 def test_list_refuses_a_symlinked_registry(cwd, reg, named, capsys):  # noqa: F811

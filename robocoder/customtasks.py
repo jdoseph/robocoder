@@ -269,20 +269,23 @@ def _read_registered(dir_fd: int, name: str, path: Path) -> CustomTaskSpec | Non
     return spec
 
 
-def list_registered(registry_dir: Path | None = None) -> tuple[list[tuple[str, str | None, str, float]], list[tuple[str, str]]]:
+def list_registered(registry_dir: Path | None = None, *, limit: int | None = None, with_spec: bool = False,
+                    dir_fd: int | None = None) -> tuple[list[tuple], list[tuple[str, str]]]:
     """Saved custom tasks as (id, display name or None, rig, time the spec file was written), and the entries that are not valid
     as (id, reason), both in id order. Nothing is compiled, so a task is listed also when its Menagerie robot is not downloaded.
-    Raises CustomTaskError or OSError if the registry directory cannot be read; a missing one has no tasks."""
+    A name that cannot be read counts as no name, like one that is not valid.
+    Raises CustomTaskError or OSError if the registry directory cannot be read; a missing one has no tasks.
+    `limit`: read only the first `limit` task files in id order, those that are not valid included.
+    `with_spec`: each task has its CustomTaskSpec as a fifth item. `dir_fd`: as in register_spec()."""
     reg = Path(registry_dir) if registry_dir is not None else default_registry_dir()
-    tasks: list[tuple[str, str | None, str, float]] = []
+    tasks: list[tuple] = []
     bad: list[tuple[str, str]] = []
-    dir_fd = _open_registry_dir(reg, create=False)
+    dir_fd = _open_registry_dir(reg, create=False) if dir_fd is None else os.dup(dir_fd)
     if dir_fd is None:
         return tasks, bad
     try:
-        for name in sorted(f.removesuffix(".json") for f in os.listdir(dir_fd) if f.endswith(".json")):
-            if not is_custom_name(name):
-                continue
+        names = sorted(f.removesuffix(".json") for f in os.listdir(dir_fd) if f.endswith(".json"))
+        for name in [n for n in names if is_custom_name(n)][:limit]:
             try:
                 written = os.lstat(f"{name}.json", dir_fd=dir_fd).st_mtime
                 spec = _read_registered(dir_fd, name, reg / f"{name}.json")
@@ -291,8 +294,14 @@ def list_registered(registry_dir: Path | None = None) -> tuple[list[tuple[str, s
             except (CustomTaskError, OSError) as exc:
                 bad.append((name, str(exc)))
                 continue
-            if spec is not None:
-                tasks.append((name, read_display_name(dir_fd, name), spec.rig, written))
+            if spec is None:
+                continue
+            try:
+                display = read_display_name(dir_fd, name)
+            except OSError:  # e.g. an I/O error
+                display = None
+            task = (name, display, spec.rig, written)
+            tasks.append((*task, spec) if with_spec else task)
     finally:
         os.close(dir_fd)
     return tasks, bad

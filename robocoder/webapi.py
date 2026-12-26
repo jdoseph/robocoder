@@ -33,7 +33,6 @@ from robocoder.agents.http_llm import ENDPOINTS, HttpLlmAgent, Transport, urllib
 from robocoder.customtasks import (
     REGISTRY_SUBDIR,
     CustomTaskError,
-    _read_registered,
     _write_entry,
     clean_display_name,
     custom_name,
@@ -170,19 +169,16 @@ def _registered_custom_tasks(root: Path) -> list[dict[str, Any]]:
 
     Left out: a task whose Menagerie robot is not downloaded, and entries that are not valid, without a word about them.
     Confined to `root` (ignores ROBOCODER_CUSTOM_SPECS_DIR): a symlink at `results` or `custom_specs` is refused, also one
-    that uid 0 owns, which list_registered() would follow. At most MAX_CUSTOM_TASKS are returned, and a directory with more than
-    MAX_CUSTOM_SCAN task files is not read, because list_registered() has no limit.
+    that uid 0 owns, which list_registered() would follow, so it gets the open directory. The first MAX_CUSTOM_SCAN task files
+    in id order are read, and at most MAX_CUSTOM_TASKS tasks are returned.
     """
-    # realpath: list_registered() refuses a symlink above `root` too, and Path.resolve() raises RuntimeError on a symlink loop
-    reg = Path(os.path.realpath(root)) / "results" / REGISTRY_SUBDIR
+    reg = Path(root) / "results" / REGISTRY_SUBDIR
     dir_fd = _open_subdir_nofollow(Path(root), ("results", REGISTRY_SUBDIR))
     if dir_fd is None:
         return []
     out: list[dict[str, Any]] = []
     try:
-        if sum(_CUSTOM_FILE_RE.fullmatch(f) is not None for f in os.listdir(dir_fd)) > MAX_CUSTOM_SCAN:
-            return []
-        for task_id, name, rig, _ in list_registered(reg)[0]:
+        for task_id, name, rig, _, spec in list_registered(reg, limit=MAX_CUSTOM_SCAN, with_spec=True, dir_fd=dir_fd)[0]:
             if len(out) >= MAX_CUSTOM_TASKS:
                 break
             try:
@@ -193,9 +189,6 @@ def _registered_custom_tasks(root: Path) -> list[dict[str, Any]]:
                     continue  # it cannot run without its robot, and nothing here starts a download
                 else:
                     control_hz, action_dim = robot.control_hz, robot.actuators["count"]
-                spec = _read_registered(dir_fd, task_id, reg / f"{task_id}.json")  # for the goal and time limit
-                if spec is None:  # deleted meanwhile
-                    continue
                 goal = render_english(spec)
             except (CustomTaskError, SpecError, OSError, KeyError, ValueError, RecursionError):
                 continue
