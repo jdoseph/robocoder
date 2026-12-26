@@ -160,7 +160,7 @@ test("published verdicts show the name of a custom task", async ({ page }) => {
   await page.route("**/verdicts/index.json", (r) => r.fulfill({ json: { schema_version: 1, submissions: [verdict] }, headers: { Server: "robocoder" } }));
   await page.goto(at("#/leaderboard"));
   await page.getByRole("button", { name: "Show verdicts" }).click();
-  await expect(page.locator("#submissions .job-sub").first()).toHaveText(`a, m, ${LABEL}`);
+  await expect(page.locator("#submissions .job-sub").first()).toHaveText(`Submitted a, m, ${LABEL}`);
 });
 
 test("a static server is not asked for names, and one that does not answer does not hold the page back", async ({ page }) => {

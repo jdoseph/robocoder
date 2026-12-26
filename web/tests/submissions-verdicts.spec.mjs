@@ -86,6 +86,41 @@ test("strings are shown as text, never as markup, and control characters are dro
   expect(errs).toEqual([]);
 });
 
+for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+  test(`a submission that calls itself claude is marked as submitted and stays out of claude's row (${viewport.width}px)`, async ({ page }) => {
+    const errs = watch(page);
+    await page.setViewportSize(viewport);
+    const evil = `claude<img src=x onerror=window.pwned=1>${"z".repeat(120)}`;
+    await publish(page, index([eligible({ agent: "claude", model: "default" }), eligible({ submission: "dave", agent: evil }), rejected()]));
+    await page.goto(PAGE);
+    const agents = await page.locator("#agents").innerHTML();
+    await button(page).click();
+    await expect(items(page)).toHaveCount(3);
+    await expect(items(page).locator(".submitted")).toHaveText(["Submitted", "Submitted", "Submitted"]);
+    for (const mark of await items(page).locator(".submitted").all()) await expect(mark).toBeVisible();
+    await expect(items(page).nth(0).locator(".job-sub").first()).toHaveText("Submitted claude, default, cartpole_balance");
+    await expect(items(page).nth(1)).toContainText(`Submitted ${evil}`);
+    await expect(page.locator("#submissions")).toContainText("Agent and model names are the submitter's own and are not checked");
+    await expect(page.locator("#submissions img")).toHaveCount(0);
+    expect(await page.evaluate(() => window.pwned)).toBeUndefined();
+    expect(await page.locator("#agents").innerHTML()).toBe(agents);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    const over = await page.locator("#submissions").evaluate((s) => [...s.querySelectorAll("*")].filter((n) => n.getBoundingClientRect().right > s.getBoundingClientRect().right + 1).map((n) => n.outerHTML.slice(0, 80)));
+    expect(over).toEqual([]);
+    expect(errs).toEqual([]);
+    if (process.env.SHOTS_DIR) await page.locator("#submissions").screenshot({ path: `${process.env.SHOTS_DIR}/submitted-${viewport.width}.png` });
+  });
+}
+
+test("a board without our own results still shows outside submissions", async ({ page }) => {
+  await page.route("**/web/fixtures/workbench.json", (r) => r.fulfill({ json: [] }));
+  await publish(page, index([verdict()]));
+  await open(page);
+  await expect(page.locator("#no-results h1")).toHaveText("No results yet.");
+  await expect(items(page)).toHaveCount(1);
+  if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/empty.png` });
+});
+
 test("malformed entries are left out and counted; the rest are shown", async ({ page }) => {
   const errs = watch(page);
   const bad = [

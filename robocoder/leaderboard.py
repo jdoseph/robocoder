@@ -454,6 +454,9 @@ def _verdict_matches_run(run: RunResult, verdict: SubmissionVerdict) -> bool:
     return bool(run.task_hash) and run.task_hash == verdict.task_hash
 
 
+SUBMITTED_PREFIX = "submitted: "  # nobody checked these names; an unmarked row holds only runs from our own results dir
+
+
 def _agent_key(agent: str, model: str | None) -> tuple[str, str]:
     """Grouping key matching ``label``: an empty model and ``"default"`` are the same agent."""
     return agent, "" if not model or model == "default" else model
@@ -571,22 +574,23 @@ def ranking_table(
 ) -> tuple[list[str], list[list[str]]]:
     """Ranking over ranking-eligible runs and verified, ranking-eligible outside submissions only.
 
+    Outside submissions get their own rows, labelled ``submitted: <name>``, and never count toward a row of our own runs.
     Public-dev, legacy, leak-flagged, rejected, and unverified/non-ranking-eligible submission rows are excluded.
     Pass rate = pooled solved / complete trials per agent, Wilson 95% CI. Mean score = mean over scored trials with the
     normal-approximation CI of robocoder.stats.mean_ci. Sorted by pass rate, then mean score, then label. An agent with
     fewer than MIN_TRIALS trials on any task is labelled preview."""
-    by_agent: dict[tuple[str, str], dict[str, list[tuple[bool, float | None]]]] = defaultdict(lambda: defaultdict(list))
+    by_agent: dict[tuple[str, str, str], dict[str, list[tuple[bool, float | None]]]] = defaultdict(lambda: defaultdict(list))  # (prefix, agent, model)
     for r in runs:
         if not is_incomplete(r) and is_publishable(r):
-            by_agent[_agent_key(r.agent, r.model)][r.task].append((r.solved, r.score))
+            by_agent[("", *_agent_key(r.agent, r.model))][r.task].append((r.solved, r.score))
     local_rids = {r.run_id for r in runs}  # our own row (ranked or not) always wins over a submission reusing its run_id
     for v in _rankable_verdicts(verdicts or []):
         if v.run_id not in local_rids:
-            by_agent[_agent_key(v.agent or "", v.model)][v.task or ""].append((v.solved is True, v.score))
+            by_agent[(SUBMITTED_PREFIX, *_agent_key(v.agent or "", v.model))][v.task or ""].append((v.solved is True, v.score))
 
     entries = []
-    for key, by_task in by_agent.items():
-        name = _md_label(_agent_label(*key))
+    for (prefix, *key), by_task in by_agent.items():
+        name = _md_label(prefix + _agent_label(*key))
         rs = [r for t in by_task.values() for r in t]
         n, c = len(rs), sum(1 for solved, _ in rs if solved)
         lo, hi = wilson_interval(c, n)
@@ -725,7 +729,7 @@ def board_scope_note(checked: Sequence[RunResult], verdicts: Sequence[Submission
     """Say so when the ranking covers a single agent; counts the same runs and outside submissions as ``ranking_table``."""
     local_rids = {r.run_id for r in checked}
     ranked = {r.agent for r in checked if not is_incomplete(r) and is_publishable(r)}
-    ranked |= {v.agent or "" for v in _rankable_verdicts(verdicts) if v.run_id not in local_rids}
+    ranked |= {SUBMITTED_PREFIX + (v.agent or "") for v in _rankable_verdicts(verdicts) if v.run_id not in local_rids}
     if len(ranked) == 1:
         a = ranked.pop()
         return f"Board scope: {a} only (only {a} has ranking-eligible trials; see Known issues)."

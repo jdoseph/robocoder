@@ -648,11 +648,15 @@ function runScreen(ctx, id, params) {
 }
 
 // ---- Leaderboard screen
+// lazy: the leaderboard works without it
+const mountSubmissions = (box, ctx) => import("./pages/submissions.js").then((m) => m.mountSubmissions(box, ctx.dataUrl), () => {});
 function leaderboardScreen(ctx, params) {
   const { el, runs } = ctx;
   ctx.setNav("leaderboard");
   if (!runs.length) {
-    ctx.app.replaceChildren(el("section", { class: "card solo", id: "no-results" }, ctx.figure("sleepy", "idle", 120), el("h1", {}, "No results yet."), el("a", { class: "btn primary", href: "#/new" }, "Start a run")));
+    const lb = el("section", { id: "lb", class: "card", "aria-label": "Outside submissions" });
+    ctx.app.replaceChildren(el("section", { class: "card solo", id: "no-results" }, ctx.figure("sleepy", "idle", 120), el("h1", {}, "No results yet."), el("a", { class: "btn primary", href: "#/new" }, "Start a run")), lb);
+    mountSubmissions(lb, ctx);
     return;
   }
   const conds = ctx.gate(runs);
@@ -741,7 +745,7 @@ function leaderboardScreen(ctx, params) {
     el("ul", {}, ...mine.map(rowRun)),
     el("a", { class: "btn primary", href: newHref(first.agent) }, `Run ${first.agent} on more tasks`));
   ctx.app.replaceChildren(main, side);
-  import("./pages/submissions.js").then((m) => m.mountSubmissions(main, ctx.dataUrl), () => {}); // lazy: the leaderboard works without it
+  mountSubmissions(main, ctx);
 }
 
 let keyHandler = null;

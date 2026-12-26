@@ -46,7 +46,7 @@ function row(v, blocked) {
   return el("li", {},
     el("h3", { class: "job-task" }, clean(v.submission)),
     el("span", { class: "job-status", "data-look": verified ? "ok" : "error" }, label),
-    el("p", { class: "job-sub" }, [field(v.agent, "agent"), field(v.model, "model"), taskLabel(field(v.task, "task"))].join(", ")),
+    el("p", { class: "job-sub" }, el("span", { class: "submitted" }, "Submitted"), " ", [field(v.agent, "agent"), field(v.model, "model"), taskLabel(field(v.task, "task"))].join(", ")),
     !verified && el("ul", { class: "job-sub", "aria-label": "Reasons" }, ...v.reasons.map((r) => {
       const why = REASONS.get(r.code);
       return el("li", {}, why ? `${why}: ${clean(r.message)}` : clean(r.message));
@@ -199,5 +199,6 @@ export function mountSubmissions(box, dataUrl) {
   box.append(el("section", { id: "submissions", "aria-labelledby": "submissions-title" },
     el("h2", { id: "submissions-title" }, "Outside submissions"),
     el("p", {}, "Runs sent in by other people as pull requests. Only submissions that are verified and ranking-eligible can rank. Verdicts from pull request checks are never ranking-eligible: a maintainer has to verify the run with the private held-out seeds first. This list does not change the ranking above."),
+    el("p", {}, "Agent and model names are the submitter's own and are not checked. A submission is always marked as submitted and never counts toward an agent of our own runs, even if it uses the same name."),
     btn, status, body));
 }

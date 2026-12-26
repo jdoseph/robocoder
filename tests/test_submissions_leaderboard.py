@@ -184,13 +184,13 @@ def test_ranking_table_ranks_only_verified_eligible_verdicts(monkeypatch: pytest
     )
     agents = [r[1] for r in rows]
     assert "local-agent (m1)" in agents
-    assert "ext-alice (claude-x)" in agents
+    assert "submitted: ext-alice (claude-x)" in agents
     assert "copied-agent (m1)" in agents
     assert "ext-pubdev (m1)" not in agents
     assert "ext-rejected (m1)" not in agents
 
     # ext-alice has 1 solved + 1 unsolved => 50% pass rate, 2 trials, mean score 70%
-    alice_row = next(r for r in rows if r[1] == "ext-alice (claude-x)")
+    alice_row = next(r for r in rows if r[1] == "submitted: ext-alice (claude-x)")
     assert alice_row[2] == "1"  # tasks
     assert alice_row[3] == "2"  # min trials / task
     assert alice_row[4].startswith("50% ")
@@ -252,7 +252,7 @@ def test_copied_run_id_cannot_knock_out_a_verified_submission() -> None:
     copy_ok = _verdict("a_copy", run_id="r_victim", agent="victim")
     copy_rejected = _verdict("b_copy", status=STATUS_REJECTED, run_id="r_victim", agent="victim", ranking_eligible=False, heldout_verified=False)
     _, rows = leaderboard.ranking_table([], verdicts=[copy_ok, copy_rejected, victim])
-    assert [(r[1], r[3]) for r in rows] == [("victim (m1)", "1")]
+    assert [(r[1], r[3]) for r in rows] == [("submitted: victim (m1)", "1")]
 
 
 def test_lookalike_agent_is_not_pooled_with_another_agent(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -289,19 +289,14 @@ def test_submission_counts_are_per_submission_with_or_without_bundles(tmp_path: 
             assert leaderboard.resolve_submission_verdicts(d, idx) == ([], 1, 0)
 
 
-def test_five_verified_submissions_reach_ranked_status(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(integrity, "provenance_complete", lambda run: True)
-    local_runs = [
-        replace(make_run("ext-pro", "cartpole_balance", True, 1, 5.0, f"local_{i}", "v1"), heldout_mode="salted", score=1.0)
-        for i in range(3)
-    ]
+def test_five_verified_submissions_reach_ranked_status() -> None:
     verdicts = [
         _verdict(f"sub_pro_{i}", run_id=f"sub_{i}", agent="ext-pro", model="v1", solved=True, score=1.0)
-        for i in range(2)
+        for i in range(5)
     ]
-    _, rows = leaderboard.ranking_table(local_runs, verdicts=verdicts)
+    _, rows = leaderboard.ranking_table([], verdicts=verdicts)
     assert len(rows) == 1
-    assert rows[0][1] == "ext-pro (v1)"
+    assert rows[0][1] == "submitted: ext-pro (v1)"
     assert rows[0][3] == "5"
     assert rows[0][6] == "ranked"
 
@@ -489,3 +484,22 @@ def test_cli_leaderboard_wires_verdicts_flag(tmp_path: Path, monkeypatch: pytest
     ranking_md = _ranking_section((tmp_path / "LEADERBOARD.md").read_text(encoding="utf-8"))
     assert "cli-verified (m1)" in ranking_md
     assert "cli-rejected" not in ranking_md
+
+
+# --- agent names of outside submissions are what the submitter wrote: never merged into a row of our own runs ---
+
+@pytest.mark.parametrize("name", ["claude", "gemini", "agy", "scripted", "outside-agent"])
+def test_submission_never_merges_into_a_first_party_row(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(integrity, "provenance_complete", lambda run: True)
+    ours = [replace(make_run(name, "cartpole_balance", True, 1, 5.0, f"run_{i}", "default"), heldout_mode="salted", score=1.0) for i in range(5)]
+    _, alone = leaderboard.ranking_table(ours)
+    _, rows = leaderboard.ranking_table(ours, verdicts=[_verdict("mallory", agent=name, model="default", solved=False, score=0.0)])
+    by_agent = {r[1]: r for r in rows}
+    assert set(by_agent) == {name, f"submitted: {name}"}
+    assert by_agent[name] == alone[0]
+    assert by_agent[f"submitted: {name}"][3] == "1"
+
+
+def test_scope_note_does_not_name_a_submission_as_our_agent() -> None:
+    note = leaderboard.board_scope_note([], [_verdict("mallory", agent="claude", model="default")])
+    assert note.startswith("Board scope: submitted: claude only")

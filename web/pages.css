@@ -843,6 +843,15 @@ h1[tabindex="-1"]:not(.kbd-focus):focus {
   overflow-wrap: anywhere;
 }
 
+/* Outside submissions (#/leaderboard): the agent and model names are not checked */
+.submitted {
+  padding: 1px 8px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  color: var(--ink);
+  font-weight: 500;
+}
+
 /* Outside submissions (#/leaderboard): "Publish new verdicts" */
 #verdicts-publish {
   display: flex;

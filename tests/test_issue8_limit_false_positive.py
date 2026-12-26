@@ -326,3 +326,29 @@ def test_claude_e2e_timeout_with_prose_is_agent_failed(bin_dir: Path, tmp_path: 
     assert PROSE in log and "timed out after" in log  # the partial stdout really was captured
     assert run.stopped_reason == "agent_error"
     assert [e.reason for e in run.agent_errors] == ["agent_failed"]
+
+# --- agy quota output, as printed by agy on 2026-12-15..20 ---
+
+AGY_QUOTA = "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 140h37m26s."
+AGY_QUOTA_LOGS = {
+    "stderr": f"\n--- stderr ---\nerror: {AGY_QUOTA}\n",
+    "stderr_after_partial": f"partial\n--- stderr ---\nerror: {AGY_QUOTA} (response may be truncated)\n",
+    "third_party": "\n--- stderr ---\nerror: 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h40m10s.\n",
+    "agy_error": '\n--- stderr ---\nAGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): ' + AGY_QUOTA + '","status":"RESOURCE_EXHAUSTED","error_code":429,"retryable":true}\n',
+    "json_error": json.dumps({"status": "ERROR", "response": "", "error": AGY_QUOTA}),
+}
+
+
+@pytest.mark.parametrize("log", AGY_QUOTA_LOGS.values(), ids=AGY_QUOTA_LOGS.keys())
+def test_agy_observed_quota_output_is_limit(log: str) -> None:
+    assert limit_of(AGY, log) is not None
+
+
+def test_agy_e2e_quota_stops_on_first_call(bin_dir: Path, tmp_path: Path) -> None:
+    calls = tmp_path / "calls"
+    write_cli(bin_dir, "agy", f"echo $1 >> {calls}\necho {shq('error: ' + AGY_QUOTA)} >&2\nexit 1\n")
+    run = run_solve(tmp_path, "agy")
+    assert run.stopped_reason == "agent_limit"
+    assert [e.reason for e in run.agent_errors] == ["agent_limit"]
+    assert run.attempts_used == 0
+    assert calls.read_text().split().count("-p") == 1

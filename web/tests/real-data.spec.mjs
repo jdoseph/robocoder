@@ -1,11 +1,11 @@
 import { test, expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
-const index = JSON.parse(readFileSync(new URL("../../results/index.json", import.meta.url), "utf8"));
-const data = encodeURIComponent("../results/index.json");
+const index = JSON.parse(readFileSync(new URL("../../results/archive/public-dev-2026-12-13/index.json", import.meta.url), "utf8"));
+const data = encodeURIComponent("../results/archive/public-dev-2026-12-13/index.json");
 const url = `/web/index.html?data=${data}`;
 
-test("real data: leaderboard, attempt 2 diff, failure reason, clip loads", async ({ page }) => {
+test("archived real data: leaderboard, attempt 2 diff, failure reason, clip loads", async ({ page }) => {
   await page.goto(url + "#/details");
   const lb = page.locator("#leaderboard");
   for (const a of ["claude", "agy", "scripted"]) await expect(lb).toContainText(a);
@@ -28,7 +28,7 @@ test("real data: leaderboard, attempt 2 diff, failure reason, clip loads", async
     await page.locator('button[data-attempt="2"]').click();
   }
   const video = page.locator("video");
-  await expect(video).toHaveAttribute("src", /results\/clips\/.+\.mp4$/);
+  await expect(video).toHaveAttribute("src", /results\/archive\/public-dev-2026-12-13\/clips\/.+\.mp4$/);
   await expect.poll(() => video.evaluate((v) => v.readyState), { timeout: 15000 }).toBeGreaterThanOrEqual(1);
 });
 

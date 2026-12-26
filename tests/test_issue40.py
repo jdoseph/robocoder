@@ -7,7 +7,7 @@ from robocoder.types import RunResult
 
 
 def _base():
-    p = sorted(Path("results").glob("*.json"))[0]
+    p = sorted(Path("tests/fixtures/legacy_results").glob("*.json"))[0]
     return json.loads(p.read_text())
 
 

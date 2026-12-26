@@ -457,3 +457,10 @@ Adversarial pass over today's features. Probes: forged rows through `verify` (ha
 
 - `web/tests/placeholder-focus.spec.mjs` (390 px, on the static server and on `robocoder serve`): placeholder pages say what is not built yet and what to use instead; the "require `robocoder serve`" note shows only on the static server. Detection reuses `sessionInfo()`, so on the static server these pages log the same `/api/session` 404 as `#/new`; that one line is allowed in the tests, any other console error fails.
 - Same spec: the `h1` takes focus on load and on every route change, with no ring on load or after a click, and a 3px ring after keyboard navigation. Links and buttons reached with Tab keep their ring.
+
+## Ready for the verified round 2026-12-27 (lane roundprep)
+
+- `tests/test_issue8_limit_false_positive.py`: the weekly-limit JSON of issue #110 and the quota messages `agy` printed in December stop a run as `agent_limit` after one call.
+- `tests/test_results_archive.py`: the 10 public-dev rows of 2026-12-13 are not on the board, in `results/index.json` or in `runs.csv`; all 10 load from `results/archive/public-dev-2026-12-13/` with their controllers and clips. `web/tests/real-data.spec.mjs` opens them in the viewer.
+- `tests/test_submissions_leaderboard.py`: an outside submission named `claude`, `gemini`, `agy` or `scripted` gets its own `submitted: ...` row and leaves the row of our own runs unchanged.
+- `web/tests/submissions-verdicts.spec.mjs` (390 and 1440 px): each outside submission is marked "Submitted", its names are shown as text, and the Agents table does not change. A board without own results still lists the submissions.

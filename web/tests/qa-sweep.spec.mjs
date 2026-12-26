@@ -4,7 +4,7 @@ import { test, expect } from "@playwright/test";
 test.describe("workbench at phone width", () => {
   test.use({ viewport: { width: 390, height: 844 } });
   test("workbench #/leaderboard has no page-level horizontal overflow (the Agents table sits in its own scroll box)", async ({ page }) => {
-    await page.goto("/web/index.html#/leaderboard");
+    await page.goto(`/web/index.html?data=${encodeURIComponent("/results/archive/public-dev-2026-12-13/index.json")}#/leaderboard`);
     await expect(page.locator("#agents tbody tr").first()).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
     const box = page.locator("#agents").locator("xpath=ancestor::*[contains(@class,'scroller')][1]");

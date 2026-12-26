@@ -57,7 +57,7 @@ def test_only_non_numeric_dirs_exit_2(tmp_path, capsys):
 
 def test_json_file_includes_agent_errors(tmp_path, capsys):
     from pathlib import Path
-    cands = [p for p in Path("results").glob("*.json")] if Path("results").is_dir() else []
+    cands = [p for p in Path("tests/fixtures/legacy_results").glob("*.json")]
     from robocoder.types import RunResult
     run = None
     for p in cands:
@@ -66,7 +66,7 @@ def test_json_file_includes_agent_errors(tmp_path, capsys):
             break
         except Exception:
             continue
-    assert run is not None, "need a results/*.json fixture"
+    assert run is not None, "need a tests/fixtures/legacy_results/*.json fixture"
     from robocoder.types import AgentErrorRecord
     import dataclasses
     fields = {f.name for f in dataclasses.fields(AgentErrorRecord)}

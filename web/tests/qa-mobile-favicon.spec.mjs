@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 
 // #13: no page-level horizontal overflow at phone width; wide tables/code scroll inside their own box.
-const datasets = ["/web/fixtures/index.json", "/web/fixtures/cost-per-success.json", "/web/fixtures/anticheat.json", "/results/index.json"];
+const datasets = ["/web/fixtures/index.json", "/web/fixtures/cost-per-success.json", "/web/fixtures/anticheat.json", "/results/archive/public-dev-2026-12-13/index.json"];
 
 test.describe("phone width", () => {
   test.use({ viewport: { width: 375, height: 740 } });
@@ -33,7 +33,7 @@ test("no console errors and no favicon 404 on load", async ({ page }) => {
   const errors = [];
   page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
   await page.goto("/web/index.html" + "#/details");
-  await expect(page.locator("#leaderboard tbody tr").first()).toBeVisible();
+  await expect(page.locator("#leaderboard")).toBeAttached(); // the live board may have no rows
   await expect(page.locator("link[rel~='icon']")).toHaveCount(1);
   await page.waitForTimeout(500);
   expect(errors).toEqual([]);
