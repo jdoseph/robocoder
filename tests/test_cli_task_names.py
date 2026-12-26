@@ -1,0 +1,110 @@
+"""The CLI shows a custom task's saved name beside its id, and keeps the id alone in --json output and result files."""
+from __future__ import annotations
+
+import io
+import json
+import sys
+
+import pytest
+
+from robocoder import cli, suite
+from tests.test_custom_cli import ARM, REF, cwd, name_of, run_spec, spec_file  # noqa: F401  cwd and spec_file are fixtures
+
+TASK = name_of(ARM)
+NAME = "Reach 100% left"
+LABEL = f"{NAME} ({TASK})"
+
+
+@pytest.fixture
+def reg(cwd):  # noqa: F811
+    path = cwd / "results" / "custom_specs"
+    path.mkdir(parents=True)
+    return path
+
+
+@pytest.fixture
+def task(reg):
+    from robocoder.customtasks import register_spec
+    from robocoder.spec import CustomTaskSpec
+
+    register_spec(CustomTaskSpec.from_json(json.dumps(ARM)), reg)
+    return TASK
+
+
+@pytest.fixture
+def named(reg, task):
+    (reg / f"{task}.name").write_text(NAME, encoding="utf-8")
+    return task
+
+
+def test_run_shows_the_name(cwd, spec_file, named, capsys, monkeypatch):  # noqa: F811
+    assert run_spec() == 1
+    out = capsys.readouterr().out
+    assert f"custom task {LABEL} registered in " in out and f"{LABEL} unsolved" in out
+    result = next(p for p in (cwd / "results").glob("*.json") if p.name != "index.json")
+    assert json.loads(result.read_text())["task"] == named  # files keep the id
+    assert NAME not in result.read_text()
+
+    assert run_spec("--resume") == 1
+    assert f"{LABEL} unsolved  SKIPPED" in capsys.readouterr().out
+
+    cli.main(["verify", str(result), "--no-replay"])
+    assert f"(scripted, {LABEL})" in capsys.readouterr().out
+    cli.main(["verify", str(result), "--no-replay", "--json"])
+    assert json.loads(capsys.readouterr().out)["task"] == named
+
+    cli.main(["leak-audit", str(result)])
+    assert f"scripted on {LABEL} run_id=" in capsys.readouterr().out
+    (cwd / "elsewhere").mkdir()
+    monkeypatch.chdir(cwd / "elsewhere")  # the name is in the results directory of the file, not in this one
+    for argv in (["leak-audit", str(result)], ["verify", str(result), "--no-replay"]):
+        cli.main(argv)
+        assert LABEL in capsys.readouterr().out, argv
+    monkeypatch.chdir(cwd)
+    run_dir = next((cwd / "runs").glob(f"*_{named}"))
+    cli.main(["leak-audit", str(run_dir)])
+    assert f"({LABEL}): " in capsys.readouterr().out
+    cli.main(["leak-audit", str(run_dir), "--json"])
+    assert json.loads(capsys.readouterr().out)["task"] == named
+
+
+def test_eval_shows_the_name(cwd, named, capsys):  # noqa: F811
+    assert cli.main(["eval", named, str(REF), "--seeds", "0", "--no-render"]) in (0, 1)
+    assert capsys.readouterr().out.startswith(f"# {LABEL}: ")
+    assert json.loads((cwd / "runs" / f"eval_{named}" / "report.json").read_text())["task"] == named
+
+
+def test_suite_results_show_the_name(cwd, named, capsys):  # noqa: F811
+    (cwd / "s.toml").write_text(f'[[job]]\nagent = "scripted"\ntasks = ["{named}"]\nmax_attempts = 1\n')
+    suite.run_suite(cwd / "s.toml")
+    assert f"{LABEL} unsolved" in capsys.readouterr().out
+
+
+def test_usage_errors_show_the_name(reg, named, capsys):
+    for argv in (["reference", "--task", named], ["audit", "--task", named]):
+        with pytest.raises(SystemExit):
+            cli.main(argv)
+        assert f"'{LABEL}' is a custom task" in capsys.readouterr().err
+    (reg / f"{named}.json").write_text("{}")
+    with pytest.raises(SystemExit):
+        cli.main(["run", "--agent", "scripted", "--task", named])
+    assert f"unknown task '{LABEL}': " in capsys.readouterr().err
+
+
+def test_the_id_alone_without_a_usable_name(reg, task):
+    assert cli._task_label(task) == task
+    (reg / f"{task}.name").write_bytes(b"a\nb")
+    assert cli._task_label(task) == task
+    (reg / f"{task}.name").unlink()
+    (reg / "victim").write_text("secret")
+    (reg / f"{task}.name").symlink_to(reg / "victim")
+    assert cli._task_label(task) == task
+    assert cli._task_label("arm_reach") == "arm_reach"
+
+
+def test_a_terminal_that_cannot_show_the_name_does_not_stop_the_command(reg, task, monkeypatch):
+    (reg / f"{task}.name").write_text("\u5de6 go", encoding="utf-8")
+    out = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+    monkeypatch.setattr(sys, "stdout", out)
+    print(cli._task_label(task), file=out, flush=True)
+    assert out.buffer.getvalue().decode() == f"\\u5de6 go ({task})\n"

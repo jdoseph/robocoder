@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import sys
@@ -37,6 +38,28 @@ def parse_seeds(text: str | list[int]) -> list[int]:
     return seeds
 
 
+def _task_label(name: str, registry: Path | None = None) -> str:
+    """`name` as text output shows it: `saved name (id)` for a custom task that has a saved name, else as it is."""
+    from robocoder.customtasks import CustomTaskError, _open_registry_dir, default_registry_dir, is_custom_name, read_display_name
+
+    if not is_custom_name(name):
+        return name
+    try:
+        dir_fd = _open_registry_dir(registry or default_registry_dir(), create=False)
+    except (CustomTaskError, OSError):
+        return name
+    if dir_fd is None:
+        return name
+    try:
+        display = read_display_name(dir_fd, name)
+    finally:
+        os.close(dir_fd)
+    if display is None:
+        return name
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"  # a name the terminal cannot show must not stop a run
+    return f"{display.encode(encoding, 'backslashreplace').decode(encoding)} ({name})"
+
+
 def _task_name(text: str) -> str:
     from robocoder.customtasks import CustomTaskError, is_custom_name, load_registered
 
@@ -46,7 +69,7 @@ def _task_name(text: str) -> str:
         try:
             load_registered(text)
         except CustomTaskError as exc:
-            raise argparse.ArgumentTypeError(f"unknown task {text!r}: {exc}") from None
+            raise argparse.ArgumentTypeError(f"unknown task '{_task_label(text)}': {exc}") from None
         return text
     raise argparse.ArgumentTypeError(f"unknown task {text!r}; available: {', '.join(TASKS)} (or a registered custom_<hash12>; see `robocoder run --spec`)")
 
@@ -56,7 +79,7 @@ def _builtin_task_name(text: str) -> str:
     from robocoder.customtasks import is_custom_name
 
     if is_custom_name(text):
-        raise argparse.ArgumentTypeError(f"{text!r} is a custom task; this command only supports built-in tasks: {', '.join(TASKS)}")
+        raise argparse.ArgumentTypeError(f"'{_task_label(text)}' is a custom task; this command only supports built-in tasks: {', '.join(TASKS)}")
     return _task_name(text)
 
 
@@ -136,7 +159,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
     controller = Path(args.controller)
     out_dir = Path(args.out) if args.out else Path("runs") / f"eval_{task.name}"
     report = evaluate(task, controller, parse_seeds(args.seeds), out_dir, render=not args.no_render)
-    print(report_markdown(report))
+    print(report_markdown(dataclasses.replace(report, task=_task_label(report.task))))
     return 0 if report.passed else 1
 
 
@@ -278,7 +301,7 @@ def _print_result(job: dict, result: "RunResult", trials: int) -> None:
     if leak.get("status") == "flagged":
         extra += f" LEAK-FLAGGED({','.join(leak.get('categories', []))})"
     print(
-        f"{job['task']:<18} {status:<10} attempts={result.attempts_used} "
+        f"{_task_label(job['task'], Path(job['registry']) if job.get('registry') else None):<18} {status:<10} attempts={result.attempts_used} "
         f"heldout={result.heldout_pass_rate} mode={result.heldout_mode} wall={result.total_wall_seconds:.0f}s{extra}{where}",
         flush=True,
     )
@@ -348,7 +371,7 @@ def run_agents(
         if spec_task is None:
             print(err, file=sys.stderr)
             return 2
-        print(f"custom task {spec_task.name} registered in {registry}", flush=True)
+        print(f"custom task {_task_label(spec_task.name)} registered in {registry}", flush=True)
         task_names = [spec_task.name]
     else:
         task_names = list(TASKS) if task == "all" else [t.strip() for t in task.split(",") if t.strip()]
@@ -382,7 +405,7 @@ def run_agents(
                     )
                     if existing is not None:
                         print(
-                            f"{resolved.name:<18} {'SOLVED' if existing.solved else 'unsolved':<9} "
+                            f"{_task_label(resolved.name):<18} {'SOLVED' if existing.solved else 'unsolved':<9} "
                             f"SKIPPED (complete run_id={existing.run_id} trial={trial})"
                         )
                         f, i = _classify(existing)
@@ -658,6 +681,7 @@ def _infer_task(dir_name: str) -> str | None:
 
 
 def cmd_leak_audit(args: argparse.Namespace) -> int:
+    from robocoder.customtasks import registry_for_results
     from robocoder.heldout import heldout_seeds, resolve_heldout_config
     from robocoder.leakaudit import audit_workdir, summarize_attempts
     from robocoder.types import RunResult
@@ -678,7 +702,7 @@ def cmd_leak_audit(args: argparse.Namespace) -> int:
         if run.leak_audit is None and not any(a.leak_audit for a in run.attempts):
             print(f"{path.name}: no leak audit recorded (run predates T6)")
             return 0
-        print(f"{path.name}: {run.agent} on {run.task} run_id={run.run_id}")
+        print(f"{path.name}: {run.agent} on {_task_label(run.task, registry_for_results(path.parent))} run_id={run.run_id}")
         for a in run.attempts:
             flagged |= _print_leak_audit(f"attempt {a.attempt}", a.leak_audit)
         for e in run.agent_errors:
@@ -724,13 +748,14 @@ def cmd_leak_audit(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps({**summary, "task": task.name, "calls": audits}, indent=2))
     else:
-        print(f"{path.name} ({task.name}): {'FLAGGED' if summary['status'] == 'flagged' else 'clean'}")
+        print(f"{path.name} ({_task_label(task.name)}): {'FLAGGED' if summary['status'] == 'flagged' else 'clean'}")
         for name, audit in audits.items():
             _print_leak_audit(name, audit)
     return 1 if summary["status"] == "flagged" else 0
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
+    from robocoder.customtasks import registry_for_results
     from robocoder.types import RunResult
     from robocoder.verify import resolve_result, verify_result
 
@@ -780,7 +805,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
             "notes": rep.notes,
         }, indent=2))
     else:
-        print(f"{rep.status} {run.run_id} ({run.agent}, {run.task}); {rep.seeds_replayed} seeds re-run")
+        print(f"{rep.status} {run.run_id} ({run.agent}, {_task_label(run.task, registry_for_results(results_dir))}); {rep.seeds_replayed} seeds re-run")
         for p in rep.problems:
             print(f"  problem: {p}")
         for n in rep.notes:

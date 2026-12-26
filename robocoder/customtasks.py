@@ -8,7 +8,7 @@ registry persists each spec's canonical JSON as ``<registry dir>/custom_<hash12>
 Everything read here is untrusted: the name must match NAME_RE, files must be regular non-symlink files under a size
 limit, the content is re-parsed through CustomTaskSpec.from_json, and the recomputed hash must equal the name.
 
-A task may have a display name, as plain text in ``custom_<hash12>.name`` beside its spec. It is a label for the web app:
+A task may have a display name, as plain text in ``custom_<hash12>.name`` beside its spec. It is a label for the web app and the CLI:
 no id, hash or file name depends on it, and nothing that runs or grades a task reads it.
 """
 
