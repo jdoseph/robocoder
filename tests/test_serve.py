@@ -305,7 +305,7 @@ def test_session_payload(srv):
     status, h, body = req(srv, "GET", "/api/session")
     d = json.loads(body)
     assert status == 200 and h["content-type"].startswith("application/json")
-    assert set(d) == {"csrf", "tasks", "providers", "active_run_id", "isolation_mode", "env_keys", "capabilities"}
+    assert set(d) == {"csrf", "tasks", "providers", "active_run_id", "isolation_mode", "env_keys", "capabilities", "task_names"}
     assert d["active_run_id"] is None
     assert "cartpole_balance" in d["tasks"]
 

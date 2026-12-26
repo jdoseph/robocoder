@@ -27,13 +27,14 @@ function show(ctx, params, stale, sess) {
     return;
   }
   const agent = params.get("agent") || "", task = params.get("task") || "";
-  const opt = (v, on) => el("option", { value: v, ...(on ? { selected: "" } : {}) }, v);
+  const opt = (v, on, text = v) => el("option", { value: v, ...(on ? { selected: "" } : {}) }, text);
   const providers = Array.isArray(sess.providers) ? sess.providers.map(String) : [];
   const tasks = Array.isArray(sess.tasks) ? sess.tasks.map(String) : [];
+  const label = (t) => (sess.task_names?.[t] ? `${sess.task_names[t]} (${t})` : t); // a saved custom task may have a name
   const err = el("p", { class: "err", role: "alert", hidden: "" });
   const problems = errorSummary(); // in the page only while it shows, so the form never holds two alerts
   const f = {
-    task: el("select", { id: "nr-task", name: "task" }, ...tasks.map((t) => opt(t, t === task))),
+    task: el("select", { id: "nr-task", name: "task" }, ...tasks.map((t) => opt(t, t === task, label(t)))),
     provider: el("select", { id: "nr-provider", name: "provider" }, ...providers.map((p) => opt(p, p === agent))),
     model: el("input", { id: "nr-model", name: "model", type: "text", autocomplete: "off", spellcheck: "false" }),
     attempts: el("input", { id: "nr-attempts", name: "attempts", type: "number", min: "1", max: String(MAX), value: "5" }),
@@ -111,7 +112,7 @@ function show(ctx, params, stale, sess) {
   const advanced = el("details", { id: "nr-advanced", ...(CLI_AGENTS[agent] ? { open: "" } : {}) }, el("summary", {}, "Advanced"),
     el("label", {}, "Agent", f.agent, el("span", { class: "hint" }, "claude and agy must be installed and logged in on this computer.")),
     el("label", {}, "Trials per task", f.trials),
-    more.length ? el("fieldset", {}, el("legend", {}, "Also run these tasks"), ...more.map((c) => el("label", {}, c, c.value))) : null);
+    more.length ? el("fieldset", {}, el("legend", {}, "Also run these tasks"), ...more.map((c) => el("label", {}, c, label(c.value)))) : null);
   const submit = el("button", { type: "submit", class: "btn primary", id: "nr-start" }, "Start run");
   const title = head(el, "New run");
   const form = el("form", { id: "newrun-form", novalidate: "" }, title,

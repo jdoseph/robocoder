@@ -1,5 +1,5 @@
 """Payloads for `robocoder serve`: `/api/tasks`, `/api/agents`, `/api/health`, session capabilities, `POST /api/spec/check`,
-`POST /api/spec/draft`, `POST /api/spec/approve`, `POST /api/export/lerobot` and `POST /api/submissions/verdicts`.
+`POST /api/spec/draft`, `POST /api/spec/approve`, `POST /api/tasks/rename`, `POST /api/tasks/delete`, `POST /api/export/lerobot` and `POST /api/submissions/verdicts`.
 
 Everything returned here is safe to send to a same-origin browser page: no secret values, no environment variable
 contents, and no host filesystem paths (binary paths, TOML file paths, or spec registry paths).
@@ -31,9 +31,14 @@ from robocoder.customtasks import (
     CustomTaskError,
     _read_entry,
     _write_entry,
+    clean_display_name,
     custom_name,
+    delete_registered,
+    is_custom_name,
     load_registered,
+    read_display_name,
     register_spec,
+    write_display_name,
 )
 from robocoder.envlock import LockFileError, all_locked_ok, check_lock
 from robocoder.heldout import resolve_heldout_config
@@ -195,6 +200,7 @@ def _registered_custom_tasks(root: Path) -> list[dict[str, Any]]:
                 continue
             out.append({
                 "id": task_id,
+                "name": read_display_name(dir_fd, task_id),
                 "goal": goal,
                 "difficulty": "custom",
                 "rig": spec.rig,
@@ -406,14 +412,15 @@ def session_capabilities(*, allow_non_loopback: bool, use_env_keys: bool) -> dic
 
 
 def session_payload(server: Any) -> dict[str, Any]:
-    """Payload for `GET /api/session`: csrf, tasks, providers, active_run_id, isolation_mode, env_keys, capabilities."""
+    """Payload for `GET /api/session`: csrf, tasks, task_names, providers, active_run_id, isolation_mode, env_keys, capabilities."""
     allow_non_loopback = bool(getattr(server, "allow_non_loopback", False) or getattr(server, "ip_literals_ok", False))
     use_env_keys = bool(getattr(server, "use_env_keys", False)) and not allow_non_loopback
     root = getattr(server, "root", None)
-    custom = [row["id"] for row in _registered_custom_tasks(root)] if root is not None else []
+    custom = _registered_custom_tasks(root) if root is not None else []
     return {
         "csrf": server.csrf,
-        "tasks": sorted(TASKS) + custom,
+        "tasks": sorted(TASKS) + [row["id"] for row in custom],
+        "task_names": {row["id"]: row["name"] for row in custom if row["name"]},
         "providers": sorted(ENDPOINTS),
         "active_run_id": None if allow_non_loopback else server.manager.active_id(),  # ids are capabilities
         "isolation_mode": str(sandbox.isolation_mode()),
@@ -540,6 +547,71 @@ def spec_approve_response(root: Path, payload: dict[str, Any]) -> tuple[int, dic
         if dir_fd is not None:
             os.close(dir_fd)
     return 200, {"task_id": name, "spec_hash": confirmed}
+
+
+def _saved_task_request(payload: dict[str, Any], *fields: str) -> str | None:
+    """Why `payload` is not a request about one custom task with exactly these fields, or None if it is."""
+    if set(payload) - set(fields):
+        return "unknown field"
+    for field in fields:
+        if field not in payload:
+            return f"missing {field}"
+    if not isinstance(payload["task_id"], str) or not is_custom_name(payload["task_id"]):
+        return "task_id must be the id of a saved custom task"
+    return None
+
+
+_NO_SAVED_TASK = (404, {"error": "no saved custom task has this id"})
+
+
+def task_rename_response(root: Path, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """(status, payload) for `POST /api/tasks/rename`, body `{"task_id": <custom id>, "name": <text>}`; "" removes the name.
+
+    The name goes into a file of its own beside the spec: the id is the hash of the spec, which must not change.
+    """
+    error = _saved_task_request(payload, "task_id", "name")
+    if error:
+        return 400, {"error": error}
+    task_id = payload["task_id"]
+    try:
+        display = clean_display_name(payload["name"])
+    except CustomTaskError as exc:
+        return 400, {"error": str(exc)}
+    dir_fd = _open_subdir_nofollow(Path(root), ("results", REGISTRY_SUBDIR))
+    if dir_fd is None:
+        return _NO_SAVED_TASK
+    try:
+        with _SPEC_CHECK_LOCK:  # also held to save and to delete a task
+            NATIVE_WORK.check()
+            try:
+                load_registered(task_id, Path("results") / REGISTRY_SUBDIR, gate=False, dir_fd=dir_fd)
+            except CustomTaskError:
+                return _NO_SAVED_TASK
+            write_display_name(dir_fd, task_id, display)
+    except OSError:  # fixed text: the real one may have a path
+        return 500, {"error": "the name could not be saved in results/custom_specs on the server"}
+    finally:
+        os.close(dir_fd)
+    return 200, {"task_id": task_id, "name": display or None}
+
+
+def task_delete_response(root: Path, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """(status, payload) for `POST /api/tasks/delete`, body `{"task_id": <custom id>}`. Runs of the task are left alone."""
+    error = _saved_task_request(payload, "task_id")
+    if error:
+        return 400, {"error": error}
+    dir_fd = _open_subdir_nofollow(Path(root), ("results", REGISTRY_SUBDIR))
+    if dir_fd is None:
+        return _NO_SAVED_TASK
+    try:
+        with _SPEC_CHECK_LOCK:
+            if not delete_registered(dir_fd, payload["task_id"]):
+                return _NO_SAVED_TASK
+    except OSError:
+        return 500, {"error": "the task could not be deleted from results/custom_specs on the server"}
+    finally:
+        os.close(dir_fd)
+    return 200, {"task_id": payload["task_id"]}
 
 
 def _published_verdicts(dir_fd: int) -> list[submissions.SubmissionVerdict] | None:

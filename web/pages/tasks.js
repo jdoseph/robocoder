@@ -7,7 +7,8 @@ const text = (...kids) => el("p", { class: "wf-placeholder-body" }, ...kids);
 const code = (s) => el("code", {}, s);
 const count = (n, what) => `${n || "no"} ${what} ${n === 1 ? "task" : "tasks"}`;
 const runnable = (sess, id) => Array.isArray(sess.tasks) && sess.tasks.includes(id); // what #/new offers, and POST /api/runs accepts
-const canSave = (sess) => sess.capabilities?.loopback !== false; // POST /api/spec/approve is 403 under --allow-non-loopback
+const canSave = (sess) => sess.capabilities?.loopback !== false; // saving, renaming and deleting are 403 under --allow-non-loopback
+const label = (t) => (t.name ? `${t.name} (${t.id})` : t.id);
 const newRunHref = (id) => `#/new?task=${encodeURIComponent(id)}`;
 const serveNote = () => el("p", { class: "notice wf-serve-note" }, "Interactive actions on this page require ", code("robocoder serve"), ".");
 
@@ -16,12 +17,72 @@ export function render(ctx, parsed, stale) {
 }
 
 // ---- #/tasks
-function row(sess, t) {
-  return el("li", {},
-    el("div", { class: "task-head" }, el("span", { class: "job-task" }, t.id), el("span", { class: "job-status" }, String(t.difficulty))),
+// A modal question about a saved task. The browser keeps the focus inside, closes it on Escape and gives the focus back.
+// send() does the work, and its error stays in the dialog. done(result) comes after a success, also when the dialog was closed meanwhile.
+function ask(section, { title, body, action, note, send, done }) {
+  const error = el("p", { class: "wf-field-error", role: "alert" });
+  const cancel = el("button", { type: "button", class: "btn", autofocus: !body.some((n) => n.querySelector?.("[autofocus]")) }, "Cancel");
+  const form = el("form", { novalidate: true }, el("h2", { id: "task-dialog-title" }, title), ...body, error,
+    el("div", { class: "task-buttons" }, el("button", { type: "submit", class: "btn primary" }, action), cancel));
+  const dialog = el("dialog", { class: "task-dialog", "aria-labelledby": "task-dialog-title", "aria-describedby": note }, form);
+  cancel.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => dialog.remove());
+  let busy = false; // not `disabled`, which would drop keyboard focus
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    busy = true;
+    error.textContent = "";
+    try {
+      const result = await send();
+      dialog.close();
+      done(result);
+    } catch (ex) {
+      error.textContent = ex.message;
+    } finally {
+      busy = false;
+    }
+  });
+  section.append(dialog);
+  dialog.showModal();
+}
+
+// changed(said, id): the list is read again and `said` is announced; the focus goes to the row of `id`, if any.
+function askRename(section, t, changed) {
+  const input = el("input", { type: "text", id: "task-name", maxlength: "60", autocomplete: "off", autofocus: true, "aria-describedby": "task-name-hint" }); // MAX_NAME_LEN
+  input.value = t.name || "";
+  ask(section, {
+    title: `Rename ${label(t)}`, action: "Save name",
+    body: [el("div", { class: "wf-field" }, el("label", { for: "task-name" }, "Name"), input,
+      el("p", { class: "muted", id: "task-name-hint" }, "Up to 60 characters. Leave it empty to show only the task id, which stays the same."))],
+    send: () => post("/api/tasks/rename", { task_id: t.id, name: input.value }),
+    done: ({ reply }) => changed(reply.name ? `Renamed ${t.id} to ${reply.name}.` : `Removed the name of ${t.id}.`, t.id),
+  });
+  input.select();
+}
+
+function askDelete(section, t, changed) {
+  ask(section, {
+    title: "Delete this task?", action: "Delete task", note: "task-delete-note",
+    body: [el("div", { id: "task-delete-note" }, el("p", {}, el("strong", {}, label(t))), el("p", {}, t.goal),
+      el("p", {}, "Saved runs of it stay, but they cannot be replayed or regraded without the task."))],
+    send: () => post("/api/tasks/delete", { task_id: t.id }),
+    done: () => changed(`Deleted ${label(t)}.`),
+  });
+}
+
+function row(sess, t, section, changed) {
+  const manage = (word, open) => {
+    const button = el("button", { type: "button", class: "btn", "aria-label": `${word} ${label(t)}` }, word);
+    button.addEventListener("click", () => open(section, t, changed));
+    return button;
+  };
+  return el("li", { "data-task": t.id },
+    el("div", { class: "task-head" }, t.name && el("span", { class: "task-name" }, t.name), el("span", { class: "job-task" }, t.id), el("span", { class: "job-status" }, String(t.difficulty))),
     el("p", {}, t.goal),
     runnable(sess, t.id) ? el("a", { href: newRunHref(t.id) }, `Run ${t.id}`)
-      : el("p", { class: "muted" }, "To run it, in a terminal: ", code(`robocoder run --agent claude --task ${t.id}`)));
+      : el("p", { class: "muted" }, "To run it, in a terminal: ", code(`robocoder run --agent claude --task ${t.id}`)),
+    t.builtin !== true && canSave(sess) && el("div", { class: "task-buttons" }, manage("Rename", askRename), manage("Delete", askDelete)));
 }
 
 function renderList(ctx, stale) {
@@ -42,25 +103,38 @@ function renderList(ctx, stale) {
       return;
     }
     status.textContent = "Loading tasks…"; // empty after a retry
-    let tasks;
-    try {
-      // robocoder serve always sends capabilities. Specs that fake only the session do not, and have no list to ask for.
-      if (!sess.capabilities) throw new Error("not robocoder serve");
-      const res = await fetch("/api/tasks");
-      if (!res.ok) throw new Error(String(res.status));
-      tasks = (await res.json()).tasks.filter((t) => t && typeof t.id === "string" && typeof t.goal === "string");
-    } catch {
+    const body = el("div", { class: "tasks-body" });
+    const list = async (said = "") => {
+      let tasks;
+      try {
+        // robocoder serve always sends capabilities. Specs that fake only the session do not, and have no list to ask for.
+        if (!sess.capabilities) throw new Error("not robocoder serve");
+        const res = await fetch("/api/tasks");
+        if (!res.ok) throw new Error(String(res.status));
+        tasks = (await res.json()).tasks.filter((t) => t && typeof t.id === "string" && typeof t.goal === "string");
+      } catch {
+        if (stale()) return;
+        body.remove();
+        status.textContent = `${said}The task list could not be loaded.`;
+        actions.before(text("Check that ", code("robocoder serve"), " is still running, then reload the page."));
+        return;
+      }
       if (stale()) return;
-      status.textContent = "The task list could not be loaded.";
-      actions.before(text("Check that ", code("robocoder serve"), " is still running, then reload the page."));
-      return;
-    }
-    if (stale()) return;
-    const builtin = tasks.filter((t) => t.builtin === true), custom = tasks.filter((t) => t.builtin !== true);
-    const group = (title, rows) => (rows.length ? [el("h2", {}, title), el("ul", { class: "task-list" }, ...rows.map((t) => row(sess, t)))] : []);
-    status.textContent = `${count(builtin.length, "built-in")}, ${count(custom.length, "custom")}.`;
-    section.classList.add("listed");
-    section.append(el("div", { class: "tasks-body" }, ...group("Built-in tasks", builtin), ...group("Custom tasks", custom)));
+      const builtin = tasks.filter((t) => t.builtin === true), custom = tasks.filter((t) => t.builtin !== true);
+      const group = (title, rows) => (rows.length ? [el("h2", { tabindex: "-1" }, title), el("ul", { class: "task-list" }, ...rows.map((t) => row(sess, t, section, changed)))] : []);
+      status.textContent = `${said}${count(builtin.length, "built-in")}, ${count(custom.length, "custom")}.`;
+      section.classList.add("listed");
+      body.replaceChildren(...group("Built-in tasks", builtin), ...group("Custom tasks", custom));
+      section.append(body);
+    };
+    const changed = async (said, id) => {
+      if (stale()) return;
+      await list(`${said} `);
+      if (stale() || document.activeElement !== document.body) return; // the new list took the focused button away, or the user is elsewhere
+      const again = [...body.querySelectorAll("[data-task]")].find((li) => li.dataset.task === id)?.querySelector("button");
+      (again || body.querySelector(".task-list + h2") || section.querySelector("h1")).focus();
+    };
+    await list();
   }, (box) => {
     status.textContent = "";
     actions.before(box);

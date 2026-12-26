@@ -7,6 +7,9 @@ registry persists each spec's canonical JSON as ``<registry dir>/custom_<hash12>
 
 Everything read here is untrusted: the name must match NAME_RE, files must be regular non-symlink files under a size
 limit, the content is re-parsed through CustomTaskSpec.from_json, and the recomputed hash must equal the name.
+
+A task may have a display name, as plain text in ``custom_<hash12>.name`` beside its spec. It is a label for the web app:
+no id, hash or file name depends on it, and nothing that runs or grades a task reads it.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from robocoder.types import TaskSpec
 
 NAME_RE = re.compile(r"custom_[0-9a-f]{12}")
 MAX_SPEC_BYTES = 64 * 1024
+MAX_NAME_LEN = 60
 REGISTRY_ENV = "ROBOCODER_CUSTOM_SPECS_DIR"
 REGISTRY_SUBDIR = "custom_specs"
 
@@ -270,6 +274,46 @@ def load_registered(name: str, registry_dir: Path | None = None, *, gate: bool =
     if actual != name:
         raise CustomTaskError(f"{path}: spec hashes to {actual}, not {name}; the registry entry was modified")
     return _compile(spec)
+
+
+def clean_display_name(raw: object) -> str:
+    """`raw` without spaces around it ("": no name). CustomTaskError unless it is a string of at most MAX_NAME_LEN characters,
+    all printable: control characters, line breaks, invisible and text-direction characters are refused."""
+    name = raw.strip(" ") if isinstance(raw, str) else None
+    if name is None or len(name) > MAX_NAME_LEN or not name.isprintable():
+        raise CustomTaskError(f"a name has at most {MAX_NAME_LEN} characters, all of them visible or spaces")
+    return name
+
+
+def read_display_name(dir_fd: int, name: str) -> str | None:
+    """Display name of the task `name` in the open registry directory. None without one, or if its file is not valid."""
+    try:
+        return clean_display_name(_read_entry(dir_fd, f"{name}.name", Path(f"{name}.name")) or "") or None
+    except CustomTaskError:
+        return None
+
+
+def write_display_name(dir_fd: int, name: str, display: str) -> None:
+    """Save `display`, a result of clean_display_name(), for the task `name`; "" removes the name. Raises OSError."""
+    if display:
+        return _write_entry(dir_fd, f"{name}.name", display)
+    try:
+        os.unlink(f"{name}.name", dir_fd=dir_fd)
+    except FileNotFoundError:
+        pass
+
+
+def delete_registered(dir_fd: int, name: str) -> bool:
+    """Delete the task `name` and its display name from the open registry directory. False if there is no such regular file
+    (a symlink is not one). Raises OSError."""
+    try:
+        if not is_custom_name(name) or not stat.S_ISREG(os.lstat(f"{name}.json", dir_fd=dir_fd).st_mode):
+            return False
+    except FileNotFoundError:
+        return False
+    write_display_name(dir_fd, name, "")  # first: a name left behind would come back when the task is saved again
+    os.unlink(f"{name}.json", dir_fd=dir_fd)
+    return True
 
 
 def resolve_task(name: str, registry_dir: Path | None = None) -> TaskSpec:

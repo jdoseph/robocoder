@@ -13,6 +13,7 @@ POST /api/spec/check validates a custom task spec sent in the body (robocoder/we
 POST /api/spec/draft drafts such a spec from a plain-English goal; a named model
 drafter is called with the request's X-Api-Key or, with use_env_keys, the server's key for it.
 POST /api/spec/approve saves a checked spec in results/custom_specs, so that it can be run (loopback servers only).
+POST /api/tasks/rename and /api/tasks/delete give such a saved task a display name, or delete it (loopback servers only).
 POST /api/export/lerobot returns a saved so101_reach run as a LeRobot dataset zip (loopback servers only).
 POST /api/submissions/verdicts merges a checked verdicts index into results/verdicts/index.json, or replaces it (loopback servers only)."""
 from __future__ import annotations
@@ -304,7 +305,8 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get("Transfer-Encoding") is not None:
             return self._fail(411)
         cancel = re.fullmatch(r"/api/runs/([0-9a-f]{48})/cancel", path)
-        if path not in ("/api/runs", "/api/spec/check", "/api/spec/draft", "/api/spec/approve", "/api/export/lerobot", VERDICTS_PATH) and not cancel:
+        if path not in ("/api/runs", "/api/spec/check", "/api/spec/draft", "/api/spec/approve", "/api/tasks/rename", "/api/tasks/delete",
+                        "/api/export/lerobot", VERDICTS_PATH) and not cancel:
             return self._fail(404)
         if "?" in self.path:
             return self._fail(400)  # nothing may travel in a query string (a key there would land in proxies and logs)
@@ -349,13 +351,15 @@ class _Handler(BaseHTTPRequestHandler):
                 except Exception:
                     return self._fail(500)
                 return self._json(status, reply)
-        if path == "/api/spec/approve":
+        if path in ("/api/spec/approve", "/api/tasks/rename", "/api/tasks/delete"):
             if self.server.allow_non_loopback or self.server.ip_literals_ok:
                 return self._fail(403)  # it writes results/ (docs/WEB_FIRST.md section 4)
             from robocoder import webapi
+            respond = {"/api/spec/approve": webapi.spec_approve_response, "/api/tasks/rename": webapi.task_rename_response,
+                       "/api/tasks/delete": webapi.task_delete_response}[path]
             with webapi.NATIVE_WORK:
                 try:
-                    status, reply = webapi.spec_approve_response(self.server.root, payload)
+                    status, reply = respond(self.server.root, payload)
                 except Exception:
                     return self._fail(500)
                 return self._json(status, reply)
