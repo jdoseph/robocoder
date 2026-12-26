@@ -107,6 +107,7 @@ Those are the four commands. More, once you are set up (`robocoder list` shows t
 .venv/bin/robocoder run --spec my_spec.json --agent claude --max-attempts 3   # any task: validate + gate the spec, register it as custom_<hash12> in results/custom_specs/, then solve/grade it like a built-in (also --trials/--workers/--resume)
 .venv/bin/robocoder run --agent scripted --task custom_<hash12>              # re-run an already registered custom task by name (also works in comma lists)
 .venv/bin/robocoder eval --spec my_spec.json my_controller.py                # grade a controller on a custom task (or: eval custom_<hash12> my_controller.py)
+.venv/bin/robocoder spec list                                                 # saved custom tasks: id, created, robot, name; exit 0 listed, 1 some entries could not be read, 2 failed
 .venv/bin/robocoder spec rename custom_<hash12> "Reach left"                  # name a saved custom task, as in the web app ("" removes the name); `run` and `eval` then show it as `Reach left (custom_<hash12>)`
 .venv/bin/robocoder spec delete custom_<hash12>                              # delete a saved custom task; asks first (--yes for scripts)
 .venv/bin/robocoder replay runs/eval_cartpole_balance   # re-simulate recorded episodes from their action logs; exit 0 only if all verified (--json, --seed N)

@@ -304,12 +304,12 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
                     _, existing = _find(job, results_dir, commit, heldout_for(job["heldout_round"]), attempt_memory)
                 except Exception as exc:  # unknown agent etc.: the job fails, the suite carries on
                     msg = f"{type(exc).__name__}: {exc}"
-                    print(f"{job['task']:<18} ERROR      {msg}", flush=True)
+                    print(f"{cli._task_label(job['task'], Path(job['registry'])):<18} ERROR      {msg}", flush=True)
                     incomplete = True
                     _update_rec(sp, key, job, state["jobs"].get(key, {}), lambda r: (r.update(status="error", error=msg, updated_at=_now())))
                     continue
             if existing is not None:
-                print(f"{job['task']:<18} {'SOLVED' if existing.solved else 'unsolved':<9} SKIPPED (complete run_id={existing.run_id} trial={job['trial']})")
+                print(f"{cli._task_label(job['task'], Path(job['registry'])):<18} {'SOLVED' if existing.solved else 'unsolved':<9} SKIPPED (complete run_id={existing.run_id} trial={job['trial']})")
 
                 def _skip(r, run_id=existing.run_id):
                     r.update(status="complete", run_id=run_id)
@@ -335,7 +335,7 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
                 _, result = cli._run_trial_job(run_job)
             except Exception as exc:
                 rec.update(status="error", error=f"{type(exc).__name__}: {exc}", updated_at=_now())
-                print(f"{job['task']:<18} ERROR      {type(exc).__name__}: {exc}", flush=True)
+                print(f"{cli._task_label(job['task'], Path(job['registry'])):<18} ERROR      {type(exc).__name__}: {exc}", flush=True)
                 incomplete = True
             else:
                 rec.update(status="complete" if loop.is_complete_result(result) else "incomplete", run_id=result.run_id, updated_at=_now())

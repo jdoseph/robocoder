@@ -1,8 +1,11 @@
-"""`robocoder spec rename` and `robocoder spec delete` change saved custom tasks."""
+"""`robocoder spec list` lists saved custom tasks; `spec rename` and `spec delete` change them."""
 from __future__ import annotations
 
 import io
 import json
+import os
+import time
+from pathlib import Path
 
 import pytest
 
@@ -200,3 +203,84 @@ def test_ctrl_c_at_the_question_deletes_nothing(reg, named, capsys, monkeypatch)
     rc, out, _ = spec_cmd(capsys, "delete", named)
     assert rc == 1 and "not deleted" in out
     assert files(reg) == [f"{named}.json", f"{named}.name"]
+
+
+# --- spec list
+
+def listed(out):
+    return [line.split(maxsplit=4) for line in out.splitlines()[1:]]
+
+
+def test_list_shows_id_created_robot_and_name(reg, named, capsys):
+    from robocoder.customtasks import register_spec
+    from robocoder.spec import CustomTaskSpec
+
+    other = {**ARM, "time_limit": 7.0}
+    register_spec(CustomTaskSpec.from_json(json.dumps(other)), reg)
+    for task_id in (named, name_of(other)):
+        os.utime(reg / f"{task_id}.json", (time.mktime((2026, 12, 24, 9, 5, 0, 0, 0, -1)),) * 2)
+    (reg / "notes.json").write_text("{}")  # not a task
+    rc, out, err = spec_cmd(capsys, "list")
+    assert (rc, err) == (0, "")
+    assert out.splitlines()[0].split() == ["id", "created", "robot", "name"]
+    assert listed(out) == sorted([[named, "2026-12-24", "09:05", "arm_reach", NAME], [name_of(other), "2026-12-24", "09:05", "arm_reach"]])
+
+
+def test_list_without_tasks(cwd, capsys):  # noqa: F811
+    for _ in range(2):  # without the directory, then with it
+        assert spec_cmd(capsys, "list") == (0, f"no saved custom tasks in {Path('results/custom_specs')}\n", "")
+        (cwd / "results" / "custom_specs").mkdir(parents=True, exist_ok=True)
+
+
+@pytest.mark.parametrize("kind", ["changed", "not json", "symlink", "fifo"])
+def test_list_reports_a_bad_entry_and_shows_the_others(cwd, reg, named, capsys, kind):  # noqa: F811
+    bad = reg / f"{UNKNOWN}.json"
+    if kind == "symlink":
+        bad.symlink_to(reg / f"{named}.json")
+    elif kind == "fifo":
+        os.mkfifo(bad)
+    else:
+        bad.write_text(json.dumps(ARM) if kind == "changed" else "{")
+    rc, out, err = spec_cmd(capsys, "list")
+    assert rc == 1 and [row[0] for row in listed(out)] == [named]
+    assert err.startswith(f"not listed: {UNKNOWN}: ") and err.count("\n") == 1
+    assert {"changed": "was modified", "not json": "invalid JSON", "symlink": "symlink", "fifo": "not a regular file"}[kind] in err
+
+
+def test_list_refuses_a_symlinked_registry(cwd, reg, named, capsys):  # noqa: F811
+    reg.rename(cwd / "real")
+    reg.symlink_to(cwd / "real")
+    rc, out, err = spec_cmd(capsys, "list")
+    assert (rc, out) == (2, "") and "symlink" in err
+
+
+def test_list_follows_the_registry_from_the_environment(cwd, reg, named, capsys, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("ROBOCODER_CUSTOM_SPECS_DIR", str(cwd / "other"))
+    assert spec_cmd(capsys, "list") == (0, f"no saved custom tasks in {cwd / 'other'}\n", "")
+    reg.rename(cwd / "other")
+    assert NAME in spec_cmd(capsys, "list")[1]
+
+
+def test_list_shows_a_menagerie_task_whose_robot_is_not_downloaded(cwd, reg, capsys, monkeypatch):  # noqa: F811
+    from robocoder import menagerie
+
+    monkeypatch.setenv(menagerie.ROOT_ENV, str(cwd / "none"))
+    spec = {"rig": "menagerie:unitree_go2", "goal": "move_to", "target": [1.0, 0.0, 0.3], "tolerance": 0.2, "time_limit": 4.0}
+    (reg / f"{name_of(spec)}.json").write_text(json.dumps(spec))
+    rc, out, err = spec_cmd(capsys, "list")
+    assert (rc, err) == (0, "") and listed(out)[0][3] == "menagerie:unitree_go2"
+
+
+def test_list_on_a_terminal_that_cannot_show_the_name(reg, task, monkeypatch):
+    (reg / f"{task}.name").write_text("\u5de6 go", encoding="utf-8")
+    out = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+    monkeypatch.setattr("sys.stdout", out)
+    assert cli.main(["spec", "list"]) == 0
+    out.flush()
+    assert out.buffer.getvalue().decode().endswith("\\u5de6 go\n")
+
+
+def test_list_help_has_the_exit_codes(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["spec", "list", "--help"])
+    assert "exit 0 listed, 1 some entries could not be read, 2 failed" in " ".join(capsys.readouterr().out.split())
