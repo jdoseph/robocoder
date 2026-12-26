@@ -225,7 +225,7 @@ test("home keeps the robot a picture beside the 3D foreman; a task without a mod
   await expect(page.locator(`${ROBOT} img`)).toBeVisible();
   await expect(page.locator(`${ROBOT} canvas`)).toHaveCount(0);
   expect(await page.evaluate(() => window.contexts.size)).toBe(1);
-  for (const [name, scene] of [["so101_reach", "reach"], ["so101_stack", "pick_place"], ["so101_stack_three", "pick_place"], ["so101_insert", "pick_place"], ["biped_balance", "biped"], ["constructor", null]]) {
+  for (const [name, scene] of [["so101_reach", "reach"], ["so101_stack", "pick_place"], ["so101_stack_three", "pick_place"], ["so101_insert", "insert"], ["biped_balance", "biped"], ["constructor", null]]) {
     task = name;
     await page.goto("about:blank");
     await page.goto(`${one}#/run/wb-agy-cartpole`);
@@ -234,4 +234,45 @@ test("home keeps the robot a picture beside the 3D foreman; a task without a mod
     await expect(page.locator(`${ROBOT} img`)).toHaveAttribute("src", `scenes/${scene}.png`);
     await is3d(page, ROBOT);
   }
+});
+
+async function openInsert(page) {
+  await page.route("**/one-run.json", async (r) => {
+    const runs = await (await page.request.get("/web/fixtures/workbench.json")).json();
+    await r.fulfill({ json: [{ ...runs.find((x) => x.run_id === "wb-agy-cartpole"), task: "so101_insert" }] });
+  });
+  await page.goto(`/web/index.html?data=${encodeURIComponent("/web/fixtures/one-run.json")}#/run/wb-agy-cartpole`);
+  await expect(page.locator(`${ROBOT} img`)).toHaveAttribute("src", "scenes/insert.png");
+}
+
+test("so101_insert: the desk arm moves with a peg and a socket in place of the cube", async ({ page }) => {
+  const seen = watch(page);
+  await openInsert(page);
+  await is3d(page, ROBOT);
+  const first = await shot(page, ROBOT);
+  await expect.poll(async () => (await shot(page, ROBOT)) !== first).toBe(true);
+  expect(seen.files.filter((f) => f.endsWith(".glb")).sort()).toEqual(["arm.glb", "insert.glb"]);
+  expect(seen.errors).toEqual([]);
+});
+
+test("so101_insert: the picture stays under reduced motion, without WebGL and without its model", async ({ page }) => {
+  const seen = watch(page);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openInsert(page);
+  await page.waitForTimeout(1500); // longer than the wait before a download
+  await expectPng(page, ROBOT);
+  expect(seen.files).toEqual([]);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.route("**/insert.glb", (r) => r.fulfill({ status: 200, body: "not a model" }));
+  const asked = page.waitForResponse("**/insert.glb");
+  await page.reload();
+  await asked;
+  await page.waitForTimeout(300);
+  await expectPng(page, ROBOT);
+  await page.addInitScript(() => { HTMLCanvasElement.prototype.getContext = () => null; });
+  seen.files.length = 0;
+  await page.reload();
+  await page.waitForTimeout(1500);
+  await expectPng(page, ROBOT);
+  expect(seen.files).toEqual([]);
 });

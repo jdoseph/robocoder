@@ -452,6 +452,55 @@ def reach():
     }
 
 
+# --- peg in socket: props and a clip for the bones of arm.glb -----------------------------------------------
+
+PEG_Y, SOCKET_Y, SOCKET_W, HOLE = 2.5 * CUBE, CUBE, 1.9 * CUBE, 1.1 * CUBE  # the task's sizes, for a peg as wide as the cube
+PEG_PAN, SOCKET_PAN, SOCKET_YAW, FAR_OUT = -44, 40, 14, 0.60
+INSERT = {
+    **{k: v for k, v in ARM.items() if k not in ("cube", "target")},
+    "peg": ("root", (0.0, PEG_Y / 2, 0.0)),
+    "socket": ("root", (FAR_OUT * sin(np.radians(SOCKET_PAN)), 0.0, FAR_OUT * cos(np.radians(SOCKET_PAN)))),
+}
+
+
+def insert_parts():
+    at = INSERT["socket"][1]
+
+    def ring(outer, inner, y0, y1, material, bevel):
+        rows = [[add(at, (sx * w / 2, y, sz * w / 2)) for sx, sz in ((-1, -1), (1, -1), (1, 1), (-1, 1))] for w, y in ((outer, y0), (outer, y1), (inner, y1), (inner, y0))]
+        return part(*fb.skin([*rows, rows[0]]), material, bevel=bevel)
+
+    socket = [
+        ring(SOCKET_W, HOLE, 0, SOCKET_Y - 0.012, "graphite", 0.006),
+        ring(SOCKET_W + 0.004, HOLE, SOCKET_Y - 0.014, SOCKET_Y, "shell", 0.004),
+        box(add(at, (0, 0.001, 0)), (HOLE, 0.002, HOLE), "rubber", 0),  # the dark bottom of the hole
+    ]
+    return {"peg": ("peg_mesh", [box((0, PEG_Y / 2, 0), (CUBE, PEG_Y, CUBE), "terracotta", 0.011)]), "socket": ("socket_mesh", socket)}
+
+
+def insert():
+    """Lifts the peg, turns it over the socket until it fits, drops it in and lets go. Then the same backwards."""
+    c, half = Clip(12.0, True), Clip(6.0, False)
+    grasp, hover, turned = 0.165, 0.35, -20 - PEG_PAN  # the peg stands at a yaw of -20
+    pan = half.keys((0, PEG_PAN), (1.85, PEG_PAN), (3.05, SOCKET_PAN), (6, SOCKET_PAN), soft=0.05)
+    roll = half.keys((0, turned), (3.1, turned), (3.95, SOCKET_YAW - SOCKET_PAN), (6, SOCKET_YAW - SOCKET_PAN), soft=0.04)
+    y = half.keys((0, hover), (0.15, hover), (0.95, grasp), (1.35, grasp), (2.1, hover), (4.1, hover), (4.75, grasp), (5.1, grasp), (5.75, hover), (6, hover))
+    wide = half.keys((0, 24), (0.9, 24), (1.18, 0), (4.85, 0), (5.08, 24), (6, 24), soft=0.02)
+    pan, roll, y, wide = (there_and_back(c, x, 0) for x in (pan, roll, y, wide))
+    beat = np.minimum(c.t, c.seconds - c.t)
+    held = np.clip(beat, 1.24, 4.82)  # the peg follows the jaws while they are closed
+    at = np.round(held * fb.FPS).astype(int)
+    p = np.radians(pan[at])
+    return c, {
+        **joints(c, pan, FAR_OUT, y, 0),
+        ("wrist_roll", "rotation_quaternion"): spin(c, y=roll),
+        ("gripper", "rotation_quaternion"): spin(c, z=wide),
+        ("peg", "location"): place(c, FAR_OUT * np.sin(p), np.maximum(y[at] - grasp, 0), FAR_OUT * np.cos(p)),
+        ("peg", "rotation_quaternion"): spin(c, y=pan[at] + roll[at]),
+        ("socket", "rotation_quaternion"): spin(c, y=SOCKET_YAW),
+    }
+
+
 # --- biped on its test rig ---------------------------------------------------------------------------
 
 DECK, ANKLE_Y, THIGH, SHIN = 0.03, 0.105, 0.35, 0.34
@@ -866,6 +915,7 @@ def main():
     OUT.mkdir(exist_ok=True)
     build("cartpole", CARTPOLE, cartpole_parts, {"balance": balance}, "cart")
     build("arm", ARM, arm_parts, {"pick_place": pick_place, "reach": reach})
+    build("insert", INSERT, insert_parts, {"insert": insert})
     build("biped", BIPED, biped_parts, {"recover": recover}, "torso")
     build("push", PUSH, push_parts, {"push": push}, "carriage")
     build("swingup", cart_bones(SWING_RAIL_Y), swingup_parts, {"swingup": swingup}, "cart")

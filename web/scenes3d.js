@@ -14,6 +14,7 @@ const SCENES = {
   cartpole: { models: [["cartpole", [0, 0, 0], [2.3, 0.6]]], clips: [["cartpole", "balance", 0]], view: [[0.9, 1.5, 4.6], [0, 0.66, 0], 2.25, 1.5] },
   reach: { models: [["arm", [0, 0, 0], [1.0, 1.0]]], clips: [["arm", "reach", 0]], view: [[1.7, 1.75, 4.1], [0, 0.56, 0.28], 2.1, 1.45], hide: ["cube"] },
   pick_place: { models: [["arm", [0, 0, 0], [1.0, 1.0]]], clips: [["arm", "pick_place", 0]], view: [[1.1, 1.9, 4.2], [0, 0.5, 0.25], 2.0, 1.45], hide: ["target"] },
+  insert: { models: [["arm", [0, 0, 0], [1.0, 1.0]]], clips: [["insert", "insert", 0]], view: [[1.1, 1.9, 4.2], [0, 0.44, 0.25], 2.0, 1.45], hide: ["cube", "target"] },
   biped: { models: [["biped", [0, 0, 0], [2.5, 0.9]]], clips: [["biped", "recover", 0]], view: [[1.5, 1.45, 4.3], [0, 0.6, 0], 2.35, 1.5] },
   push: { models: [["push", [0, 0, 0], [2.3, 1.5]]], clips: [["push", "push", 0]], view: [[0.9, 2.5, 3.7], [0, 0.22, 0], 2.25, 1.5], hide: ["wall"] },
   push_wall: { models: [["push", [0, 0, 0], [2.3, 1.5]]], clips: [["push", "push", 0]], view: [[0.9, 2.5, 3.7], [0, 0.22, 0], 2.25, 1.5] },
@@ -26,7 +27,7 @@ const SCENES = {
     view: [[0.35, 1.55, 6], [0.1, 0.76, 0], 3.3, 1.8],
   },
 };
-const ROBOTS = { cartpole_balance: "cartpole", arm_reach: "reach", so101_reach: "reach", so101_pick_place: "pick_place", so101_stack: "pick_place", so101_stack_three: "pick_place", so101_insert: "pick_place", biped_balance: "biped", block_push: "push", block_push_wall: "push_wall", cartpole_swingup: "swingup", acrobot_swingup: "acrobot", pick_place: "gantry" };
+const ROBOTS = { cartpole_balance: "cartpole", arm_reach: "reach", so101_reach: "reach", so101_pick_place: "pick_place", so101_stack: "pick_place", so101_stack_three: "pick_place", so101_insert: "insert", biped_balance: "biped", block_push: "push", block_push_wall: "push_wall", cartpole_swingup: "swingup", acrobot_swingup: "acrobot", pick_place: "gantry" };
 
 // The scene for a task, or null: tasks whose robot has no model keep their text.
 export const taskScene = (task) => (Object.hasOwn(ROBOTS, task) ? ROBOTS[task] : null);
@@ -69,13 +70,15 @@ async function compose(s, name) {
     const holder = new THREE.Group();
     const shadow = contactShadow(THREE);
     shadow.scale.set(w, d, 1);
-    // cartpole.glb, arm.glb and push.glb are each used by two scenes, one at a time; bones without a skin clone plainly
+    // cartpole.glb, arm.glb and push.glb are each used by several scenes, one at a time; bones without a skin clone plainly
     holder.add(n === "foreman" ? files[n].scene : files[n].scene.clone(), shadow);
     holder.position.set(...position);
     group.add(holder);
   }
   // The clipboard file has foreman's bones, but no body: its clip drives his, and the board moves into his claw.
   if (files.clipboard) group.getObjectByName("arm_hand").add(files.clipboard.scene.getObjectByName("clipboard"));
+  // The insert file has arm.glb's bones without the arm: its clip drives the arm, and the peg and socket join it.
+  if (files.insert) group.getObjectByName("root").add(...["peg", "socket"].map((n) => files.insert.scene.getObjectByName(n)));
   for (const n of spec.hide || []) group.getObjectByName(n).visible = false;
   group.traverse((m) => {
     if (!m.isMesh) return;

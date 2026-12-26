@@ -27,9 +27,13 @@ PARTS = {  # node -> parent; web/scenes3d.js and the clips rely on these names
         "root": "gantry_rig", "carriage": "root", "gripper": "carriage", "finger_l": "gripper", "finger_r": "gripper", "box": "root",
         "pad_left": "root", "pad_right": "root", "wall_mesh": "root", "status_light": "carriage",
     },
+    "insert": {
+        "root": "insert_rig", "shoulder_pan": "root", "shoulder_lift": "shoulder_pan", "elbow_flex": "shoulder_lift", "wrist_flex": "elbow_flex",
+        "wrist_roll": "wrist_flex", "gripper": "wrist_roll", "peg": "root", "peg_mesh": "peg", "socket": "root", "socket_mesh": "socket",
+    },
     "clipboard": {**{k: v or "clipboard_rig" for k, v in BONES.items()}, "clipboard": "arm_hand", "clipboard_mesh": "clipboard"},
 }  # fmt: skip
-CLIPS = {("cartpole", "balance"): 9.6, ("arm", "pick_place"): 9.6, ("arm", "reach"): 9.6, ("biped", "recover"): 9.6, ("push", "push"): 9.6, ("swingup", "swingup"): 9.6, ("acrobot", "acrobot"): 12.0, ("gantry", "gantry"): 9.6, ("clipboard", "inspect"): 9.6}
+CLIPS = {("cartpole", "balance"): 9.6, ("arm", "pick_place"): 9.6, ("arm", "reach"): 9.6, ("biped", "recover"): 9.6, ("push", "push"): 9.6, ("swingup", "swingup"): 9.6, ("acrobot", "acrobot"): 12.0, ("gantry", "gantry"): 9.6, ("insert", "insert"): 12.0, ("clipboard", "inspect"): 9.6}
 FILES = {name: Glb((SCENES / f"{name}.glb").read_bytes()) for name in PARTS}
 
 
@@ -361,6 +365,63 @@ def test_the_gantry_lifts_the_box_over_the_wall_onto_the_pad_and_lets_go():
         assert x - half - world(glb, curves, "finger_l", t + 0.4)[0] - thick > 0.05
 
 
+def test_the_arm_turns_the_peg_to_match_the_socket_and_drops_it_in():
+    glb, arm = FILES["insert"], FILES["arm"]
+    for bone in ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"):  # the clip moves the bones of arm.glb
+        assert math.dist(rest(glb, bone, "translation"), rest(arm, bone, "translation")) < 1e-5, bone
+    curves = glb.curves("insert")
+    left, right = extent(glb, "peg_mesh", 0)
+    low, top = extent(glb, "peg_mesh", 1)
+    half, tall = (right - left) / 2, top - low
+    assert tall / (2 * half) == pytest.approx(2.5, abs=0.03)  # the task's 2 x 2 x 5 cm
+    floor, rim = extent(glb, "socket_mesh", 1)
+    offset = [world(glb, {}, "socket_mesh", 0)[k] - world(glb, {}, "socket", 0)[k] for k in range(3)]
+    walls = [[a + b for a, b in zip(p, offset)] for n, primitive, _ in primitives(glb) if n["name"] == "socket_mesh" for p in glb.read(primitive["attributes"]["POSITION"])]
+    hole = min(max(abs(x), abs(z)) for x, y, z in walls if y > 0.01)
+    assert floor == pytest.approx(0, abs=1e-4) and hole / half == pytest.approx(1.1, abs=0.02)  # the task's 2.2 cm hole
+    peg = lambda t: world(glb, curves, "peg", t)  # noqa: E731
+    tip = lambda t: world(glb, curves, "wrist_roll", t, TIP)  # noqa: E731
+
+    def yaw(node, t):
+        x, y, z = (a - b for a, b in zip(world(glb, curves, node, t, (1, 0, 0)), world(glb, curves, node, t)))
+        assert abs(y) < 0.01, (node, t)  # upright
+        return math.degrees(math.atan2(-z, x))
+
+    def apart(a, b):
+        """Between two squares: modulo 90 degrees."""
+        return abs(math.remainder(a - b, 90))
+
+    socket = world(glb, curves, "socket", 0)
+    assert apart(yaw("peg", 0), yaw("socket", 0)) > 25
+    inside = 0
+    for i in range(720):
+        t = i / 60
+        x, y, z = peg(t)
+        assert math.dist(world(glb, curves, "socket", t), socket) < 1e-4 and y - tall / 2 > -0.003, t
+        assert apart(yaw("wrist_roll", t), yaw("peg", t)) < 1.5 or tip(t)[1] > y + tall / 2, t  # jaws flat on the peg
+        if y - tall / 2 > 0.004:  # in the air only when held
+            assert angle(at(curves["gripper", "rotation"], t), (0, 0, 0, 1)) < 1.5, t
+            assert math.dist((x, z), tip(t)[::2]) < 0.012 and abs(tip(t)[1] - y - tip(1.3)[1] + peg(1.3)[1]) < 0.012, t
+        near = math.hypot(x - socket[0], z - socket[2]) < 1.5 * (hole + half)
+        if near and y - tall / 2 < rim + 0.002:  # in the hole, never in its walls
+            inside += 1
+            turn_back = math.radians(yaw("peg", t) - yaw("socket", t))
+            wide = half * (abs(math.cos(turn_back)) + abs(math.sin(turn_back)))
+            s = math.radians(yaw("socket", t))
+            dx, dz = x - socket[0], z - socket[2]
+            assert max(abs(dx * math.cos(s) - dz * math.sin(s)), abs(dx * math.sin(s) + dz * math.cos(s))) + wide < hole, t
+        if near:
+            assert tip(t)[1] > rim + 0.01, t  # the fingers stay above the socket
+    assert inside > 120
+    for t in (5.6, 6.0, 6.4):  # let go: it stands in the hole on the table
+        assert math.dist(peg(t), (socket[0], tall / 2, socket[2])) < 0.003 and tip(t)[1] > peg(t)[1]
+        assert angle(at(curves["gripper", "rotation"], t), (0, 0, 0, 1)) > 15
+    # the wrist alone turns it, over the socket
+    over = [i / 60 for i in range(360) if math.dist(peg(i / 60)[::2], socket[::2]) < 0.004]
+    rolled = angle(at(curves["wrist_roll", "rotation"], over[0]), at(curves["wrist_roll", "rotation"], over[-1]))
+    assert rolled > 25 and peg(over[0])[1] - tall / 2 > rim + 0.03
+
+
 def test_the_clipboard_clip_fits_foremans_own_skeleton():
     """The clip moves the bones of foreman.glb, so both files need the same rest pose."""
     foreman = Glb(GLB.read_bytes())
@@ -380,7 +441,7 @@ def test_foreman_watches_the_cart():
 def test_every_robot_scene_has_a_small_poster_and_every_model_exists():
     script = (SCENES.parent / "scenes3d.js").read_text(encoding="utf-8")
     scenes = set(re.findall(r'^  (\w+): \{(?: models|$)', script, re.M))
-    assert scenes == {"cartpole", "reach", "pick_place", "biped", "push", "push_wall", "swingup", "acrobot", "gantry", "inspect"}
+    assert scenes == {"cartpole", "reach", "pick_place", "biped", "push", "push_wall", "swingup", "acrobot", "gantry", "insert", "inspect"}
     assert set(re.findall(r'\["(\w+)", "(\w+)", \d\]', script)) == set(CLIPS)
     assert set(re.findall(r'\["(\w+)", \[', script)) == {"cartpole", "arm", "biped", "push", "swingup", "acrobot", "gantry", "foreman"}  # the models that show
     assert {p.stem for p in SCENES.glob("*.png")} == scenes - {"inspect"}  # there the 2D foreman and the cart-pole stand in
