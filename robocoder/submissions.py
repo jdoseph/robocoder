@@ -900,10 +900,11 @@ def _is_older(a: SubmissionVerdict, b: SubmissionVerdict) -> bool:
 def merge_verdicts(
     published: Sequence[SubmissionVerdict], sent: Sequence[SubmissionVerdict]
 ) -> tuple[list[SubmissionVerdict], dict[str, list[str]]]:
-    """Merge ``sent`` into ``published`` by submission name; also returns the sent names by what happened to them.
+    """Merge ``sent`` into ``published`` by submission name; also returns what happened, as lists of names.
 
-    A sent verdict replaces the published one of the same submission unless its ``verified_at`` is older. ``duplicates``
-    names the submissions that ``published`` has more than once (a hand-made index); the merge keeps one verdict of each.
+    A sent verdict replaces the published one of the same submission unless its ``verified_at`` is older. The sent
+    names are in ``added``, ``updated``, ``unchanged`` or ``older``; ``duplicates`` names the submissions that ``published``
+    has more than once (a hand-made index), of which the merge keeps one verdict each.
     """
     before: dict[str, SubmissionVerdict] = {}
     for v in published:
