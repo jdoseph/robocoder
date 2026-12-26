@@ -179,6 +179,47 @@ function saveJson(name, value) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
+// The tolerance that grades the task is the one of the first `reached` term; spec.tolerance only repeats it.
+const reachedTerms = (term) => (term && typeof term === "object" ? [...(term.op === "reached" ? [term] : []), ...Object.values(term).flatMap(reachedTerms)] : []);
+const toleranceOf = (spec) => (typeof spec?.tolerance === "number" ? reachedTerms(spec.check)[0]?.tol ?? spec.tolerance : null);
+function withValues(spec, tolerance, timeLimit) {
+  const next = structuredClone(spec), old = toleranceOf(spec);
+  if (timeLimit !== null) next.time_limit = timeLimit;
+  if (tolerance !== null && tolerance !== old) {
+    next.tolerance = tolerance;
+    for (const term of reachedTerms(next.check)) if (term.tol === old) term.tol = tolerance;
+  }
+  return next;
+}
+
+// The pictures of a reply of POST /api/spec/preview. Under reduced motion nothing moves until Play is pressed.
+function pictures(reply) {
+  const box = el("div", { class: "task-picture" });
+  if (!/^[0-9a-f]{48}$/.test(reply.token)) {
+    box.append(el("p", {}, typeof reply.preview_error === "string" ? reply.preview_error : "The server sent no pictures."));
+    return box;
+  }
+  const url = (name) => `/api/spec/preview/${reply.token}/${name}`;
+  const picture = (attrs) => {
+    const img = el("img", attrs);
+    img.addEventListener("error", () => box.replaceChildren(el("p", {}, "The pictures could not be loaded. Press Preview to draw them again.")));
+    return img;
+  };
+  const img = picture({ width: "320", height: "240", alt: "The robot and the scene of the task" });
+  const toggle = el("button", { type: "button", class: "btn" });
+  let playing;
+  const play = (on) => {
+    playing = on;
+    img.src = url(on ? "do_nothing.gif" : "still.png");
+    toggle.textContent = on ? "Pause" : "Play";
+  };
+  toggle.addEventListener("click", () => play(!playing));
+  play(!matchMedia("(prefers-reduced-motion: reduce)").matches);
+  box.append(img, el("p", { class: "muted" }, "The first seconds while nothing controls the robot. This does not show a solution."), toggle,
+    el("details", {}, el("summary", {}, "Show frames"), picture({ src: url("contact_sheet.png"), width: "960", height: "480", alt: "Frames of the same seconds in order, each with its time" })));
+  return box;
+}
+
 function renderBuilder(ctx, stale) {
   return withSession(ctx, (sess) => showBuilder(ctx, stale, sess), noAnswerPage(ctx, "tasks-new", "New task", "#/tasks", "Back to tasks"));
 }
@@ -251,14 +292,14 @@ function showBuilder(ctx, stale, sess) {
     }
   };
   const fill = (step, title, ...kids) => {
-    step.replaceChildren(el("h2", { tabindex: "-1" }, title), ...kids);
+    step.replaceChildren(el("h2", { tabindex: "-1" }, title), ...kids.filter(Boolean));
     return step;
   };
 
   const fileName = (draft) => (/^[0-9a-f]{64}$/.test(draft.spec_hash) ? `spec_${draft.spec_hash.slice(0, 12)}.json` : "spec.json");
-  const download = (draft) => {
+  const download = (draft, ready = () => true) => {
     const button = el("button", { type: "button", class: "btn" }, "Download spec");
-    button.addEventListener("click", () => saveJson(fileName(draft), draft.spec));
+    button.addEventListener("click", () => { if (ready()) saveJson(fileName(draft), draft.spec); });
     return button;
   };
   const confirm = (draft) => work("Saving the task…", async () => {
@@ -266,10 +307,52 @@ function showBuilder(ctx, stale, sess) {
     return fill(confirmed, "Task saved", el("p", {}, code(reply.task_id), " is now in the task list."),
       el("div", {}, el("a", { class: "btn primary", href: newRunHref(reply.task_id) }, "Run it"), " ", download(draft)));
   });
-  const savingOff = (draft) => [
+  const savingOff = (draft, ready) => [
     el("p", {}, "Saving is off on this server, because it was started with ", code("--allow-non-loopback"), ". To run this task, download its spec file, then use a terminal:"),
     el("pre", {}, `robocoder run --agent claude --spec ${fileName(draft)}`),
-    el("div", {}, download(draft))];
+    el("div", {}, download(draft, ready))];
+
+  // The draft, or its preview: `draft` is the last checked reply, and only that one can be confirmed or downloaded.
+  const showDraft = (asked, notes, now, draft) => {
+    const number = (id, label, value, message) => {
+      if (typeof value !== "number") return null;
+      const input = el("input", { type: "number", step: "any", min: "0", autocomplete: "off" });
+      input.value = String(value);
+      return { input, value, message, box: field(id, label, input), read: () => (Number(input.value) > 0 ? Number(input.value) : null) };
+    };
+    const tolerance = number("task-tolerance", "Tolerance (m)", toleranceOf(draft.spec), "Enter a tolerance in metres, for example 0.05");
+    const limit = number("task-time-limit", "Time limit (s)", draft.spec?.time_limit, "Enter a time limit in seconds, for example 10");
+    const fields = [tolerance, limit].filter(Boolean);
+    const problem = (list, message) => {
+      if (list.length) errors.setErrors(list.map((f) => ({ fieldId: f.input.id, message: message || f.message })));
+      return list.length > 0;
+    };
+    const ready = () => !busy && !problem(fields.filter((f) => f.read() !== f.value), "You changed this value. Preview the task again first.");
+    const edit = el("form", { class: "task-edit", novalidate: true }, ...fields.map((f) => f.box), el("button", { type: "submit", class: "btn" }, "Preview"));
+    edit.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (busy || problem(fields.filter((f) => f.read() === null))) return;
+      const spec = withValues(draft.spec, tolerance && tolerance.read(), limit && limit.read());
+      work("Drawing the preview…", async () => {
+        const { sess: fresh, reply } = await post("/api/spec/preview", { spec });
+        return showDraft(asked, notes, fresh, reply);
+      });
+    });
+    const button = el("button", { type: "button", class: "btn primary" }, "Confirm");
+    button.addEventListener("click", () => { if (ready()) confirm(draft); });
+    const fact = (name, ...value) => [el("dt", {}, name), el("dd", {}, ...value)];
+    const { gate } = draft;
+    return fill(preview, gate ? "Preview of the task" : "Check the task",
+      el("p", {}, "Runs are graded by the checked task below, not by your words. If it is not what you meant, change the goal and draft again."),
+      gate && pictures(draft),
+      el("dl", {}, ...fact("Your goal", asked), ...fact("Checked task", el("strong", {}, String(draft.english))),
+        ...(gate ? fact("Sanity check", `A controller that does nothing fails on ${gate.seeds - gate.passed_zero} of ${gate.seeds} seeds. Nobody has shown yet that the task can be solved.`) : []),
+        ...(notes.length ? fact("Drafter's notes", el("ul", {}, ...notes.map((n) => el("li", {}, n)))) : []),
+        ...fact("Task id", code(String(draft.task_id))), ...fact("Spec hash", code(String(draft.spec_hash)))),
+      edit,
+      el("details", {}, el("summary", {}, "Spec JSON"), el("pre", {}, JSON.stringify(draft.spec, null, 2))),
+      ...(!canSave(now) ? savingOff(draft, ready) : [el("div", {}, button)]));
+  };
 
   form.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -289,17 +372,7 @@ function showBuilder(ctx, stale, sess) {
         showKey();
         if (body.drafter && !typed && envKeys?.[body.drafter] !== true) throw new Error(`The server was restarted and has no key for ${body.drafter} now. Enter your API key, then try again.`);
       });
-      const button = el("button", { type: "button", class: "btn primary" }, "Confirm");
-      button.addEventListener("click", () => confirm(reply));
-      const fact = (name, ...value) => [el("dt", {}, name), el("dd", {}, ...value)];
-      const notes = Array.isArray(reply.notes) ? reply.notes.map(String) : [];
-      return fill(preview, "Check the task",
-        el("p", {}, "Runs are graded by the checked task below, not by your words. If it is not what you meant, change the goal and draft again."),
-        el("dl", {}, ...fact("Your goal", asked), ...fact("Checked task", el("strong", {}, String(reply.english))),
-          ...(notes.length ? fact("Drafter's notes", el("ul", {}, ...notes.map((n) => el("li", {}, n)))) : []),
-          ...fact("Task id", code(String(reply.task_id))), ...fact("Spec hash", code(String(reply.spec_hash)))),
-        el("details", {}, el("summary", {}, "Spec JSON"), el("pre", {}, JSON.stringify(reply.spec, null, 2))),
-        ...(!canSave(now) ? savingOff(reply) : [el("div", {}, button)]));
+      return showDraft(asked, Array.isArray(reply.notes) ? reply.notes.map(String) : [], now, reply);
     });
   });
 
