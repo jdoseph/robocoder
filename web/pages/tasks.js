@@ -19,14 +19,18 @@ export function render(ctx, parsed, stale) {
 // ---- #/tasks
 // A modal question about a saved task. The browser keeps the focus inside, closes it on Escape and gives the focus back.
 // send() does the work, and its error stays in the dialog. done(result) comes after a success, also when the dialog was closed meanwhile.
-function ask(section, { title, body, action, note, send, done }) {
+// failed() comes when the dialog is closed after an error: the task may be gone, or the change made although no answer came.
+function ask(section, { title, body, action, note, send, done, failed }) {
   const error = el("p", { class: "wf-field-error", role: "alert" });
   const cancel = el("button", { type: "button", class: "btn", autofocus: !body.some((n) => n.querySelector?.("[autofocus]")) }, "Cancel");
   const form = el("form", { novalidate: true }, el("h2", { id: "task-dialog-title" }, title), ...body, error,
     el("div", { class: "task-buttons" }, el("button", { type: "submit", class: "btn primary" }, action), cancel));
   const dialog = el("dialog", { class: "task-dialog", "aria-labelledby": "task-dialog-title", "aria-describedby": note }, form);
   cancel.addEventListener("click", () => dialog.close());
-  dialog.addEventListener("close", () => dialog.remove());
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+    if (error.textContent) failed();
+  });
   let busy = false; // not `disabled`, which would drop keyboard focus
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -47,7 +51,7 @@ function ask(section, { title, body, action, note, send, done }) {
   dialog.showModal();
 }
 
-// changed(said, id): the list is read again and `said` is announced; the focus goes to the row of `id`, if any.
+// changed(said, id, word): the list is read again and `said` is announced; the focus goes to the button `word` of the row of `id`, if any.
 function askRename(section, t, changed) {
   const input = el("input", { type: "text", id: "task-name", maxlength: "60", autocomplete: "off", autofocus: true, "aria-describedby": "task-name-hint" }); // MAX_NAME_LEN
   input.value = t.name || "";
@@ -57,6 +61,7 @@ function askRename(section, t, changed) {
       el("p", { class: "muted", id: "task-name-hint" }, "Up to 60 characters. Leave it empty to show only the task id, which stays the same."))],
     send: () => post("/api/tasks/rename", { task_id: t.id, name: input.value }),
     done: ({ reply }) => changed(reply.name ? `Renamed ${t.id} to ${reply.name}.` : `Removed the name of ${t.id}.`, t.id),
+    failed: () => changed("", t.id),
   });
   input.select();
 }
@@ -68,12 +73,13 @@ function askDelete(section, t, changed) {
       el("p", {}, "Saved runs of it stay, but they cannot be replayed or regraded without the task."))],
     send: () => post("/api/tasks/delete", { task_id: t.id }),
     done: () => changed(`Deleted ${label(t)}.`),
+    failed: () => changed("", t.id, "Delete"),
   });
 }
 
 function row(sess, t, section, changed) {
   const manage = (word, open) => {
-    const button = el("button", { type: "button", class: "btn", "aria-label": `${word} ${label(t)}` }, word);
+    const button = el("button", { type: "button", class: "btn", "aria-label": `${word} ${label(t)}`, "data-word": word }, word);
     button.addEventListener("click", () => open(section, t, changed));
     return button;
   };
@@ -104,7 +110,10 @@ function renderList(ctx, stale) {
     }
     status.textContent = "Loading tasks…"; // empty after a retry
     const body = el("div", { class: "tasks-body" });
+    const trouble = text("Check that ", code("robocoder serve"), " is still running, then reload the page.");
+    let asked = 0;
     const list = async (said = "") => {
+      const turn = ++asked; // only the newest answer counts
       let tasks;
       try {
         // robocoder serve always sends capabilities. Specs that fake only the session do not, and have no list to ask for.
@@ -113,13 +122,13 @@ function renderList(ctx, stale) {
         if (!res.ok) throw new Error(String(res.status));
         tasks = (await res.json()).tasks.filter((t) => t && typeof t.id === "string" && typeof t.goal === "string");
       } catch {
-        if (stale()) return;
+        if (stale() || turn !== asked) return;
         body.remove();
         status.textContent = `${said}The task list could not be loaded.`;
-        actions.before(text("Check that ", code("robocoder serve"), " is still running, then reload the page."));
+        actions.before(trouble);
         return;
       }
-      if (stale()) return;
+      if (stale() || turn !== asked) return;
       const builtin = tasks.filter((t) => t.builtin === true), custom = tasks.filter((t) => t.builtin !== true);
       const group = (title, rows) => (rows.length ? [el("h2", { tabindex: "-1" }, title), el("ul", { class: "task-list" }, ...rows.map((t) => row(sess, t, section, changed)))] : []);
       status.textContent = `${said}${count(builtin.length, "built-in")}, ${count(custom.length, "custom")}.`;
@@ -127,11 +136,11 @@ function renderList(ctx, stale) {
       body.replaceChildren(...group("Built-in tasks", builtin), ...group("Custom tasks", custom));
       section.append(body);
     };
-    const changed = async (said, id) => {
+    const changed = async (said, id, word = "Rename") => {
       if (stale()) return;
-      await list(`${said} `);
+      await list(said && `${said} `);
       if (stale() || document.activeElement !== document.body) return; // the new list took the focused button away, or the user is elsewhere
-      const again = [...body.querySelectorAll("[data-task]")].find((li) => li.dataset.task === id)?.querySelector("button");
+      const again = [...body.querySelectorAll("[data-task]")].find((li) => li.dataset.task === id)?.querySelector(`[data-word="${word}"]`);
       (again || body.querySelector(".task-list + h2") || section.querySelector("h1")).focus();
     };
     await list();

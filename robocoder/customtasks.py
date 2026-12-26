@@ -19,6 +19,7 @@ import os
 import re
 import secrets
 import stat
+import unicodedata
 from pathlib import Path
 
 from robocoder.menagerie import MenagerieError, MenagerieStore
@@ -277,9 +278,9 @@ def load_registered(name: str, registry_dir: Path | None = None, *, gate: bool =
 
 
 def clean_display_name(raw: object) -> str:
-    """`raw` without spaces around it ("": no name). CustomTaskError unless it is a string of at most MAX_NAME_LEN characters,
+    """`raw` with plain spaces for other kinds (U+3000, U+00A0), and none around it ("": no name). CustomTaskError unless it is a string of at most MAX_NAME_LEN characters,
     all printable: control characters, line breaks, invisible and text-direction characters are refused."""
-    name = raw.strip(" ") if isinstance(raw, str) else None
+    name = "".join(" " if unicodedata.category(c) == "Zs" else c for c in raw).strip(" ") if isinstance(raw, str) else None
     if name is None or len(name) > MAX_NAME_LEN or not name.isprintable():
         raise CustomTaskError(f"a name has at most {MAX_NAME_LEN} characters, all of them visible or spaces")
     return name
@@ -311,8 +312,13 @@ def delete_registered(dir_fd: int, name: str) -> bool:
             return False
     except FileNotFoundError:
         return False
+    display = read_display_name(dir_fd, name)
     write_display_name(dir_fd, name, "")  # first: a name left behind would come back when the task is saved again
-    os.unlink(f"{name}.json", dir_fd=dir_fd)
+    try:
+        os.unlink(f"{name}.json", dir_fd=dir_fd)
+    except OSError:
+        write_display_name(dir_fd, name, display or "")  # the task is still there
+        raise
     return True
 
 

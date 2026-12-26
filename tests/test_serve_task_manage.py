@@ -121,6 +121,11 @@ def test_a_name_file_is_never_read_or_written_through_a_symlink(srv, reg, task, 
     assert not link.is_symlink() and link.read_text() == "Mine"
 
 
+def test_other_spaces_become_plain_ones(srv, task):
+    """A Japanese keyboard types U+3000, and copied text often has U+00A0."""
+    assert rename(srv, task, "\u3000\u5de6\u3000\u3078\u00a0go\u2003") == (200, {"task_id": task, "name": "\u5de6 \u3078 go"})
+
+
 def test_a_changed_task_cannot_be_renamed(srv, reg, task):
     path = reg / f"{task}.json"
     path.write_text(path.read_text().replace("0.03", "0.04"))  # its hash is not its name any more
@@ -150,6 +155,19 @@ def test_a_task_that_cannot_be_deleted_is_500_with_fixed_text(srv, task, monkeyp
     monkeypatch.setattr(os, "unlink", fail)
     assert delete(srv, task) == (500, {"error": "the task could not be deleted from results/custom_specs on the server"})
     assert saved(srv) == [f"{task}.json"]
+
+
+def test_a_task_that_cannot_be_deleted_keeps_its_name(srv, task, monkeypatch):
+    rename(srv, task, "Keep me")
+    unlink = os.unlink
+
+    def fail(path, **kw):
+        if str(path).endswith(".json"):
+            raise PermissionError(13, "denied")
+        unlink(path, **kw)
+    monkeypatch.setattr(os, "unlink", fail)
+    assert delete(srv, task)[0] == 500
+    assert row(srv, task)["name"] == "Keep me"
 
 
 def test_a_name_that_cannot_be_saved_is_500_with_fixed_text(srv, task, monkeypatch):

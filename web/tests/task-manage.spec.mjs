@@ -178,6 +178,61 @@ test("one request at a time; closing the dialog or leaving the page meanwhile is
   expect(errs).toEqual([]);
 });
 
+test("a task deleted elsewhere leaves the list when its dialog closes", async ({ page }) => {
+  const api = await fakeApi(page);
+  await page.goto(at("#/tasks"));
+  await button(page, `Delete ${A}`).click();
+  api.rows = api.rows.filter((t) => t.id !== A);
+  api.reply = () => ({ status: 404, json: { error: "no saved custom task has this id" } });
+  await button(page, "Delete task").click();
+  await expect(dialog(page).getByRole("alert")).toContainText("no saved custom task has this id");
+  await button(page, "Cancel").click();
+  await expect(row(page, A)).toHaveCount(0);
+  await expect(status(page)).toHaveText("1 built-in task, 1 custom task.");
+  await expect(page.locator("#app h2", { hasText: "Custom tasks" })).toBeFocused();
+});
+
+test("an older answer for the list does not replace a newer one, and a list that fails twice says so once", async ({ page }) => {
+  const api = await fakeApi(page);
+  await page.goto(at("#/tasks"));
+  await expect(row(page, A)).toHaveCount(1);
+  let release, calls = 0;
+  const held = new Promise((r) => { release = r; });
+  await page.route("**/api/tasks", async (r) => {
+    const tasks = [BUILTIN, ...api.rows];
+    if (++calls === 1) await held;
+    await r.fulfill({ json: { tasks } });
+  });
+  await button(page, `Delete ${A}`).click();
+  await button(page, "Delete task").click();
+  await expect.poll(() => calls).toBe(1); // still loading the list without A
+  await button(page, `Delete Reach (${B})`).click();
+  await button(page, "Delete task").click();
+  await expect(status(page)).toContainText("no custom tasks");
+  const old = page.waitForResponse("**/api/tasks");
+  release();
+  await (await old).finished();
+  await page.evaluate(() => new Promise((r) => { setTimeout(r, 100); }));
+  await expect(row(page, B)).toHaveCount(0);
+  await expect(status(page)).toHaveText(`Deleted Reach (${B}). 1 built-in task, no custom tasks.`);
+
+  api.rows = [custom(A, "Push the block."), custom(B, "Reach the point.")];
+  await page.reload();
+  let failed = 0, open;
+  const gate = new Promise((r) => { open = r; });
+  await expect(row(page, A)).toHaveCount(1);
+  await page.route("**/api/tasks", async (r) => { failed++; await gate; await r.fulfill({ status: 500, body: "" }); });
+  for (const id of [A, B]) {
+    await button(page, `Delete ${id}`).click();
+    await button(page, "Delete task").click();
+    await expect(dialog(page)).toHaveCount(0);
+  }
+  await expect.poll(() => failed).toBe(2);
+  open();
+  await expect(status(page)).toContainText("could not be loaded");
+  await expect(page.getByText("is still running, then reload the page")).toHaveCount(1);
+});
+
 test("no rename or delete for built-in tasks, nor under --allow-non-loopback", async ({ page }) => {
   await fakeApi(page);
   await page.goto(at("#/tasks"));
