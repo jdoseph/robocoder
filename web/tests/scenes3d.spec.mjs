@@ -252,6 +252,16 @@ test("so101_insert: the desk arm moves with a peg and a socket in place of the c
   const first = await shot(page, ROBOT);
   await expect.poll(async () => (await shot(page, ROBOT)) !== first).toBe(true);
   expect(seen.files.filter((f) => f.endsWith(".glb")).sort()).toEqual(["arm.glb", "insert.glb"]);
+  const shown = await page.evaluate(async () => { // the parts in the scene that its mixer moves
+    const { AnimationMixer } = await import("/web/vendor/three/three.module.min.js");
+    const update = AnimationMixer.prototype.update;
+    const root = await new Promise((ok) => { AnimationMixer.prototype.update = function (dt) { ok(this.getRoot()); return update.call(this, dt); }; });
+    AnimationMixer.prototype.update = update;
+    const names = [];
+    root.traverseVisible((n) => names.push(n.name));
+    return ["wrist_roll_mesh", "peg_mesh", "socket_mesh", "cube_mesh", "target_mesh"].filter((n) => names.includes(n));
+  });
+  expect(shown).toEqual(["wrist_roll_mesh", "peg_mesh", "socket_mesh"]);
   expect(seen.errors).toEqual([]);
 });
 

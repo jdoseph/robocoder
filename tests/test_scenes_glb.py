@@ -373,12 +373,12 @@ def test_the_arm_turns_the_peg_to_match_the_socket_and_drops_it_in():
     left, right = extent(glb, "peg_mesh", 0)
     low, top = extent(glb, "peg_mesh", 1)
     half, tall = (right - left) / 2, top - low
-    assert tall / (2 * half) == pytest.approx(2.5, abs=0.03)  # the task's 2 x 2 x 5 cm
+    assert tall / (2 * half) == pytest.approx(2.5, abs=0.03)  # the proportions of the task's 2 x 2 x 5 cm
     floor, rim = extent(glb, "socket_mesh", 1)
     offset = [world(glb, {}, "socket_mesh", 0)[k] - world(glb, {}, "socket", 0)[k] for k in range(3)]
     walls = [[a + b for a, b in zip(p, offset)] for n, primitive, _ in primitives(glb) if n["name"] == "socket_mesh" for p in glb.read(primitive["attributes"]["POSITION"])]
     hole = min(max(abs(x), abs(z)) for x, y, z in walls if y > 0.01)
-    assert floor == pytest.approx(0, abs=1e-4) and hole / half == pytest.approx(1.1, abs=0.02)  # the task's 2.2 cm hole
+    assert floor == pytest.approx(0, abs=1e-4) and hole / half == pytest.approx(1.1, abs=0.02)  # and of its 2.2 cm hole
     peg = lambda t: world(glb, curves, "peg", t)  # noqa: E731
     tip = lambda t: world(glb, curves, "wrist_roll", t, TIP)  # noqa: E731
 
