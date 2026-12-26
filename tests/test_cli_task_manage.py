@@ -280,6 +280,13 @@ def test_list_on_a_terminal_that_cannot_show_the_name(reg, task, monkeypatch):
     assert out.buffer.getvalue().decode().endswith("\\u5de6 go\n")
 
 
+@pytest.mark.parametrize("written", [1e14, -1e12, 2.0**62])  # tmpfs keeps such file times
+def test_list_shows_a_task_whose_file_time_is_out_of_range(reg, named, capsys, monkeypatch, written):
+    monkeypatch.setattr("robocoder.customtasks.list_registered", lambda: ([(named, NAME, "arm_reach", written)], []))
+    rc, out, err = spec_cmd(capsys, "list")
+    assert (rc, err) == (0, "") and listed(out)[0][:3] == [named, "?", "arm_reach"]
+
+
 def test_list_help_has_the_exit_codes(capsys):
     with pytest.raises(SystemExit):
         cli.main(["spec", "list", "--help"])

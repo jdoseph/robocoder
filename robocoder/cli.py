@@ -267,7 +267,11 @@ def cmd_spec_list(args: argparse.Namespace) -> int:
         width = max(len(rig) for _, _, rig, _ in tasks)
         print(f"{'id':<19} {'created':<16} {'robot':<{width}} name")
         for task_id, display, rig, written in tasks:
-            print(f"{task_id} {datetime.fromtimestamp(written):%Y-%m-%d %H:%M} {rig:<{width}} {_shown(display or '')}".rstrip())
+            try:
+                created = f"{datetime.fromtimestamp(written):%Y-%m-%d %H:%M}"
+            except (ValueError, OverflowError, OSError):  # a file time that is no date
+                created = "?"
+            print(f"{task_id} {created:<16} {rig:<{width}} {_shown(display or '')}".rstrip())
     elif not bad:
         print(f"no saved custom tasks in {default_registry_dir()}")
     for task_id, reason in bad:
