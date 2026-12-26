@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from robocoder import webapi
-from robocoder.customtasks import load_registered, register_spec
+from robocoder.customtasks import list_registered, load_registered, register_spec
 from robocoder.runs import MAX_QUEUE
 from robocoder.serve import make_server
 from robocoder.spec import CustomTaskSpec, spec_hash
@@ -185,6 +185,50 @@ def test_the_list_credits_a_menagerie_robot_as_its_card_does_and_no_built_in_rig
     credit = rows[ids[GO2["rig"]]]["robot"]
     assert credit == {k: card[k] for k in ("display_name", "license", "attribution", "license_url")} and all(credit.values())
     assert [t["id"] for t in rows.values() if t.get("robot")] == [ids[GO2["rig"]]]
+
+
+def test_the_list_is_the_one_of_the_cli_without_the_tasks_whose_robot_is_not_downloaded(srv, robots, monkeypatch, tmp_path):
+    ids = {spec["rig"]: approve(srv, body_for(spec))[1]["task_id"] for spec in (GO2, ARM_GOOD, PUSH_GOOD)}
+    reg, hidden = srv.root / "results" / "custom_specs", ids[GO2["rig"]]
+    (reg / f"{hidden}.name").write_text("Walk")
+    (reg / f"{ids['arm_reach']}.name").write_text("Reach high")
+    (reg / "custom_000000000000.json").write_text("{bad")
+    calls = []
+    monkeypatch.setattr(webapi, "list_registered", lambda d: calls.append(d) or list_registered(d))
+
+    def shown():
+        rows = [t for t in get(srv, "/api/tasks")["tasks"] if not t["builtin"]]
+        session = get(srv, "/api/session")
+        assert session["tasks"] == [*sorted(TASKS), *(t["id"] for t in rows)]
+        assert session["task_names"] == {t["id"]: t["name"] for t in rows if t["name"]}
+        return [(t["id"], t["name"], t["rig"]) for t in rows]
+
+    everything = [task[:3] for task in list_registered(reg)[0]]
+    assert len(everything) == 3 and shown() == everything
+    downloaded = os.environ["ROBOCODER_MENAGERIE_ROOT"]
+    monkeypatch.setenv("ROBOCODER_MENAGERIE_ROOT", str(tmp_path / "gone"))
+    assert [task[:3] for task in list_registered(reg)[0]] == everything  # it is still saved
+    assert shown() == [task for task in everything if task[0] != hidden]
+    monkeypatch.setenv("ROBOCODER_MENAGERIE_ROOT", downloaded)
+    assert shown() == everything
+    assert calls == [reg] * 6
+
+
+def test_a_registry_that_cannot_be_read_leaves_the_built_in_tasks(srv, monkeypatch):
+    approve(srv, body_for(ARM_GOOD))
+    for error in (webapi.CustomTaskError("/secret: a symlink"), PermissionError("/secret")):
+        def refuse(d, error=error):
+            raise error
+        monkeypatch.setattr(webapi, "list_registered", refuse)
+        assert all(t["builtin"] for t in get(srv, "/api/tasks")["tasks"])
+        assert get(srv, "/api/session")["tasks"] == sorted(TASKS)
+
+
+def test_the_list_of_a_root_behind_a_symlink(srv, tmp_path):
+    _, reply = approve(srv, body_for(ARM_GOOD))
+    link = tmp_path / "link"
+    link.symlink_to(srv.root)
+    assert webapi.tasks_payload(link)["tasks"][-1]["id"] == reply["task_id"]
 
 
 # --- refused

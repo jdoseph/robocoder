@@ -33,14 +33,14 @@ from robocoder.agents.http_llm import ENDPOINTS, HttpLlmAgent, Transport, urllib
 from robocoder.customtasks import (
     REGISTRY_SUBDIR,
     CustomTaskError,
-    _read_entry,
+    _read_registered,
     _write_entry,
     clean_display_name,
     custom_name,
     delete_registered,
     is_custom_name,
+    list_registered,
     load_registered,
-    read_display_name,
     register_spec,
     write_display_name,
 )
@@ -166,55 +166,44 @@ def _credit(robot: catalog.RobotEntry) -> dict[str, str]:
 
 
 def _registered_custom_tasks(root: Path) -> list[dict[str, Any]]:
-    """List valid registered custom specs strictly under `root/results/custom_specs`.
+    """The tasks of customtasks.list_registered() in `root/results/custom_specs` that can run here, with what the web app shows.
 
-    Confined to `root` (ignores ROBOCODER_CUSTOM_SPECS_DIR). Refuses symlinks on `results`, `custom_specs`, and
-    every entry via O_NOFOLLOW (even under uid 0), enforces non-blocking regular-file reads and the 64 KiB cap,
-    caps scanned and returned entries, re-parses each JSON through CustomTaskSpec.from_json, verifies the filename
-    matches its content hash, and silently skips any bad entry without leaking paths or file contents.
+    Left out: a task whose Menagerie robot is not downloaded, and entries that are not valid, without a word about them.
+    Confined to `root` (ignores ROBOCODER_CUSTOM_SPECS_DIR): a symlink at `results` or `custom_specs` is refused, also one
+    of root, which list_registered() would follow. At most MAX_CUSTOM_TASKS are returned, and a directory with more than
+    MAX_CUSTOM_SCAN task files is not read, because list_registered() has no limit.
     """
-    reg = Path(root) / "results" / REGISTRY_SUBDIR
+    reg = Path(root).resolve() / "results" / REGISTRY_SUBDIR  # resolved: list_registered() refuses a symlink above it too
     dir_fd = _open_subdir_nofollow(Path(root), ("results", REGISTRY_SUBDIR))
     if dir_fd is None:
         return []
     out: list[dict[str, Any]] = []
-    inspected = 0
     try:
-        try:
-            names = sorted(os.listdir(dir_fd))
-        except OSError:
+        if sum(_CUSTOM_FILE_RE.fullmatch(f) is not None for f in os.listdir(dir_fd)) > MAX_CUSTOM_SCAN:
             return []
-        for fname in names:
-            if len(out) >= MAX_CUSTOM_TASKS or inspected >= MAX_CUSTOM_SCAN:
+        for task_id, name, rig, _ in list_registered(reg)[0]:
+            if len(out) >= MAX_CUSTOM_TASKS:
                 break
-            m = _CUSTOM_FILE_RE.fullmatch(fname)
-            if not m:
-                continue
-            inspected += 1
-            task_id = m.group(1)
             try:
-                text = _read_entry(dir_fd, fname, reg / fname)
-                if text is None:
-                    continue
-                spec = CustomTaskSpec.from_json(text)
-                if custom_name(spec) != task_id:
-                    continue
-                robot = _menagerie_robot(spec.rig)
+                robot = _menagerie_robot(rig)
                 if robot is None:
-                    control_hz, action_dim = TASKS[spec.rig].control_hz, TASKS[spec.rig].action_dim
+                    control_hz, action_dim = TASKS[rig].control_hz, TASKS[rig].action_dim
                 elif MenagerieStore().path(robot.robot_id) is None:
                     continue  # it cannot run without its robot, and nothing here starts a download
                 else:
                     control_hz, action_dim = robot.control_hz, robot.actuators["count"]
+                spec = _read_registered(dir_fd, task_id, reg / f"{task_id}.json")  # for the goal and time limit
+                if spec is None:  # deleted meanwhile
+                    continue
                 goal = render_english(spec)
             except (CustomTaskError, SpecError, OSError, KeyError, ValueError, RecursionError):
                 continue
             out.append({
                 "id": task_id,
-                "name": read_display_name(dir_fd, task_id),
+                "name": name,
                 "goal": goal,
                 "difficulty": "custom",
-                "rig": spec.rig,
+                "rig": rig,
                 "robot": robot and _credit(robot),  # None for a built-in rig
                 "builtin": False,
                 "source": "custom",
@@ -222,6 +211,8 @@ def _registered_custom_tasks(root: Path) -> list[dict[str, Any]]:
                 "control_hz": control_hz,
                 "action_dim": action_dim,
             })
+    except (CustomTaskError, OSError):  # the directory cannot be read
+        return []
     finally:
         os.close(dir_fd)
     return out

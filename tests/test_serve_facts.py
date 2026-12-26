@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from robocoder import customtasks as customtasks_mod
 from robocoder import sandbox as sandbox_mod
 from robocoder import webapi as webapi_mod
 from robocoder.agents.http_llm import ENDPOINTS
@@ -578,26 +579,25 @@ def test_tasks_rejects_symlinked_results_dir_and_caps_scan(root, tmp_path, monke
         server.shutdown()
         server.server_close()
 
-    # Scan cap bounds corrupt entries inspected
+    # Scan cap: a registry with more task files than this is not read at all
     (root / "results").unlink()
     reg_dir = root / "results" / "custom_specs"
     reg_dir.mkdir(parents=True)
-    for i in range(6):
+    for i in range(2):
         (reg_dir / f"custom_{i:012x}.json").write_text("{bad", encoding="utf-8")
+    (reg_dir / "notes.json").write_text("{}", encoding="utf-8")  # not a task file: not counted
     register_spec(spec, reg_dir)
 
     monkeypatch.setattr(webapi_mod, "MAX_CUSTOM_SCAN", 3)
-    calls = 0
-    orig_read = webapi_mod._read_entry
-
-    def counting_read(*a, **kw):
-        nonlocal calls
-        calls += 1
-        return orig_read(*a, **kw)
-
-    monkeypatch.setattr(webapi_mod, "_read_entry", counting_read)
-    webapi_mod.tasks_payload(root)
-    assert calls == 3
+    reads = []
+    orig_read = customtasks_mod._read_entry
+    monkeypatch.setattr(customtasks_mod, "_read_entry", lambda *a: reads.append(a[1]) or orig_read(*a))
+    assert webapi_mod.tasks_payload(root)["tasks"][-1]["id"] == custom_name(spec)
+    assert reads
+    reads.clear()
+    (reg_dir / f"custom_{2:012x}.json").write_text("{bad", encoding="utf-8")
+    assert all(t["builtin"] for t in webapi_mod.tasks_payload(root)["tasks"])
+    assert reads == []
 
 
 def test_usable_env_key_strictly_matches_http_llm_agent(root, monkeypatch):
