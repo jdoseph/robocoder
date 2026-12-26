@@ -91,7 +91,7 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 
 ### When the session cannot be read
 
-- `sessionInfo()` in `web/workbench.js` gives the session, or `null` for a 404, which means that there is no API (a static server): the pages show their read-only text. Any other failure (a 500, a dropped request, no reply within 10 s, a reply that is not a session) throws "robocoder serve did not answer".
+- `sessionInfo()` in `web/pages/session.js` (`web/workbench.js` exports it too) gives the session, or `null` for a 404, which means that there is no API (a static server): the pages show their read-only text. Any other failure (a 500, a dropped request, no reply within 10 s, a reply that is not a session) throws "robocoder serve did not answer".
 - Pages read it through `withSession()`. On a failure it shows that text (`role="alert"`) with a Retry button. Retry asks again: if it fails, focus stays on the button; if it works, the page shows and focus goes to its heading, unless the user had moved it to a control that is still there. The export button, the demo button and the task builder's requests show the same text, and pressing them again asks again.
 - An error while the page is built after the session was read is not about the session, so there is no Retry. `withSession()` replaces the page with a card (`#render-error`): the heading "This page could not be shown", the text `Could not render: <message>` (`role="alert"`) and a link to the saved runs. If focus was on the page, it goes to that heading; after a Retry it goes there too. The heading shows the focus ring if the element that had focus showed it: a link, button or field with keyboard focus, or the page's own heading marked `.kbd-focus`. After a mouse click it shows no ring (#135).
 - Spec `tests/session-error.spec.mjs` (`#/new`, `#/start`, `#/jobs`, `#/tasks`, `#/tasks/new` and one placeholder page, `#/settings`, at 1440 and 390 px by keyboard; mouse, late and missing answers, the export button, and errors while a page is built).
@@ -115,7 +115,7 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 
 ### Jobs (`#/jobs`, `web/pages/jobs.js`)
 
-- Lists the jobs of `GET /api/runs` newest first: task, status in words (`Queued, position 2`, `Running`, `Finished, solved`, `Finished, 3 of 4 solved` when only some trials were, `Finished, not solved`, `Cancelled`, `Error: <type>`), provider, model and attempts. Each row links to `#/job/<id>`, a placeholder until W5b. The list does not update by itself: Refresh reads it again and keeps focus, and a `role="status"` line gives the count and the time.
+- Lists the jobs of `GET /api/runs` newest first: task, status in words (`Queued, position 2`, `Running`, `Finished, solved`, `Finished, 3 of 4 solved` when only some trials were, `Finished, not solved`, `Cancelled`, `Error: <type>`), provider, model and attempts. Each row links to `#/job/<id>`, a placeholder until W5b. The list does not update by itself: Refresh reads it again and keeps focus, and a `role="status"` line gives the count and the time. A saved custom task with a name shows as `name (id)`, and Refresh reads the names again too.
 - Expired jobs are left out. The server lists a finished job past its 1 h TTL until the next `GET /api/runs/<id>` or new run, and the list has no finish time to filter on. So when any job is done the page asks for one job, which makes the server drop every expired one, and reads the list again. It picks a waiting or running job if there is one; if all jobs are done and the newest has expired, the browser console shows one 404.
 - No jobs: a short text and New run. Under `--allow-non-loopback` (403) and when the list cannot be loaded: what to do. Under the static `web/server.mjs`: read-only text, with no call to `/api/runs`.
 - The header links here (`#nav-jobs`, after Runs). The link is marked current on `#/jobs` and on `#/job/<id>`.
@@ -135,9 +135,11 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 
 - Lists the tasks of `GET /api/tasks`: built-in ones, then registered custom ones, each with its difficulty and goal. "Run <task>" opens `#/new?task=<id>`. It is shown for tasks in `GET /api/session` `tasks`, which is what `#/new` offers: the built-in tasks and the saved custom ones. Any other task shows its `robocoder run --task` command instead.
 - The list is asked for only when the session has `capabilities`, which `robocoder serve` always sends. Under the static `web/server.mjs`: read-only text, with no call to `/api/tasks`.
-- A saved custom task has "Rename" and "Delete" (not under `--allow-non-loopback`). Its name, if it has one, stands before the task id here, and as `name (id)` in the task choices of `#/new`; requests still send the id. An empty name shows only the id again.
+- A saved custom task has "Rename" and "Delete" (not under `--allow-non-loopback`). Its name, if it has one, stands before the task id here. An empty name shows only the id again.
+- Other pages show a named task as `name (id)`: the runs list and the run page (`#/`, `#/run/<id>`, live runs too), `#/leaderboard` with its published verdicts, `#/details` and its run pages, `#/jobs`, and the task choices of `#/start` and `#/new`. Built-in tasks and tasks without a name show the id alone, as does a deleted task once the names are read again. Links, requests and saved results keep the id.
+- `taskLabel()` in `web/pages/session.js` makes that text from `task_names` in the newest `GET /api/session` answer. `loadTaskNames()` reads the names again when a runs, run, leaderboard or details page is opened, when the verdicts are shown, and when `#/jobs` loads or is refreshed, but only if a custom task may be shown. It waits at most 1 s; after that the page shows ids until it is drawn again. The results pages and the verdicts do not ask a static server.
 - Both open a modal `<dialog>`: the focus stays inside, Escape and Cancel close it and give the focus back. Delete starts on Cancel, so a second Enter deletes nothing. A refusal stays in the dialog, and closing it then reads the list again, because the task may be gone. After a success the list is read again and the status line says what changed; the focus goes to the renamed row, or after a delete to the "Custom tasks" heading (the page heading if none is left).
-- Spec `tests/task-manage.spec.mjs`.
+- Specs `tests/task-manage.spec.mjs` and `tests/task-names.spec.mjs` (the names on the other pages).
 - "Create a task" opens the builder. The 3D scene stays beside the list from 1101 px, above it on smaller screens.
 
 ### Task builder (`#/tasks/new`, `web/pages/tasks.js`)
@@ -178,7 +180,7 @@ Nothing is downloaded until the foreman scrolls into view, and three.js only if 
 
 ### 3D scenes
 
-`web/scenes3d.js` plays Blender-built models on two views: foreman with a clipboard on `#/tasks`, and the robot of the task in `#no-clip` on run pages. It uses the vendored three.js and the renderer, lights and shadow of `web/foreman3d.js`, with one canvas and one WebGL context for all scenes. The models (`web/scenes/*.glb`, 199 KB together) and their PNG posters come from `scripts/scenes_blender.py` and `scripts/scene_posters.mjs`. Which scene shows where, loading and fallbacks: [MASCOT.md](MASCOT.md), "Scenes".
+`web/scenes3d.js` plays Blender-built models on two views: foreman with a clipboard on `#/tasks`, and the robot of the task in `#no-clip` on run pages. It uses the vendored three.js and the renderer, lights and shadow of `web/foreman3d.js`, with one canvas and one WebGL context for all scenes. The nine models (`web/scenes/*.glb`, 623 KB together without the posters) and their PNG posters come from `scripts/scenes_blender.py` and `scripts/scene_posters.mjs`. Which scene shows where, loading and fallbacks: [MASCOT.md](MASCOT.md), "Scenes".
 
 ### The docs page
 
