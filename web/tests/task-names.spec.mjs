@@ -16,13 +16,14 @@ const go = (page, hash) => page.evaluate((h) => { location.hash = h; }, hash);
 test.use({ reducedMotion: "reduce", actionTimeout: 10000 });
 
 // Saved runs of three tasks and a session as `robocoder serve` gives them. `api.names` can change between pages.
-async function fake(page, { names = { [A]: NAME }, server = "robocoder", jobs = [] } = {}) {
+async function fake(page, { names = { [A]: NAME }, server = "robocoder", jobs = [], runs = RUNS } = {}) {
   const api = { names, sessions: 0, wait: null };
-  await page.route("**/fixtures/named.json", (r) => r.fulfill({ json: RUNS, headers: { Server: server } }));
+  await page.route("**/fixtures/named.json", (r) => r.fulfill({ json: runs, headers: { Server: server } }));
   await page.route("**/api/session", async (r) => {
     api.sessions += 1;
+    const task_names = api.names;
     await api.wait;
-    await r.fulfill({ json: { csrf: "tok", tasks: ["cartpole_balance", A, B], task_names: api.names, providers: ["anthropic"], capabilities: { loopback: true } } }).catch(() => {});
+    await r.fulfill({ json: { csrf: "tok", tasks: ["cartpole_balance", A, B], task_names, providers: ["anthropic"], capabilities: { loopback: true } } }).catch(() => {});
   });
   await page.route("**/api/runs", (r) => r.fulfill({ json: { runs: jobs } }));
   await page.route("**/api/runs/*", (r) => r.fulfill({ json: jobs[0] }));
@@ -110,6 +111,7 @@ test("390px: a long name does not push the task list of the demo or of a new run
   await fake(page);
   for (const [hash, id] of [["#/start", "#demo-task"], ["#/new", "#nr-task"]]) {
     await page.goto(at(hash));
+    await expect(page.locator(id).getByRole("option", { name: LABEL, includeHidden: true })).toHaveCount(1);
     const [box, card] = [await page.locator(id).boundingBox(), await page.locator("#app .card").boundingBox()];
     expect(box.x).toBeGreaterThanOrEqual(card.x);
     expect(box.x + box.width).toBeLessThanOrEqual(card.x + card.width);
@@ -174,6 +176,36 @@ test("a static server is not asked for names, and one that does not answer does 
   await expect(page.locator("#bytask th").last()).toHaveText(A);
   expect(slow.sessions).toBe(1);
   answer();
+});
+
+test("a late answer does not bring an old name back", async ({ page }) => {
+  const api = await fake(page, { names: { [A]: "Old" } });
+  let answer;
+  api.wait = new Promise((r) => { answer = r; });
+  await page.goto(at("#/leaderboard"));
+  await expect(page.locator("#bytask th").last()).toHaveText(A);
+  Object.assign(api, { wait: null, names: { [A]: "New" } });
+  await go(page, "#/");
+  await expect(page.locator("#runcard h1")).toHaveText(`New (${A})`);
+  const late = page.waitForResponse("**/api/session");
+  answer();
+  await (await late).finished();
+  await page.waitForTimeout(100);
+  await go(page, "#/?a=1"); // the same page: drawn again without asking
+  await expect(page.locator("#strip [aria-current=step]")).toHaveAccessibleName(/^Attempt 1/);
+  await expect(page.locator("#runcard h1")).toHaveText(`New (${A})`);
+});
+
+test("a rename shows on a live run that is the only run of a custom task", async ({ page }) => {
+  await page.addInitScript((id) => sessionStorage.setItem("robocoder.live", JSON.stringify([{ id, token: "tok" }])), ID);
+  const api = await fake(page, { names: {}, jobs: [job({ status: "queued", position: 1 })], runs: RUNS.slice(2) });
+  await page.goto(at("#/run/live"));
+  await expect(page.locator("#runcard h1")).toHaveText(A);
+  await go(page, "#/tasks");
+  await expect(page.locator("#app h1")).toHaveText("Tasks");
+  api.names = { [A]: NAME };
+  await go(page, "#/run/live");
+  await expect(page.locator("#runcard h1")).toHaveText(LABEL);
 });
 
 test("robocoder serve: a rename shows on the leaderboard, a delete brings the id back", async ({ page }) => {
