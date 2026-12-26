@@ -26,7 +26,7 @@ const SCENES = {
     view: [[0.35, 1.55, 6], [0.1, 0.76, 0], 3.3, 1.8],
   },
 };
-const ROBOTS = { cartpole_balance: "cartpole", arm_reach: "reach", so101_reach: "reach", so101_pick_place: "pick_place", so101_stack: "pick_place", so101_stack_three: "pick_place", biped_balance: "biped", block_push: "push", block_push_wall: "push_wall", cartpole_swingup: "swingup", acrobot_swingup: "acrobot", pick_place: "gantry" };
+const ROBOTS = { cartpole_balance: "cartpole", arm_reach: "reach", so101_reach: "reach", so101_pick_place: "pick_place", so101_stack: "pick_place", so101_stack_three: "pick_place", so101_insert: "pick_place", biped_balance: "biped", block_push: "push", block_push_wall: "push_wall", cartpole_swingup: "swingup", acrobot_swingup: "acrobot", pick_place: "gantry" };
 
 // The scene for a task, or null: tasks whose robot has no model keep their text.
 export const taskScene = (task) => (Object.hasOwn(ROBOTS, task) ? ROBOTS[task] : null);
