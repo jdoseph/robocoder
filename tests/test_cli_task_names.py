@@ -116,6 +116,9 @@ def test_suite_status_dry_run_and_file_errors_show_the_name(cwd, reg, named, cap
     assert custom.startswith(f"would run  scripted/default/{LABEL}/0/a1/")
     assert builtin.startswith("would run  scripted/default/arm_reach/0/a1/")
 
+    (cwd / "s.toml").write_text(f'[[job]]\nagent = "scripted"\nmodel = "a/{named}/b"\ntasks = ["{named}"]\nmax_attempts = 1\n')
+    assert f"/a/{named}/b/{LABEL}/0/a1/" in lines("--status")[0]  # a model id may contain the task id
+
     (reg / f"{named}.json").write_text("{}")
     assert cli.main(["suite", "s.toml", "--dry-run"]) == 2
     assert f"[[job]] #1: task '{LABEL}': " in capsys.readouterr().err

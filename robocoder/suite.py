@@ -277,7 +277,8 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
     if status or dry_run:
         for job, key, plan, existing in rows:
             rec = _rec_of(state["jobs"], key, job)
-            shown_key = key.replace(f"/{job['task']}/", f"/{cli._task_label(job['task'], Path(job['registry']))}/", 1)
+            tail = f"/{job['trial']}/a{job['max_attempts']}/"  # with it, a model id that contains the task id stays as it is
+            shown_key = key.replace(f"/{job['task']}{tail}", f"/{cli._task_label(job['task'], Path(job['registry']))}{tail}", 1)
             if existing is not None:
                 shown, run_id = "complete", existing.run_id
             else:
