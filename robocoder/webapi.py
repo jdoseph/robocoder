@@ -65,7 +65,7 @@ MAX_KEY_LEN = 4096
 PROVIDER_KEY_ENV: dict[str, str] = dict(KEY_ENV)
 _SPEC_CHECK_LOCK = threading.Lock()  # the gate simulates episodes: one at a time, whatever the number of requests
 _EXPORT_LOCK = threading.Lock()  # an export simulates episodes too: one at a time, a second request gets 429
-_PREVIEW_LOCK = threading.Lock()  # EGL is for one thread at a time: a second request gets 429
+_PREVIEW_LOCK = threading.Lock()  # EGL is for one thread at a time: a second request gets 429. Its gate runs beside the one of _SPEC_CHECK_LOCK
 _PUBLISH_LOCK = threading.Lock()  # a merge reads the published verdicts and writes them back: one at a time
 EXIT_WAIT_S = 30.0  # a spec check or export normally takes about a second; this only bounds a hang
 

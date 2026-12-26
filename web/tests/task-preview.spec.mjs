@@ -154,6 +154,20 @@ test("no pictures: the reason is text, a strange token is not used, and lost fil
   await expect(page.locator("#app b")).toHaveCount(0);
 });
 
+test("pictures that are gone when Pause is pressed: the message takes the focus and is a status", async ({ page }) => {
+  const api = await drafted(page);
+  await button(page, "Preview").click();
+  await expect(picture(page)).toBeVisible();
+  await expect.poll(() => step(page).locator("img").evaluateAll((all) => all.every((i) => i.complete && i.naturalWidth > 0))).toBe(true);
+  api.files = () => ({ status: 404, json: { error: "not found" } }); // the server keeps 16 previews
+  await button(page, "Pause").focus();
+  await page.keyboard.press("Enter");
+  const message = step(page).getByRole("status");
+  await expect(message).toContainText("Press Preview");
+  await expect(message).toBeFocused();
+  await expect(step(page).locator("img, .task-picture button")).toHaveCount(0);
+});
+
 test("a goal without a tolerance (stand) has only the time limit; preview works where saving is off", async ({ page }) => {
   const { tolerance, ...stand } = { ...SPEC, goal: "stand", check: { op: "held_for", seconds: 3, term: { op: "upright", subject: "base", max_tilt_rad: 0.5 } } };
   const api = await drafted(page, { draft: { ...DRAFT, spec: stand }, session: { ...SESSION, capabilities: { loopback: false } } });

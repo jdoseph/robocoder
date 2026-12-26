@@ -194,15 +194,21 @@ function withValues(spec, tolerance, timeLimit) {
 
 // The pictures of a reply of POST /api/spec/preview. Under reduced motion nothing moves until Play is pressed.
 function pictures(reply) {
-  const box = el("div", { class: "task-picture" });
+  const note = el("p", { role: "status", tabindex: "-1" });
+  const box = el("div", { class: "task-picture" }, note);
   if (!/^[0-9a-f]{48}$/.test(reply.token)) {
-    box.append(el("p", {}, typeof reply.preview_error === "string" ? reply.preview_error : "The server sent no pictures."));
+    note.textContent = typeof reply.preview_error === "string" ? reply.preview_error : "The server sent no pictures.";
     return box;
   }
   const url = (name) => `/api/spec/preview/${reply.token}/${name}`;
   const picture = (attrs) => {
     const img = el("img", attrs);
-    img.addEventListener("error", () => box.replaceChildren(el("p", {}, "The pictures could not be loaded. Press Preview to draw them again.")));
+    img.addEventListener("error", () => {
+      const focused = box.contains(document.activeElement);
+      for (const kid of [...box.children]) if (kid !== note) kid.remove();
+      note.textContent = "The pictures could not be loaded. Press Preview to draw them again.";
+      if (focused) note.focus(); // the focused button is gone
+    });
     return img;
   };
   const img = picture({ width: "320", height: "240", alt: "The robot and the scene of the task" });
