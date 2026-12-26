@@ -304,13 +304,18 @@ def write_display_name(dir_fd: int, name: str, display: str) -> None:
         pass
 
 
+def is_registered(dir_fd: int, name: str) -> bool:
+    """Whether the open registry directory has a regular file for the task `name` (a symlink is not one). Raises OSError."""
+    try:
+        return is_custom_name(name) and stat.S_ISREG(os.lstat(f"{name}.json", dir_fd=dir_fd).st_mode)
+    except FileNotFoundError:
+        return False
+
+
 def delete_registered(dir_fd: int, name: str) -> bool:
     """Delete the task `name` and its display name from the open registry directory. False if there is no such regular file
     (a symlink is not one). Raises OSError."""
-    try:
-        if not is_custom_name(name) or not stat.S_ISREG(os.lstat(f"{name}.json", dir_fd=dir_fd).st_mode):
-            return False
-    except FileNotFoundError:
+    if not is_registered(dir_fd, name):
         return False
     display = read_display_name(dir_fd, name)
     write_display_name(dir_fd, name, "")  # first: a name left behind would come back when the task is saved again

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import json
 import os
@@ -244,6 +245,67 @@ def cmd_spec_draft(args: argparse.Namespace) -> int:
         print(f"draft failed: {exc}", file=sys.stderr)
         return 2
     print(f"saved {out}; next: robocoder spec check {out}")
+    return 0
+
+
+@contextlib.contextmanager
+def _saved_task(task_id: str):
+    """Open registry directory (fd) that has the custom task `task_id`. CustomTaskError for a bad id, no such task or a symlink."""
+    from robocoder.customtasks import CustomTaskError, _open_registry_dir, default_registry_dir, is_custom_name, is_registered
+
+    if not is_custom_name(task_id):
+        raise CustomTaskError(f"{task_id!r} is not a custom task id (custom_ followed by 12 hex digits)")
+    registry = default_registry_dir()
+    dir_fd = _open_registry_dir(registry, create=False)
+    try:
+        if dir_fd is None or not is_registered(dir_fd, task_id):
+            link = " (its file is a symlink)" if (registry / f"{task_id}.json").is_symlink() else ""
+            raise CustomTaskError(f"no saved custom task {task_id} in {registry}{link}")
+        yield dir_fd
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+
+
+def cmd_spec_rename(args: argparse.Namespace) -> int:
+    from robocoder.customtasks import CustomTaskError, clean_display_name, load_registered, write_display_name
+
+    try:
+        with _saved_task(args.task_id) as dir_fd:
+            display = clean_display_name(args.name)
+            load_registered(args.task_id, gate=False, dir_fd=dir_fd)  # refuses a changed spec, as the web app does
+            write_display_name(dir_fd, args.task_id, display)
+    except (CustomTaskError, OSError) as exc:
+        print(f"not renamed: {exc}", file=sys.stderr)
+        return 2
+    print(f"renamed: {_task_label(args.task_id)}" if display else f"name removed: {args.task_id}")
+    return 0
+
+
+def cmd_spec_delete(args: argparse.Namespace) -> int:
+    from robocoder.customtasks import CustomTaskError, delete_registered
+
+    try:
+        with _saved_task(args.task_id) as dir_fd:
+            label = _task_label(args.task_id)
+            if not args.yes:
+                if not sys.stdin.isatty():
+                    print("not deleted: confirmation required (answer y interactively or pass --yes)", file=sys.stderr)
+                    return 1
+                print("Saved runs of it stay, but they cannot be replayed or regraded without the task.")
+                try:
+                    answer = input(f"Delete {label}? [y/N] ")
+                except EOFError:
+                    answer = ""
+                if answer.strip().lower() not in ("y", "yes"):
+                    print("not deleted")
+                    return 1
+            if not delete_registered(dir_fd, args.task_id):
+                raise CustomTaskError(f"no saved custom task {args.task_id}")  # deleted elsewhere since the question
+    except (CustomTaskError, OSError) as exc:
+        print(f"not deleted: {exc}", file=sys.stderr)
+        return 2
+    print(f"deleted {label}")
     return 0
 
 
@@ -929,6 +991,16 @@ def main(argv: list[str] | None = None) -> int:
     who.add_argument("--offline", action="store_true", help="never call an LLM; same as --drafter keywords (a Menagerie --rig is still downloaded if not cached)")
     p_draft.add_argument("--model", default=None, help="model id for the LLM path")
     p_draft.set_defaults(func=cmd_spec_draft)
+
+    p_rename = spec_sub.add_parser("rename", help="give a saved custom task a name, as in the web app; its id stays (exit 0 renamed, 2 failed)")
+    p_rename.add_argument("task_id", help="id of the saved task, custom_<hash12>")
+    p_rename.add_argument("name", help='the new name; "" removes the name')
+    p_rename.set_defaults(func=cmd_spec_rename)
+
+    p_delete = spec_sub.add_parser("delete", help="delete a saved custom task after asking; its runs stay (exit 0 deleted, 1 not confirmed, 2 failed)")
+    p_delete.add_argument("task_id", help="id of the saved task, custom_<hash12>")
+    p_delete.add_argument("--yes", action="store_true", help="delete without asking")
+    p_delete.set_defaults(func=cmd_spec_delete)
 
     p_serve = sub.add_parser("serve", help="local web server for the viewer (127.0.0.1 only; Host/Origin/CSRF guarded)")
     p_serve.add_argument("--host", default="127.0.0.1", help="bind address; only loopback unless --allow-non-loopback")
