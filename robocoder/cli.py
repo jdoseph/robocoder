@@ -764,6 +764,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
 
 def _print_leak_audit(label: str, audit: dict | None) -> bool:
     """Print one call's audit; True when flagged."""
+    label = _shown(label)
     if not audit:
         print(f"{label}: no leak audit recorded")
         return False
@@ -771,7 +772,7 @@ def _print_leak_audit(label: str, audit: dict | None) -> bool:
     flagged = audit.get("status") == "flagged"
     print(f"{label}: {'FLAGGED' if flagged else 'clean'} ({len(findings)} finding(s))")
     for f in findings if isinstance(findings, list) else []:
-        print(f"  [{f.get('category')}/{f.get('access')}] {f.get('source')}:{f.get('line')}  {f.get('evidence')}")
+        print(_shown(f"  [{f.get('category')}/{f.get('access')}] {f.get('source')}:{f.get('line')}  {f.get('evidence')}"))
     return flagged
 
 
@@ -798,7 +799,7 @@ def cmd_leak_audit(args: argparse.Namespace) -> int:
         try:
             run = RunResult.from_json(path.read_text(encoding="utf-8"))
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            print(f"error: not a result JSON: {path}: {exc}", file=sys.stderr)
+            print(_shown(f"error: not a result JSON: {path}: {exc}"), file=sys.stderr)
             return 2
         flagged = False
         if args.json:
@@ -809,7 +810,7 @@ def cmd_leak_audit(args: argparse.Namespace) -> int:
         if run.leak_audit is None and not any(a.leak_audit for a in run.attempts):
             print(f"{path.name}: no leak audit recorded (run predates T6)")
             return 0
-        print(f"{path.name}: {run.agent} on {_task_label(run.task, registry_for_results(path.parent))} run_id={run.run_id}")
+        print(_shown(f"{path.name}: {run.agent} on {_task_label(run.task, registry_for_results(path.parent))} run_id={run.run_id}"))
         for a in run.attempts:
             flagged |= _print_leak_audit(f"attempt {a.attempt}", a.leak_audit)
         for e in run.agent_errors:

@@ -185,6 +185,30 @@ def test_verify_escapes_control_characters_of_a_result(cwd, spec_file, capsys): 
         assert json.loads(capsys.readouterr().out)["task"] == evil
 
 
+def test_leak_audit_escapes_control_characters_of_a_result(cwd, spec_file, capsys):  # noqa: F811
+    run_spec()
+    result = next(p for p in (cwd / "results").glob("*.json") if p.name != "index.json")
+    evil = "x\x1b]0;owned\x07\nclean \x9b2J\u202e\r"
+    shown = r"x\x1b]0;owned\x07\nclean \x9b2J\u202e\r"
+    data = {**json.loads(result.read_text()), "agent": evil, "run_id": evil}
+    finding = {"category": evil, "access": evil, "source": evil, "line": evil, "evidence": evil}
+    data["attempts"][0].update(attempt=evil, leak_audit={"status": "flagged", "findings": [finding]})
+    result.write_text(json.dumps(data))
+    capsys.readouterr()
+    assert cli.main(["leak-audit", str(result)]) == 1
+    out = capsys.readouterr().out
+    assert out.splitlines()[0].count(shown) == 2  # agent and run id
+    assert out.splitlines()[1] == f"attempt {shown}: FLAGGED (1 finding(s))"
+    assert out.splitlines()[2].count(shown) == 5
+    assert all(line.isprintable() for line in out.split("\n"))
+    cli.main(["leak-audit", str(result), "--json"])
+    assert json.loads(capsys.readouterr().out)["run_id"] == evil
+    result.write_text(json.dumps({**data, evil: 1}))  # the error names the unknown field
+    assert cli.main(["leak-audit", str(result)]) == 2
+    err = capsys.readouterr().err
+    assert shown in err and err.count("\n") == 1 and err.strip("\n").isprintable()
+
+
 def test_usage_errors_show_the_name(reg, named, capsys):
     for argv in (["reference", "--task", named], ["audit", "--task", named]):
         with pytest.raises(SystemExit):
