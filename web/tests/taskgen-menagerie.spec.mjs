@@ -23,6 +23,16 @@ const card = (page, name) => page.locator(".robot-card").filter({ has: radio(pag
 const step = (page) => page.locator("#task-preview");
 const noSideScroll = async (page) => expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 
+// A link that opens a new tab says so in its accessible name, and shows only `text`: the hint takes no room.
+async function saysNewTab(link, text) {
+  await expect(link).toHaveAttribute("target", "_blank");
+  await expect(link).toHaveAccessibleName(`${text} (opens in a new tab)`);
+  const hint = link.locator(".visually-hidden");
+  await expect(hint).toHaveText("(opens in a new tab)");
+  const box = await hint.evaluate((n) => { const s = getComputedStyle(n), r = n.getBoundingClientRect(); return { w: r.width, h: r.height, position: s.position, clip: s.clipPath }; });
+  expect(box).toEqual({ w: 1, h: 1, position: "absolute", clip: "inset(50%)" });
+}
+
 // A fake API on the static server. `calls` holds every POST; tests replace `list` and `fetch`.
 async function open(page, over = {}) {
   const api = { calls: [], errs: [], session: SESSION, list: { json: { robots: [GO2, X2] } },
@@ -53,6 +63,7 @@ for (const width of [1440, 390, 320]) {
     for (const fact of ["Quadruped", "12 DoF", "BSD-3-Clause", "Unitree Robotics", "Not downloaded"]) await expect(go2).toContainText(fact);
     await expect(go2.getByRole("link")).toHaveAttribute("href", GO2.license_url);
     await expect(go2.getByRole("link")).toHaveAttribute("rel", /noopener/);
+    await saysNewTab(go2.getByRole("link"), "© Unitree Robotics (license)");
     await expect(card(page, "Skydio X2")).toContainText("Cached");
     await expect(card(page, "Skydio X2").getByRole("button")).toHaveCount(0);
     await noSideScroll(page);
@@ -97,6 +108,7 @@ for (const width of [1440, 390, 320]) {
       const credit = step(page).locator(".robot-credit");
       for (const fact of ["Unitree Go2", "Unitree Robotics", "BSD-3-Clause"]) await expect(credit).toContainText(fact);
       await expect(credit.getByRole("link")).toHaveAttribute("href", GO2.license_url);
+      await saysNewTab(credit.getByRole("link"), "BSD-3-Clause");
       await noSideScroll(page);
       if (version === "Version 1.") await button(page, "Preview").click();
     }
@@ -148,10 +160,12 @@ test("a list that does not load leaves the built-in rigs", async ({ page }) => {
 
 test("server strings are text, and only a GitHub address becomes a link", async ({ page }) => {
   await open(page, { list: { json: { robots: [{ ...X2, display_name: XSS, category: XSS, dof: XSS, license: XSS, attribution: XSS, license_url: "javascript:alert(1)" }] } } });
+  await expect(page.getByRole("radio")).toHaveCount(4); // the robot is there, or the last one is block_push
   await page.getByRole("radio").last().check();
   await page.getByLabel("Goal").fill("hover");
   await button(page, "Draft task").click();
   await expect(step(page).locator(".robot-credit")).toContainText(XSS);
+  await expect(page.locator("#app")).not.toContainText("new tab"); // no link, no hint
   await expect(page.locator(".robot-card a, .robot-credit a, #app b, #app img[src=x]")).toHaveCount(0);
   expect(await page.evaluate(() => window.pwned)).toBeUndefined();
 });
@@ -183,6 +197,7 @@ for (const width of [1440, 390]) {
       const link = li.getByRole("link", { name: want.name, exact: true });
       await expect(link).toHaveAttribute("href", want.href);
       await expect(link).toHaveAttribute("rel", /noopener/);
+      await saysNewTab(link, `© ${r.attribution} (license)`);
       await link.focus();
       await page.keyboard.press("Tab"); // the link is a stop in the row, before its buttons
       await expect(li.getByRole("button", { name: /^Rename/ })).toBeFocused();

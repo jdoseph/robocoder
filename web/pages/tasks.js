@@ -235,7 +235,7 @@ const BUILT_IN = [
 ];
 const megabytes = (r) => `${(r.download_bytes / 1e6).toFixed(1)} MB`;
 const upstream = (r, label) => (/^https:\/\/github\.com\//.test(r.license_url)
-  ? el("a", { href: r.license_url, target: "_blank", rel: "noopener noreferrer" }, label) : label);
+  ? el("a", { href: r.license_url, target: "_blank", rel: "noopener noreferrer" }, label, el("span", { class: "visually-hidden" }, " (opens in a new tab)")) : label);
 // The license of a Menagerie robot, on its card and on the tasks saved for it.
 const licenseLine = (r) => el("p", {}, el("span", { class: "job-status" }, String(r.license)), " ", upstream(r, `© ${r.attribution} (license)`));
 
