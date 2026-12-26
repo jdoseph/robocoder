@@ -33,7 +33,7 @@ test("no console errors and no favicon 404 on load", async ({ page }) => {
   const errors = [];
   page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
   await page.goto("/web/index.html" + "#/details");
-  await expect(page.locator("#leaderboard")).toBeAttached(); // the live board may have no rows
+  await expect(page.locator("#ranking-empty, #ranking tbody tr").first()).toBeVisible(); // the live board may have no rows
   await expect(page.locator("link[rel~='icon']")).toHaveCount(1);
   await page.waitForTimeout(500);
   expect(errors).toEqual([]);

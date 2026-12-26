@@ -654,7 +654,7 @@ function leaderboardScreen(ctx, params) {
   const { el, runs } = ctx;
   ctx.setNav("leaderboard");
   if (!runs.length) {
-    const lb = el("section", { id: "lb", class: "card", "aria-label": "Outside submissions" });
+    const lb = el("div", { id: "lb", class: "card" });
     ctx.app.replaceChildren(el("section", { class: "card solo", id: "no-results" }, ctx.figure("sleepy", "idle", 120), el("h1", {}, "No results yet."), el("a", { class: "btn primary", href: "#/new" }, "Start a run")), lb);
     mountSubmissions(lb, ctx);
     return;

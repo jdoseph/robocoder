@@ -198,7 +198,7 @@ export function mountSubmissions(box, dataUrl) {
   });
   box.append(el("section", { id: "submissions", "aria-labelledby": "submissions-title" },
     el("h2", { id: "submissions-title" }, "Outside submissions"),
-    el("p", {}, "Runs sent in by other people as pull requests. Only submissions that are verified and ranking-eligible can rank. Verdicts from pull request checks are never ranking-eligible: a maintainer has to verify the run with the private held-out seeds first. This list does not change the ranking above."),
+    el("p", {}, "Runs sent in by other people as pull requests. Only submissions that are verified and ranking-eligible can rank. Verdicts from pull request checks are never ranking-eligible: a maintainer has to verify the run with the private held-out seeds first. This list does not change the ranking."),
     el("p", {}, "Agent and model names are the submitter's own and are not checked. A submission is always marked as submitted and never counts toward an agent of our own runs, even if it uses the same name."),
     btn, status, body));
 }

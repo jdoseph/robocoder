@@ -117,6 +117,8 @@ test("a board without our own results still shows outside submissions", async ({
   await publish(page, index([verdict()]));
   await open(page);
   await expect(page.locator("#no-results h1")).toHaveText("No results yet.");
+  await expect(page.getByRole("region", { name: "Outside submissions" })).toHaveCount(1);
+  await expect(page.locator("#submissions")).not.toContainText("ranking above"); // there is none on this page
   await expect(items(page)).toHaveCount(1);
   if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/empty.png` });
 });
