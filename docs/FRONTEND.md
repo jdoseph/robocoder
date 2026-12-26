@@ -145,11 +145,14 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 ### Task builder (`#/tasks/new`, `web/pages/tasks.js`)
 
 - Goal, robot (chosen from the goal by default, or `arm_reach` / `block_push`) and drafter go to `POST /api/spec/draft`. Keywords draft by default. `anthropic` and `openai` have an API key field. A typed key stays in it and is sent only in the `X-Api-Key` header; changing the drafter empties it. The key is required, except for a drafter that `GET /api/session` marks `true` in `env_keys` (`robocoder serve --use-env-keys`): with an empty field no header is sent and the draft uses the server's key; a typed key wins.
-- The preview shows the goal as typed, the task in English as compiled from the spec, the drafter's notes, the task id, the spec hash and the spec JSON.
+- The draft ("Check the task") shows the goal as typed, the task in English as compiled from the spec, the drafter's notes, the task id, the spec hash and the spec JSON.
+- Below them are the fields "Tolerance (m)" (only for a goal that has one) and "Time limit (s)" and the button Preview, which sends the spec with these values to `POST /api/spec/preview`. A new tolerance also goes into the `reached` terms of the check that had the old one. An empty value, or one that is not above 0, sends nothing; a refused one shows the server's reason and keeps the draft and the fields.
+- The reply replaces the draft as "Preview of the task", with the new English text, id and hash, the result of the do-nothing gate and the pictures: the GIF of the first seconds without a controller with Pause / Play, and "Show frames" (the contact sheet). Under `prefers-reduced-motion: reduce` it starts with the still. When the pictures were not drawn or do not load, a status line says so, and it takes the focus if the focus was on a button that is gone.
+- Preview is optional, but Confirm and "Download spec" refuse a tolerance or time limit that was changed and not previewed; the error summary links to the field.
 - Confirm sends the spec and the hash shown to `POST /api/spec/approve`, which checks both again and saves the task in `results/custom_specs/` ([TASKGEN.md](TASKGEN.md) section 5). Then the page shows "Task saved", the task id, "Run it" (`#/new?task=custom_<hash12>`) and, as a second choice, "Download spec".
-- Under `--allow-non-loopback` the server does not save. The preview says so and has the spec file and the `robocoder run --spec` command in place of Confirm.
+- Under `--allow-non-loopback` the server does not save. The draft and its preview say so and have the spec file and the `robocoder run --spec` command in place of Confirm.
 - One request at a time. Each request reads the session again, so a restarted server does not refuse the page. Errors go to the error summary, which takes focus; a finished step moves focus to its heading.
-- Spec `tests/tasks.spec.mjs` (1440 and 390 px, keyboard only, markup in server strings, and a real server with its own root: save, "Run it", a run of the saved task, and `robocoder spec check` on the downloaded file) and `tests/draft-env-keys.spec.mjs` (the optional key).
+- Spec `tests/tasks.spec.mjs` (1440 and 390 px, keyboard only, markup in server strings, and a real server with its own root: save, "Run it", a run of the saved task, and `robocoder spec check` on the downloaded file), `tests/task-preview.spec.mjs` (the preview step) and `tests/draft-env-keys.spec.mjs` (the optional key).
 
 ## Docs page on a phone
 
