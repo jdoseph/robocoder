@@ -229,6 +229,9 @@ def test_the_list_of_a_root_behind_a_symlink(srv, tmp_path):
     link = tmp_path / "link"
     link.symlink_to(srv.root)
     assert webapi.tasks_payload(link)["tasks"][-1]["id"] == reply["task_id"]
+    link.unlink()
+    link.symlink_to(link)  # a loop
+    assert all(t["builtin"] for t in webapi.tasks_payload(link)["tasks"])
 
 
 # --- refused

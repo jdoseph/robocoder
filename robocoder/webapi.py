@@ -170,10 +170,11 @@ def _registered_custom_tasks(root: Path) -> list[dict[str, Any]]:
 
     Left out: a task whose Menagerie robot is not downloaded, and entries that are not valid, without a word about them.
     Confined to `root` (ignores ROBOCODER_CUSTOM_SPECS_DIR): a symlink at `results` or `custom_specs` is refused, also one
-    of root, which list_registered() would follow. At most MAX_CUSTOM_TASKS are returned, and a directory with more than
+    that uid 0 owns, which list_registered() would follow. At most MAX_CUSTOM_TASKS are returned, and a directory with more than
     MAX_CUSTOM_SCAN task files is not read, because list_registered() has no limit.
     """
-    reg = Path(root).resolve() / "results" / REGISTRY_SUBDIR  # resolved: list_registered() refuses a symlink above it too
+    # realpath: list_registered() refuses a symlink above `root` too, and Path.resolve() raises RuntimeError on a symlink loop
+    reg = Path(os.path.realpath(root)) / "results" / REGISTRY_SUBDIR
     dir_fd = _open_subdir_nofollow(Path(root), ("results", REGISTRY_SUBDIR))
     if dir_fd is None:
         return []
