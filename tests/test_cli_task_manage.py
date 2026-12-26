@@ -173,3 +173,30 @@ def test_delete_does_not_ask_about_a_missing_task(reg, capsys, monkeypatch):
     monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("asked"))
     answer(monkeypatch, "y\n")
     assert spec_cmd(capsys, "delete", UNKNOWN)[0] == 2
+
+
+def test_a_rename_of_a_task_deleted_meanwhile_leaves_no_name(reg, task, capsys, monkeypatch):
+    from robocoder import customtasks
+
+    write = customtasks.write_display_name
+
+    def delete_first(dir_fd, name, display):
+        monkeypatch.setattr(customtasks, "write_display_name", write)
+        customtasks.delete_registered(dir_fd, name)  # does nothing the second time
+        write(dir_fd, name, display)
+
+    monkeypatch.setattr(customtasks, "write_display_name", delete_first)
+    rc, out, err = spec_cmd(capsys, "rename", task, "Ghost")
+    assert (rc, out) == (2, "") and err.startswith(f"not renamed: no saved custom task {task}")
+    assert files(reg) == []  # else the task has the name when it is saved again
+
+
+def test_ctrl_c_at_the_question_deletes_nothing(reg, named, capsys, monkeypatch):
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    answer(monkeypatch, "")
+    monkeypatch.setattr("builtins.input", interrupt)
+    rc, out, _ = spec_cmd(capsys, "delete", named)
+    assert rc == 1 and "not deleted" in out
+    assert files(reg) == [f"{named}.json", f"{named}.name"]

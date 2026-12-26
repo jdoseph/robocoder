@@ -268,13 +268,16 @@ def _saved_task(task_id: str):
 
 
 def cmd_spec_rename(args: argparse.Namespace) -> int:
-    from robocoder.customtasks import CustomTaskError, clean_display_name, load_registered, write_display_name
+    from robocoder.customtasks import CustomTaskError, clean_display_name, is_registered, load_registered, write_display_name
 
     try:
         with _saved_task(args.task_id) as dir_fd:
             display = clean_display_name(args.name)
             load_registered(args.task_id, gate=False, dir_fd=dir_fd)  # refuses a changed spec, as the web app does
             write_display_name(dir_fd, args.task_id, display)
+            if not is_registered(dir_fd, args.task_id):  # deleted meanwhile: the name would come back when it is saved again
+                write_display_name(dir_fd, args.task_id, "")
+                raise CustomTaskError(f"no saved custom task {args.task_id}")
     except (CustomTaskError, OSError) as exc:
         print(f"not renamed: {exc}", file=sys.stderr)
         return 2
@@ -295,7 +298,7 @@ def cmd_spec_delete(args: argparse.Namespace) -> int:
                 print("Saved runs of it stay, but they cannot be replayed or regraded without the task.")
                 try:
                     answer = input(f"Delete {label}? [y/N] ")
-                except EOFError:
+                except (EOFError, KeyboardInterrupt):
                     answer = ""
                 if answer.strip().lower() not in ("y", "yes"):
                     print("not deleted")
