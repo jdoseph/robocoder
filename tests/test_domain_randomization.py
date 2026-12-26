@@ -68,7 +68,7 @@ def test_every_task_is_enabled_and_versions_bumped() -> None:
         assert load_config(get_task(name)) is not None, name
     # domain randomization bumped every task once; partial credit (progress()) bumped each again
     bumped = {"arm_reach": 3, "block_push": 3, "cartpole_balance": 4, "pick_place": 4, "biped_balance": 4, "so101_reach": 4, "so101_pick_place": 4,
-              "so101_stack": 1, "so101_stack_three": 1, "cartpole_swingup": 2, "block_push_wall": 2, "acrobot_swingup": 1}
+              "so101_stack": 1, "so101_stack_three": 1, "so101_insert": 1, "cartpole_swingup": 2, "block_push_wall": 2, "acrobot_swingup": 1}
     for name, version in bumped.items():
         assert get_task(name).version == version
 
