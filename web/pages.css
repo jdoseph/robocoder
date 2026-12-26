@@ -5,7 +5,7 @@
   outline-offset: 2px;
 }
 
-/* app.js focuses the h1 on every route change and sets .kbd-focus only when the keyboard caused it. */
+/* app.js focuses the h1 when a new page is ready, unless the user moved the focus, and sets .kbd-focus only when the keyboard caused it. */
 h1[tabindex="-1"]:not(.kbd-focus):focus {
   outline: none;
 }
