@@ -145,7 +145,7 @@ Extends `#/tasks/new` from [WEB_FIRST.md](WEB_FIRST.md) (W7c)—no second builde
 - The file is `<server root>/results/custom_specs/custom_<hash12>.json`: the name comes from the hash, the write is a temp file plus rename, and a symlink at `results`, `custom_specs` or the file is refused. `ROBOCODER_CUSTOM_SPECS_DIR` is ignored, as in `GET /api/tasks`. Approving the same spec again gives the same reply and leaves the file alone.
 - `GET /api/session` `tasks` is the built-in tasks, then the custom ones that `GET /api/tasks` lists. `POST /api/runs` takes them in `task_id` and `tasks`. The server reads, checks and gates the saved file again when the run is requested; a queued run keeps the task it was requested with. Saved tasks can also be run under `--allow-non-loopback`, by the one kind of run allowed there.
 - A task on a Menagerie robot is listed only while that robot is downloaded.
-- In the builder, Confirm approves the draft, or its last preview, and then shows the task id and "Run it" (`#/new?task=custom_<hash12>`). The Preview button before it draws the task (see above). The `/api/menagerie` endpoints are not built.
+- In the builder, Confirm approves the draft, or its last preview, and then shows the task id and "Run it" (`#/new?task=custom_<hash12>`). The Preview button before it draws the task (see above).
 - Tests: `tests/test_serve_spec_approve.py`, `web/tests/tasks.spec.mjs`.
 
 ### Rename and delete, as built
