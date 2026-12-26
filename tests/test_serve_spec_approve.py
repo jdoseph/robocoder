@@ -178,6 +178,15 @@ def test_menagerie_task_is_listed_and_runs_only_while_its_robot_is_downloaded(sr
     assert task_id not in get(srv, "/api/session")["tasks"]
 
 
+def test_the_list_credits_a_menagerie_robot_as_its_card_does_and_no_built_in_rig(srv, robots):
+    ids = {spec["rig"]: approve(srv, body_for(spec))[1]["task_id"] for spec in (GO2, ARM_GOOD, PUSH_GOOD)}
+    rows = {t["id"]: t for t in get(srv, "/api/tasks")["tasks"]}
+    card = next(r for r in get(srv, "/api/menagerie")["robots"] if r["rig"] == GO2["rig"])
+    credit = rows[ids[GO2["rig"]]]["robot"]
+    assert credit == {k: card[k] for k in ("display_name", "license", "attribution", "license_url")} and all(credit.values())
+    assert [t["id"] for t in rows.values() if t.get("robot")] == [ids[GO2["rig"]]]
+
+
 # --- refused
 
 @pytest.mark.parametrize("body, error", [

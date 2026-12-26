@@ -86,6 +86,7 @@ function row(sess, t, section, changed) {
   return el("li", { "data-task": t.id },
     el("div", { class: "task-head" }, t.name && el("span", { class: "task-name" }, t.name), el("span", { class: "job-task" }, t.id), el("span", { class: "job-status" }, String(t.difficulty))),
     el("p", {}, t.goal),
+    t.robot && licenseLine(t.robot),
     runnable(sess, t.id) ? el("a", { href: newRunHref(t.id) }, `Run ${label(t)}`)
       : el("p", { class: "muted" }, "To run it, in a terminal: ", code(`robocoder run --agent claude --task ${t.id}`)),
     t.builtin !== true && canSave(sess) && el("div", { class: "task-buttons" }, manage("Rename", askRename), manage("Delete", askDelete)));
@@ -235,6 +236,8 @@ const BUILT_IN = [
 const megabytes = (r) => `${(r.download_bytes / 1e6).toFixed(1)} MB`;
 const upstream = (r, label) => (/^https:\/\/github\.com\//.test(r.license_url)
   ? el("a", { href: r.license_url, target: "_blank", rel: "noopener noreferrer" }, label) : label);
+// The license of a Menagerie robot, on its card and on the tasks saved for it.
+const licenseLine = (r) => el("p", {}, el("span", { class: "job-status" }, String(r.license)), " ", upstream(r, `© ${r.attribution} (license)`));
 
 // A radio button for each rig. A Menagerie robot is downloaded only by its Download button, never because it is chosen.
 function robotCards(sess, stale) {
@@ -252,7 +255,7 @@ function robotCards(sess, stale) {
     if (r.about) return;
     const state = el("p", { "aria-live": "polite" });
     const button = el("button", { type: "button", class: "btn", "aria-label": `Download ${megabytes(r)}, ${r.display_name}` }, `Download ${megabytes(r)}`);
-    card.append(el("p", {}, el("span", { class: "job-status" }, String(r.license)), " ", upstream(r, `© ${r.attribution} (license)`)), state);
+    card.append(licenseLine(r), state);
     const cached = () => {
       state.textContent = "Cached";
       if (document.activeElement === button) r.radio.focus(); // the button goes away

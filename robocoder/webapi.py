@@ -160,6 +160,11 @@ def _open_subdir_nofollow(base: Path, parts: tuple[str, ...], *, create: bool = 
             os.close(fd)
 
 
+def _credit(robot: catalog.RobotEntry) -> dict[str, str]:
+    """The facts of the license line of a Menagerie robot, the same on its card and on the tasks saved for it."""
+    return {"display_name": robot.display_name, "license": robot.license, "attribution": robot.attribution, "license_url": robot.license_url}
+
+
 def _registered_custom_tasks(root: Path) -> list[dict[str, Any]]:
     """List valid registered custom specs strictly under `root/results/custom_specs`.
 
@@ -210,6 +215,7 @@ def _registered_custom_tasks(root: Path) -> list[dict[str, Any]]:
                 "goal": goal,
                 "difficulty": "custom",
                 "rig": spec.rig,
+                "robot": robot and _credit(robot),  # None for a built-in rig
                 "builtin": False,
                 "source": "custom",
                 "time_limit": spec.time_limit,
@@ -263,12 +269,9 @@ def menagerie_payload() -> dict[str, Any]:
         {
             "robot_id": r.robot_id,
             "rig": MENAGERIE_PREFIX + r.robot_id,
-            "display_name": r.display_name,
+            **_credit(r),
             "category": r.category,
             "dof": r.actuators["count"],
-            "license": r.license,
-            "attribution": r.attribution,
-            "license_url": r.license_url,
             "download_bytes": r.download_bytes,
             "cached": store.path(r.robot_id) is not None,
         }

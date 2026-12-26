@@ -156,6 +156,57 @@ test("server strings are text, and only a GitHub address becomes a link", async 
   expect(await page.evaluate(() => window.pwned)).toBeUndefined();
 });
 
+// #/tasks. The server sends the four credit facts of a robot with each saved task built on it.
+const saved = (n, rig, robot = null) => ({ id: `custom_${String(n).repeat(12)}`, name: null, goal: `Goal ${n}.`, difficulty: "custom", rig, builtin: false, robot });
+const facts = ({ display_name, license, attribution, license_url }) => ({ display_name, license, attribution, license_url });
+const ARM = { id: "arm_reach", goal: "Reach a point.", difficulty: "easy", rig: "arm_reach", builtin: true };
+const item = (page, id) => page.locator(`.task-list > li[data-task="${id}"]`);
+
+for (const width of [1440, 390]) {
+  test(`${width}px: a saved Menagerie task has the credit of its robot card, a built-in rig has none`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const api = await open(page);
+    const cards = {};
+    for (const r of [GO2, X2]) {
+      const line = card(page, r.display_name).locator("p", { hasText: "©" });
+      cards[r.robot_id] = { text: await line.textContent(), href: await line.getByRole("link").getAttribute("href"), name: await line.getByRole("link").textContent() };
+    }
+    const tasks = [ARM, saved(1, GO2.rig, facts(GO2)), saved(2, X2.rig, facts(X2)), saved(3, "arm_reach"), saved(4, "block_push")];
+    await page.route("**/api/tasks", (r) => r.fulfill({ json: { tasks } }));
+    await page.goto(at("#/tasks"));
+    for (const [n, r] of [[1, GO2], [2, X2]]) {
+      const li = item(page, tasks[n].id), want = cards[r.robot_id];
+      const line = li.locator("p", { hasText: "©" });
+      await expect(line).toBeVisible();
+      expect(await line.textContent()).toBe(want.text);
+      expect(want.text).toContain(r.license);
+      const link = li.getByRole("link", { name: want.name, exact: true });
+      await expect(link).toHaveAttribute("href", want.href);
+      await expect(link).toHaveAttribute("rel", /noopener/);
+      await link.focus();
+      await page.keyboard.press("Tab"); // the link is a stop in the row, before its buttons
+      await expect(li.getByRole("button", { name: /^Rename/ })).toBeFocused();
+    }
+    for (const t of [ARM, tasks[3], tasks[4]]) {
+      await expect(item(page, t.id)).toBeVisible();
+      await expect(item(page, t.id)).not.toContainText("©");
+    }
+    await noSideScroll(page);
+    if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-list-${width}.png`, fullPage: true });
+    expect(api.errs).toEqual([]);
+  });
+}
+
+test("the credit of a saved task is text, and only a GitHub address becomes a link", async ({ page }) => {
+  await open(page);
+  const bad = saved(1, X2.rig, { display_name: XSS, license: XSS, attribution: XSS, license_url: "javascript:alert(1)" });
+  await page.route("**/api/tasks", (r) => r.fulfill({ json: { tasks: [bad] } }));
+  await page.goto(at("#/tasks"));
+  await expect(item(page, bad.id)).toContainText(`${XSS} © ${XSS}`);
+  await expect(page.locator("#app .task-list a, #app .task-list b, #app img[src=x]")).toHaveCount(0);
+  expect(await page.evaluate(() => window.pwned)).toBeUndefined();
+});
+
 test("robocoder serve lists the pinned robots, and nothing is downloaded until Download is pressed", async ({ page }) => {
   test.setTimeout(90000);
   // The transport answers with the wrong bytes, so the real check refuses them; `asked` in the output is a download.
