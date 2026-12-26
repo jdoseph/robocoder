@@ -1,5 +1,5 @@
 """Payloads for `robocoder serve`: `/api/tasks`, `/api/agents`, `/api/health`, session capabilities, `POST /api/spec/check`,
-`POST /api/spec/draft`, `POST /api/spec/approve`, `POST /api/tasks/rename`, `POST /api/tasks/delete`, `POST /api/export/lerobot` and `POST /api/submissions/verdicts`.
+`POST /api/spec/draft`, `POST /api/spec/approve`, `POST /api/spec/preview`, `POST /api/tasks/rename`, `POST /api/tasks/delete`, `POST /api/export/lerobot` and `POST /api/submissions/verdicts`.
 
 Everything returned here is safe to send to a same-origin browser page: no secret values, no environment variable
 contents, and no host filesystem paths (binary paths, TOML file paths, or spec registry paths).
@@ -20,6 +20,9 @@ import zipfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import IO, Any
+
+import mujoco
+import mujoco.gl_context
 
 from robocoder import sandbox, submissions
 from robocoder.agents.base import BUILTIN_AGENT_NAMES
@@ -45,8 +48,9 @@ from robocoder.heldout import resolve_heldout_config
 from robocoder.menagerie import MenagerieStore
 from robocoder.redact import redact, redact_bytes, redact_obj
 from robocoder.runs import MODEL_RE
-from robocoder.spec import CustomTaskSpec, SpecError, _menagerie_robot, render_english, spec_hash, validate_gate
+from robocoder.spec import GATE_SEEDS, CustomTaskSpec, SpecError, _menagerie_robot, render_english, spec_hash, validate_gate
 from robocoder.specdraft import DEFAULT_MODELS, KEY_ENV, DraftError, draft
+from robocoder.specpreview import PREVIEWS, PreviewError, render_preview
 from robocoder.submissions import merge_verdicts, parse_verdicts_index, verdicts_index_text
 from robocoder.tasks import TASKS, ladder
 from robocoder.types import TaskSpec
@@ -61,6 +65,7 @@ MAX_KEY_LEN = 4096
 PROVIDER_KEY_ENV: dict[str, str] = dict(KEY_ENV)
 _SPEC_CHECK_LOCK = threading.Lock()  # the gate simulates episodes: one at a time, whatever the number of requests
 _EXPORT_LOCK = threading.Lock()  # an export simulates episodes too: one at a time, a second request gets 429
+_PREVIEW_LOCK = threading.Lock()  # EGL is for one thread at a time: a second request gets 429
 _PUBLISH_LOCK = threading.Lock()  # a merge reads the published verdicts and writes them back: one at a time
 EXIT_WAIT_S = 30.0  # a spec check or export normally takes about a second; this only bounds a hang
 
@@ -503,6 +508,54 @@ def spec_check_response(text: str) -> tuple[int, dict[str, Any]]:
     except SpecError as exc:
         return 400, {"valid": False, "error": redact(str(exc))}
     return 200, _spec_payload(spec)
+
+
+_display_open = False
+
+
+def _open_display() -> None:
+    """MuJoCo's first GL context registers an exit hook that closes the display. Exit hooks run last in, first out, so it
+    would run while a preview is being drawn. Make that context now and register our wait again, after it."""
+    global _display_open
+    if _display_open:
+        return
+    try:
+        mujoco.gl_context.GLContext(1, 1).free()
+    except Exception:  # no GL: render_preview() reports it
+        return
+    atexit.register(NATIVE_WORK.close)
+    _display_open = True
+
+
+def spec_preview_response(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """(status, payload) for `POST /api/spec/preview`, body `{"spec": <as in check>}`.
+
+    Same parser and gate as `POST /api/spec/check`, then the start of an episode without a controller is drawn. The files
+    are in PREVIEWS under `token`, which is null, with a reason in `preview_error`, when only the drawing failed. No model
+    is called, nothing is registered, and a Menagerie robot that is not cached is refused, not downloaded.
+    """
+    if set(payload) - {"spec"}:
+        return 400, {"error": "unknown field"}
+    if "spec" not in payload:
+        return 400, {"error": "missing spec"}
+    raw = payload["spec"]
+    if not _PREVIEW_LOCK.acquire(blocking=False):
+        return 429, {"error": "another preview is being drawn; try again in a moment"}
+    try:
+        NATIVE_WORK.check()
+        spec = CustomTaskSpec.from_json(raw if isinstance(raw, str) else json.dumps(raw))
+        reply = {**_spec_payload(spec), "gate": {"seeds": len(GATE_SEEDS), "passed_zero": 0}}
+        _open_display()
+        try:
+            return 200, {**reply, "token": render_preview(spec).token}
+        except PreviewError:  # raised only after the gate; fixed text: the real one may have a path
+            return 200, {**reply, "token": None, "preview_error": "the task is valid, but its pictures could not be drawn on this server"}
+    except SpecError as exc:
+        return 400, {"valid": False, "error": redact(str(exc))}
+    except RecursionError:
+        return 400, {"error": "bad request"}
+    finally:
+        _PREVIEW_LOCK.release()
 
 
 def spec_approve_response(root: Path, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:

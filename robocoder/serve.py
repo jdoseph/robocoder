@@ -13,6 +13,7 @@ POST /api/spec/check validates a custom task spec sent in the body (robocoder/we
 POST /api/spec/draft drafts such a spec from a plain-English goal; a named model
 drafter is called with the request's X-Api-Key or, with use_env_keys, the server's key for it.
 POST /api/spec/approve saves a checked spec in results/custom_specs, so that it can be run (loopback servers only).
+POST /api/spec/preview checks such a spec and draws it; GET /api/spec/preview/<token>/<file> serves the three pictures.
 POST /api/tasks/rename and /api/tasks/delete give such a saved task a display name, or delete it (loopback servers only).
 POST /api/export/lerobot returns a saved so101_reach run as a LeRobot dataset zip (loopback servers only).
 POST /api/submissions/verdicts merges a checked verdicts index into results/verdicts/index.json, or replaces it (loopback servers only)."""
@@ -43,6 +44,7 @@ VERDICTS_PATH = "/api/submissions/verdicts"
 DRAIN_LIMIT = 1024 * 1024
 STATIC_DIRS = ("web", "results", "docs")
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
+PREVIEW_RE = re.compile(r"/api/spec/preview/([0-9a-f]{48})/(still\.png|do_nothing\.gif|contact_sheet\.png)")
 RUN_ID_RE = re.compile(r"^[0-9a-f]{48}$")
 KEEPALIVE_S = 15.0
 STREAM_CHUNK = 64 * 1024
@@ -290,6 +292,19 @@ class _Handler(BaseHTTPRequestHandler):
                 if m.group(2):
                     return self._events(run)
                 return self._json(200, redact_obj(run.snapshot()))  # the model name may be a pasted key
+            m = PREVIEW_RE.fullmatch(path)
+            if m:
+                from robocoder.webapi import PREVIEWS
+                try:
+                    data = PREVIEWS.read(m.group(1), m.group(2))
+                except OSError:
+                    return self._fail(500)
+                if data is None:
+                    return self._fail(404)
+                self._headers(200, TYPES[Path(m.group(2)).suffix], len(data))
+                if self.command != "HEAD":
+                    self.wfile.write(data)
+                return
             return self._fail(404)
         if self.command != "POST":
             return self._fail(405)
@@ -305,7 +320,8 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get("Transfer-Encoding") is not None:
             return self._fail(411)
         cancel = re.fullmatch(r"/api/runs/([0-9a-f]{48})/cancel", path)
-        if path not in ("/api/runs", "/api/spec/check", "/api/spec/draft", "/api/spec/approve", "/api/tasks/rename", "/api/tasks/delete",
+        if path not in ("/api/runs", "/api/spec/check", "/api/spec/draft", "/api/spec/approve", "/api/spec/preview",
+                        "/api/tasks/rename", "/api/tasks/delete",
                         "/api/export/lerobot", VERDICTS_PATH) and not cancel:
             return self._fail(404)
         if "?" in self.path:
@@ -348,6 +364,14 @@ class _Handler(BaseHTTPRequestHandler):
             with webapi.NATIVE_WORK:
                 try:
                     status, reply = webapi.spec_check_response(body.decode("utf-8"))
+                except Exception:
+                    return self._fail(500)
+                return self._json(status, reply)
+        if path == "/api/spec/preview":
+            from robocoder import webapi
+            with webapi.NATIVE_WORK:
+                try:
+                    status, reply = webapi.spec_preview_response(payload)
                 except Exception:
                     return self._fail(500)
                 return self._json(status, reply)

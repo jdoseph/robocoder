@@ -42,6 +42,9 @@ def spy(*args, **kwargs):
     entered.set()
     try:
         return real(*args, **kwargs)
+    except webapi.PreviewError as exc:
+        print("not drawn:", exc, flush=True)
+        raise
     finally:
         with lock:
             inside -= 1
@@ -101,6 +104,7 @@ def test_exit_during_spec_checks_never_segfaults(root: Path):
 
 @pytest.mark.parametrize("path, body, target", [
     ("/api/spec/draft", {"goal": "reach high"}, "draft"),
+    ("/api/spec/preview", {"spec": ARM_GOOD}, "render_preview"),
     ("/api/export/lerobot", {"run_id": "abcd1234"}, "export_controller"),
     ("/api/tasks", None, "_registered_custom_tasks"),
 ])
@@ -114,6 +118,14 @@ def test_exit_waits_for_the_other_handlers_that_simulate(root: Path, path: str, 
     p = _exit_during(root, path, body, target)
     # 200: the exit hook of weakref.finalize must not delete the temporary directories of work that is still running
     assert (p.returncode, p.stdout.strip(), _statuses(p)) == (0, "calls 1 inside 0", ["200"]), p.stderr
+
+
+def test_exit_waits_for_a_preview_before_the_display_is_closed(root: Path):
+    """MuJoCo registers its exit hook, which closes the EGL display, when the first renderer is made: after ours, so it would run first."""
+    with ThreadPoolExecutor(2) as pool:
+        done = list(pool.map(lambda delay: _exit_during(root, "/api/spec/preview", {"spec": ARM_GOOD}, "render_preview", delay=delay),
+                             [0.3, 0.6, 0.9, 1.2]))
+    assert [(p.returncode, p.stdout.strip(), _statuses(p)) for p in done] == [(0, "calls 1 inside 0", ["200"])] * 4, done[0].stderr
 
 
 def test_exit_does_not_run_the_spec_checks_that_wait_their_turn(root: Path):
