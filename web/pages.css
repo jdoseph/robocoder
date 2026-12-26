@@ -149,6 +149,7 @@ h1[tabindex="-1"]:not(.kbd-focus):focus {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  max-width: 100%; /* a list with a long task name is no wider than its card */
 }
 
 .wf-field label {
@@ -451,7 +452,7 @@ h1[tabindex="-1"]:not(.kbd-focus):focus {
   white-space: normal;
 }
 
-#bytask th.named {
+#bytask thead:has(.named) th {
   vertical-align: bottom;
 }
 

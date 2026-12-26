@@ -105,6 +105,17 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   });
 }
 
+test("390px: a long name does not push the task list of the demo or of a new run out of its card", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fake(page);
+  for (const [hash, id] of [["#/start", "#demo-task"], ["#/new", "#nr-task"]]) {
+    await page.goto(at(hash));
+    const [box, card] = [await page.locator(id).boundingBox(), await page.locator("#app .card").boundingBox()];
+    expect(box.x).toBeGreaterThanOrEqual(card.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(card.x + card.width);
+  }
+});
+
 test("a live run of several tasks: the name in the heading, the trials and the status, as typed", async ({ page }) => {
   await page.addInitScript((id) => {
     sessionStorage.setItem("robocoder.live", JSON.stringify([{ id, token: "tok" }]));
