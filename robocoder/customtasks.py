@@ -110,8 +110,14 @@ def custom_name(spec: CustomTaskSpec) -> str:
     return f"custom_{spec_hash(spec)[:12]}"
 
 
-def _symlink_error(path: str) -> CustomTaskError:
-    return CustomTaskError(f"{path}: registry directory (or an ancestor) is a symlink")
+def _not_a_directory(path: Path, mode: int | None) -> CustomTaskError:
+    """Error for `path`, which has to be a directory; `mode` is its lstat mode, None if it could not be read."""
+    kinds = ((stat.S_ISREG, "a regular file"), (stat.S_ISFIFO, "a FIFO"), (stat.S_ISSOCK, "a socket"), (stat.S_ISCHR, "a device"), (stat.S_ISBLK, "a device"))
+    what = "a symlink" if mode is not None and stat.S_ISLNK(mode) else "not a directory"
+    for is_kind, kind in kinds:
+        if mode is not None and is_kind(mode):
+            what = f"{kind}, not a directory"
+    return CustomTaskError(f"{path}: registry directory (or an ancestor) is {what}")
 
 
 def _open_registry_dir(reg: Path, *, create: bool) -> int | None:
@@ -159,7 +165,7 @@ def _open_registry_dir(reg: Path, *, create: bool) -> int | None:
                     walked = Path("/")
                     continue
                 if exc.errno in (errno.ELOOP, errno.ENOTDIR) or (st is not None and stat.S_ISLNK(st.st_mode)):
-                    raise _symlink_error(str(walked / name)) from None
+                    raise _not_a_directory(walked / name, st.st_mode if st is not None else None) from None
                 raise CustomTaskError(f"{walked / name}: {exc.strerror or exc}") from None
             os.close(fd)
             fd, walked = nxt, walked / name
@@ -316,6 +322,12 @@ def load_registered(name: str, registry_dir: Path | None = None, *, gate: bool =
     except SpecError as exc:
         raise CustomTaskError(str(exc)) from None
     return _compile(spec)
+
+
+def escape_unprintable(text: str) -> str:
+    """`text` with a backslash escape for each character that is not printable: control characters, line breaks, invisible and
+    text-direction characters. For text from a file that a terminal shows."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in text)
 
 
 def clean_display_name(raw: object) -> str:

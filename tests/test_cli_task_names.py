@@ -102,6 +102,25 @@ def test_suite_errors_and_skips_show_the_name(cwd, named, capsys, monkeypatch): 
     assert all(NAME not in p.read_text() for p in (cwd / "results" / "suites").glob("*.json"))
 
 
+def test_suite_status_dry_run_and_file_errors_show_the_name(cwd, reg, named, capsys):  # noqa: F811
+    (cwd / "s.toml").write_text(f'[[job]]\nagent = "scripted"\ntasks = ["{named}", "arm_reach"]\nmax_attempts = 1\n')
+
+    def lines(*argv):
+        assert cli.main(["suite", "s.toml", *argv]) == 0
+        return capsys.readouterr().out.splitlines()
+
+    custom, builtin = lines("--status")
+    assert custom.startswith(f"scripted/default/{LABEL}/0/a1/") and " pending " in custom
+    assert builtin.startswith("scripted/default/arm_reach/0/a1/")
+    custom, builtin = lines("--dry-run")
+    assert custom.startswith(f"would run  scripted/default/{LABEL}/0/a1/")
+    assert builtin.startswith("would run  scripted/default/arm_reach/0/a1/")
+
+    (reg / f"{named}.json").write_text("{}")
+    assert cli.main(["suite", "s.toml", "--dry-run"]) == 2
+    assert f"[[job]] #1: task '{LABEL}': " in capsys.readouterr().err
+
+
 def test_regrade_shows_the_name(cwd, reg, spec_file, named, capsys, monkeypatch):  # noqa: F811
     run_spec()
     result = next(p for p in (cwd / "results").glob("*.json") if p.name != "index.json")
@@ -134,10 +153,33 @@ def test_verify_of_an_outside_submission_shows_the_name(cwd, spec_file, named, c
     capsys.readouterr()
     argv = ["verify", str(bundle), "--submission", "--no-replay", "--verdict-out", str(cwd / "v.json")]
     assert cli.main(argv) == 2
-    assert f" task={LABEL} agent=" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f" task={LABEL} agent=" in out
+    assert f"  reason [unknown_task]: unknown or non-official task '{LABEL}'; known built-in tasks: " in out
     assert cli.main([*argv, "--json"]) == 2
-    assert json.loads(capsys.readouterr().out)["task"] == named
-    assert json.loads((cwd / "v.json").read_text())["task"] == named
+    for text in (capsys.readouterr().out, (cwd / "v.json").read_text()):
+        assert json.loads(text)["task"] == named and NAME not in text
+        assert f"unknown or non-official task '{named}'" in text
+
+
+def test_verify_escapes_control_characters_of_a_result(cwd, spec_file, capsys):  # noqa: F811
+    run_spec()
+    result = next(p for p in (cwd / "results").glob("*.json") if p.name != "index.json")
+    evil = "x\x1b]0;owned\x07\nVERIFIED \x9b2J\u202e\r"
+    shown = r"x\x1b]0;owned\x07\nVERIFIED \x9b2J\u202e\r"
+    text = json.dumps({**json.loads(result.read_text()), "task": evil, "agent": evil, "run_id": evil})
+    result.write_text(text)
+    bundle = cwd / "submissions" / "demo"
+    bundle.mkdir(parents=True)
+    (bundle / "result.json").write_text(text)
+    for argv in (["verify", str(result), "--no-replay"], ["verify", str(bundle), "--submission", "--no-replay"]):
+        capsys.readouterr()
+        assert cli.main(argv) == 2
+        out = capsys.readouterr().out
+        assert out.splitlines()[0].count(shown) == 3  # run id, agent and task, on one line
+        assert all(line.isprintable() for line in out.split("\n"))
+        assert cli.main([*argv, "--json"]) == 2
+        assert json.loads(capsys.readouterr().out)["task"] == evil
 
 
 def test_usage_errors_show_the_name(reg, named, capsys):

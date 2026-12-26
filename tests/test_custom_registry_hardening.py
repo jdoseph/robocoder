@@ -107,3 +107,14 @@ def test_directory_at_entry_path_is_a_clean_error(tmp_path):
     (reg / f"{custom_name(SPEC)}.json").mkdir()
     with pytest.raises(CustomTaskError):
         register_spec(SPEC, reg)
+
+
+@pytest.mark.parametrize("kind, what", [("file", "a regular file"), ("fifo", "a FIFO")])
+@pytest.mark.parametrize("below", ["", "custom_specs"])
+def test_a_registry_path_that_is_not_a_directory_is_named_as_what_it_is(tmp_path, kind, what, below):
+    path = tmp_path / "reg"
+    path.write_text("x") if kind == "file" else os.mkfifo(path)
+    for create in (False, True):
+        with pytest.raises(CustomTaskError) as exc:
+            customtasks._open_registry_dir(path / below, create=create)
+        assert str(exc.value) == f"{path}: registry directory (or an ancestor) is {what}, not a directory"

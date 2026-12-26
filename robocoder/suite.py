@@ -58,6 +58,8 @@ def _int(path, name, v):
 
 def load_suite(path: Path, results_dir: Path = Path("results")) -> list[dict]:
     """Expand a suite TOML into (agent, model, task, trial) job dicts (defaults + per-job overrides)."""
+    from robocoder.cli import _task_label
+
     data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     unknown = set(data) - set(DEFAULTS) - {"job"}
     if unknown:
@@ -100,7 +102,7 @@ def load_suite(path: Path, results_dir: Path = Path("results")) -> list[dict]:
             except KeyError as exc:
                 raise ValueError(f"{where}: unknown task {name!r}") from exc
             except CustomTaskError as exc:
-                raise ValueError(f"{where}: task {name!r}: {exc}") from exc
+                raise ValueError(f"{where}: task '{_task_label(name, registry_for_results(results_dir))}': {exc}") from exc
             for trial in range(cfg["trials"]):
                 jobs.append({"agent": entry["agent"], "task": name, "trial": trial, "registry": str(registry_for_results(results_dir)), **cfg})
     if not jobs:
@@ -275,6 +277,7 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
     if status or dry_run:
         for job, key, plan, existing in rows:
             rec = _rec_of(state["jobs"], key, job)
+            shown_key = key.replace(f"/{job['task']}/", f"/{cli._task_label(job['task'], Path(job['registry']))}/", 1)
             if existing is not None:
                 shown, run_id = "complete", existing.run_id
             else:
@@ -285,9 +288,9 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
                     shown = "pending"  # state says complete but the result is gone/stale
                 run_id = rec.get("run_id")
             if dry_run:
-                print(f"{'would skip' if plan == 'skip' else 'would run ':<10} {key}" + (" (error)" if existing is None and rec.get("status") == "error" else ""))
+                print(f"{'would skip' if plan == 'skip' else 'would run ':<10} {shown_key}" + (" (error)" if existing is None and rec.get("status") == "error" else ""))
             else:
-                print(f"{key:<48} {shown:<12} run_id={run_id or '-'} attempts={rec.get('attempts', 0)}")
+                print(f"{shown_key:<48} {shown:<12} run_id={run_id or '-'} attempts={rec.get('attempts', 0)}")
         return 0
 
     from datetime import datetime as _dt

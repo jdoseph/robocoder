@@ -24,6 +24,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Sequence
 
 from robocoder.chain import _gunzip_capped, verify_chain
+from robocoder.customtasks import escape_unprintable
 from robocoder.episode import MAX_UNSOLVED_SCORE
 from robocoder.heldout import MODE_SALTED, resolve_heldout_config
 from robocoder.integrity import is_publishable, provenance_complete
@@ -977,7 +978,7 @@ def render_summary_markdown(
 
 
 def format_verdict(verdict: SubmissionVerdict) -> str:
-    """Human-readable summary for CLI and CI logs."""
+    """Human-readable summary for CLI and CI logs, one line per item: its fields come from the submission, so they are escaped."""
     meta = [f"submission={verdict.submission}"]
     if verdict.run_id:
         meta.append(f"run_id={verdict.run_id}")
@@ -994,4 +995,4 @@ def format_verdict(verdict: SubmissionVerdict) -> str:
         lines.append(f"  reason [{r.code}]: {r.message}")
     for n in verdict.notes:
         lines.append(f"  note: {n}")
-    return "\n".join(lines)
+    return "\n".join(escape_unprintable(line) for line in lines)

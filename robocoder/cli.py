@@ -39,18 +39,21 @@ def parse_seeds(text: str | list[int]) -> list[int]:
     return seeds
 
 
-def _shown(display: str) -> str:
-    """A saved name as stdout can show it: one the terminal cannot show must not stop a command."""
+def _shown(text: str) -> str:
+    """A saved name or text of a result file as stdout can show it: characters that the terminal cannot show, and control
+    characters, are escaped."""
+    from robocoder.customtasks import escape_unprintable
+
     encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
-    return display.encode(encoding, "backslashreplace").decode(encoding)
+    return escape_unprintable(text).encode(encoding, "backslashreplace").decode(encoding)
 
 
 def _task_label(name: str, registry: Path | None = None) -> str:
-    """`name` as text output shows it: `saved name (id)` for a custom task that has a saved name, else as it is."""
+    """`name` as text output shows it: `saved name (id)` for a custom task that has a saved name, else the id."""
     from robocoder.customtasks import CustomTaskError, _open_registry_dir, default_registry_dir, is_custom_name, read_display_name
 
     if not is_custom_name(name):
-        return name
+        return _shown(name)  # it may come from a result file, so it can be any text
     try:
         dir_fd = _open_registry_dir(registry or default_registry_dir(), create=False)
     except (CustomTaskError, OSError):
@@ -254,24 +257,32 @@ def cmd_spec_draft(args: argparse.Namespace) -> int:
 
 
 def cmd_spec_list(args: argparse.Namespace) -> int:
-    from datetime import datetime
+    from datetime import datetime, timezone
 
     from robocoder.customtasks import CustomTaskError, default_registry_dir, list_registered
+
+    def created(written: float, tz: timezone | None = None) -> datetime | None:
+        try:
+            return datetime.fromtimestamp(written, tz)
+        except (ValueError, OverflowError, OSError):  # a file time that is no date
+            return None
 
     try:
         tasks, bad = list_registered()
     except (CustomTaskError, OSError) as exc:
         print(f"not listed: {exc}", file=sys.stderr)
         return 2
-    if tasks:
+    if args.json:
+        rows = [(task_id, display, rig, created(written, timezone.utc)) for task_id, display, rig, written in tasks]
+        print(json.dumps([{"id": task_id, "name": display, "robot": rig, "created": date and date.isoformat(timespec="seconds")}
+                          for task_id, display, rig, date in rows], indent=2))
+    elif tasks:
         width = max(len(rig) for _, _, rig, _ in tasks)
         print(f"{'id':<19} {'created':<16} {'robot':<{width}} name")
         for task_id, display, rig, written in tasks:
-            try:
-                created = f"{datetime.fromtimestamp(written):%Y-%m-%d %H:%M}"
-            except (ValueError, OverflowError, OSError):  # a file time that is no date
-                created = "?"
-            print(f"{task_id} {created:<16} {rig:<{width}} {_shown(display or '')}".rstrip())
+            date = created(written)
+            shown_date = f"{date:%Y-%m-%d %H:%M}" if date else "?"
+            print(f"{task_id} {shown_date:<16} {rig:<{width}} {_shown(display or '')}".rstrip())
     elif not bad:
         print(f"no saved custom tasks in {default_registry_dir()}")
     for task_id, reason in bad:
@@ -875,7 +886,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
             print(verdict.to_json())
         else:
             label = verdict.task and _task_label(verdict.task, registry_for_results(results_dir))
-            print(format_verdict(dataclasses.replace(verdict, task=label)))
+            # The reason names the task as repr(id). Only the printed copy gets the name; the verdict file has the id.
+            reasons = [dataclasses.replace(r, message=r.message.replace(repr(verdict.task), f"'{label}'", 1)) if r.code == "unknown_task" else r
+                       for r in verdict.reasons]
+            print(format_verdict(dataclasses.replace(verdict, task=label, reasons=reasons)))
         return 0 if verdict.status == STATUS_VERIFIED else 2
 
     path = resolve_result(args.target, results_dir)
@@ -887,7 +901,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     try:
         run = RunResult.from_json(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        print(f"MISMATCH: {path}: not a readable result ({type(exc).__name__}: {exc})", file=sys.stderr)
+        print(_shown(f"MISMATCH: {path}: not a readable result ({type(exc).__name__}: {exc})"), file=sys.stderr)
         return 2
     rep = verify_result(run, results_dir, replay=not args.no_replay)
     if args.json:
@@ -902,11 +916,11 @@ def cmd_verify(args: argparse.Namespace) -> int:
             "notes": rep.notes,
         }, indent=2))
     else:
-        print(f"{rep.status} {run.run_id} ({run.agent}, {_task_label(run.task, registry_for_results(results_dir))}); {rep.seeds_replayed} seeds re-run")
+        print(_shown(f"{rep.status} {run.run_id} ({run.agent}, {_task_label(run.task, registry_for_results(results_dir))}); {rep.seeds_replayed} seeds re-run"))
         for p in rep.problems:
-            print(f"  problem: {p}")
+            print(_shown(f"  problem: {p}"))
         for n in rep.notes:
-            print(f"  note: {n}")
+            print(_shown(f"  note: {n}"))
     return 0 if rep.ok else 2
 
 
@@ -1030,6 +1044,8 @@ def main(argv: list[str] | None = None) -> int:
     exits = "exit 0 listed, 1 some entries could not be read, 2 failed"
     p_list_saved = spec_sub.add_parser("list", help=f"list the saved custom tasks: id, created, robot and name ({exits})",
                                        description=f"List the saved custom tasks in results/custom_specs (or ROBOCODER_CUSTOM_SPECS_DIR): id, created (when its file was written), robot and name; {exits}.")
+    p_list_saved.add_argument("--json", action="store_true",
+                              help="print a JSON array of objects with the keys id, name, robot, created; name is null without a name, created is in UTC (ISO 8601), or null if the file time is not a date")
     p_list_saved.set_defaults(func=cmd_spec_list)
 
     p_rename = spec_sub.add_parser("rename", help="give a saved custom task a name, as in the web app; its id stays (exit 0 renamed, 2 failed)")

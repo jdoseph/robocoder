@@ -287,7 +287,36 @@ def test_list_shows_a_task_whose_file_time_is_out_of_range(reg, named, capsys, m
     assert (rc, err) == (0, "") and listed(out)[0][:3] == [named, "?", "arm_reach"]
 
 
-def test_list_help_has_the_exit_codes(capsys):
+def test_list_help_has_the_exit_codes_and_the_json_keys(capsys):
     with pytest.raises(SystemExit):
         cli.main(["spec", "list", "--help"])
-    assert "exit 0 listed, 1 some entries could not be read, 2 failed" in " ".join(capsys.readouterr().out.split())
+    text = " ".join(capsys.readouterr().out.split())
+    assert "exit 0 listed, 1 some entries could not be read, 2 failed" in text
+    assert "--json" in text and "id, name, robot, created" in text
+
+
+def test_list_json(reg, named, capsys):
+    from robocoder.customtasks import register_spec
+    from robocoder.spec import CustomTaskSpec
+
+    other = {**ARM, "time_limit": 7.0}
+    register_spec(CustomTaskSpec.from_json(json.dumps(other)), reg)
+    for task_id in (named, name_of(other)):
+        os.utime(reg / f"{task_id}.json", (1798103100.5,) * 2)
+    (reg / f"{UNKNOWN}.json").write_text("{")
+    rc, out, err = spec_cmd(capsys, "list", "--json")
+    assert rc == 1 and err.startswith(f"not listed: {UNKNOWN}: ")
+    rows = json.loads(out)
+    assert [list(row) for row in rows] == [["id", "name", "robot", "created"]] * 2
+    assert rows == sorted([
+        {"id": named, "name": NAME, "robot": "arm_reach", "created": "2026-12-24T09:05:00+00:00"},
+        {"id": name_of(other), "name": None, "robot": "arm_reach", "created": "2026-12-24T09:05:00+00:00"},
+    ], key=lambda row: row["id"])
+
+
+def test_list_json_without_tasks_or_with_a_file_time_out_of_range(reg, named, capsys, monkeypatch):
+    monkeypatch.setattr("robocoder.customtasks.list_registered", lambda: ([(named, NAME, "arm_reach", 1e14)], []))
+    rc, out, err = spec_cmd(capsys, "list", "--json")
+    assert (rc, err) == (0, "") and json.loads(out)[0]["created"] is None
+    monkeypatch.setattr("robocoder.customtasks.list_registered", lambda: ([], []))
+    assert spec_cmd(capsys, "list", "--json") == (0, "[]\n", "")
