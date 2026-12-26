@@ -8,7 +8,7 @@ Related: [WEB_FIRST.md](WEB_FIRST.md) (UI principles P1-P14, `#/tasks/new`, W7a-
 
 - **Zero vendored Menagerie assets in git.** Only one small JSON manifest (`robocoder/menagerie_manifest.json`, ~7 KiB for 5 robots) is committed. Meshes and XMLs are fetched on demand into the user cache directory and SHA-256 verified.
 - **Zero new Python or JS dependencies.** On-demand fetching uses Python 3.12 stdlib (`urllib.request`, `hashlib`, `tarfile` + `lzma`, `fcntl`). LLM calls go through the existing agent adapter layer (`robocoder/agents/`). Any future dependency requires a one-line justification and size budget here before adding.
-- **Extend, do not fork.** Generated tasks are ordinary `CustomTaskSpec` JSON specs (`custom_<hash12>`) validated by `robocoder spec check`, stored in `results/custom_specs/`, built in `#/tasks/new`, and excluded from `results/index.json` / the main leaderboard.
+- **Extend, do not fork.** Generated tasks are ordinary `CustomTaskSpec` JSON specs (`custom_<hash12>`) validated by `robocoder spec check`, stored in `results/custom_specs/`, and built in `#/tasks/new`. Their web runs stay out of `results/index.json` and the main leaderboard; runs from `robocoder run` are in both, like those of built-in tasks.
 - **Measure:** repo size delta across all slices TG1-TG10 is ~0 bytes of assets (manifest + Python/JS code + tests only; checked by a pytest guard in TG10). Existing vendored `robocoder/tasks/so101_reach/assets/` (~2.6 MB decimated) is **not** modified here so built-in `so101_reach` / `so101_pick_place` `task_hash` values do not churn.
 
 ## 1. MuJoCo Menagerie catalog and first 5 robots
