@@ -39,4 +39,4 @@ and the peg was **lifted** at some earlier time: centre above 0.047 m while touc
 Failure reasons at the time limit: `not_lifted` (the peg is in the hole but was never lifted), `not_released` (the robot still touches the peg or the socket), `timeout` (anything else). Report metrics: `final_xy`, `final_peg_z`, `lifted`, `released`.
 
 ## Partial credit
-A failed episode scores from its final state, in six equal stages: approach, grasp, lift, carry, insert, release (the last also covers settling and the 0.5 s hold). A peg on the table outside the hole earns at most the approach and touch credit. A peg that is in the hole without a valid lift keeps only its grasp credit. Only a passed episode scores 1.0.
+A failed episode scores from its final state, in six equal stages: approach, grasp, lift, carry, insert, release (the last also covers settling and the 0.5 s hold). A peg outside the hole that is not held in both jaws earns at most the approach and touch credit. A peg that is in the hole without a valid lift keeps only its grasp credit. Only a passed episode scores 1.0.
