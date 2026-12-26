@@ -31,6 +31,7 @@ async function drafted(page, over = {}) {
   page.on("console", (m) => { if (m.type() === "error") api.errs.push(m.text()); });
   page.on("pageerror", (e) => api.errs.push(String(e)));
   await page.route("**/api/session", (r) => r.fulfill({ json: api.session }));
+  await page.route("**/api/menagerie", (r) => r.fulfill({ json: { robots: [] } }));
   await page.route("**/api/spec/preview/**", (r) => r.fulfill(api.files()));
   for (const [name, reply] of [["draft", () => ({ json: api.draft })], ["preview", (b) => api.preview(b)], ["approve", (b) => ({ json: { task_id: "custom_saved", spec_hash: b.confirmed_spec_hash } })]]) {
     await page.route(`**/api/spec/${name}`, async (r) => {

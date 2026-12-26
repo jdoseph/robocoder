@@ -9,6 +9,7 @@ const DRAFT = { valid: true, english: "Reach the point.", spec_hash: HASH, task_
 async function open(page, env_keys) {
   const api = { sent: [], reply: { json: DRAFT }, session: { csrf: "tok", tasks: ["arm_reach"], providers: ["anthropic", "openai"], capabilities: { loopback: true }, env_keys } };
   await page.route("**/api/session", (r) => r.fulfill({ json: api.session }));
+  await page.route("**/api/menagerie", (r) => r.fulfill({ json: { robots: [] } }));
   await page.route("**/api/spec/draft", (r) => {
     api.sent.push({ body: r.request().postDataJSON(), key: r.request().headers()["x-api-key"] });
     return r.fulfill(api.reply);

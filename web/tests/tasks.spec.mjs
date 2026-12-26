@@ -34,6 +34,7 @@ async function fakeApi(page, over = {}) {
   const api = { posts: [], session: SESSION, tasks: { json: { tasks: TASKS } }, draft: { json: DRAFT }, approve: { json: { task_id: ID, spec_hash: HASH } }, ...over };
   await page.route("**/api/session", (r) => r.fulfill({ json: api.session }));
   await page.route("**/api/tasks", (r) => r.fulfill(api.tasks));
+  await page.route("**/api/menagerie", (r) => r.fulfill({ json: { robots: [] } }));
   for (const name of ["draft", "approve"]) {
     await page.route(`**/api/spec/${name}`, async (r) => {
       api.posts.push({ name, body: r.request().postDataJSON(), headers: r.request().headers() });
@@ -114,7 +115,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       await expect(goal(page)).toBeFocused();
       await page.keyboard.type("push the block to (0.1, 0.2)");
       await page.keyboard.press("Tab");
-      await expect(page.getByLabel("Robot")).toBeFocused();
+      await expect(page.getByRole("radio", { name: "Choose for me" })).toBeFocused();
       await page.keyboard.press("Tab");
       await expect(page.getByLabel("Drafted by")).toBeFocused();
       await page.keyboard.press("Tab"); // no key or model field for keywords
@@ -214,7 +215,7 @@ test("an empty goal is a field error and sends nothing; a refused goal shows the
   await expect(goal(page)).toHaveAttribute("aria-invalid", "true");
   expect(api.posts).toEqual([]);
   await goal(page).fill("push the block left");
-  await page.getByLabel("Robot").selectOption("arm_reach");
+  await page.getByRole("radio", { name: "arm_reach" }).check();
   await button(page, "Draft task").click();
   await expect(alert).toContainText("arm_reach has nothing to push; use the block_push rig");
   await expect(alert).toBeFocused();

@@ -166,7 +166,7 @@ async function post(path, body, key, check) {
     });
   } catch { throw new Error(NO_ANSWER); }
   try { reply = await res.json(); } catch { /* fixed text below */ }
-  if (!res.ok || typeof reply?.task_id !== "string") throw new Error(reply && typeof reply.error === "string" ? reply.error : `The server answered ${res.status}.`);
+  if (!res.ok || typeof (reply?.task_id ?? reply?.robot_id) !== "string") throw new Error(reply && typeof reply.error === "string" ? reply.error : `The server answered ${res.status}.`);
   return { sess, reply };
 }
 
@@ -226,6 +226,82 @@ function pictures(reply) {
   return box;
 }
 
+// ---- the robots of #/tasks/new
+const BUILT_IN = [
+  { rig: "", display_name: "Choose for me", about: "One of the two built-in arms, by what you write" },
+  { rig: "arm_reach", display_name: "arm_reach", category: "arm", dof: 2, about: "2-link arm, reach a point. Built in" },
+  { rig: "block_push", display_name: "block_push", category: "arm", dof: 2, about: "Push a block on a table. Built in" },
+];
+const megabytes = (r) => `${(r.download_bytes / 1e6).toFixed(1)} MB`;
+const upstream = (r, label) => (/^https:\/\/github\.com\//.test(r.license_url)
+  ? el("a", { href: r.license_url, target: "_blank", rel: "noopener noreferrer" }, label) : label);
+
+// A radio button for each rig. A Menagerie robot is downloaded only by its Download button, never because it is chosen.
+function robotCards(sess, stale) {
+  const all = [...BUILT_IN];
+  const list = el("div", { class: "robot-cards" });
+  const note = el("p", { class: "muted", "aria-live": "polite" });
+  const node = el("fieldset", { class: "robot-field" }, el("legend", {}, "Robot"), list, note);
+  const add = (r, i) => {
+    const id = `task-rig-${i}`;
+    r.radio = el("input", { type: "radio", name: "task-rig", id, value: r.rig, checked: !r.rig, "aria-describedby": `${id}-about` });
+    const facts = el("p", { class: "muted", id: `${id}-about` },
+      [r.category && `${String(r.category).replace(/^./, (c) => c.toUpperCase())}, ${r.dof} DoF`, r.about].filter(Boolean).join(". "));
+    const card = el("div", { class: "robot-card" }, el("label", {}, r.radio, el("span", {}, String(r.display_name))), facts);
+    list.append(card);
+    if (r.about) return;
+    const state = el("p", { "aria-live": "polite" });
+    const button = el("button", { type: "button", class: "btn", "aria-label": `Download ${megabytes(r)}, ${r.display_name}` }, `Download ${megabytes(r)}`);
+    card.append(el("p", {}, el("span", { class: "job-status" }, String(r.license)), " ", upstream(r, `© ${r.attribution} (license)`)), state);
+    const cached = () => {
+      state.textContent = "Cached";
+      if (document.activeElement === button) r.radio.focus(); // the button goes away
+      button.remove();
+    };
+    if (r.cached) return cached();
+    if (!canSave(sess)) {
+      r.radio.disabled = true;
+      state.textContent = "Not downloaded, and this server does not download robots, because it was started with --allow-non-loopback.";
+      return;
+    }
+    state.textContent = "Not downloaded";
+    card.append(button);
+    let busy = false; // not `disabled`, which would drop keyboard focus
+    button.addEventListener("click", async () => {
+      if (busy) return;
+      busy = true;
+      state.textContent = `Downloading ${r.display_name} (${megabytes(r)})…`;
+      try {
+        await post(`/api/menagerie/${encodeURIComponent(r.robot_id)}/fetch`, {});
+        r.cached = true;
+        cached();
+      } catch (e) {
+        state.textContent = e.message;
+      } finally {
+        busy = false;
+      }
+    });
+  };
+  all.forEach(add);
+  (async () => {
+    if (!sess.capabilities) return; // not robocoder serve, see renderList
+    note.textContent = "Loading the Menagerie robots…";
+    try {
+      const res = await fetch("/api/menagerie");
+      if (!res.ok) throw new Error(String(res.status));
+      const robots = (await res.json()).robots.filter((r) => r && typeof r.robot_id === "string" && typeof r.rig === "string" && typeof r.download_bytes === "number");
+      if (stale()) return;
+      note.textContent = "";
+      for (const r of robots) add(r, all.push(r) - 1);
+    } catch {
+      note.textContent = "The Menagerie robots could not be loaded. Reload the page to try again.";
+    }
+  })();
+  return { node, chosen: () => all.find((r) => r.radio.checked), find: (rig) => all.find((r) => r.rig === rig && !r.about) };
+}
+
+const credit = (r) => el("p", { class: "robot-credit muted" }, `Robot: ${r.display_name}, © ${r.attribution}. License: `, upstream(r, String(r.license)), ". From MuJoCo Menagerie.");
+
 function renderBuilder(ctx, stale) {
   return withSession(ctx, (sess) => showBuilder(ctx, stale, sess), noAnswerPage(ctx, "tasks-new", "New task", "#/tasks", "Back to tasks"));
 }
@@ -246,7 +322,7 @@ function showBuilder(ctx, stale, sess) {
   const option = (value, label) => el("option", { value }, label);
   const llms = ["anthropic", "openai"].filter((p) => Array.isArray(sess.providers) && sess.providers.includes(p));
   const goal = el("textarea", { maxlength: "1000", rows: "3" });
-  const rig = el("select", {}, option("", "Choose from the goal"), option("arm_reach", "arm_reach: 2-link arm, reach a point"), option("block_push", "block_push: push a block on a table"));
+  const robots = robotCards(sess, stale);
   const drafter = el("select", {}, option("", "Keywords (no API key)"), ...llms.map((p) => option(p, `${p} model`)));
   const key = el("input", { type: "password", autocomplete: "off" });
   const model = el("input", { type: "text", autocomplete: "off", spellcheck: "false" });
@@ -259,7 +335,7 @@ function showBuilder(ctx, stale, sess) {
   const confirmed = el("div", { id: "task-confirmed", class: "task-step", hidden: true });
   const form = el("form", { novalidate: true },
     field("task-goal", "Goal", goal, "For example: push the block to (0.1, 0.2) within 4 cm in 8 seconds"),
-    field("task-rig", "Robot", rig),
+    robots.node,
     field("task-drafter", "Drafted by", drafter, "Keywords read directions, points, distances and times. A model reads freer text."),
     llmFields,
     el("div", {}, el("button", { type: "submit", class: "btn primary" }, "Draft task")));
@@ -348,6 +424,7 @@ function showBuilder(ctx, stale, sess) {
     button.addEventListener("click", () => { if (ready()) confirm(draft); });
     const fact = (name, ...value) => [el("dt", {}, name), el("dd", {}, ...value)];
     const { gate } = draft;
+    const robot = robots.find(draft.spec?.rig);
     return fill(preview, gate ? "Preview of the task" : "Check the task",
       el("p", {}, "Runs are graded by the checked task below, not by your words. If it is not what you meant, change the goal and draft again."),
       gate && pictures(draft),
@@ -357,6 +434,7 @@ function showBuilder(ctx, stale, sess) {
         ...fact("Task id", code(String(draft.task_id))), ...fact("Spec hash", code(String(draft.spec_hash)))),
       edit,
       el("details", {}, el("summary", {}, "Spec JSON"), el("pre", {}, JSON.stringify(draft.spec, null, 2))),
+      robot && credit(robot),
       ...(!canSave(now) ? savingOff(draft, ready) : [el("div", {}, button)]));
   };
 
@@ -365,11 +443,13 @@ function showBuilder(ctx, stale, sess) {
     if (busy) return;
     const missing = [];
     if (!goal.value.trim()) missing.push({ fieldId: goal.id, message: "Enter a goal" });
+    const robot = robots.chosen();
+    if (robot.robot_id && !robot.cached) missing.push({ fieldId: robot.radio.id, message: `${robot.display_name} is not downloaded. Press Download on its card first` });
     if (drafter.value && !key.value.trim() && !serverKey()) missing.push({ fieldId: key.id, message: "Enter an API key" });
     else if (drafter.value && !/^[!-~]*$/.test(key.value.trim())) missing.push({ fieldId: key.id, message: "Copy the API key again: it has a space or a character that keys do not have" });
     if (missing.length) { errors.setErrors(missing); return; }
     const asked = goal.value.trim();
-    const body = { goal: asked, ...(rig.value && { rig: rig.value }), ...(drafter.value && { drafter: drafter.value }), ...(model.value.trim() && { model: model.value.trim() }) };
+    const body = { goal: asked, ...(robot.rig && { rig: robot.rig }), ...(drafter.value && { drafter: drafter.value }), ...(model.value.trim() && { model: model.value.trim() }) };
     const typed = drafter.value && key.value.trim();
     preview.hidden = true;
     work("Drafting the task…", async () => {
