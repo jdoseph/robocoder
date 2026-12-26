@@ -132,6 +132,7 @@ Extends `#/tasks/new` from [WEB_FIRST.md](WEB_FIRST.md) (W7c)—no second builde
 - `POST /api/spec/preview` -> accepts `{spec}`; deterministically validates, runs `validate_gate`, and renders preview assets through `RunManager`'s single-worker queue (never calls an LLM; never auto-fetches on non-loopback). Used when editing tolerance or time limit.
 - `GET /api/spec/preview/<token>/<file>` -> serves `still.png | do_nothing.gif | contact_sheet.png` only (strict regex, `Cache-Control: no-store`, bounded LRU of 16 preview tokens with automatic temp-dir cleanup).
 - `POST /api/spec/approve` -> `{spec, confirmed_spec_hash}`; re-validates + re-gates, checks hash match, persists to `results/custom_specs/` (loopback-only; 403 on `--allow-non-loopback`), returns `{task_id, spec_hash}`. **Built**, see below.
+- `POST /api/tasks/rename` -> `{task_id, name}` and `POST /api/tasks/delete` -> `{task_id}`; for saved custom tasks, loopback-only like approve. **Built**, see below.
 
 ### Approve and run, as built
 - `robocoder/webapi.py` `spec_approve_response`, behind the guards of every other POST route. `spec` is an object or a JSON string, as in `/api/spec/check`; `confirmed_spec_hash` is all 64 hex digits. Errors: 400 for a bad body or a spec that the parser or the do-nothing gate refuses, 409 for another hash than the confirmed one or when the directory has 500 task files (the list shows no more), 500 with fixed text when the file cannot be written.
@@ -140,6 +141,12 @@ Extends `#/tasks/new` from [WEB_FIRST.md](WEB_FIRST.md) (W7c)—no second builde
 - A task on a Menagerie robot is listed only while that robot is downloaded.
 - In the builder, Confirm approves the draft and then shows the task id and "Run it" (`#/new?task=custom_<hash12>`). There is no separate preview step yet (`/api/spec/preview` and the `/api/menagerie` endpoints are not built).
 - Tests: `tests/test_serve_spec_approve.py`, `web/tests/tasks.spec.mjs`.
+
+### Rename and delete, as built
+- `robocoder/webapi.py` `task_rename_response` and `task_delete_response`, with the same guards as `POST /api/spec/approve` and also 403 under `--allow-non-loopback`. Errors: 400 for a bad body, id or name, 404 when there is no such saved task (for a rename, also when its spec file cannot be loaded), 500 with fixed text for file errors.
+- The name is plain text in `results/custom_specs/custom_<hash12>.name`, beside the spec: the id is the hash of the spec, so a rename leaves both alone. At most 60 characters, all visible or spaces (`clean_display_name` in `robocoder/customtasks.py`); an empty name removes the file. Replies with `{task_id, name}`, where `name` is `null` without one.
+- Delete removes the spec file and its name, not the runs of the task, and replies with `{task_id}`.
+- Tests: `tests/test_serve_task_manage.py`, `web/tests/task-manage.spec.mjs`.
 
 ## 6. Ordered Neon coding slices
 
