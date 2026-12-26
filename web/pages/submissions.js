@@ -101,12 +101,14 @@ async function publish(text, mode) {
 // What a publish did, as { text, detail } for the status line.
 function outcome(reply, mode) {
   if (mode === "replace") return { text: `Replaced all published verdicts with ${reply.published} verdict${reply.published === 1 ? "" : "s"}.`, detail: "" };
-  const [added, updated, unchanged, older] = ["added", "updated", "unchanged", "older"].map((k) => (Array.isArray(reply[k]) ? reply[k].map((n) => clean(String(n))) : []));
-  const counts = [`${added.length} added`, `${updated.length} updated`, unchanged.length && `${unchanged.length} unchanged`, older.length && `${older.length} not used`];
+  const [added, updated, unchanged, older, twice] = ["added", "updated", "unchanged", "older", "duplicates"].map((k) => (Array.isArray(reply[k]) ? reply[k].map((n) => clean(String(n))) : []));
+  const counts = [`${added.length} added`, `${updated.length} updated`, unchanged.length && `${unchanged.length} unchanged`, older.length && `${older.length} not used`,
+    twice.length && `${twice.length} with duplicates removed`];
   const names = (label, list) => list.length > 0 && `${label}: ${list.slice(0, 10).join(", ")}${list.length > 10 ? ` and ${list.length - 10} more` : ""}.`;
   return {
-    text: `${added.length || updated.length ? "Published" : "Nothing changed"}: ${counts.filter(Boolean).join(", ")}.`,
-    detail: [names("Added", added), names("Updated", updated), names("Not used, because the published verdict is newer", older)].filter(Boolean).join(" "),
+    text: `${added.length || updated.length || twice.length ? "Published" : "Nothing changed"}: ${counts.filter(Boolean).join(", ")}.`,
+    detail: [names("Added", added), names("Updated", updated), names("Not used, because the published verdict is newer", older),
+      names("Published more than once before, now once", twice)].filter(Boolean).join(" "),
   };
 }
 

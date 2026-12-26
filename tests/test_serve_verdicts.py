@@ -31,8 +31,9 @@ def publish(srv, body, mode=None, **kw):
     return status, json.loads(out)
 
 
-def merged(published, added=(), updated=(), unchanged=(), older=()):
-    return 200, {"published": published, "added": list(added), "updated": list(updated), "unchanged": list(unchanged), "older": list(older)}
+def merged(published, added=(), updated=(), unchanged=(), older=(), duplicates=()):
+    return 200, {"published": published, "added": list(added), "updated": list(updated), "unchanged": list(unchanged), "older": list(older),
+                 "duplicates": list(duplicates)}
 
 
 def published(srv):
@@ -84,6 +85,21 @@ def test_a_submission_twice_in_one_index_is_merged_once(srv):
     twice = [replace(OK, score=0.1, verified_at="2026-12-21T00:00:00Z"), replace(OK, score=0.2, verified_at="2026-12-20T00:00:00Z")]
     assert publish(srv, index(*twice)) == merged(2, added=["alice_cartpole"])
     assert published(srv) == [BAD, twice[0]]
+
+
+def test_a_submission_twice_in_the_published_index_is_kept_once_and_reported(srv):
+    first, second = replace(OK, score=0.1, verified_at="2026-12-21T00:00:00Z"), replace(OK, score=0.2, verified_at="2026-12-20T00:00:00Z")
+    raw = json.dumps(index(first, BAD, second, second)).encode()
+    names = [OK.submission]
+    for sent, reply, left in [
+        ([], merged(2, duplicates=names), [first, BAD]),
+        ([replace(BAD, agent="x")], merged(2, updated=["bob_arm"], duplicates=names), [first, replace(BAD, agent="x")]),
+        ([OK], merged(2, updated=names, duplicates=names), [OK, BAD]),  # sent as well: both are said
+    ]:
+        assert publish(srv, raw, mode="replace") == (200, {"published": 4})  # `leaderboard --verdicts` accepts it too
+        assert publish(srv, index(*sent)) == reply
+        assert published(srv) == left
+        assert publish(srv, index(*sent)) == merged(2, unchanged=[v.submission for v in sent])  # said once
 
 
 def test_replace_mode_replaces_the_index_byte_for_byte(srv):

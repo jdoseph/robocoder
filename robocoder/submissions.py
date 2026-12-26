@@ -17,6 +17,7 @@ import json
 import math
 import os
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -901,12 +902,14 @@ def merge_verdicts(
 ) -> tuple[list[SubmissionVerdict], dict[str, list[str]]]:
     """Merge ``sent`` into ``published`` by submission name; also returns the sent names by what happened to them.
 
-    A sent verdict replaces the published one of the same submission unless its ``verified_at`` is older.
+    A sent verdict replaces the published one of the same submission unless its ``verified_at`` is older. ``duplicates``
+    names the submissions that ``published`` has more than once (a hand-made index); the merge keeps one verdict of each.
     """
     before: dict[str, SubmissionVerdict] = {}
     for v in published:
         if v.submission not in before or not _is_older(v, before[v.submission]):
             before[v.submission] = v
+    counts = Counter(v.submission for v in published)
     after = dict(before)
     for v in sent:
         if v.submission not in after or not _is_older(v, after[v.submission]):
@@ -921,6 +924,7 @@ def merge_verdicts(
         else:
             kind = "unchanged" if name in same else "older"
         changes[kind].append(name)
+    changes["duplicates"] = [name for name, n in counts.items() if n > 1]
     return list(after.values()), changes
 
 

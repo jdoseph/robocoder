@@ -137,6 +137,7 @@ To publish verdicts:
 This sends the text to `POST /api/submissions/verdicts`, which checks it and merges it into `results/verdicts/index.json`. The artifact of a pull request has only the submissions of that pull request, so publish one artifact after the other to show several pull requests together.
 
 - Verdicts are merged by `submission` (the folder name). A sent verdict replaces the published one of the same submission, unless both have a `verified_at` time and the sent one is older. Other published verdicts stay. If nothing is published yet, the sent index is saved as it is.
+- If the published index has a submission more than once (only a hand-made index does), a merge keeps one verdict of it by the same rule, and the page and the reply (`duplicates`) name the submission.
 - "Replace all published verdicts" (header `X-Publish-Mode: replace`; the default is `merge`) saves the sent index instead of merging it. Use it to remove verdicts.
 - If the published index cannot be read (malformed, a symlink, or with `scope_errors`), or the merged one would be over 16 MiB, a merge is refused with 409 and nothing is written. Correct the file or replace it.
 - `results/verdicts/` is in `.gitignore`.

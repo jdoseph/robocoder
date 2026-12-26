@@ -327,6 +327,25 @@ test.describe("publishing", () => {
     await expect(items(page)).toHaveCount(24);
   });
 
+  test("a merge says which submissions were in the published index more than once", async ({ page }) => {
+    await show(page);
+    const twice = verdict({ submission: "<b>twice" });
+    await text(page).fill(JSON.stringify(index([twice, twice, verdict({ submission: "once" })])));
+    await replaceAll(page).check();
+    await send(page).click();
+    await expect(items(page)).toHaveCount(3);
+
+    await text(page).fill(JSON.stringify(index([verdict({ submission: "once" })])));
+    await send(page).click();
+    await expect(said(page)).toHaveText("Published: 0 added, 0 updated, 1 unchanged, 1 with duplicates removed.");
+    await expect(names(page)).toHaveText("Published more than once before, now once: <b>twice.");
+    await expect(items(page)).toHaveCount(2);
+
+    await text(page).fill(JSON.stringify(index([verdict({ submission: "once" })])));
+    await send(page).click();
+    await expect(said(page)).toHaveText("Nothing changed: 0 added, 0 updated, 1 unchanged.");
+  });
+
   test("when the published index cannot be read, the error says how to replace it and the choice stays", async ({ page }) => {
     await page.route("**/api/submissions/verdicts", (r) => r.request().headers()["x-publish-mode"] === "merge" ? r.fulfill({ status: 409, json: { error: "cannot be read <b>" } }) : r.fulfill({ status: 500, json: { error: "disk" } }));
     await show(page);
