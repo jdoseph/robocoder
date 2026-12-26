@@ -22,6 +22,8 @@ const el = (tag, attrs = {}, ...kids) => {
   return n;
 };
 
+let taskLabel = (id) => id; // "name (id)" of a named custom task, once pages/session.js is in
+
 // The small SVG foreman (docs/MASCOT.md), decorative: the text beside it says the same. Null until mascot.js is in, and el() skips null.
 let mascot = null;
 const figure = (expr, chest, size) => mascot?.foreman({ expr, chest, size, label: false }) ?? null;
@@ -150,7 +152,7 @@ function trialsView(runs) {
       const [lo, hi] = wilson(c, n);
       const hat = passHatK(n, c, k);
       return el("tr", {},
-        el("td", {}, a), el("td", {}, t),
+        el("td", {}, a), el("td", {}, taskLabel(t)),
         el("td", { class: "num" }, String(n)),
         el("td", { class: "num" }, `${pct(c / n)} [${pct(lo)}, ${pct(hi)}]`),
         el("td", { class: "num" }, hat == null ? "-" : pct(hat)));
@@ -339,7 +341,7 @@ function leaderboard(runs) {
     ))));
   const note = el("p", { id: "incomplete-note", class: "muted" }, INCOMPLETE_NOTE);
   const t2 = el("table", { id: "matrix" },
-    el("thead", {}, el("tr", {}, el("th", {}, "Agent"), ...tasks.map((t) => el("th", {}, t)))),
+    el("thead", {}, el("tr", {}, el("th", {}, "Agent"), ...tasks.map((t) => el("th", {}, taskLabel(t))))),
     el("tbody", {}, ...agents.map((a) => el("tr", {}, el("td", {}, a), ...tasks.map((t) => {
       const rs = runs.filter((r) => agentKey(r) === a && r.task === t);
       if (!rs.length) return el("td", { class: "muted" }, "-");
@@ -674,7 +676,7 @@ function runView(runs, id) {
   const scoreSuffix = typeof run.score === "number" && Number.isFinite(run.score) ? ` · partial credit ${pct(run.score)}` : "";
   return [
     el("p", {}, el("a", { href: "#/details" }, "← Leaderboard")),
-    el("h2", {}, `${agentKey(run)} on ${run.task}`),
+    el("h2", {}, `${agentKey(run)} on ${taskLabel(run.task)}`),
     el("p", { class: "muted num" },
       `${statusText} · ${run.attempts_used} attempts${errSuffix} · ${fmtDur(run.total_wall_seconds)} · held-out ${yesNo(run.heldout_passed)}${scoreSuffix}`),
     ...(run.leak_audit && run.leak_audit.status === "flagged"
@@ -756,7 +758,7 @@ function clean(data) {
 }
 
 async function main() {
-  let runs;
+  let runs, res;
   let from = document.body; // what had focus when the first navigation started: a link, if one is opened while the results load
   const early = () => { from = document.activeElement; };
   addEventListener("hashchange", early);
@@ -767,7 +769,7 @@ async function main() {
   const mascotReady = Promise.race([mascotIn, new Promise((r) => setTimeout(r, 1000))]); // nor do they wait for it for long
   try {
     if (!dataUrl) throw new Error("data must be a same-origin relative path");
-    const res = await fetch(dataUrl);
+    res = await fetch(dataUrl);
     if (res.status === 404 && !params.get("data")) { // a fresh install has no results file yet: no runs, not an error
       runs = [];
       document.getElementById("source").textContent = "no results/index.json";
@@ -855,6 +857,11 @@ async function main() {
       document.title = parsed.title;
       setNav(parsed.entry ? parsed.entry.nav : null);
       const shouldFocus = moveFocus && (lastPath === null || parsed.path !== lastPath);
+      const session = await import("./pages/session.js");
+      if (my !== gen) return;
+      taskLabel = session.taskLabel;
+      if (parsed.path !== lastPath && ["details", "runs", "run", "leaderboard"].includes(parsed.name)) await session.loadTaskNames(runs.map((r) => r.task), res);
+      if (my !== gen) return;
       if (parsed.name === "details") {
         wbMod?.leave?.();
         doc(parsed.id != null ? runView(runs, parsed.id) : [el("p", {}, el("a", { href: "#/leaderboard" }, "← Leaderboard")), ...leaderboard(runs)]);

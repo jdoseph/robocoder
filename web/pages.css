@@ -443,6 +443,18 @@ h1[tabindex="-1"]:not(.kbd-focus):focus {
   color: var(--ink);
 }
 
+/* A named custom task: the lists and the table head that cut long ids off show all of "name (id)" */
+#runlist .task.named,
+#agentpanel li .t.named,
+#bytask th.named {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+#bytask th.named {
+  vertical-align: bottom;
+}
+
 .task-buttons {
   display: flex;
   flex-wrap: wrap;

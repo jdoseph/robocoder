@@ -1,5 +1,6 @@
 // Jobs list page (#/jobs, docs/WEB_FIRST.md W5a). Opening a job (#/job/<id>) is W5b.
 import { tasksName, withSession } from "../workbench.js";
+import { loadTaskNames } from "./session.js";
 import { el } from "./ui.js";
 
 const isDone = (job) => job.status !== "queued" && job.status !== "running";
@@ -41,9 +42,11 @@ const look = (job) => (partText(job) ? "part" : lookOf(job)); // "part": neither
 const lookOf = ({ status, summary }) => (status === "finished" && summary?.solved === true ? "ok" : status === "finished" || status === "error" ? "error" : status);
 const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+const tasksOf = (job) => (Array.isArray(job.tasks) && job.tasks.length ? job.tasks.map(String) : [String(job.task)]);
+
 function row(job) {
   const used = job.summary?.attempts_used;
-  const tasks = Array.isArray(job.tasks) && job.tasks.length ? job.tasks.map(String) : [String(job.task)];
+  const tasks = tasksOf(job);
   const trials = Number.isInteger(job.trials) && job.trials > 0 ? job.trials : 1;
   const runs = tasks.length * trials, max = runs * job.max_attempts; // max_attempts is per trial, attempts_used is over all of them
   const size = runs === 1 ? "" : `${count(tasks.length, "task")}, ${count(trials, "trial")}${tasks.length > 1 ? " each" : ""}, `;
@@ -83,6 +86,7 @@ export function render(ctx) {
     status.textContent = "Loading jobs…";
     try {
       const jobs = await loadJobs();
+      await loadTaskNames(jobs.flatMap(tasksOf));
       const at = new Date().toLocaleTimeString();
       if (jobs.length) show(`${jobs.length} ${jobs.length === 1 ? "job" : "jobs"}, newest first. Updated ${at}.`, jobs);
       else show(`No jobs. Updated ${at}.`, null, text("This page will list queued, running and finished jobs once you start a run. Until then, there is nothing to follow here."));

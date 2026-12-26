@@ -2,7 +2,7 @@
 // form that publishes that file under `robocoder serve`.
 // The format and the ranking rule are in docs/SUBMISSIONS.md. The JSON is untrusted: text nodes only, bad entries are left out.
 import { el, statusLine } from "./ui.js";
-import { NO_ANSWER, sessionInfo } from "../workbench.js";
+import { NO_ANSWER, loadTaskNames, sessionInfo, taskLabel } from "./session.js";
 
 const REASONS = new Map([
   ["invalid_submission_name", "The folder name is not allowed"],
@@ -46,7 +46,7 @@ function row(v, blocked) {
   return el("li", {},
     el("h3", { class: "job-task" }, clean(v.submission)),
     el("span", { class: "job-status", "data-look": verified ? "ok" : "error" }, label),
-    el("p", { class: "job-sub" }, [field(v.agent, "agent"), field(v.model, "model"), field(v.task, "task")].join(", ")),
+    el("p", { class: "job-sub" }, [field(v.agent, "agent"), field(v.model, "model"), taskLabel(field(v.task, "task"))].join(", ")),
     !verified && el("ul", { class: "job-sub", "aria-label": "Reasons" }, ...v.reasons.map((r) => {
       const why = REASONS.get(r.code);
       return el("li", {}, why ? `${why}: ${clean(r.message)}` : clean(r.message));
@@ -67,6 +67,7 @@ async function read(res) {
   const scope = index.scope_errors ?? [];
   const badScope = !Array.isArray(scope) || scope.length > 0;
   const good = index.submissions.filter(readable);
+  await loadTaskNames(good.map((v) => v.task), res);
   const left = index.submissions.length - good.length;
   const blocked = badScope || left > 0; // load_verdicts_index refuses the whole index in both cases
   if (!index.submissions.length && !blocked) return none;

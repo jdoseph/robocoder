@@ -5,7 +5,9 @@ import { parseHash, renderNotFound, renderPlaceholder } from "./pages/routes.js"
 import { foreman, runState, setState as setForeman } from "./mascot.js";
 import { mount as mountForeman3d } from "./foreman3d.js";
 import { show as showScene, taskScene } from "./scenes3d.js";
+import { NO_ANSWER, sessionInfo, taskLabel } from "./pages/session.js";
 
+export { NO_ANSWER, sessionInfo };
 const ADAPTERS = { claude: "Claude Code", agy: "Antigravity CLI", generic: "Generic command", http_llm: "HTTP LLM", scripted: "Scripted baseline" };
 const FEEDBACK_RE = /^feedback\/[0-9A-Za-z_.-]+\.md$/;
 const dur2 = (x) => {
@@ -13,6 +15,9 @@ const dur2 = (x) => {
   const s = Math.round(x);
   return s >= 60 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s` : `${s}s`;
 };
+
+// The class of a text that is on one line and cut off, unless it has a name: the id after it must stay readable.
+const labelClass = (base, text) => (/ \(custom_[0-9a-f]{12}\)/.test(text) ? `${base} named` : base);
 
 // ---- live runs (POST /api/runs under `robocoder serve`); module state survives re-renders. The API key is never stored here.
 // runs: every run this tab started, oldest first, each with its own event stream, cancel token and Stop state.
@@ -33,13 +38,13 @@ const jobOf = (r, d) => {
   return task >= 0 && Number.isInteger(d.trial) && d.trial >= 0 && d.trial < r.trials ? task * r.trials + d.trial : Math.max(0, r.job);
 };
 const jobTask = (r, job) => r.tasks[Math.floor(job / r.trials)];
-const jobName = (r, job) => [r.tasks.length > 1 && jobTask(r, job), r.trials > 1 && `trial ${(job % r.trials) + 1} of ${r.trials}`].filter(Boolean).join(", ");
+const jobName = (r, job) => [r.tasks.length > 1 && taskLabel(jobTask(r, job)), r.trials > 1 && `trial ${(job % r.trials) + 1} of ${r.trials}`].filter(Boolean).join(", ");
 // The trials and tasks in a server reply or event, or what is known already.
 const shape = (d, r) => ({
   tasks: Array.isArray(d.tasks) && d.tasks.length ? d.tasks.map(String) : r.tasks,
   trials: Number.isInteger(d.trials) && d.trials > 0 ? d.trials : r.trials,
 });
-export const tasksName = (tasks) => (tasks.length > 1 ? `${tasks[0]} and ${tasks.length - 1} more ${tasks.length === 2 ? "task" : "tasks"}` : tasks[0]);
+export const tasksName = (tasks) => (tasks.length > 1 ? `${taskLabel(tasks[0])} and ${tasks.length - 1} more ${tasks.length === 2 ? "task" : "tasks"}` : taskLabel(tasks[0]));
 
 function onLiveEvent(r, type, d) {
   if (isMany(r) && Object.hasOwn(d, "trial")) r.job = jobOf(r, d); // on every event of a trial, so also when the first ones are lost
@@ -155,20 +160,6 @@ async function snapshot(id) {
     const res = await fetch(`/api/runs/${id}`);
     return { gone: res.status === 404, snap: res.ok ? await res.json() : null };
   } catch { return { gone: false, snap: null }; }
-}
-
-export const NO_ANSWER = "robocoder serve did not answer. Check that it is still running, then try again.";
-
-// The session, or null when there is no API (404: a static server). Every other failure throws NO_ANSWER.
-export async function sessionInfo() {
-  let j = null;
-  try {
-    const res = await fetch("/api/session", { signal: AbortSignal.timeout(10000) }); // a stalled server counts as no answer
-    if (res.status === 404) return null;
-    if (res.ok) j = await res.json();
-  } catch { /* thrown below */ }
-  if (typeof j?.csrf !== "string") throw new Error(NO_ANSWER);
-  return j;
 }
 
 // Calls show(session or null) once the session is read. If the server did not answer, fail(box) puts a message with a Retry button
@@ -297,7 +288,7 @@ const nowAt = (l) => ({ ended: Boolean(l.ends[l.job]), attempt: Math.max(1, l.at
 // The number of the newest attempt of a run of one trial. Not the count: an attempt can start again, and old events can be lost.
 const lastNo = (r) => Math.max(1, r.attempts.at(-1)?.attempt ?? 1);
 const queueText = (v) => (v.position == null ? "starting" : `queued, position ${v.position}`);
-const upper = (s) => (s.startsWith("trial ") ? `T${s.slice(1)}` : s); // "Trial 1 of 2", but a task name stays as it is
+const upper = (s) => (/^trial \d+ of \d+$/.test(s) ? `T${s.slice(1)}` : s); // "Trial 1 of 2", but a task name stays as it is
 const label = (v) => (v.model && v.model !== "default" ? `${v.agent} (${v.model})` : v.agent);
 
 function seedList(at) {
@@ -337,7 +328,7 @@ function runHeader(ctx, cur, titleLine) {
   if (shown?.run === run && shown.card.parentNode === ctx.app) {
     const { fm, h1, line } = shown;
     const changed = fm.getAttribute("data-expr") !== state.expr;
-    h1.textContent = cur.task;
+    h1.textContent = taskLabel(cur.task);
     line.textContent = titleLine;
     setForeman(fm, state);
     if (changed) {
@@ -352,7 +343,7 @@ function runHeader(ctx, cur, titleLine) {
   const fm = foreman({ ...state, size: 56 });
   fm.id = "run-foreman";
   fm.addEventListener("animationend", (e) => { if (e.target === fm) fm.classList.remove("foreman-hop", "foreman-droop"); });
-  const h1 = el("h1", {}, cur.task);
+  const h1 = el("h1", {}, taskLabel(cur.task));
   const line = el("p", { class: "line" }, titleLine);
   const head = el("div", { class: "runhead" }, fm, el("div", {}, h1, line));
   shown = { run, head, fm, h1, line, card: el("section", { id: "runcard", class: "card", "aria-label": "Run" }, head) };
@@ -449,7 +440,7 @@ function runScreen(ctx, id, params) {
     : v.jobs && v.status !== "queued" ? [cutText(v), solvedText(v)].filter(Boolean).join(", ") : v.status === "running" ? `attempt ${lastNo(v)} of ${v.max}` : v.status === "queued" ? queueText(v)
     : v.status === "solved" ? `solved in ${v.saved ? v.saved.attempts_used : lastNo(v)}` : v.status === "error" ? "stopped early" : v.status === "cancelled" ? "stopped" : "failed";
   const rows = (vs) => vs.map((v) => el("li", {}, el("a", { href: runHref(v.id), ...(v.id === cur.id ? { "aria-current": "true" } : {}) },
-    mark(v), el("span", { class: "task" }, v.task), el("span", { class: "sub" }, `${label(v)}, ${stateText(v)}`))));
+    mark(v), el("span", { class: labelClass("task", taskLabel(v.task)) }, taskLabel(v.task)), el("span", { class: "sub" }, `${label(v)}, ${stateText(v)}`))));
   const ul = el("ul", {}, ...rows(items));
   const list = el("nav", { id: "runlist", "aria-label": "Runs" }, ul,
     el("a", { class: "all", href: "#/leaderboard" }, "All runs"));
@@ -708,13 +699,13 @@ function leaderboardScreen(ctx, params) {
   // By task
   const tasks = [...new Set(runs.map((r) => r.task))].sort();
   const plural = (n) => `${n} attempt${n === 1 ? "" : "s"}`;
-  const grid = el("table", { id: "bytask" }, el("thead", {}, el("tr", {}, el("th", { class: "agent", scope: "col" }, "Agent"), ...tasks.map((t) => el("th", { scope: "col", title: t }, t)))),
+  const grid = el("table", { id: "bytask" }, el("thead", {}, el("tr", {}, el("th", { class: "agent", scope: "col" }, "Agent"), ...tasks.map((t) => el("th", { scope: "col", class: labelClass("", taskLabel(t)), title: taskLabel(t) }, taskLabel(t))))),
     el("tbody", {}, ...stats.map((s) => el("tr", {}, el("td", { class: "agent", title: s.a }, s.a), ...tasks.map((t) => {
       const rs = s.runs.filter((r) => r.task === t);
-      if (!rs.length) return el("td", {}, el("span", { class: "sq s-none", role: "img", "aria-label": `${s.a}, ${t}: not run` }));
+      if (!rs.length) return el("td", {}, el("span", { class: "sq s-none", role: "img", "aria-label": `${s.a}, ${taskLabel(t)}: not run` }));
       const { run } = ctx.cellInfo(rs);
       const inc = ctx.isIncomplete(run);
-      const nm = inc ? `${s.a}, ${t}: incomplete, ${ctx.REASON_LABELS[run.stopped_reason] || run.stopped_reason}` : run.solved ? `${s.a}, ${t}: solved in ${plural(run.attempts_used)}` : `${s.a}, ${t}: failed after ${plural(run.attempts_used)}`;
+      const nm = inc ? `${s.a}, ${taskLabel(t)}: incomplete, ${ctx.REASON_LABELS[run.stopped_reason] || run.stopped_reason}` : run.solved ? `${s.a}, ${taskLabel(t)}: solved in ${plural(run.attempts_used)}` : `${s.a}, ${taskLabel(t)}: failed after ${plural(run.attempts_used)}`;
       return el("td", {}, el("a", { class: inc ? "s-warn" : run.solved ? "s-ok" : "s-bad", href: runHref(run.run_id), "aria-label": nm, title: nm },
         el("span", { "aria-hidden": "true" }, inc ? "!" : run.solved ? String(run.attempts_used) : "×")));
     })))));
@@ -741,7 +732,7 @@ function leaderboardScreen(ctx, params) {
   const mine = [...selected.runs].sort((a, b) => ((a.started_at || "") < (b.started_at || "") ? 1 : -1));
   const rowRun = (r) => el("li", {}, el("a", { href: runHref(r.run_id) },
     r.solved ? el("span", { class: "mark-ok", role: "img", "aria-label": "Solved" }, "✓") : el("span", { class: "mark-bad", role: "img", "aria-label": "Failed" }, "×"),
-    el("span", { class: "t" }, r.task), el("span", { class: "n" }, plural(r.attempts_used))));
+    el("span", { class: labelClass("t", taskLabel(r.task)) }, taskLabel(r.task)), el("span", { class: "n" }, plural(r.attempts_used))));
   const per = (v) => (v === "unknown" ? "Not recorded" : v === "no solves" ? "—" : v);
   const side = el("aside", { id: "agentpanel", class: "card", "aria-label": "Selected agent" },
     el("div", {}, el("h2", {}, selected.a), el("p", { class: "adapter" }, adapter)),

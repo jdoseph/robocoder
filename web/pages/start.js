@@ -1,5 +1,6 @@
 // Start page (#/start, docs/WEB_FIRST.md W6b): one button that starts the keyless demo.
 import { noAnswerPage, startDemo, withSession } from "../workbench.js";
+import { taskLabel } from "./session.js";
 import { el } from "./ui.js";
 
 const DEFAULT_TASK = "cartpole_balance";
@@ -19,7 +20,7 @@ function showStart(ctx, stale, sess) {
     return;
   }
   const tasks = Array.isArray(sess.tasks) ? sess.tasks.map(String) : [];
-  const task = el("select", { id: "demo-task" }, ...tasks.map((t) => el("option", { value: t, selected: t === DEFAULT_TASK }, t)));
+  const task = el("select", { id: "demo-task" }, ...tasks.map((t) => el("option", { value: t, selected: t === DEFAULT_TASK }, taskLabel(t))));
   const button = el("button", { type: "button", class: "btn primary" }, "Try a demo");
   const err = el("p", { class: "error", role: "alert", hidden: true });
   let busy = false; // not `disabled`, which would drop keyboard focus

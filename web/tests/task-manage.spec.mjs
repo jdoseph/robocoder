@@ -255,7 +255,7 @@ test("a name is text, never markup, in the list, the dialogs and the new run for
   await button(page, `Rename ${XSS} (${A})`).click();
   await expect(page.getByLabel("Name", { exact: true })).toHaveValue(XSS);
   await page.keyboard.press("Escape");
-  await page.getByRole("link", { name: `Run ${A}` }).click();
+  await page.getByRole("link", { name: `Run ${XSS} (${A})` }).click();
   await expect(page.locator("#nr-task")).toHaveValue(A);
   await expect(page.locator("#nr-task option:checked")).toHaveText(`${XSS} (${A})`);
   await expect(page.locator("#nr-task option")).toHaveText(["cartpole_balance", `${XSS} (${A})`, B]);

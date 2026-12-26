@@ -86,7 +86,7 @@ function row(sess, t, section, changed) {
   return el("li", { "data-task": t.id },
     el("div", { class: "task-head" }, t.name && el("span", { class: "task-name" }, t.name), el("span", { class: "job-task" }, t.id), el("span", { class: "job-status" }, String(t.difficulty))),
     el("p", {}, t.goal),
-    runnable(sess, t.id) ? el("a", { href: newRunHref(t.id) }, `Run ${t.id}`)
+    runnable(sess, t.id) ? el("a", { href: newRunHref(t.id) }, `Run ${label(t)}`)
       : el("p", { class: "muted" }, "To run it, in a terminal: ", code(`robocoder run --agent claude --task ${t.id}`)),
     t.builtin !== true && canSave(sess) && el("div", { class: "task-buttons" }, manage("Rename", askRename), manage("Delete", askDelete)));
 }
