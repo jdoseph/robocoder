@@ -62,6 +62,8 @@ def _task_label(name: str, registry: Path | None = None) -> str:
         return name
     try:
         display = read_display_name(dir_fd, name)
+    except OSError:  # e.g. an I/O error
+        return name
     finally:
         os.close(dir_fd)
     if display is None:
@@ -768,10 +770,13 @@ def _print_leak_audit(label: str, audit: dict | None) -> bool:
     if not audit:
         print(f"{label}: no leak audit recorded")
         return False
-    findings = audit.get("findings") or []
+    findings = audit.get("findings") or []  # a result file may have only their number
     flagged = audit.get("status") == "flagged"
-    print(f"{label}: {'FLAGGED' if flagged else 'clean'} ({len(findings)} finding(s))")
+    print(f"{label}: {'FLAGGED' if flagged else 'clean'} ({len(findings) if isinstance(findings, list) else findings} finding(s))")
     for f in findings if isinstance(findings, list) else []:
+        if not isinstance(f, dict):
+            print(_shown(f"  {f}"))
+            continue
         print(_shown(f"  [{f.get('category')}/{f.get('access')}] {f.get('source')}:{f.get('line')}  {f.get('evidence')}"))
     return flagged
 

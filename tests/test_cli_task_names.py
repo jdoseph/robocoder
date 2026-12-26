@@ -1,6 +1,7 @@
 """The CLI shows a custom task's saved name beside its id, and keeps the id alone in --json output and result files."""
 from __future__ import annotations
 
+import errno
 import io
 import json
 import sys
@@ -209,6 +210,19 @@ def test_leak_audit_escapes_control_characters_of_a_result(cwd, spec_file, capsy
     assert shown in err and err.count("\n") == 1 and err.strip("\n").isprintable()
 
 
+@pytest.mark.parametrize("findings, count, lines", [(2, 2, []), (["odd"], 1, ["  odd"])])
+def test_leak_audit_shows_findings_that_are_a_count_or_text(cwd, spec_file, capsys, findings, count, lines):  # noqa: F811
+    run_spec()
+    result = next(p for p in (cwd / "results").glob("*.json") if p.name != "index.json")
+    data = json.loads(result.read_text())
+    data["attempts"] = [{**data["attempts"][0], "leak_audit": {"status": "flagged", "findings": findings}}]
+    data["agent_errors"] = []
+    result.write_text(json.dumps(data))
+    capsys.readouterr()
+    assert cli.main(["leak-audit", str(result)]) == 1
+    assert capsys.readouterr().out.splitlines()[1:] == [f"attempt {data['attempts'][0]['attempt']}: FLAGGED ({count} finding(s))", *lines]
+
+
 def test_usage_errors_show_the_name(reg, named, capsys):
     for argv in (["reference", "--task", named], ["audit", "--task", named]):
         with pytest.raises(SystemExit):
@@ -229,6 +243,17 @@ def test_the_id_alone_without_a_usable_name(reg, task):
     (reg / f"{task}.name").symlink_to(reg / "victim")
     assert cli._task_label(task) == task
     assert cli._task_label("arm_reach") == "arm_reach"
+
+
+def test_the_id_alone_when_the_name_cannot_be_read(reg, named, monkeypatch):
+    from robocoder import customtasks
+
+    def broken_disk(*a):
+        raise OSError(errno.EIO, "Input/output error")
+
+    assert cli._task_label(named) == LABEL
+    monkeypatch.setattr(customtasks, "_read_fd", broken_disk)
+    assert cli._task_label(named) == named
 
 
 def test_a_terminal_that_cannot_show_the_name_does_not_stop_the_command(reg, task, monkeypatch):
