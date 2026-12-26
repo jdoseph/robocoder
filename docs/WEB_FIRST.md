@@ -38,7 +38,7 @@ Method: `robocoder --help` and every subcommand's `--help` (17 top-level command
 
 | Flow | CLI today | Web today | Gap |
 |---|---|---|---|
-| Browse tasks | `list` | `#/tasks` lists the built-in and saved custom tasks with goal and difficulty (`GET /api/tasks`), each with a link to run it; saved custom tasks can be renamed and deleted (`POST /api/tasks/rename`, `POST /api/tasks/delete`) | The name of a task shows only on `#/tasks` and `#/new`; other pages and the CLI show its id. |
+| Browse tasks | `list` | `#/tasks` lists the built-in and saved custom tasks with goal and difficulty (`GET /api/tasks`), each with a link to run it; saved custom tasks can be renamed and deleted (`POST /api/tasks/rename`, `POST /api/tasks/delete`) | The CLI shows the id of a task, not its name. |
 | Evaluate a controller | `eval [TASK] CONTROLLER... [--spec] [--seeds] [--out] [--no-render]` | none | Whole flow. |
 | Validate a spec | `spec check SPEC` | `POST /api/spec/check`; no page calls it (the builder's draft and approve requests run the same checks) | No page to check a spec you already have. |
 | Draft a spec from English | `spec draft GOAL [--rig] [--drafter] [--out] [--yes] [--offline] [--model]` | `#/tasks/new`: goal, `POST /api/spec/draft`, the checked task in words with its hash, then Confirm saves it (`POST /api/spec/approve`) and "Run it" opens New run with it; the spec can be downloaded | No picture of the scene, no Menagerie robots in the form, no `claude` or `agy` drafter. Saving is off under `--allow-non-loopback`. |
