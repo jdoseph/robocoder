@@ -87,15 +87,27 @@ async function read(res) {
 
 const MAX_BYTES = 16 * 1024 * 1024; // MAX_RESULT_BYTES in robocoder/submissions.py; the server checks again
 
-async function publish(text) {
+async function publish(text, mode) {
   const sess = await sessionInfo(); // a fresh token, so a restarted server does not refuse a page that was open before
   if (!sess) throw new Error(NO_ANSWER);
   const res = await fetch("/api/submissions/verdicts", {
-    method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": sess.csrf }, body: text,
+    method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": sess.csrf, "X-Publish-Mode": mode }, body: text,
   }).catch(() => { throw new Error(NO_ANSWER); });
   const reply = await res.json().catch(() => null);
   if (!res.ok || !Number.isInteger(reply?.published)) throw new Error(typeof reply?.error === "string" ? clean(reply.error) : `The server answered ${res.status}.`);
-  return reply.published;
+  return reply;
+}
+
+// What a publish did, as { text, detail } for the status line.
+function outcome(reply, mode) {
+  if (mode === "replace") return { text: `Replaced all published verdicts with ${reply.published} verdict${reply.published === 1 ? "" : "s"}.`, detail: "" };
+  const [added, updated, unchanged, older] = ["added", "updated", "unchanged", "older"].map((k) => (Array.isArray(reply[k]) ? reply[k].map((n) => clean(String(n))) : []));
+  const counts = [`${added.length} added`, `${updated.length} updated`, unchanged.length && `${unchanged.length} unchanged`, older.length && `${older.length} not used`];
+  const names = (label, list) => list.length > 0 && `${label}: ${list.slice(0, 10).join(", ")}${list.length > 10 ? ` and ${list.length - 10} more` : ""}.`;
+  return {
+    text: `${added.length || updated.length ? "Published" : "Nothing changed"}: ${counts.filter(Boolean).join(", ")}.`,
+    detail: [names("Added", added), names("Updated", updated), names("Not used, because the published verdict is newer", older)].filter(Boolean).join(" "),
+  };
 }
 
 // Publishing writes results/verdicts/index.json, so it is offered only if this list is that file, on a server that allows it.
@@ -109,9 +121,10 @@ async function canPublish(url, res) {
 function publishForm(refresh) {
   const file = el("input", { type: "file", id: "verdicts-file", accept: ".json,application/json" });
   const text = el("textarea", { id: "verdicts-text", rows: "4", spellcheck: "false", autocomplete: "off" });
+  const replace = el("input", { type: "checkbox", id: "verdicts-replace" });
   const send = el("button", { type: "submit", class: "btn" }, "Publish verdicts");
   const result = statusLine({ id: "verdicts-status" });
-  const fail = (why) => result.setStatus(`Not published: ${why}`, { kind: "error" });
+  const fail = (why) => result.setStatus(`Not published: ${why}`, { kind: "error", detail: "" });
   file.addEventListener("click", () => { file.value = ""; }); // so that choosing a corrected file again is a change
   file.addEventListener("change", async () => {
     const f = file.files[0];
@@ -126,22 +139,23 @@ function publishForm(refresh) {
   });
   const form = el("form", { id: "verdicts-publish", novalidate: true, "aria-labelledby": "verdicts-publish-title" },
     el("h3", { id: "verdicts-publish-title" }, "Publish new verdicts"),
-    el("p", {}, "Use the index.json from the submission-verdicts artifact of the pull request check, or from your own verification. It replaces the verdicts that are published now."),
+    el("p", {}, "Use the index.json from the submission-verdicts artifact of the pull request check, or from your own verification. Its verdicts are added to the published verdicts. A submission that is already published is updated, unless its published verdict is newer."),
     el("div", { class: "wf-field" }, el("label", { for: "verdicts-file" }, "Verdicts file (index.json)"), file),
     el("div", { class: "wf-field" }, el("label", { for: "verdicts-text" }, "Verdicts JSON"), text),
+    el("label", { class: "verdicts-replace" }, replace, "Replace all published verdicts"),
     send, result);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (send.getAttribute("aria-disabled") === "true") return;
-    const sent = text.value;
+    const sent = text.value, mode = replace.checked ? "replace" : "merge";
     if (!sent.trim()) return fail("choose the file or paste its text first.");
     send.setAttribute("aria-disabled", "true"); // not `disabled`: that would drop keyboard focus
-    result.setStatus("Publishing…", { kind: "running" });
+    result.setStatus("Publishing…", { kind: "running", detail: "" });
     try {
-      const n = await publish(sent);
+      const done = outcome(await publish(sent, mode), mode);
       if (text.value === sent) form.reset();
       await refresh();
-      result.setStatus(`Published ${n} verdict${n === 1 ? "" : "s"}.`, { kind: "ok" });
+      result.setStatus(done.text, { kind: "ok", detail: done.detail });
     } catch (ex) {
       fail(ex.message);
     } finally {

@@ -132,11 +132,14 @@ To publish verdicts:
 
 1. Start `robocoder serve`, open the leaderboard page and press "Show verdicts".
 2. Under "Publish new verdicts", choose the `index.json` from the `submission-verdicts` workflow artifact (or from your own verification run), or paste its text.
-3. Press "Publish verdicts". The list then shows what was published.
+3. Press "Publish verdicts". The page says which submissions were added and which were updated, and shows the new list.
 
-This sends the text to `POST /api/submissions/verdicts`, which checks it and saves it as `results/verdicts/index.json`.
+This sends the text to `POST /api/submissions/verdicts`, which checks it and merges it into `results/verdicts/index.json`. The artifact of a pull request has only the submissions of that pull request, so publish one artifact after the other to show several pull requests together.
 
-- It replaces the published index; it does not merge. The artifact of a pull request has only the submissions of that pull request.
+- Verdicts are merged by `submission` (the folder name). A sent verdict replaces the published one of the same submission, unless both have a `verified_at` time and the sent one is older. Other published verdicts stay. If nothing is published yet, the sent index is saved as it is.
+- "Replace all published verdicts" (header `X-Publish-Mode: replace`; the default is `merge`) saves the sent index instead of merging it. Use it to remove verdicts.
+- If the published index cannot be read (malformed, a symlink, or with `scope_errors`), or the merged one would be over 16 MiB, a merge is refused with 409 and nothing is written. Correct the file or replace it.
+- `results/verdicts/` is in `.gitignore`.
 - The server applies the checks of `robocoder leaderboard --verdicts`: an index that is malformed, over 16 MiB, not `schema_version: 1`, or that has `scope_errors` is refused with the reason, and the published one stays.
 - It is loopback only. The form is not shown on a static server, with `--allow-non-loopback`, or when `?data=` makes the page read another folder; the endpoint answers 403 with `--allow-non-loopback`.
 - To show the verdicts on a static site, copy `results/verdicts/index.json` there with the other results.

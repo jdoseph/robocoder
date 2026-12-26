@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import pytest
 
@@ -22,10 +24,19 @@ def index(*verdicts, **over) -> dict:
     return {"schema_version": 1, "submissions": [v.to_dict() for v in verdicts], **over}
 
 
-def publish(srv, body, **kw):
+def publish(srv, body, mode=None, **kw):
     raw = body if isinstance(body, bytes) else json.dumps(body).encode()
-    status, _, out = post(srv, path=PATH, body=raw, **kw)
+    headers = {} if mode is None else {"X-Publish-Mode": mode}
+    status, _, out = post(srv, path=PATH, body=raw, extra=headers, **kw)
     return status, json.loads(out)
+
+
+def merged(published, added=(), updated=(), unchanged=(), older=()):
+    return 200, {"published": published, "added": list(added), "updated": list(updated), "unchanged": list(unchanged), "older": list(older)}
+
+
+def published(srv):
+    return load_verdicts_index(folder(srv) / "index.json")
 
 
 def folder(srv):
@@ -34,24 +45,99 @@ def folder(srv):
 
 def test_the_workflow_index_is_published_as_sent(srv, tmp_path):
     raw = write_verdicts_index([OK, BAD], tmp_path / "artifact.json").read_bytes()
-    assert publish(srv, raw) == (200, {"published": 2})
+    assert publish(srv, raw) == merged(2, added=["alice_cartpole", "bob_arm"])
     assert os.listdir(folder(srv)) == ["index.json"]  # no temporary file is left
     assert load_verdicts_index(folder(srv) / "index.json") == [OK, BAD]
     status, _, served = req(srv, "GET", "/results/verdicts/index.json")
     assert (status, served) == (200, raw)
 
 
-def test_publishing_again_replaces_the_index(srv):
+def test_publishing_again_merges_by_submission(srv):
+    carol = replace(OK, submission="carol_arm", agent="agy")
     assert publish(srv, index(OK, BAD))[0] == 200
-    assert publish(srv, index()) == (200, {"published": 0})
-    assert load_verdicts_index(folder(srv) / "index.json") == []
+    fixed = replace(BAD, status="VERIFIED", reasons=[])
+    assert publish(srv, index(carol, fixed, OK)) == merged(3, added=["carol_arm"], updated=["bob_arm"], unchanged=["alice_cartpole"])
+    assert published(srv) == [OK, fixed, carol]  # published order first, then the new ones
+    assert os.listdir(folder(srv)) == ["index.json"]
+    assert publish(srv, index()) == merged(3)
+    assert len(published(srv)) == 3
+
+
+@pytest.mark.parametrize("have, sent, wins", [
+    ("2026-12-20T00:00:00Z", "2026-12-21T00:00:00Z", True),
+    ("2026-12-21T00:00:00Z", "2026-12-20T00:00:00Z", False),
+    ("2026-12-20T09:00:00+09:00", "2026-12-20T00:30:00Z", True),  # compared as times, not as text
+    ("2026-12-20T00:00:00Z", "2026-12-20T00:00:00Z", True),
+    ("2026-12-21T00:00:00", "2026-12-20T00:00:00Z", False),  # no time zone: UTC
+    ("2026-12-21T00:00:00Z", "", True), ("x", "2026-12-20T00:00:00Z", True),  # not comparable: the sent one is the newer one
+])
+def test_an_older_verdict_does_not_replace_a_newer_one(srv, have, sent, wins):
+    old, new = replace(OK, verified_at=have), replace(OK, score=0.5, verified_at=sent)
+    assert publish(srv, index(old))[0] == 200
+    names = [OK.submission]
+    assert publish(srv, index(new)) == (merged(1, updated=names) if wins else merged(1, older=names))
+    assert published(srv) == [new if wins else old]
+
+
+def test_a_submission_twice_in_one_index_is_merged_once(srv):
+    assert publish(srv, index(BAD))[0] == 200
+    twice = [replace(OK, score=0.1, verified_at="2026-12-21T00:00:00Z"), replace(OK, score=0.2, verified_at="2026-12-20T00:00:00Z")]
+    assert publish(srv, index(*twice)) == merged(2, added=["alice_cartpole"])
+    assert published(srv) == [BAD, twice[0]]
+
+
+def test_replace_mode_replaces_the_index_byte_for_byte(srv):
+    assert publish(srv, index(OK, BAD))[0] == 200
+    raw = json.dumps(index(BAD)).encode()
+    assert publish(srv, raw, mode="replace") == (200, {"published": 1})
+    assert (folder(srv) / "index.json").read_bytes() == raw
+
+
+def test_an_unknown_mode_is_400(srv):
+    assert publish(srv, index(OK), mode="append") == (400, {"error": "X-Publish-Mode must be merge or replace"})
+    assert not folder(srv).exists()
+
+
+@pytest.mark.parametrize("content", [b"{", b"\xff", b"", b"{}", json.dumps(index(OK, scope_errors=["x"])).encode(), None])
+def test_a_published_index_that_cannot_be_read_is_not_merged_into(srv, content):
+    target = folder(srv) / "index.json"
+    folder(srv).mkdir()
+    if content is None:
+        target.mkdir()
+    else:
+        target.write_bytes(content)
+    status, reply = publish(srv, index(BAD))
+    assert status == 409 and "published verdicts cannot be read" in reply["error"], reply
+    assert str(srv.root) not in reply["error"]
+    assert os.listdir(folder(srv)) == ["index.json"]
+    if content is not None:
+        assert target.read_bytes() == content
+        assert publish(srv, index(BAD), mode="replace") == (200, {"published": 1})
+        assert published(srv) == [BAD]
+
+
+def test_a_merge_that_would_be_too_large_is_409_and_writes_nothing(srv, monkeypatch):
+    assert publish(srv, index(OK))[0] == 200
+    before = (folder(srv) / "index.json").read_bytes()
+    monkeypatch.setattr(submissions, "MAX_RESULT_BYTES", len(before) + 50)
+    status, reply = publish(srv, index(replace(OK, submission="b")))
+    assert status == 409 and "too large" in reply["error"], reply
+    assert (folder(srv) / "index.json").read_bytes() == before
+
+
+def test_merges_at_the_same_time_lose_nothing(srv):
+    names = [f"s{i}" for i in range(12)]
+    with ThreadPoolExecutor(12) as pool:
+        replies = list(pool.map(lambda n: publish(srv, index(replace(OK, submission=n))), names))
+    assert [r[0] for r in replies] == [200] * 12
+    assert sorted(v.submission for v in published(srv)) == sorted(names)
 
 
 def test_an_index_larger_than_other_request_bodies_is_accepted(srv):
     many = [SubmissionVerdict(submission=f"s{i}", status="VERIFIED") for i in range(300)]
     body = json.dumps(index(*many)).encode()
     assert len(body) > BIG
-    assert publish(srv, body) == (200, {"published": 300})
+    assert publish(srv, body)[1]["published"] == 300
 
 
 @pytest.mark.parametrize("body, reason", [
@@ -121,16 +207,19 @@ def test_symlinked_directories_are_refused(srv, tmp_path_factory, link):
     assert list(outside.iterdir()) == []
 
 
-def test_a_symlink_in_place_of_the_file_is_replaced_not_followed(srv, tmp_path_factory):
+def test_a_symlink_in_place_of_the_file_is_not_followed(srv, tmp_path_factory):
     victim = tmp_path_factory.mktemp("outside") / "victim"
-    victim.write_text("keep")
+    victim.write_text(keep := json.dumps(index(BAD)))
     folder(srv).mkdir()
     (folder(srv) / "index.json").symlink_to(victim)
-    assert publish(srv, index(OK))[0] == 200
-    assert victim.read_text() == "keep" and not (folder(srv) / "index.json").is_symlink()
+    assert publish(srv, index(OK))[0] == 409
+    assert (folder(srv) / "index.json").is_symlink()
+    assert publish(srv, index(OK), mode="replace")[0] == 200
+    assert victim.read_text() == keep and not (folder(srv) / "index.json").is_symlink()
+    assert published(srv) == [OK]
 
 
 def test_a_failed_write_is_500_with_fixed_text(srv):
     (folder(srv) / "index.json").mkdir(parents=True)
-    assert publish(srv, index(OK)) == NOT_SAVED
+    assert publish(srv, index(OK), mode="replace") == NOT_SAVED
     assert os.listdir(folder(srv)) == ["index.json"]

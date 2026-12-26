@@ -886,6 +886,54 @@ def parse_verdicts_index(raw: bytes) -> list[SubmissionVerdict]:
     return out
 
 
+def _is_older(a: SubmissionVerdict, b: SubmissionVerdict) -> bool:
+    """True iff both ``verified_at`` are ISO times (UTC if they name no zone) and the one of ``a`` is earlier."""
+    try:
+        times = [datetime.fromisoformat(v.verified_at) for v in (a, b)]
+    except ValueError:
+        return False
+    first, second = (t if t.tzinfo else t.replace(tzinfo=timezone.utc) for t in times)
+    return first < second
+
+
+def merge_verdicts(
+    published: Sequence[SubmissionVerdict], sent: Sequence[SubmissionVerdict]
+) -> tuple[list[SubmissionVerdict], dict[str, list[str]]]:
+    """Merge ``sent`` into ``published`` by submission name; also returns the sent names by what happened to them.
+
+    A sent verdict replaces the published one of the same submission unless its ``verified_at`` is older.
+    """
+    before: dict[str, SubmissionVerdict] = {}
+    for v in published:
+        if v.submission not in before or not _is_older(v, before[v.submission]):
+            before[v.submission] = v
+    after = dict(before)
+    for v in sent:
+        if v.submission not in after or not _is_older(v, after[v.submission]):
+            after[v.submission] = v
+    same = {v.submission for v in sent if v == before.get(v.submission)}
+    changes: dict[str, list[str]] = {"added": [], "updated": [], "unchanged": [], "older": []}
+    for name in dict.fromkeys(v.submission for v in sent):
+        if name not in before:
+            kind = "added"
+        elif after[name] != before[name]:
+            kind = "updated"
+        else:
+            kind = "unchanged" if name in same else "older"
+        changes[kind].append(name)
+    return list(after.values()), changes
+
+
+def verdicts_index_text(verdicts: Sequence[SubmissionVerdict]) -> str:
+    """The text of an index of ``verdicts``. Raises ValueError if ``load_verdicts_index`` would refuse it."""
+    text = to_strict_json({"schema_version": VERDICT_SCHEMA_VERSION, "submissions": [v.to_dict() for v in verdicts]}) + "\n"
+    raw = text.encode("utf-8")
+    if len(raw) > MAX_RESULT_BYTES:
+        raise ValueError(f"too large: more than {MAX_RESULT_BYTES} bytes")
+    parse_verdicts_index(raw)
+    return text
+
+
 def _md_cell(text: str, *, max_len: int = 240) -> str:
     clean = " ".join(text.replace("\r", " ").replace("\n", " ").split())
     clean = clean.replace("|", "\\|").replace("`", "'").replace("[", "\\[").replace("]", "\\]")

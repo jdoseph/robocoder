@@ -21,7 +21,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import IO, Any
 
-from robocoder import sandbox
+from robocoder import sandbox, submissions
 from robocoder.agents.base import BUILTIN_AGENT_NAMES
 from robocoder.agents.generic import AgentConfig, AgentConfigError, agents_dir, parse_config
 from robocoder.agents.complete import complete_text
@@ -42,7 +42,7 @@ from robocoder.redact import redact, redact_bytes, redact_obj
 from robocoder.runs import MODEL_RE
 from robocoder.spec import CustomTaskSpec, SpecError, _menagerie_robot, render_english, spec_hash, validate_gate
 from robocoder.specdraft import DEFAULT_MODELS, KEY_ENV, DraftError, draft
-from robocoder.submissions import parse_verdicts_index
+from robocoder.submissions import merge_verdicts, parse_verdicts_index, verdicts_index_text
 from robocoder.tasks import TASKS, ladder
 from robocoder.types import TaskSpec
 
@@ -56,6 +56,7 @@ MAX_KEY_LEN = 4096
 PROVIDER_KEY_ENV: dict[str, str] = dict(KEY_ENV)
 _SPEC_CHECK_LOCK = threading.Lock()  # the gate simulates episodes: one at a time, whatever the number of requests
 _EXPORT_LOCK = threading.Lock()  # an export simulates episodes too: one at a time, a second request gets 429
+_PUBLISH_LOCK = threading.Lock()  # a merge reads the published verdicts and writes them back: one at a time
 EXIT_WAIT_S = 30.0  # a spec check or export normally takes about a second; this only bounds a hang
 
 
@@ -541,26 +542,68 @@ def spec_approve_response(root: Path, payload: dict[str, Any]) -> tuple[int, dic
     return 200, {"task_id": name, "spec_hash": confirmed}
 
 
-def publish_verdicts_response(root: Path, raw: bytes) -> tuple[int, dict[str, Any]]:
+def _published_verdicts(dir_fd: int) -> list[submissions.SubmissionVerdict] | None:
+    """The verdicts in `index.json` of the open directory, None if there is no such file. Raises ValueError or OSError."""
+    try:
+        fd = os.open("index.json", os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd)
+    except FileNotFoundError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("index.json is not a regular file")
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            raw = fh.read(submissions.MAX_RESULT_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > submissions.MAX_RESULT_BYTES:
+        raise ValueError("index.json is too large")
+    return parse_verdicts_index(raw)
+
+
+def publish_verdicts_response(root: Path, raw: bytes, mode: str = "merge") -> tuple[int, dict[str, Any]]:
     """(status, payload) for `POST /api/submissions/verdicts`; the body is the verdicts index itself.
 
-    An index that `robocoder leaderboard --verdicts` accepts replaces `root/results/verdicts/index.json`, byte for byte.
+    The index must be one that `robocoder leaderboard --verdicts` accepts. `merge` puts its verdicts into
+    `root/results/verdicts/index.json` by submission name, and is refused if that file is there but cannot be read.
+    `replace`, or a merge when nothing is published, saves the body byte for byte.
     """
+    if mode not in ("merge", "replace"):
+        return 400, {"error": "X-Publish-Mode must be merge or replace"}
     try:
-        count = len(parse_verdicts_index(raw))
+        sent = parse_verdicts_index(raw)
     except ValueError as exc:
         return 400, {"error": redact(str(exc))[:300]}
+    with _PUBLISH_LOCK:
+        return _publish_verdicts(Path(root), raw, sent, mode)
+
+
+def _publish_verdicts(root: Path, raw: bytes, sent: list[submissions.SubmissionVerdict], mode: str) -> tuple[int, dict[str, Any]]:
+    text, reply = raw.decode("utf-8"), {"published": len(sent)}
     dir_fd = _open_subdir_nofollow(Path(root), ("results", "verdicts"), create=True)
     try:
         if dir_fd is None:
             raise OSError("results/verdicts cannot be opened")
-        _write_entry(dir_fd, "index.json", raw.decode("utf-8"))
+        if mode == "merge":
+            try:
+                published = _published_verdicts(dir_fd)
+            except (ValueError, OSError) as exc:  # the text of an OSError may have a path
+                why = redact(str(exc))[:200] if isinstance(exc, ValueError) else "index.json cannot be opened"
+                return 409, {"error": f"the published verdicts cannot be read, so nothing was merged ({why}). You can replace them instead."}
+            verdicts, changes = merge_verdicts(published or [], sent)
+            if published is not None:
+                try:
+                    text = verdicts_index_text(verdicts)
+                except ValueError as exc:
+                    return 409, {"error": f"the merged verdicts cannot be saved ({redact(str(exc))[:200]}). You can replace the published ones instead."}
+                reply = {"published": len(verdicts)}
+            reply |= changes
+        _write_entry(dir_fd, "index.json", text)
     except (CustomTaskError, OSError):  # fixed text: the real one may have a path
         return 500, {"error": "the verdicts could not be saved in results/verdicts on the server"}
     finally:
         if dir_fd is not None:
             os.close(dir_fd)
-    return 200, {"published": count}
+    return 200, reply
 
 
 def spec_draft_response(payload: dict[str, Any], keys: list[str], transport: Transport | None = None, *,

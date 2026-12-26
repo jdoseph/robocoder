@@ -230,7 +230,10 @@ test.describe("publishing", () => {
   const send = (page) => page.getByRole("button", { name: "Publish verdicts" });
   const file = (page) => page.getByLabel("Verdicts file (index.json)");
   const text = (page) => page.getByLabel("Verdicts JSON");
+  const replaceAll = (page) => page.getByRole("checkbox", { name: "Replace all published verdicts" });
   const result = (page) => page.locator("#verdicts-status");
+  const said = (page) => result(page).locator(".wf-status-text");
+  const names = (page) => result(page).locator(".wf-status-detail");
   const show = async (page, query = "") => {
     await page.goto(`${origin}/web/index.html${query}#/leaderboard`);
     await button(page).click();
@@ -244,16 +247,22 @@ test.describe("publishing", () => {
       await page.setViewportSize(viewport);
       await show(page);
       if (viewport.width === 390) await expect(status(page)).toHaveText("No submission verdicts are published here.");
-      await expect(page.locator("#verdicts-publish")).toContainText("replaces the verdicts that are published now");
+      await expect(page.locator("#verdicts-publish")).toContainText("added to the published verdicts");
+      await expect(replaceAll(page)).not.toBeChecked();
       await file(page).setInputFiles(upload(index([verdict(), rejected()])));
       await expect(text(page)).toHaveValue(/alice_cartpole/);
       await file(page).focus();
       await page.keyboard.press("Tab");
       await expect(text(page)).toBeFocused();
       await page.keyboard.press("Tab");
+      await expect(replaceAll(page)).toBeFocused();
+      await page.keyboard.press("Tab");
       await expect(send(page)).toBeFocused();
       await page.keyboard.press("Enter");
-      await expect(result(page)).toHaveText("Published 2 verdicts.");
+      if (viewport.width === 390) {
+        await expect(said(page)).toHaveText("Published: 2 added, 0 updated.");
+        await expect(names(page)).toHaveText("Added: alice_cartpole, bob_arm.");
+      } else await expect(said(page)).toHaveText("Nothing changed: 0 added, 0 updated, 2 unchanged."); // the same index again
       await expect(result(page)).toHaveAttribute("role", "status");
       await expect(send(page)).toBeFocused();
       await expect(items(page)).toHaveCount(2);
@@ -262,7 +271,7 @@ test.describe("publishing", () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
       const over = await page.locator("#submissions").evaluate((s) => [...s.querySelectorAll("*")].filter((n) => n.getBoundingClientRect().right > s.getBoundingClientRect().right + 1).map((n) => n.outerHTML.slice(0, 80)));
       expect(over).toEqual([]);
-      for (const c of [file(page), text(page), send(page)]) expect((await c.boundingBox()).height).toBeGreaterThanOrEqual(44);
+      for (const c of [file(page), text(page), replaceAll(page).locator(".."), send(page)]) expect((await c.boundingBox()).height).toBeGreaterThanOrEqual(44);
       expect(errs).toEqual([]);
       if (process.env.SHOTS_DIR) await page.locator("#submissions").screenshot({ path: `${process.env.SHOTS_DIR}/publish-${viewport.width}.png` });
       await page.reload();
@@ -275,7 +284,7 @@ test.describe("publishing", () => {
     await show(page);
     await text(page).fill(JSON.stringify(index([verdict({ submission: "pasted" })])));
     await send(page).click();
-    await expect(result(page)).toHaveText("Published 1 verdict.");
+    await expect(said(page)).toHaveText("Published: 1 added, 0 updated.");
     const bad = JSON.stringify(index([verdict({ status: "<img src=x onerror=window.pwned=1>" })]));
     await text(page).fill(bad);
     await send(page).click();
@@ -284,7 +293,50 @@ test.describe("publishing", () => {
     await expect(result(page)).toHaveAttribute("data-kind", "error");
     await expect(page.locator("#submissions img")).toHaveCount(0);
     await expect(text(page)).toHaveValue(bad);
-    await expect(items(page).locator("h3")).toHaveText(["pasted"]);
+    await expect(items(page).locator("h3")).toHaveText(["alice_cartpole", "bob_arm", "pasted"]);
+  });
+
+  test("a merge says what was added, updated and not used; replacing is a choice that is off again afterwards", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await show(page);
+    const evil = `<img src=x onerror=window.pwned=1>${"y".repeat(120)}`;
+    await text(page).fill(JSON.stringify(index([
+      verdict({ submission: evil }), rejected({ verified_at: "2026-12-21T00:00:00Z" }), verdict({ verified_at: "2026-12-01T00:00:00Z" }),
+    ])));
+    await send(page).click();
+    await expect(said(page)).toHaveText("Published: 1 added, 1 updated, 1 not used.");
+    await expect(names(page)).toHaveText(`Added: ${evil}. Updated: bob_arm. Not used, because the published verdict is newer: alice_cartpole.`);
+    await expect(page.locator("#submissions img")).toHaveCount(0);
+    await expect(items(page)).toHaveCount(4);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    if (process.env.SHOTS_DIR) await page.locator("#submissions").screenshot({ path: `${process.env.SHOTS_DIR}/merge-390.png` });
+
+    await text(page).fill(JSON.stringify(index(Array.from({ length: 12 }, (_, i) => verdict({ submission: `s${i}` })))));
+    await replaceAll(page).focus();
+    await page.keyboard.press("Space");
+    await expect(replaceAll(page)).toBeChecked();
+    await send(page).click();
+    await expect(said(page)).toHaveText("Replaced all published verdicts with 12 verdicts.");
+    await expect(names(page)).toBeHidden();
+    await expect(items(page)).toHaveCount(12);
+    await expect(replaceAll(page)).not.toBeChecked();
+
+    await text(page).fill(JSON.stringify(index(Array.from({ length: 12 }, (_, i) => verdict({ submission: `t${i}` })))));
+    await send(page).click();
+    await expect(names(page)).toHaveText("Added: t0, t1, t2, t3, t4, t5, t6, t7, t8, t9 and 2 more.");
+    await expect(items(page)).toHaveCount(24);
+  });
+
+  test("when the published index cannot be read, the error says how to replace it and the choice stays", async ({ page }) => {
+    await page.route("**/api/submissions/verdicts", (r) => r.request().headers()["x-publish-mode"] === "merge" ? r.fulfill({ status: 409, json: { error: "cannot be read <b>" } }) : r.fulfill({ status: 500, json: { error: "disk" } }));
+    await show(page);
+    await text(page).fill(JSON.stringify(index([verdict()])));
+    await send(page).click();
+    await expect(said(page)).toHaveText("Not published: cannot be read <b>");
+    await replaceAll(page).check();
+    await send(page).click();
+    await expect(said(page)).toHaveText("Not published: disk");
+    await expect(replaceAll(page)).toBeChecked();
   });
 
   test("nothing is sent without text, or twice while the server is busy", async ({ page }) => {

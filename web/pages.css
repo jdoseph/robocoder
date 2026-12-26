@@ -703,6 +703,21 @@ h1[tabindex="-1"]:not(.kbd-focus):focus {
   padding: 8px 12px;
 }
 
+.verdicts-replace {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+}
+
+#verdicts-replace {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--ink);
+}
+
 #verdicts-publish button[aria-disabled="true"] {
   opacity: 0.6;
 }

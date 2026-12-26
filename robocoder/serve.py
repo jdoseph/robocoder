@@ -14,7 +14,7 @@ POST /api/spec/draft drafts such a spec from a plain-English goal; a named model
 drafter is called with the request's X-Api-Key or, with use_env_keys, the server's key for it.
 POST /api/spec/approve saves a checked spec in results/custom_specs, so that it can be run (loopback servers only).
 POST /api/export/lerobot returns a saved so101_reach run as a LeRobot dataset zip (loopback servers only).
-POST /api/submissions/verdicts saves a checked verdicts index as results/verdicts/index.json (loopback servers only)."""
+POST /api/submissions/verdicts merges a checked verdicts index into results/verdicts/index.json, or replaces it (loopback servers only)."""
 from __future__ import annotations
 
 import errno
@@ -401,8 +401,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _publish_verdicts(self, body: bytes) -> None:
         from robocoder import webapi
+        mode = ",".join(self.headers.get_all("X-Publish-Mode") or ["merge"])  # sent twice: not a mode, so refused
         try:
-            status, reply = webapi.publish_verdicts_response(self.server.root, body)
+            status, reply = webapi.publish_verdicts_response(self.server.root, body, mode)
         except Exception:
             return self._fail(500)
         self._json(status, reply)

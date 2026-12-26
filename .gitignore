@@ -16,3 +16,4 @@ results/round-*.log
 results/round-*.lock
 results/round-*.suite.toml
 results/custom_specs/
+results/verdicts/
