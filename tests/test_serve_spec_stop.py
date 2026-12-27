@@ -120,7 +120,9 @@ def test_a_wait_for_a_stopped_preview_is_bounded(srv, monkeypatch):  # noqa: F81
     try:
         assert entered.wait(30)
         s.close()
+        t0 = time.monotonic()
         assert preview(srv)[0] == 429
+        assert 0.3 <= time.monotonic() - t0 < 5
     finally:
         release.set()
 
