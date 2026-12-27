@@ -21,6 +21,7 @@ const button = (page, name) => page.getByRole("button", { name, exact: true });
 const radio = (page, name) => page.getByRole("radio", { name, exact: true });
 const card = (page, name) => page.locator(".robot-card").filter({ has: radio(page, name) });
 const step = (page) => page.locator("#task-preview");
+const creditOf = (r) => `${r.display_name} by ${r.attribution}, license ${r.license}`; // the same line everywhere
 const noSideScroll = async (page) => expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 
 // A link that opens a new tab says so in its accessible name, and shows only `text`: the hint takes no room.
@@ -44,6 +45,7 @@ async function open(page, over = {}) {
   await page.route("**/api/menagerie", (r) => r.fulfill(api.list));
   await page.route("**/api/menagerie/*/fetch", async (r) => r.fulfill(await api.fetch(new URL(r.request().url()).pathname.split("/")[3])));
   await page.route("**/api/spec/draft", (r) => r.fulfill({ json: { ...answer(r.request().postDataJSON().rig || "arm_reach", 1), source: "keywords", notes: [] } }));
+  await page.route("**/api/spec/approve", (r) => r.fulfill({ json: { task_id: "custom_saved", spec_hash: r.request().postDataJSON().confirmed_spec_hash } }));
   await page.route("**/api/spec/preview", (r) => r.fulfill({ json: { ...answer(r.request().postDataJSON().spec.rig, 2), gate: { seeds: 5, passed_zero: 0 }, token: null, preview_error: "no pictures" } }));
   await page.goto(at("#/tasks/new"));
   await expect(page.getByRole("group", { name: "Robot" })).toBeVisible();
@@ -63,7 +65,7 @@ for (const width of [1440, 390, 320]) {
     for (const fact of ["Quadruped", "12 DoF", "BSD-3-Clause", "Unitree Robotics", "Not downloaded"]) await expect(go2).toContainText(fact);
     await expect(go2.getByRole("link")).toHaveAttribute("href", GO2.license_url);
     await expect(go2.getByRole("link")).toHaveAttribute("rel", /noopener/);
-    await saysNewTab(go2.getByRole("link"), "© Unitree Robotics (license)");
+    await saysNewTab(go2.getByRole("link"), "Unitree Go2 by Unitree Robotics, license BSD-3-Clause");
     await expect(card(page, "Skydio X2")).toContainText("Cached");
     await expect(card(page, "Skydio X2").getByRole("button")).toHaveCount(0);
     await noSideScroll(page);
@@ -103,15 +105,19 @@ for (const width of [1440, 390, 320]) {
     await button(page, "Draft task").click();
     await expect(step(page).locator("h2")).toBeFocused();
     expect(api.calls[1]).toMatchObject({ path: "/api/spec/draft", body: { rig: "menagerie:unitree_go2" } });
-    for (const version of ["Version 1.", "Version 2."]) {
-      await expect(step(page)).toContainText(version);
-      const credit = step(page).locator(".robot-credit");
-      for (const fact of ["Unitree Go2", "Unitree Robotics", "BSD-3-Clause"]) await expect(credit).toContainText(fact);
-      await expect(credit.getByRole("link")).toHaveAttribute("href", GO2.license_url);
-      await saysNewTab(credit.getByRole("link"), "BSD-3-Clause");
+    const saved = page.locator("#task-confirmed");
+    for (const [box, words, next] of [[step(page), "Version 1.", "Preview"], [step(page), "Version 2.", "Confirm"], [saved, "custom_saved"]]) {
+      await expect(box).toContainText(words);
+      const link = box.locator(".robot-credit").getByRole("link");
+      await expect(link).toHaveAttribute("href", GO2.license_url);
+      await expect(link).toHaveAttribute("rel", /noopener/);
+      await saysNewTab(link, creditOf(GO2));
       await noSideScroll(page);
-      if (version === "Version 1.") await button(page, "Preview").click();
+      if (next) await button(page, next).click();
     }
+    await saved.locator("h2").focus();
+    await page.keyboard.press("Tab");
+    await expect(saved.locator(".robot-credit a")).toBeFocused();
     if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-${width}.png`, fullPage: true });
     expect(api.errs).toEqual([]);
   });
@@ -145,7 +151,9 @@ test("a download that fails says why on the card and can be tried again; a built
   await page.getByLabel("Goal").fill("reach out");
   await button(page, "Draft task").click();
   await expect(step(page)).toContainText("Version 1.");
-  await expect(step(page).locator(".robot-credit")).toHaveCount(0);
+  await button(page, "Confirm").click();
+  await expect(page.locator("#task-confirmed")).toContainText("custom_saved");
+  await expect(page.locator("#task-preview .robot-credit, #task-confirmed .robot-credit")).toHaveCount(0);
 });
 
 test("a list that does not load leaves the built-in rigs", async ({ page }) => {
@@ -182,7 +190,7 @@ for (const width of [1440, 390]) {
     const api = await open(page);
     const cards = {};
     for (const r of [GO2, X2]) {
-      const line = card(page, r.display_name).locator("p", { hasText: "©" });
+      const line = card(page, r.display_name).locator(".robot-credit");
       cards[r.robot_id] = { text: await line.textContent(), href: await line.getByRole("link").getAttribute("href"), name: await line.getByRole("link").textContent() };
     }
     const tasks = [ARM, saved(1, GO2.rig, facts(GO2)), saved(2, X2.rig, facts(X2)), saved(3, "arm_reach"), saved(4, "block_push")];
@@ -190,21 +198,21 @@ for (const width of [1440, 390]) {
     await page.goto(at("#/tasks"));
     for (const [n, r] of [[1, GO2], [2, X2]]) {
       const li = item(page, tasks[n].id), want = cards[r.robot_id];
-      const line = li.locator("p", { hasText: "©" });
+      const line = li.locator(".robot-credit");
       await expect(line).toBeVisible();
       expect(await line.textContent()).toBe(want.text);
-      expect(want.text).toContain(r.license);
+      expect(want.text).toBe(`${creditOf(r)} (opens in a new tab)`);
       const link = li.getByRole("link", { name: want.name, exact: true });
       await expect(link).toHaveAttribute("href", want.href);
       await expect(link).toHaveAttribute("rel", /noopener/);
-      await saysNewTab(link, `© ${r.attribution} (license)`);
+      await saysNewTab(link, creditOf(r));
       await link.focus();
       await page.keyboard.press("Tab"); // the link is a stop in the row, before its buttons
       await expect(li.getByRole("button", { name: /^Rename/ })).toBeFocused();
     }
     for (const t of [ARM, tasks[3], tasks[4]]) {
       await expect(item(page, t.id)).toBeVisible();
-      await expect(item(page, t.id)).not.toContainText("©");
+      await expect(item(page, t.id).locator(".robot-credit")).toHaveCount(0);
     }
     await noSideScroll(page);
     if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-list-${width}.png`, fullPage: true });
@@ -217,7 +225,7 @@ test("the credit of a saved task is text, and only a GitHub address becomes a li
   const bad = saved(1, X2.rig, { display_name: XSS, license: XSS, attribution: XSS, license_url: "javascript:alert(1)" });
   await page.route("**/api/tasks", (r) => r.fulfill({ json: { tasks: [bad] } }));
   await page.goto(at("#/tasks"));
-  await expect(item(page, bad.id)).toContainText(`${XSS} © ${XSS}`);
+  await expect(item(page, bad.id)).toContainText(`${XSS} by ${XSS}, license ${XSS}`);
   await expect(page.locator("#app .task-list a, #app .task-list b, #app img[src=x]")).toHaveCount(0);
   expect(await page.evaluate(() => window.pwned)).toBeUndefined();
 });

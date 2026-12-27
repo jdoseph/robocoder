@@ -86,7 +86,7 @@ function row(sess, t, section, changed) {
   return el("li", { "data-task": t.id },
     el("div", { class: "task-head" }, t.name && el("span", { class: "task-name" }, t.name), el("span", { class: "job-task" }, t.id), el("span", { class: "job-status" }, String(t.difficulty))),
     el("p", {}, t.goal),
-    t.robot && licenseLine(t.robot),
+    t.robot && credit(t.robot),
     runnable(sess, t.id) ? el("a", { href: newRunHref(t.id) }, `Run ${label(t)}`)
       : el("p", { class: "muted" }, "To run it, in a terminal: ", code(`robocoder run --agent claude --task ${t.id}`)),
     t.builtin !== true && canSave(sess) && el("div", { class: "task-buttons" }, manage("Rename", askRename), manage("Delete", askDelete)));
@@ -153,9 +153,10 @@ function renderList(ctx, stale) {
 
 // ---- #/tasks/new
 // POST with a fresh CSRF token, so a restarted server does not refuse a page that was open before.
-// check(session) may throw to send nothing.
-async function post(path, body, key, check) {
+// check(session) may throw to send nothing. Aborting `signal` closes the connection, and that stops a draft or preview on the server.
+async function post(path, body, { key, check, signal } = {}) {
   const sess = await sessionInfo();
+  signal?.throwIfAborted();
   if (!sess) throw new Error(NO_ANSWER);
   check?.(sess);
   let res, reply = null;
@@ -164,6 +165,7 @@ async function post(path, body, key, check) {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-CSRF-Token": sess.csrf, ...(key ? { "X-Api-Key": key } : {}) },
       body: JSON.stringify(body),
+      signal,
     });
   } catch { throw new Error(NO_ANSWER); }
   try { reply = await res.json(); } catch { /* fixed text below */ }
@@ -236,8 +238,8 @@ const BUILT_IN = [
 const megabytes = (r) => `${(r.download_bytes / 1e6).toFixed(1)} MB`;
 const upstream = (r, label) => (/^https:\/\/github\.com\//.test(r.license_url)
   ? el("a", { href: r.license_url, target: "_blank", rel: "noopener noreferrer" }, label, el("span", { class: "visually-hidden" }, " (opens in a new tab)")) : label);
-// The license of a Menagerie robot, on its card and on the tasks saved for it.
-const licenseLine = (r) => el("p", {}, el("span", { class: "job-status" }, String(r.license)), " ", upstream(r, `© ${r.attribution} (license)`));
+// The robot, its author and its license, linked: on its card, below a draft or preview, after Confirm and on the tasks saved for it.
+const credit = (r) => el("p", { class: "robot-credit" }, upstream(r, `${r.display_name} by ${r.attribution}, license ${r.license}`));
 
 // A radio button for each rig. A Menagerie robot is downloaded only by its Download button, never because it is chosen.
 function robotCards(sess, stale) {
@@ -255,7 +257,7 @@ function robotCards(sess, stale) {
     if (r.about) return;
     const state = el("p", { "aria-live": "polite" });
     const button = el("button", { type: "button", class: "btn", "aria-label": `Download ${megabytes(r)}, ${r.display_name}` }, `Download ${megabytes(r)}`);
-    card.append(licenseLine(r), state);
+    card.append(credit(r), state);
     const cached = () => {
       state.textContent = "Cached";
       if (document.activeElement === button) r.radio.focus(); // the button goes away
@@ -303,8 +305,6 @@ function robotCards(sess, stale) {
   return { node, chosen: () => all.find((r) => r.radio.checked), find: (rig) => all.find((r) => r.rig === rig && !r.about) };
 }
 
-const credit = (r) => el("p", { class: "robot-credit muted" }, `Robot: ${r.display_name}, © ${r.attribution}. License: `, upstream(r, String(r.license)), ". From MuJoCo Menagerie.");
-
 function renderBuilder(ctx, stale) {
   return withSession(ctx, (sess) => showBuilder(ctx, stale, sess), noAnswerPage(ctx, "tasks-new", "New task", "#/tasks", "Back to tasks"));
 }
@@ -341,7 +341,7 @@ function showBuilder(ctx, stale, sess) {
     robots.node,
     field("task-drafter", "Drafted by", drafter, "Keywords read directions, points, distances and times. A model reads freer text."),
     llmFields,
-    el("div", {}, el("button", { type: "submit", class: "btn primary" }, "Draft task")));
+    el("div", { class: "task-buttons" }, el("button", { type: "submit", class: "btn primary" }, "Draft task")));
   // Drafters the server has a key for (robocoder serve --use-env-keys): booleans only, the key itself never comes here.
   let envKeys = sess.env_keys;
   const serverKey = () => envKeys?.[drafter.value] === true;
@@ -358,21 +358,32 @@ function showBuilder(ctx, stale, sess) {
   });
 
   let busy = false; // not `disabled`, which would drop keyboard focus
-  const work = async (label, job) => {
+  // With `stopped`, the message for that case, a Stop button stands after the button `from` while job(signal) runs.
+  const work = async (label, job, from, stopped) => {
     if (busy) return;
     busy = true;
+    const halt = new AbortController();
+    const stop = el("button", { type: "button", class: "btn" }, "Stop");
+    const halted = new Promise((_, reject) => stop.addEventListener("click", () => { halt.abort(); reject(halt.signal.reason); }));
+    if (stopped) from.after(stop);
+    let said = "";
     errors.clearErrors();
     confirmed.hidden = true;
     status.textContent = label;
     try {
-      const step = await job();
+      const step = await Promise.race([job(halt.signal), halted]);
       if (stale()) return;
       step.hidden = false;
       step.querySelector("h2").focus();
     } catch (e) {
-      if (!stale()) errors.setErrors([{ message: e.message }]);
+      if (stale()) return;
+      if (halt.signal.aborted) {
+        said = stopped;
+        from.focus(); // Stop goes away
+      } else errors.setErrors([{ message: e.message }]);
     } finally {
-      status.textContent = "";
+      stop.remove();
+      status.textContent = said;
       busy = false;
     }
   };
@@ -389,7 +400,9 @@ function showBuilder(ctx, stale, sess) {
   };
   const confirm = (draft) => work("Saving the task…", async () => {
     const { reply } = await post("/api/spec/approve", { spec: draft.spec, confirmed_spec_hash: draft.spec_hash });
+    const robot = robots.find(draft.spec?.rig);
     return fill(confirmed, "Task saved", el("p", {}, code(reply.task_id), " is now in the task list."),
+      robot && credit(robot),
       el("div", {}, el("a", { class: "btn primary", href: newRunHref(reply.task_id) }, "Run it"), " ", download(draft)));
   });
   const savingOff = (draft, ready) => [
@@ -418,10 +431,10 @@ function showBuilder(ctx, stale, sess) {
       e.preventDefault();
       if (busy || problem(fields.filter((f) => f.read() === null))) return;
       const spec = withValues(draft.spec, tolerance && tolerance.read(), limit && limit.read());
-      work("Drawing the preview…", async () => {
-        const { sess: fresh, reply } = await post("/api/spec/preview", { spec });
+      work("Drawing the preview…", async (signal) => {
+        const { sess: fresh, reply } = await post("/api/spec/preview", { spec }, { signal });
         return showDraft(asked, notes, fresh, reply);
-      });
+      }, e.submitter, "Preview stopped. The task below is the last checked one.");
     });
     const button = el("button", { type: "button", class: "btn primary" }, "Confirm");
     button.addEventListener("click", () => { if (ready()) confirm(draft); });
@@ -455,14 +468,15 @@ function showBuilder(ctx, stale, sess) {
     const body = { goal: asked, ...(robot.rig && { rig: robot.rig }), ...(drafter.value && { drafter: drafter.value }), ...(model.value.trim() && { model: model.value.trim() }) };
     const typed = drafter.value && key.value.trim();
     preview.hidden = true;
-    work("Drafting the task…", async () => {
-      const { sess: now, reply } = await post("/api/spec/draft", body, typed, (fresh) => {
+    work("Drafting the task…", async (signal) => {
+      const check = (fresh) => {
         envKeys = fresh.env_keys;
         showKey();
         if (body.drafter && !typed && envKeys?.[body.drafter] !== true) throw new Error(`The server was restarted and has no key for ${body.drafter} now. Enter your API key, then try again.`);
-      });
+      };
+      const { sess: now, reply } = await post("/api/spec/draft", body, { key: typed, check, signal });
       return showDraft(asked, Array.isArray(reply.notes) ? reply.notes.map(String) : [], now, reply);
-    });
+    }, e.submitter, "Draft stopped. Nothing was saved.");
   });
 
   ctx.app.replaceChildren(el("section", { class: "card task-builder", "data-route": "tasks-new" }, el("div", { class: "task-column" },

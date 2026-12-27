@@ -16,7 +16,7 @@ import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Iterator
+from typing import Callable, Iterable, Iterator
 
 import imageio.v3 as iio
 import numpy as np
@@ -34,6 +34,10 @@ _now = time.monotonic
 
 class PreviewError(RuntimeError):
     """The spec may be fine, but its preview could not be drawn (no GL, disk full, out of time)."""
+
+
+class Stopped(Exception):
+    """Whoever asked for the work does not want its result any more."""
 
 
 @dataclass(frozen=True)
@@ -89,15 +93,16 @@ class PreviewCache:
 PREVIEWS = PreviewCache()
 
 
-def _in_time(items: Iterable[int], stop: float) -> Iterator[int]:
-    """`items`, until the wall clock passes `stop`. Checked between items: one step or frame is never interrupted."""
+def _in_time(items: Iterable[int], stop: float, check: Callable[[], None]) -> Iterator[int]:
+    """`items`, until the wall clock passes `stop` or check() raises. Checked between items: one step or frame is never interrupted."""
     for i in items:
+        check()
         if _now() > stop:
             raise PreviewError("too slow to preview: simulating and drawing ran out of time")
         yield i
 
 
-def _do_nothing(backend: MujocoBackend, seconds: float, stop: float) -> list[render.Snapshot]:
+def _do_nothing(backend: MujocoBackend, seconds: float, stop: float, check: Callable[[], None]) -> list[render.Snapshot]:
     """Hold the reset command, as the gate does, and take one snapshot per GIF frame."""
     data, hz = backend.data, backend.task.control_hz
     backend.reset(GATE_SEEDS[0])
@@ -105,7 +110,7 @@ def _do_nothing(backend: MujocoBackend, seconds: float, stop: float) -> list[ren
     frames = max(1, round(seconds * 1000 / render.GIF_FRAME_MS))
     wanted = {round(i * render.GIF_FRAME_MS / 1000 * hz) for i in range(frames)}
     snaps = []
-    for k in _in_time(range(max(wanted) + 1), stop):
+    for k in _in_time(range(max(wanted) + 1), stop, check):
         # MuJoCo resets a diverged simulation by itself, so look at its warnings as well as at the state.
         if any(data.warning[w].number for w in _BLOWN_UP) or not (np.isfinite(data.qpos).all() and np.isfinite(data.qvel).all()):
             raise SpecError(f"unstable scene: the simulation diverges by step {k} with a do-nothing controller")
@@ -116,30 +121,31 @@ def _do_nothing(backend: MujocoBackend, seconds: float, stop: float) -> list[ren
     return snaps
 
 
-def _draw(backend: MujocoBackend, snaps: list[render.Snapshot], out: Path, stop: float) -> None:
-    images = render.draw_frames(backend.render_model, snaps, _in_time(range(len(snaps)), stop))
+def _draw(backend: MujocoBackend, snaps: list[render.Snapshot], out: Path, stop: float, check: Callable[[], None]) -> None:
+    images = render.draw_frames(backend.render_model, snaps, _in_time(range(len(snaps)), stop, check))
     render.Image.fromarray(images[0]).save(out / STILL)
     picks = render.evenly_spaced(len(snaps), render.SHEET_FRAMES)
     render.contact_sheet([render.label(images[i], f"t={snaps[i].t:.2f}s") for i in picks]).save(out / SHEET)
     iio.imwrite(out / GIF, np.stack(images), duration=render.GIF_FRAME_MS, loop=0)
 
 
-def render_preview(spec: CustomTaskSpec, cache: PreviewCache = PREVIEWS) -> Preview:
-    """Gate `spec`, draw its preview and hand it to `cache`.
+def render_preview(spec: CustomTaskSpec, cache: PreviewCache = PREVIEWS, check: Callable[[], None] = lambda: None) -> Preview:
+    """Gate `spec`, draw its preview and hand it to `cache`. check() may raise Stopped between steps and frames, not in the gate.
 
     Raises SpecError for a spec the gate refuses or whose simulation diverges, PreviewError when drawing fails."""
     validate_gate(spec)
     stop = _now() + WALL_S
     backend = MujocoBackend(compile_task(spec))
-    snaps = _do_nothing(backend, min(PREVIEW_S, spec.time_limit), stop)
+    snaps = _do_nothing(backend, min(PREVIEW_S, spec.time_limit), stop, check)
     out = None
     try:
         out = Path(tempfile.mkdtemp(prefix="robocoder_preview_"))
-        _draw(backend, snaps, out, stop)
+        _draw(backend, snaps, out, stop, check)
+        check()
     except BaseException as exc:
         if out is not None:
             shutil.rmtree(out, ignore_errors=True)
-        if isinstance(exc, PreviewError) or not isinstance(exc, Exception):
+        if isinstance(exc, (PreviewError, Stopped)) or not isinstance(exc, Exception):
             raise
         raise PreviewError(f"preview could not be drawn: {type(exc).__name__}: {exc}") from exc
     return cache.add(out, {"seeds": len(GATE_SEEDS), "passed_zero": 0})

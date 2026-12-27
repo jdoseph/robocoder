@@ -14,12 +14,13 @@ import shutil
 import stat
 import tempfile
 import threading
+import time
 import tomllib
 import weakref
 import zipfile
 from collections.abc import Mapping
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, Callable
 
 import mujoco
 import mujoco.gl_context
@@ -50,7 +51,7 @@ from robocoder.redact import redact, redact_bytes, redact_obj
 from robocoder.runs import MODEL_RE
 from robocoder.spec import GATE_SEEDS, MENAGERIE_PREFIX, CustomTaskSpec, SpecError, _menagerie_robot, render_english, spec_hash, validate_gate
 from robocoder.specdraft import DEFAULT_MODELS, KEY_ENV, DraftError, draft
-from robocoder.specpreview import PREVIEWS, PreviewError, render_preview
+from robocoder.specpreview import PREVIEWS, PreviewError, Stopped, render_preview
 from robocoder.submissions import merge_verdicts, parse_verdicts_index, verdicts_index_text
 from robocoder.tasks import TASKS, ladder
 from robocoder.types import TaskSpec
@@ -66,6 +67,8 @@ PROVIDER_KEY_ENV: dict[str, str] = dict(KEY_ENV)
 _SPEC_CHECK_LOCK = threading.Lock()  # the gate simulates episodes: one at a time, whatever the number of requests
 _EXPORT_LOCK = threading.Lock()  # an export simulates episodes too: one at a time, a second request gets 429
 _PREVIEW_LOCK = threading.Lock()  # EGL is for one thread at a time: a second request gets 429. Its gate runs beside the one of _SPEC_CHECK_LOCK
+_preview_gone: Callable[[], bool] = lambda: False  # did the caller of the latest preview hang up?
+STOPPED_WAIT_S = 10.0  # how long a new preview waits for a stopped one, whose gate cannot be interrupted, before it gets 429
 _PUBLISH_LOCK = threading.Lock()  # a merge reads the published verdicts and writes them back: one at a time
 EXIT_WAIT_S = 30.0  # a spec check or export normally takes about a second; this only bounds a hang
 
@@ -558,30 +561,45 @@ def _open_display() -> None:
     _display_open = True
 
 
-def spec_preview_response(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _stopper(gone: Callable[[], bool]) -> Callable[[], None]:
+    def check() -> None:
+        if gone():
+            raise Stopped
+    return check
+
+
+def spec_preview_response(payload: dict[str, Any], gone: Callable[[], bool] = lambda: False) -> tuple[int, dict[str, Any]]:
     """(status, payload) for `POST /api/spec/preview`, body `{"spec": <as in check>}`.
 
     Same parser and gate as `POST /api/spec/check`, then the start of an episode without a controller is drawn. The files
     are in PREVIEWS under `token`, which is null, with a reason in `preview_error`, when only the drawing failed. No model
     is called, nothing is registered, and a Menagerie robot that is not cached is refused, not downloaded.
+    Raises Stopped, with nothing kept, soon after gone() is true: at the next step or frame, but not during the gate.
     """
+    global _preview_gone
     if set(payload) - {"spec"}:
         return 400, {"error": "unknown field"}
     if "spec" not in payload:
         return 400, {"error": "missing spec"}
     raw = payload["spec"]
-    if not _PREVIEW_LOCK.acquire(blocking=False):
-        return 429, {"error": "another preview is being drawn; try again in a moment"}
+    check, give_up = _stopper(gone), time.monotonic() + STOPPED_WAIT_S
+    while not _PREVIEW_LOCK.acquire(timeout=0.05):
+        check()
+        if not _preview_gone() or time.monotonic() > give_up:
+            return 429, {"error": "another preview is being drawn; try again in a moment"}
     try:
+        _preview_gone = gone
+        check()
         NATIVE_WORK.check()
         spec = CustomTaskSpec.from_json(raw if isinstance(raw, str) else json.dumps(raw))
         reply = {**_spec_payload(spec), "gate": {"seeds": len(GATE_SEEDS), "passed_zero": 0}}
         _open_display()
         try:
-            return 200, {**reply, "token": render_preview(spec).token}
+            return 200, {**reply, "token": render_preview(spec, check=check).token}
         except PreviewError:  # raised only after the gate; fixed text: the real one may have a path
             return 200, {**reply, "token": None, "preview_error": "the task is valid, but its pictures could not be drawn on this server"}
     except SpecError as exc:
+        check()
         return 400, {"valid": False, "error": redact(str(exc))}
     except RecursionError:
         return 400, {"error": "bad request"}
@@ -763,7 +781,7 @@ def _publish_verdicts(root: Path, raw: bytes, sent: list[submissions.SubmissionV
 
 
 def spec_draft_response(payload: dict[str, Any], keys: list[str], transport: Transport | None = None, *,
-                        use_env_keys: bool = False) -> tuple[int, dict[str, Any]]:
+                        use_env_keys: bool = False, gone: Callable[[], bool] = lambda: False) -> tuple[int, dict[str, Any]]:
     """(status, payload) for `POST /api/spec/draft`, body `{"goal", "rig"?, "drafter"?, "model"?}`.
 
     Same drafter as `robocoder spec draft`, by default without an LLM. `keys` are the request's X-Api-Key headers. A
@@ -771,7 +789,10 @@ def spec_draft_response(payload: dict[str, Any], keys: list[str], transport: Tra
     named drafter; never with a CLI login. A key never picks the drafter: without a named one, a request with a key is
     refused and one without a key is drafted by keywords, also when the server has keys. The reply is only a draft:
     nothing is registered or saved, and a Menagerie robot that is not cached is refused, not downloaded.
+    Raises Stopped when gone() is true before the draft starts, after a model call (one in flight is not cut off, but no
+    other follows) or at the end.
     """
+    check = _stopper(gone)
     if set(payload) - {"goal", "rig", "drafter", "model"}:
         return 400, {"error": "unknown field"}
     if "goal" not in payload:
@@ -809,6 +830,7 @@ def spec_draft_response(payload: dict[str, Any], keys: list[str], transport: Tra
             return 400, {"error": "missing or malformed api key"}
 
         def completer(system: str, user: str) -> str:
+            check()
             NATIVE_WORK.pause()
             _SPEC_CHECK_LOCK.release()  # held by the `with` below for the gate; do not hold it while the model answers
             try:
@@ -818,15 +840,18 @@ def spec_draft_response(payload: dict[str, Any], keys: list[str], transport: Tra
             finally:
                 _SPEC_CHECK_LOCK.acquire()
                 NATIVE_WORK.resume()
+                check()
 
     try:
         with _SPEC_CHECK_LOCK:
             NATIVE_WORK.check()
+            check()
             d = draft(goal, completer=completer, rig=rig)
     except DraftError as exc:
         return 400, {"error": redact(str(exc), keys)}
     except RuntimeError as exc:  # the provider call failed
         return 502, {"error": redact(str(exc), keys)}
+    check()
     return 200, {**_spec_payload(d.spec), "source": d.source, "notes": d.notes}
 
 

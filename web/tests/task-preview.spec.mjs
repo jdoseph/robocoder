@@ -16,6 +16,7 @@ const SPEC = {
   check: { op: "all", terms: [{ op: "held_for", seconds: 0.5, term: reached(0.05) }, reached(0.2, [0.1, 0.4])] },
 };
 const answer = (spec, n) => ({ valid: true, english: `Version ${n}.`, spec_hash: String(n).repeat(64), task_id: `custom_${String(n).repeat(12)}`, spec });
+const answer3 = { ...answer(SPEC, 3), source: "keywords", notes: [] };
 const DRAFT = { ...answer(SPEC, 1), source: "keywords", notes: ["from the text"] };
 const shown = (spec, n, over) => ({ json: { ...answer(spec, n), gate: { seeds: 5, passed_zero: 0 }, token: TOKEN, ...over } });
 test.use({ actionTimeout: 10000 });
@@ -37,7 +38,7 @@ async function drafted(page, over = {}) {
     await page.route(`**/api/spec/${name}`, async (r) => {
       const body = r.request().postDataJSON();
       api.posts.push({ name, body, csrf: r.request().headers()["x-csrf-token"] });
-      await r.fulfill(await reply(body));
+      await r.fulfill(await reply(body)).catch(() => {}); // the page may have stopped it
     });
   }
   await page.goto(at("#/tasks/new"));
@@ -88,6 +89,55 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       await expect(page.locator("#task-confirmed h2")).toHaveText("Task saved");
       expect(api.posts[2].body).toEqual({ spec: sent, confirmed_spec_hash: "2".repeat(64) });
       expect(api.errs).toEqual([]);
+    });
+
+    test("Stop, by keyboard: a stopped draft or preview is announced, its late answer is not shown, and the builder still works", async ({ page }) => {
+      const api = await drafted(page);
+      const status = page.locator("[data-route=tasks-new] .task-column > [role=status]");
+      let answer;
+      const late = () => new Promise((ok) => { answer = ok; });
+      await expect(button(page, "Stop")).toHaveCount(0); // only while there is something to stop
+
+      api.preview = async (b) => { await late(); return shown(b.spec, 7); }; // the test below on a real server checks that the connection is closed
+      await page.getByLabel("Tolerance (m)").fill("0.08");
+      await button(page, "Preview").focus();
+      await page.keyboard.press("Enter");
+      await expect(status).toHaveText("Drawing the preview…");
+      await page.keyboard.press("Tab");
+      await expect(button(page, "Stop")).toBeFocused();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+      if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-stop-${viewport.width}.png`, fullPage: true });
+      await page.keyboard.press("Enter");
+      await expect(status).toHaveText("Preview stopped. The task below is the last checked one.");
+      await expect(button(page, "Stop")).toHaveCount(0);
+      await expect(button(page, "Preview")).toBeFocused();
+      answer();
+      await expect(step(page)).toContainText("Version 1.");
+      await expect(page.getByLabel("Tolerance (m)")).toHaveValue("0.08");
+      await button(page, "Confirm").click(); // the stopped values were never checked
+      await expect(page.getByRole("alert")).toContainText("Preview the task again");
+      api.preview = (b) => shown(b.spec, 2);
+      await button(page, "Preview").click();
+      await expect(step(page)).toContainText("Version 2.");
+      await expect(status).toHaveText("");
+
+      await page.route("**/api/spec/draft", async (r) => { await late(); await r.fulfill({ json: { ...DRAFT, english: "Too late." } }).catch(() => {}); });
+      await button(page, "Draft task").focus();
+      await page.keyboard.press("Enter");
+      await expect(status).toHaveText("Drafting the task…");
+      await page.keyboard.press("Tab");
+      await expect(button(page, "Stop")).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(status).toHaveText("Draft stopped. Nothing was saved.");
+      await expect(button(page, "Draft task")).toBeFocused();
+      answer();
+      await page.unroute("**/api/spec/draft");
+      await page.route("**/api/spec/draft", (r) => r.fulfill({ json: answer3 }));
+      await expect(step(page)).toBeHidden();
+      await expect(page.getByRole("alert")).toBeHidden();
+      await button(page, "Draft task").click();
+      await expect(step(page)).toContainText("Version 3.");
+      expect(api.posts.map((p) => p.name)).toEqual(["draft", "preview", "preview"]); // nothing was approved
     });
   });
 }
@@ -181,6 +231,69 @@ test("a goal without a tolerance (stand) has only the time limit; preview works 
   expect(api.posts[1].body).toEqual({ spec: { ...stand, time_limit: 8 } });
   await expect(button(page, "Confirm")).toHaveCount(0);
   await expect(step(page)).toContainText(`--spec spec_${"2".repeat(12)}.json`);
+});
+
+test("Stop on the page while the request waits for the session: nothing is sent", async ({ page }) => {
+  const api = await drafted(page);
+  let answer;
+  await page.route("**/api/session", async (r) => { await new Promise((ok) => { answer = ok; }); await r.fulfill({ json: SESSION }); });
+  await button(page, "Preview").click();
+  await expect.poll(() => typeof answer).toBe("function");
+  await button(page, "Stop").click();
+  await expect(button(page, "Preview")).toBeFocused();
+  const session = page.waitForResponse("**/api/session");
+  answer();
+  await session;
+  await page.evaluate(() => new Promise((ok) => setTimeout(ok, 100)));
+  expect(api.posts.map((p) => p.name)).toEqual(["draft"]);
+  await expect(page.getByRole("alert")).toBeHidden();
+});
+
+test("robocoder serve: Stop ends the drawing on the server, and the next preview is drawn at once", async ({ page }) => {
+  test.setTimeout(120000);
+  // The first preview takes a second per frame, about 25 s; `frame` in the output is one of them.
+  const script = `
+import sys, tempfile, time
+from pathlib import Path
+from robocoder import specpreview
+from robocoder.serve import make_server
+sys.stderr = sys.stdout
+real, slow = specpreview.render.draw_frames, [True]
+def draw(model, snaps, indices):
+    def each():
+        for i in indices:
+            print("frame", flush=True)
+            time.sleep(1)
+            yield i
+    return real(model, snaps, each() if slow and slow.pop() else indices)
+specpreview.render.draw_frames = draw
+with tempfile.TemporaryDirectory() as d:
+    (Path(d) / "web").symlink_to(Path("web").resolve())
+    s = make_server(root=Path(d), port=0)
+    print(f"http://127.0.0.1:{s.server_address[1]}", flush=True)
+    s.serve_forever(poll_interval=0.05)
+`;
+  const proc = spawn(python, ["-u", "-c", script], { cwd: repo, env: { ...process.env, PYTHONPATH: repo }, stdio: ["ignore", "pipe", "ignore"] });
+  let out = "";
+  try {
+    const origin = await new Promise((ok, fail) => {
+      proc.on("exit", (c) => fail(new Error(`serve exited ${c}`)));
+      proc.stdout.on("data", (d) => { out += d; const m = out.match(/http:\/\/127\.0\.0\.1:\d+/); if (m) ok(m[0]); });
+    });
+    await page.goto(origin + at("#/tasks/new"));
+    await page.getByLabel("Goal").fill("reach high");
+    await button(page, "Draft task").click();
+    await expect(button(page, "Preview")).toBeVisible({ timeout: 45000 });
+    await button(page, "Preview").click();
+    await expect.poll(() => out, { timeout: 45000 }).toContain("frame");
+    await button(page, "Stop").click();
+    await expect.poll(() => out, { timeout: 15000 }).toContain("serve POST /api/spec/preview stopped");
+    expect(out.match(/frame/g).length).toBeLessThan(15);
+    await button(page, "Preview").click();
+    await expect.poll(() => picture(page).evaluate((i) => i.naturalWidth), { timeout: 60000 }).toBe(320);
+  } finally {
+    proc.kill();
+  }
 });
 
 test("robocoder serve draws the edited task, and Confirm saves that one", async ({ page }) => {

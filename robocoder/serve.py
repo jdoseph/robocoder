@@ -14,6 +14,7 @@ POST /api/spec/draft drafts such a spec from a plain-English goal; a named model
 drafter is called with the request's X-Api-Key or, with use_env_keys, the server's key for it.
 POST /api/spec/approve saves a checked spec in results/custom_specs, so that it can be run (loopback servers only).
 POST /api/spec/preview checks such a spec and draws it; GET /api/spec/preview/<token>/<file> serves the three pictures.
+A draft or preview whose client closes the connection is stopped, and its result is dropped.
 GET /api/menagerie lists the MuJoCo Menagerie robots and which are downloaded; POST /api/menagerie/<robot_id>/fetch
 downloads one into the user's cache (loopback servers only). No other request starts a download.
 POST /api/tasks/rename and /api/tasks/delete give such a saved task a display name, or delete it (loopback servers only).
@@ -27,6 +28,7 @@ import ipaddress
 import json
 import os
 import re
+import select
 import socket
 import secrets
 import shutil
@@ -218,6 +220,15 @@ class _Handler(BaseHTTPRequestHandler):
         self.request_version = "HTTP/1.0"
         self._json(status, {"error": REASONS[status]})
 
+    def _caller_gone(self) -> bool:
+        """The client closed the connection, as a browser does when the page aborts its request (Stop) or is closed."""
+        try:
+            poll = select.poll()
+            poll.register(self.connection, select.POLLIN)
+            return bool(poll.poll(0)) and self.connection.recv(1, socket.MSG_PEEK) == b""
+        except (OSError, ValueError):  # reset, or closed on our side
+            return True
+
     # --- guards
     def _host_ok(self) -> bool:
         hosts = self.headers.get_all("Host") or []
@@ -390,7 +401,9 @@ class _Handler(BaseHTTPRequestHandler):
             from robocoder import webapi
             with webapi.NATIVE_WORK:
                 try:
-                    status, reply = webapi.spec_preview_response(payload)
+                    status, reply = webapi.spec_preview_response(payload, self._caller_gone)
+                except webapi.Stopped:
+                    return self.log_request("stopped")  # nobody reads a reply
                 except Exception:
                     return self._fail(500)
                 return self._json(status, reply)
@@ -412,7 +425,10 @@ class _Handler(BaseHTTPRequestHandler):
             with webapi.NATIVE_WORK:
                 try:
                     status, reply = webapi.spec_draft_response(payload, self.headers.get_all("X-Api-Key") or [],
-                                                               self.server.manager.transport, use_env_keys=env_keys)
+                                                               self.server.manager.transport, use_env_keys=env_keys,
+                                                               gone=self._caller_gone)
+                except webapi.Stopped:
+                    return self.log_request("stopped")  # nobody reads a reply
                 except Exception:
                     return self._fail(500)  # fixed text: the exception may carry the key
                 return self._json(status, reply)

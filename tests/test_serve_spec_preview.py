@@ -30,7 +30,7 @@ def drawn(monkeypatch):
     """Specs that would be drawn; nothing is simulated or rendered."""
     specs = []
 
-    def fake(spec):
+    def fake(spec, **_):
         specs.append(spec)
         return specpreview.Preview("ab" * 24, None, {"seeds": 5, "passed_zero": 0})
 
@@ -82,7 +82,7 @@ def test_a_bad_spec_gets_the_reason(srv, body, error):  # noqa: F811
 
 
 def test_a_scene_that_diverges_while_drawing_is_a_bad_spec(srv, monkeypatch):  # noqa: F811
-    def diverges(spec):
+    def diverges(spec, **_):
         raise SpecError("unstable scene")
     monkeypatch.setattr(webapi, "render_preview", diverges, raising=False)
     assert preview(srv, {"spec": ARM_GOOD}) == (400, {"valid": False, "error": "unstable scene"})
@@ -102,7 +102,7 @@ def test_one_preview_at_a_time_and_spec_checks_go_on(srv, monkeypatch, drawn):  
     entered, release = threading.Event(), threading.Event()
     fake = webapi.render_preview
 
-    def slow(spec):
+    def slow(spec, **_):
         entered.set()
         assert release.wait(30)
         return fake(spec)
