@@ -96,6 +96,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       const status = page.locator("[data-route=tasks-new] .task-column > [role=status]");
       let answer;
       const late = () => new Promise((ok) => { answer = ok; });
+      const asked = () => expect.poll(() => typeof answer).toBe("function"); // the request is in flight
       await expect(button(page, "Stop")).toHaveCount(0); // only while there is something to stop
 
       api.preview = async (b) => { await late(); return shown(b.spec, 7); }; // the test below on a real server checks that the connection is closed
@@ -103,6 +104,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       await button(page, "Preview").focus();
       await page.keyboard.press("Enter");
       await expect(status).toHaveText("Drawing the preview…");
+      await asked();
       await page.keyboard.press("Tab");
       await expect(button(page, "Stop")).toBeFocused();
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
@@ -112,6 +114,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       await expect(button(page, "Stop")).toHaveCount(0);
       await expect(button(page, "Preview")).toBeFocused();
       answer();
+      answer = null;
       await expect(step(page)).toContainText("Version 1.");
       await expect(page.getByLabel("Tolerance (m)")).toHaveValue("0.08");
       await button(page, "Confirm").click(); // the stopped values were never checked
@@ -125,6 +128,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       await button(page, "Draft task").focus();
       await page.keyboard.press("Enter");
       await expect(status).toHaveText("Drafting the task…");
+      await asked();
       await page.keyboard.press("Tab");
       await expect(button(page, "Stop")).toBeFocused();
       await page.keyboard.press("Enter");
