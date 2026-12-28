@@ -12,7 +12,7 @@ import pytest
 from robocoder import runs
 from tests.fake_llm import FakeTransport
 from tests.test_serve import req
-from tests.test_serve_runs import mk, sse, start_run  # noqa: F401  (mk is a fixture)
+from tests.test_serve_runs import BODY, mk, sse, start_run  # noqa: F401  (mk is a fixture)
 
 REPO = Path(__file__).resolve().parents[1]
 DEMO = {"agent": "scripted", "task_id": "cartpole_balance"}
@@ -31,6 +31,10 @@ def test_a_demo_run_has_a_clip_that_the_server_sends(mk):
     status, headers, data = req(srv, "GET", f"/api/runs/{run_id}/clips/1")
     assert status == 200 and {k.lower(): v for k, v in dict(headers).items()}["content-type"] == "video/mp4"
     assert data[4:8] == b"ftyp" and b"moov" in data
+    for sent, status, got in (("bytes=4-7", 206, b"ftyp"), ("bytes=4-", 206, data[4:]), ("bytes=0-999999", 206, data),
+                              ("bytes=7-4", 200, data), (f"bytes={len(data)}-", 200, data), ("bytes=-5", 200, data)):  # a video needs the first two to seek
+        reply = req(srv, "GET", f"/api/runs/{run_id}/clips/1", {"Range": sent})
+        assert (reply[0], reply[2]) == (status, got), sent
     for path in (f"/api/runs/{run_id}/clips/2", f"/api/runs/{'0' * 48}/clips/1", f"/api/runs/{run_id}/clips/..%2f1"):
         assert req(srv, "GET", path)[0] == 404, path
 
@@ -77,6 +81,27 @@ def test_each_reason_has_its_own_words(monkeypatch, gl, error, headline, fix):
     monkeypatch.setattr(sys, "platform", "linux")
     said = runs.explain_no_clip(error)
     assert headline in said["headline"] and fix in said["fix"] and said["detail"] == error
+
+
+def test_a_controller_that_never_ran_has_nothing_to_show(mk):
+    srv = mk(FakeTransport(codes=("def broken(:\n",)))
+    status, d = start_run(srv, body={**BODY, "max_attempts": 1})
+    assert status == 202
+    [ev] = [e for _, kind, e in sse(srv, d["run_id"]) if kind == "attempt_finished"]
+    assert "SyntaxError" in ev["message"]
+    assert "stopped before its first step" in ev["no_clip"]["headline"] and ev["no_clip"]["detail"] == ""
+
+
+def test_the_detail_has_no_directories_of_the_server():
+    said = runs.explain_no_clip("OSError: [Errno 28] No space left on device: '/home/someone/.robocoder/x y/episode.gif'")
+    assert said["detail"] == "OSError: [Errno 28] No space left on device: 'episode.gif'"
+
+
+def test_a_missing_ffmpeg_is_named(monkeypatch):
+    monkeypatch.setattr(runs.shutil, "which", lambda name: None)
+    monkeypatch.setitem(sys.modules, "imageio_ffmpeg", None)  # not installed
+    said = runs.explain_no_clip(None)
+    assert "no ffmpeg" in said["headline"] and "sudo apt install ffmpeg" in said["fix"]
 
 
 CHILD = """

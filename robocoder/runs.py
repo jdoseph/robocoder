@@ -78,9 +78,12 @@ def _finite(obj):
 def explain_no_clip(error: str | None) -> dict[str, str]:
     """Why a graded attempt has no clip and what to do, for the page. `error`: the render error; None when drawing worked."""
     again = "start robocoder serve again, then start a new run."
+    if error is None and shutil.which("ffmpeg") is None and not _has_imageio_ffmpeg():
+        return {"headline": "This computer has no ffmpeg, the program that makes the video file.",
+                "fix": f"Install it (Debian or Ubuntu: sudo apt install ffmpeg), {again}", "detail": ""}
     if error is None:
         return {"headline": "The video file could not be made from the pictures.",
-                "fix": f"Check that the disk is not full and that imageio-ffmpeg is installed (pip install imageio-ffmpeg), {again}", "detail": ""}
+                "fix": f"Check that the disk is not full and that ffmpeg works, {again}", "detail": ""}
     gl = os.environ.get("MUJOCO_GL", "").strip().lower()
     wrong = next((name for name in ("MUJOCO_EGL_DEVICE_ID", "PYOPENGL_PLATFORM") if name in error), None)
     if gl in ("disable", "disabled", "off", "false", "0"):
@@ -93,7 +96,15 @@ def explain_no_clip(error: str | None) -> dict[str, str]:
                else f"Set MUJOCO_GL to a renderer that works here (egl on Linux, cgl or glfw on macOS), {again}")
     else:
         headline, fix = "The video could not be drawn.", "Open the details for the exact error."
-    return {"headline": headline, "fix": fix, "detail": error}
+    return {"headline": headline, "fix": fix, "detail": re.sub(r"(?<=['\"])/[^'\"]*/|(?<![\w/.])/(?:[^\s'\"/]+/)+", "", error)}  # file names, no directories
+
+
+def _has_imageio_ffmpeg() -> bool:
+    try:
+        import imageio_ffmpeg  # noqa: F401  solve() prefers its ffmpeg
+    except ImportError:
+        return False
+    return True
 
 
 class RunError(Exception):
@@ -173,7 +184,9 @@ class Run:
             return {"no_clip": explain_no_clip("The report of this attempt could not be read.")}
         if chosen is None:
             error = next((s.render_error for s in report.seeds if s.render_error), None)
-            return {"no_clip": explain_no_clip(error or "Nothing was simulated.")}
+            if error is None:  # it failed while it was loaded
+                return {"no_clip": {"headline": "The controller stopped before its first step, so there is nothing to show.", "fix": "", "detail": ""}}
+            return {"no_clip": explain_no_clip(error)}
         path = self.dir / "results" / "clips" / f"{solve_id}_a{attempt}.mp4"
         try:
             playable = b"moov" in path.read_bytes()  # the index of an MP4: a file that ffmpeg did not finish has none

@@ -318,15 +318,12 @@ class _Handler(BaseHTTPRequestHandler):
                 run = self.server.manager.get(m.group(1))
                 clips = run.clips if run else []
                 try:
-                    data = clips[int(m.group(2)) - 1].read_bytes()  # 40 small frames: a few KB
+                    fh = clips[int(m.group(2)) - 1].open("rb")
                 except (IndexError, FileNotFoundError):  # the second: the run expired just now
                     return self._fail(404)
                 except OSError:
                     return self._fail(500)
-                self._headers(200, TYPES[".mp4"], len(data))
-                if self.command != "HEAD":
-                    self.wfile.write(data)
-                return
+                return self._file(fh, os.fstat(fh.fileno()).st_size, TYPES[".mp4"])
             m = PREVIEW_RE.fullmatch(path)
             if m:
                 from robocoder.webapi import PREVIEWS
@@ -580,10 +577,21 @@ class _Handler(BaseHTTPRequestHandler):
         if target.suffix in (".html", ".js") and target.parent.resolve() != (self.server.root / "web").resolve() \
                 and not target.is_relative_to((self.server.root / "web").resolve()):
             ctype = "text/plain; charset=utf-8"  # only web/ may run script on our origin
+        self._file(fh, size, ctype)
+
+    def _file(self, fh, size: int, ctype: str) -> None:
+        """Send and close `fh`. One byte range is honoured, since a browser cannot seek in a video without it; any other Range gets it all."""
+        m = re.fullmatch(r"bytes=([0-9]{1,15})-([0-9]{0,15})", self.headers.get("Range", ""))
+        start, end = (int(m.group(1)), min(int(m.group(2) or size), size - 1)) if m else (0, size - 1)
+        part = m is not None and start <= end
+        if not part:
+            start, end = 0, size - 1
         with fh:
-            self._headers(200, ctype, size)
+            self._headers(206 if part else 200, ctype, end - start + 1,
+                          {"Accept-Ranges": "bytes", **({"Content-Range": f"bytes {start}-{end}/{size}"} if part else {})})
             if self.command != "HEAD":
-                left = size  # stream in chunks; never hold a whole video in memory
+                fh.seek(start)
+                left = end - start + 1  # stream in chunks; never hold a whole video in memory
                 while left > 0:
                     chunk = fh.read(min(STREAM_CHUNK, left))
                     if not chunk:

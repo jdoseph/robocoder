@@ -294,3 +294,12 @@ test("robocoder serve: a run with 2 trials from the form, on the run page, after
     await expect(page.locator("#jobs-list .job-sub")).toHaveText("anthropic, claude-test-1, 1 task, 2 trials, 4 of 4 attempts");
   } finally { proc.kill(); }
 });
+
+test("an attempt whose controller could not be read does not blame the agent call for the missing video (#138)", async ({ page }) => {
+  const { errs, push } = await open(page);
+  await push(started, ["trial_started", { ...A0, agent: "claude", model: "default", max_attempts: 2 }], ["attempt_started", { ...A0, attempt: 1, call: 1 }]);
+  await expect(page.locator("#no-clip")).toContainText("The video appears here when the attempt has been graded.");
+  await push(["attempt_finished", { ...A0, attempt: 1, passed: false, error: "controller_unreadable", message: "controller.py could not be read" }]);
+  await expect(page.locator("#no-clip")).toContainText("No video for this attempt. It ended before a controller was graded.");
+  expect(errs).toEqual([]);
+});

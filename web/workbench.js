@@ -425,10 +425,10 @@ function noClip(el, cur, at) {
   if (!cur.live) return text("No video for this attempt. None was saved with this run.");
   if (!at || at.state === "run") return text(isActive(cur) ? "The video appears here when the attempt has been graded." : "No video: no attempt was graded.");
   if (at.state === "stop") return text("No video for this attempt. It was stopped before it was graded.");
-  if (at.error) return text("No video for this attempt. The agent call failed, so there was nothing to run.");
+  if (at.error) return text("No video for this attempt. It ended before a controller was graded.");
   const why = at.no_clip;
   if (typeof why?.headline !== "string") return text("No video for this attempt.");
-  return [...text(`No video for this attempt. ${why.headline}`), el("p", { class: "fix" }, String(why.fix ?? "")),
+  return [...text(`No video for this attempt. ${why.headline}`), ...(why.fix ? [el("p", { class: "fix" }, String(why.fix))] : []),
     ...(why.detail ? [el("details", {}, el("summary", {}, "Details"), el("p", {}, el("code", {}, String(why.detail))))] : [])];
 }
 

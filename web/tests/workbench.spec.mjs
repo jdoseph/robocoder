@@ -183,7 +183,9 @@ test("a demo run shows its video, also after a reload", async ({ page }) => {
       await expect(page.locator("#no-clip")).toHaveCount(0);
       if (when === "when the run ends") await page.reload();
     }
-    await video.evaluate((v) => { v.currentTime = 0; });
+    await page.locator("#scrub").fill("800");
+    await expect.poll(() => video.evaluate((v) => v.currentTime / v.duration), { message: "the time slider works" }).toBeGreaterThan(0.75);
+    await page.locator("#scrub").fill("0");
     await page.locator("#playbtn").click();
     await expect.poll(() => video.evaluate((v) => v.currentTime), { message: "it plays" }).toBeGreaterThan(0.2);
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/demo-clip.png` });
