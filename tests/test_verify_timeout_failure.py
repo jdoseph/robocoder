@@ -112,7 +112,7 @@ def test_seed_that_ran_cannot_be_relabelled_as_a_watchdog_failure(row, fast_host
     """Attempt 3 solved the row. Its replies take milliseconds, so no step of it can have missed the deadline."""
     run, res = row
     rep = verify_result(edit_seed(run, res, 3, 0, passed=False, failure_reason="safety_watchdog", score=0.0), res)
-    assert rep.status == "MISMATCH" and any("does not miss" in p for p in about(rep.problems, "attempt 3 seed 0")), rep.problems
+    assert rep.status == "MISMATCH" and any("ends with no failure" in p for p in about(rep.problems, "attempt 3 seed 0")), rep.problems
 
 
 # ---- a stop after step 0, on a task without a safety envelope ----
