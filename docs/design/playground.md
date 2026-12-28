@@ -1,6 +1,6 @@
 # Design: plain-English task builder (D) and zero-install web playground (E)
 
-Status: **design only, no code.** Required step before any user-facing build (see [HARNESS_ROADMAP.md](../HARNESS_ROADMAP.md) items D, E, H, I, U2, U3, D6).
+Status: **design history.** Most of it is built; what the web app does now is in [WEB_FIRST.md](../WEB_FIRST.md) and [TASKGEN.md](../TASKGEN.md). This was the required step before any user-facing build (see [HARNESS_ROADMAP.md](../HARNESS_ROADMAP.md) items D, E, H, I, U2, U3, D6).
 Inputs: two independent critiques (Claude and agy/Gemini) of [HARNESS_ROADMAP.md](../HARNESS_ROADMAP.md), [FRONTEND.md](../FRONTEND.md). Raw text lives in `/workspace/robocoder-lanes/pg-claude.out` and `pg-agy.out` on the box (not committed).
 Neither critic ran code; claims about the harness came from the docs and layout. Slice 0 (2026-12-14) checked them against the code, see [Slice 0 findings](#slice-0-findings).
 
@@ -80,7 +80,7 @@ Keys: browser memory (optional `sessionStorage`, never `localStorage`), sent per
 
 ## Slice 0 findings
 
-Checked against `robocoder/sandbox.py`, `agents/base.py`, `loop.py` at d9d2732.
+Checked against `robocoder/sandbox.py`, `agents/base.py`, `loop.py` at d9d2732. Three gaps found here are fixed since: CLI agents get an environment allowlist (`dad8f19`), O10 redacts keys (`robocoder/redact.py`), and `solve()` has `on_event` and cancel.
 
 - **Controller env scrubbing: holds.** The controller process gets a fixed env (`PATH`, `PYTHONHASHSEED`, `OPENBLAS_NUM_THREADS`, `OMP_NUM_THREADS`; `sandbox.py` ~L256). The no-bwrap fallback passes only the host `PATH`. No API key reaches the controller.
 - **Agent env scrubbing: wrong for CLI agents.** `agents/base.py` (~L250) copies the whole `os.environ` and removes only `ROBOCODER_HELDOUT_SALT` and `ROBOCODER_HELDOUT_REPORTS_DIR`. Any provider key in the server's environment is inherited by a `claude`/`agy` subprocess. This supports `HttpLlmAgent` with per-request keys, and means exposing CLI agents in local mode (open question 3) needs an env allowlist first.

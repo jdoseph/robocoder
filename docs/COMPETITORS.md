@@ -44,4 +44,4 @@ Design choices that keep it cheap to run:
 
 ## What we do not have
 
-Their scale: CaP-Bench has over 100 tasks and we have ten built-in tasks in six difficulty tiers. We have no perception, no training loop, no hosted leaderboard beyond the static pages in this repo, and only a small set of committed results (see `LEADERBOARD.md`). The differences above are design choices. They matter only once the suite and the runs exist.
+Their scale: CaP-Bench has over 100 tasks and we have 13 built-in tasks in six difficulty tiers. We have no perception, no training loop, no hosted leaderboard beyond the static pages in this repo, and only a small set of committed results (see `LEADERBOARD.md`). The differences above are design choices. They matter only once the suite and the runs exist.

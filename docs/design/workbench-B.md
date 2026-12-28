@@ -7,7 +7,7 @@ Dec 15, 2026 · @jdoseph
 Build two screens for the robocoder web viewer, Run and Leaderboard, in the Workbench style (version B). Both replace the current pages in `web/` and must fit a 1440×900 window with no page scroll.
 
 - **Design source:** the canvas [robocoder mockups](https://claude.ai/artifact/5LcyTepycsbbJEaYQokA9f), artboards “B: Workbench — Run” (`B_Home.dc.html`) and “B: Workbench — Leaderboard” (`B_Episode.dc.html`). The canvas is the visual reference; this doc is the spec.
-- **Repo:** [jdoseph/robocoder](https://github.com/jdoseph/robocoder). Current frontend lives in `web/` (`index.html`, `app.js`, `play.js`, `style.css`) and is documented in `docs/FRONTEND.md`.
+- **Repo:** [jdoseph/robocoder](https://github.com/jdoseph/robocoder). Current frontend lives in `web/` (`index.html`, `app.js`, `workbench.js`, `style.css`) and is documented in `docs/FRONTEND.md`.
 - **In scope:** the shared shell, the Run screen, the Leaderboard screen, their live and empty states, and wiring to existing data.
 - **Not in scope:** directions A and C on the canvas, the Playground screen, the phone layout, and any change to scoring or the harness.
 
