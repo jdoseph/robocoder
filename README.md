@@ -8,7 +8,11 @@ AI coding agents write the code that drives a robot. robocoder runs that code in
 
 ## Quickstart
 
-You need git, Python 3.12 or newer, and a browser. No GPU is needed. On Linux, also install [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`), which isolates the code that agents write.
+You need git, Python 3.12 or newer, and a browser. No GPU is needed. On Debian or Ubuntu, also install the graphics libraries and [bubblewrap](https://github.com/containers/bubblewrap), which isolates the agents and their code:
+
+```bash
+sudo apt-get install bubblewrap libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libopengl0
+```
 
 1. **Clone.**
 
@@ -36,17 +40,21 @@ You need git, Python 3.12 or newer, and a browser. No GPU is needed. On Linux, a
 
 5. **Run your first task with an agent.** Press **New run** and choose `cartpole_balance`, the easiest task. Then choose who writes the code:
    - An Anthropic or OpenAI model: pick the provider, then enter a model name and your API key.
-   - Claude Code or Antigravity: open **Advanced** and pick the agent. It must be installed and logged in on this computer.
+   - Claude Code or Antigravity: open **Advanced** and pick the agent. It must be installed and logged in on this computer. This needs bubblewrap, so it works on Linux only.
 
    Press **Start run**. This uses your API credit or your plan's quota.
 
-6. **Watch the episode.** The run page opens by itself. Each attempt shows a clip of the robot, the reason it failed, and the agent's code.
+   The run page opens by itself. It shows each attempt, whether it passed, and why it failed. Runs started in the browser have no video yet.
 
-7. **See the leaderboard.** Press **Leaderboard** at the top. It shows published results only. Runs you start in the browser are not added to it.
+6. **Watch an episode.** Open [this recorded run](http://127.0.0.1:8000/web/index.html?data=/results/archive/public-dev-2026-12-13/index.json#/run/a012a578) while the web app is running, and press play. Claude Code fails the first attempt and passes the second. Press **View code changes** to see what it fixed.
+
+7. **See the leaderboard.** Open <http://127.0.0.1:8000/web/index.html#/leaderboard>. It lists published results only, so it can be empty. Your own browser runs are not added to it.
 
 **If the install fails:** check `python3 --version`. A conda `base` environment often has an older Python. Run `conda deactivate`, install Python 3.12 (`brew install python@3.12` on macOS), delete `.venv` and repeat step 2.
 
-**If there are no clips:** robocoder uses `MUJOCO_GL=egl` on Linux and `MUJOCO_GL=cgl` on macOS to draw them. On macOS, try `MUJOCO_GL=glfw`. Runs are still graded without clips.
+**If Claude Code or Antigravity does not start:** bubblewrap is missing or blocked. Ubuntu 24.04 can block it with the setting `kernel.apparmor_restrict_unprivileged_userns`. A run with an API key works without bubblewrap.
+
+**If task previews have no pictures:** robocoder draws them with `MUJOCO_GL=egl` on Linux and `MUJOCO_GL=cgl` on macOS. On macOS, try `MUJOCO_GL=glfw`.
 
 ## Add a task
 
@@ -56,7 +64,7 @@ To add a built-in task in code, see [the task contract](docs/ARCHITECTURE.md#tas
 
 ## Add an agent or submit a run
 
-Any coding agent with a command line can be added with one small TOML file in `agents/`. Copy [agents/example.toml.disabled](agents/example.toml.disabled) and see [the adapter docs](docs/ARCHITECTURE.md#adapter-layer).
+Any coding agent with a command line can be added with one small TOML file in `agents/`. Copy [agents/example.toml.disabled](agents/example.toml.disabled) and see [the adapter docs](docs/ARCHITECTURE.md#adapter-layer). The web app does not list these agents yet, so start them with `robocoder run --agent <name>`.
 
 To share a result, open a pull request with your run. [docs/SUBMISSIONS.md](docs/SUBMISSIONS.md) has the steps.
 
