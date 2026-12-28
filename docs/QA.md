@@ -25,6 +25,20 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 - Cost, scripted agent, 3 seeds, median of 3 runs on an 8-core box without a GPU: `cartpole_balance` +1.2 s per attempt (0.2 to 1.4 s), `arm_reach` +1.5 s (0.2 to 1.7 s), `pick_place` +2.1 s (1.8 to 3.8 s). At most 46 frames of 320 x 240 are drawn per seed, so a longer episode does not draw more. A cartpole attempt takes about 270 KiB more disk until the run expires.
 - Known limits: a clip that is playing starts again when the page redraws for the next attempt of the same run. A clip is slower than real time for a short episode, as in `robocoder run`.
 
+## Flaky specs checked under load 2026-12-28 (lane flaky1228)
+
+Old against new under the same load: 1 or 2 cores of the box with 1 to 3 busy loops unless noted, no retries. For `docs-page` and `foreman3d`, old is the whole tree of `7d12be7`, the commit that failed in CI.
+
+| issue | cause | old | new |
+|---|---|---|---|
+| [#139](https://github.com/jdoseph/robocoder/issues/139) `viewer.spec.mjs` | `count()` does not wait, so it could read 0 before the `hashchange` render. The spec now waits for each run's exact number of attempts | 4 of 100 failed; 10 of 10 with that render held back 300 ms | 0 of 100; 0 of 10 |
+| [#115](https://github.com/jdoseph/robocoder/issues/115) `test_serve_spec.py` | the test client gave up after 5 s while the zero-action gate was simulating (now 60 s, commit `0e267f9`) | 7 of 7 runs failed | 0 of 7 |
+| [#119](https://github.com/jdoseph/robocoder/issues/119) and [#118](https://github.com/jdoseph/robocoder/issues/118) `docs-page.spec.mjs`, keyboard and 1280 px | the 3D foreman loading without a GPU (commit `860d161`) | 4 of 40 without busy loops, 0 of 36 with them | 0 of 80 without, 0 of 80 with 2 |
+| [#118](https://github.com/jdoseph/robocoder/issues/118) `foreman3d.spec.mjs`, drag | the same (commits `860d161`, `2a56646`, `ad1a9a1`) | 12 of 12 | 0 of 44 |
+
+- Not reproduced: `runs-drawer.spec.mjs` at 768 px ([#117](https://github.com/jdoseph/robocoder/issues/117), [#118](https://github.com/jdoseph/robocoder/issues/118)). The version that failed in CI passed 250 of 250 here while the old `foreman3d.spec.mjs` ran on the same 2 cores, the slowest in 1.6 s. In CI it failed twice on 2026-12-24, before the smaller light map (`b1d577e`), and in none of the 226 finished Playwright jobs from 2026-12-24 16:32 UTC to 2026-12-28. The light map is the likely cause, not a proven one.
+- The box itself stood still for 50 s and more during some runs. A batch with such a pause is not counted here, whatever it showed.
+
 ## Static file errors and dotfiles 2026-12-26 (lanes fix128, dotfiles)
 
 - `tests/test_serve_static_errors.py` ([#128](https://github.com/jdoseph/robocoder/issues/128), `robocoder serve`): 404 only for a missing or refused file, 403 without permission for the file or its directory, 500 for a symlink loop and other open errors. A refused path stays 404 when its file is unreadable.
