@@ -91,7 +91,6 @@ def test_honest_controller_has_complete_event_stream(tmp_path: Path) -> None:
 
 
 def test_reference_controllers_have_no_runtime_findings(tmp_path: Path) -> None:
-    from robocoder.tasks import TASKS
 
     root = Path(__file__).resolve().parents[1] / "robocoder" / "tasks"
     refs = sorted(root.glob("*/reference_controller.py"))

@@ -82,7 +82,6 @@ def test_provenance_records_flag_and_digest_covers_it(tmp_path):
 
 def test_legacy_provenance_digest_unchanged():
     from robocoder.types import Provenance
-    import dataclasses, json
     p = Provenance(model="m", model_source="configured", model_configured="m", cli_name="c", cli_version="1", max_attempts=1,
                    token_budget=None, cost_budget_usd=None, harness_version="0", harness_git_sha="a", harness_dirty=False,
                    python_version="3")

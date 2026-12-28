@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 from robocoder.agents.http_llm import HttpLlmAgent
 from robocoder.loop import solve
 from robocoder.tasks import get_task
@@ -31,7 +30,6 @@ def test_heldout_report_dir_is_scrubbed(tmp_path, monkeypatch):
     import shutil
     import robocoder.loop as loop
     from robocoder.agents.base import AgentCallResult
-    from robocoder.heldout import heldout_reports_dir
 
     real = loop.evaluate_heldout_scored
     seen = []

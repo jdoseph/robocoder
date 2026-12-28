@@ -1,7 +1,6 @@
 """Suite fix (#35)."""
 from __future__ import annotations
 
-import datetime as _datetime
 import fcntl
 import json
 import subprocess
@@ -9,8 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from robocoder import cli
-from robocoder.suite import job_key, job_lock_path, run_suite, state_path
+from robocoder.suite import run_suite, state_path
 
 SUITE = """
 max_attempts = 1

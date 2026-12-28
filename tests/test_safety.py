@@ -1,4 +1,3 @@
-import math
 import random
 from pathlib import Path
 
@@ -7,7 +6,7 @@ import pytest
 from robocoder.episode import evaluate, report_markdown
 from robocoder.safety import SafetyConfig, SafetyEnvelope, aggregate_safety, load_safety_config, task_safety_config
 from robocoder.tasks import get_task
-from robocoder.types import AttemptRecord, EpisodeReport, RunResult, SeedResult
+from robocoder.types import AttemptRecord, EpisodeReport, RunResult
 
 
 def effort(**kw) -> SafetyEnvelope:

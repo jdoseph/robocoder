@@ -7,7 +7,6 @@ import io
 from dataclasses import replace
 from pathlib import Path
 
-import pytest
 
 from robocoder.agents.scripted import ScriptedAgent
 from robocoder.leaderboard import (

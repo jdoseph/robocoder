@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 
 from robocoder.agents.base import AgentCallResult
 from robocoder.agents.http_llm import HttpLlmAgent

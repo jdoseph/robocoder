@@ -7,7 +7,6 @@ import pytest
 
 from robocoder.agents.scripted import ScriptedAgent
 from robocoder.cli import main as cli_main
-from robocoder.leaderboard import load_results
 from robocoder.types import RunResult
 
 SUITE = """
@@ -213,7 +212,7 @@ def test_malformed_state_records_tolerated(env, monkeypatch, capsys):
 
 
 def test_key_includes_attempts_round_and_out_dir_model(env, monkeypatch):
-    from robocoder.suite import job_key, load_suite
+    from robocoder.suite import job_key
     assert job_key("a", "m", "t", 0, 3, None) == "a/m/t/0/a3/public"
     assert job_key("a", "m", "t", 0, 3, "r1") == "a/m/t/0/a3/r1"
     (env / "m.toml").write_text('max_attempts=1\n[[job]]\nagent="scripted"\ntasks=["arm_reach"]\nmodel="m1"\n'

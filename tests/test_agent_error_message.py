@@ -47,7 +47,6 @@ def test_failure_message_in_record_and_feedback_is_redacted(tmp_path: Path) -> N
 def test_cli_prints_last_agent_error(capsys) -> None:
     from robocoder.cli import _print_result
     from robocoder.types import AgentErrorRecord, RunResult
-    import dataclasses
     run = object.__new__(RunResult)
     run.__dict__.update(solved=False, stopped_reason="agent_error", attempts_used=0, heldout_pass_rate=None,
                         heldout_mode=None, total_wall_seconds=1.0, leak_audit=None,

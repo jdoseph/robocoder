@@ -143,7 +143,6 @@ def test_rechained_heldout_verdict_checked_against_bundle_even_without_salt(solv
     """A forged held-out verdict must not read VERIFIED just because the salt is unavailable here."""
     run, res = clone(solved, tmp_path)
     last = run.attempts[-1]
-    from robocoder import chain as C
 
     b = json.loads(gzip.decompress((res / run.chain["attempts"][-1]["replay_file"]).read_bytes()))
     if not b.get("heldout"):

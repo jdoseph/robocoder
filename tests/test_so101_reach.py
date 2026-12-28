@@ -162,7 +162,6 @@ def test_observe_is_consistent_with_current_qpos() -> None:
 
 
 def test_task_hash_changes_with_mesh_and_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import robocoder.taskversion as tv
 
     import dataclasses
     import shutil

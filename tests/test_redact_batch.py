@@ -3,7 +3,7 @@ import json
 import pytest
 from robocoder.redact import redact, redact_obj, scrub_tree
 from robocoder.loop import _redact_report
-from robocoder.types import EpisodeReport, RunResult
+from robocoder.types import EpisodeReport
 
 
 def test_53_json_escaped_key_in_error_body():

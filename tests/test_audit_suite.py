@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-from robocoder import audit as audit_mod
 from robocoder.audit import AUDIT_DIR, load_entries, run_audit
 from robocoder.cli import main
 from robocoder.tasks import TASKS

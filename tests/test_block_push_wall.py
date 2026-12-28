@@ -14,7 +14,6 @@ import mujoco
 import numpy as np
 import pytest
 
-from robocoder.backend import MujocoBackend
 from robocoder.episode import evaluate, run_episode
 from robocoder.heldout import DEFAULT_HELDOUT, VISIBLE_SEEDS
 from robocoder.randomize import load_config

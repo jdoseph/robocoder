@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 import json
-import math
-from dataclasses import asdict, replace
+from dataclasses import replace
 from pathlib import Path
 from typing import Sequence
 
@@ -10,7 +9,6 @@ import pytest
 
 from robocoder import episode as episode_mod
 from robocoder import heldout as heldout_mod
-from robocoder import loop as loop_mod
 from robocoder import regrade as regrade_mod
 from robocoder.agents.base import AgentCallResult
 from robocoder.backend import FakeBackend
@@ -19,13 +17,11 @@ from robocoder.heldout import evaluate_heldout, evaluate_heldout_scored
 from robocoder.leaderboard import render_markdown, tables
 from robocoder.loop import save_result, solve
 from robocoder.regrade import regrade_results
-from robocoder.tasks import get_task
 from robocoder.types import (
     AttemptRecord,
     EpisodeReport,
     RunResult,
     Sample,
-    SeedResult,
     TaskSpec,
     Verdict,
 )

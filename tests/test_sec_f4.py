@@ -2,7 +2,6 @@ import os
 from robocoder.agents.base import AgentCallResult
 from robocoder.loop import solve
 from robocoder.tasks import get_task
-from robocoder.redact import scrub_tree
 
 
 def test_scrub_binary_readonly_symlink(tmp_path):

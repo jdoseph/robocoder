@@ -146,7 +146,6 @@ def test_starved_step_in_long_episode_is_not_a_step_timeout(tmp_path: Path) -> N
     import os
     import signal
     import threading
-    import time
 
     path = tmp_path / "controller.py"
     path.write_text(

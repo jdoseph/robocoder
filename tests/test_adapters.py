@@ -425,7 +425,6 @@ def test_end_to_end_configured_exit_code_and_pattern(env, tmp_path: Path) -> Non
 # ======================================================== review fixes (11)
 import shutil
 import subprocess
-import sys
 import time
 
 from robocoder.agents.base import run_cli_ex

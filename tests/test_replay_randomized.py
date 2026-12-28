@@ -1,6 +1,5 @@
 """Issue #15: replaying a domain-randomized (held-out) episode must verify bit-exact, not falsely diverge."""
 import dataclasses
-import shutil
 from pathlib import Path
 
 import pytest

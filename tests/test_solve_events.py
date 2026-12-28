@@ -91,7 +91,6 @@ def test_cancel_is_threaded_into_episodes_as_estop(tmp_path: Path, monkeypatch) 
 
 def test_cancel_before_eval_done_and_remaining_seeds_skipped(tmp_path: Path, monkeypatch) -> None:
     import robocoder.episode as episode
-    import robocoder.loop as loop
 
     cancel = threading.Event()
     ran: list = []

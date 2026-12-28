@@ -9,7 +9,7 @@ import pytest
 from robocoder.cli import main as cli_main
 from robocoder.loop import save_result
 from robocoder.tasks import get_task
-from robocoder.types import AttemptRecord, RunResult
+from robocoder.types import RunResult
 from tests.test_t3_regrade import _make_run
 
 

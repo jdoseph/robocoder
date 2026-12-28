@@ -13,7 +13,7 @@ import pytest
 from robocoder import cli
 from robocoder.cli import main as cli_main
 from robocoder.leaderboard import generate, load_results, tables, trials_table
-from robocoder.types import AttemptRecord, RunResult
+from robocoder.types import RunResult
 
 from tests.test_t7_mean_trials import _mk_run
 

@@ -1,7 +1,6 @@
 """Slice 2: check-term AST (D6), push goal on the block_push rig, compile() to a runnable TaskSpec."""
 
 import json
-from pathlib import Path
 
 import pytest
 

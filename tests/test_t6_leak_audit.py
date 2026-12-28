@@ -8,7 +8,7 @@ import pytest
 
 from robocoder import cli
 from robocoder.agents.base import AgentCallResult
-from robocoder.heldout import DEFAULT_HELDOUT, derive_heldout_seeds, resolve_heldout_config
+from robocoder.heldout import derive_heldout_seeds
 from robocoder.leakaudit import audit_workdir, scan_text, summarize_attempts
 from robocoder.leaderboard import tables
 from robocoder.loop import solve

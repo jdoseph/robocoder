@@ -2,7 +2,6 @@
 import json
 import time
 
-import pytest
 
 from robocoder import runs as runs_mod
 from tests.fake_llm import FakeTransport
