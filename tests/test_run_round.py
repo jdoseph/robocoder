@@ -55,21 +55,22 @@ def test_round_end_to_end_and_resume(tmp_path):
     assert len([f for f in (tmp_path / "results").glob("*.json") if f.name not in ("index.json", "gate.json")]) == 2
 
 
-def test_incomplete_row_does_not_fail_the_verify_step_but_a_tampered_row_does(tmp_path):
+def test_incomplete_row_does_not_fail_the_verify_step_but_a_tampered_row_does(tmp_path, monkeypatch):
     import json
     import shutil
-    assert _run(tmp_path).returncode == 0
+    _run(tmp_path)  # two graded rows; the reruns below use the real `verify` without the replay, whose hashes can differ between runs
+    _run_env(monkeypatch, FAKE_REAL_VERIFY="1", FAKE_SUITE_OUT="Summary: 0 solved, 2 unsolved, 0 incomplete\\n")
     res = tmp_path / "results"
     graded = sorted(f for f in res.glob("*.json") if f.name not in ("index.json", "gate.json"))
     row = ROOT / "tests" / "fixtures" / "round_r20261227" / "2026-12-27_claude_so101_stack_three_620172fad6104e81.json"
     shutil.copy(row, res)
-    p = _run(tmp_path)
+    p = _fake_run(tmp_path, rows=())
     assert p.returncode == 0, p.stdout + p.stderr
     assert "verified rows: 2/3 (1 incomplete, not ranked)" in p.stdout and "VERIFY FAILED" not in p.stdout
     d = json.loads(graded[0].read_text())
     d["chain"] = None
     graded[0].write_text(json.dumps(d))
-    p = _run(tmp_path)
+    p = _fake_run(tmp_path, rows=())
     assert p.returncode == 2, p.stdout + p.stderr
     assert f"VERIFY FAILED: {graded[0].name}" in p.stdout and "verified rows: 1/3 (1 incomplete, not ranked)" in p.stdout
 
@@ -111,7 +112,8 @@ if [[ "$1" == "-m" && "$2" == "robocoder.cli" ]]; then
       if [[ -n "${FAKE_SLEEPER:-}" ]]; then sleep 60 >/dev/null 2>&1 </dev/null & echo $! > "$FAKE_SLEEPER"; fi
       printf '%b' "${FAKE_SUITE_OUT:-}"; exit "${FAKE_SUITE_RC:-0}";;
     leaderboard) exit "${FAKE_LB_RC:-0}";;
-    verify) [[ "$(basename "$4")" == "${FAKE_BAD_ROW:-none}" ]] && exit 1; exit 0;;
+    verify) [[ -n "${FAKE_REAL_VERIFY:-}" ]] && exec "$REAL_PYTHON" "$@" --no-replay
+      [[ "$(basename "$4")" == "${FAKE_BAD_ROW:-none}" ]] && exit 1; exit 0;;
   esac
 fi
 exec "$REAL_PYTHON" "$@"
