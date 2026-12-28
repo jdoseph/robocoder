@@ -36,11 +36,10 @@ test("fixture run pages make no failed requests", async ({ page }) => {
   await page.goto(url + "#/details");
   await expect(page.locator("#leaderboard tbody tr")).toHaveCount(2);
 
-  for (const runId of ["fixture-claude-cartpole", "fixture-scripted-arm"]) {
+  // The attempt counts differ, so the right count also means that the run before is no longer on the page.
+  for (const [runId, count] of [["fixture-claude-cartpole", 2], ["fixture-scripted-arm", 3]]) {
     await page.goto(`${url}#/details/run/${runId}`);
-    const buttons = page.locator(".attempts button");
-    const count = await buttons.count();
-    expect(count).toBeGreaterThan(0);
+    await expect(page.locator(".attempts button")).toHaveCount(count);
     for (let i = 1; i <= count; i++) {
       await page.locator(`button[data-attempt="${i}"]`).click();
       const video = page.locator("video");
