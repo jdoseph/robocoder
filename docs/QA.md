@@ -490,3 +490,11 @@ Adversarial pass over today's features. Probes: forged rows through `verify` (ha
 - `tests/test_agent_failure_cause.py`: why an agent call failed. HTTP agents against fake provider answers (404 for the model `haiku`, 401, 403, no credit, 429, 500, 529, DNS failure, timeout, a reply without code) and fake CLIs (not logged in, unknown model, usage limit, no network, blocked host, timeout, not installed, unknown crash) each give the right cause, a next step and the raw text; no key is in the stored row, also one without a known shape; older rows load and keep their digest.
 - `tests/test_serve_runs.py`: the `attempt_finished` event carries the cause without the key; a start without a key is refused before any provider call.
 - `web/tests/agent-error.spec.mjs`: http-anthropic with the model `haiku` on `arm_reach` and `pick_place`, against `robocoder serve` with a provider that refuses the model or the key, at 1280 and 390 px: headline, next step, closed details that open by keyboard, and the reason next to "stopped early". Saved rows with, without and with a malformed cause.
+
+## Verify re-derives row fields 2026-12-28 (lane verify101)
+
+- `tests/test_verify_rederive.py` ([#101](https://github.com/jdoseph/robocoder/issues/101), [#105](https://github.com/jdoseph/robocoder/issues/105)): two real rows of round r20261228 (harness bf34d87) must stay `VERIFIED`. Forged copies of them must be `MISMATCH`: one test per field with the digest recomputed, hand edits of cost, tokens, jail and isolation, and bundles re-chained with fewer visible or held-out seeds.
+- The two rows in `tests/fixtures/round_r20261228_bf34d87/` are copies in which only `heldout_randomization` was set to null: it is private and not in the digest.
+- A regraded row whose earlier attempt failed only held-out seeds read `MISMATCH` before; it is `VERIFIED` now (same file).
+- Not caught: a recomputed digest over forged cost, tokens, jail, isolation or per-attempt leak audits. Nothing else records them; that needs a signature.
+- Open: [#140](https://github.com/jdoseph/robocoder/issues/140), a genuine row reads `MISMATCH` when the re-run trips the 0.5 s controller watchdog on a slower host.

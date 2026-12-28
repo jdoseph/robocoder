@@ -223,7 +223,9 @@ def _with_wall_timeout_seed(solved, tmp_path, steps=10, corrupt=False, stored_pa
         f.write_bytes(blob)
         ents.append({**{k: e[k] for k in ("attempt", "controller_sha256", "heldout_report_sha256", "replay_file", "truncation", "bytes")},
                      "report_sha256": b["report_sha256"], "replay_sha256": C.sha256_hex(blob)})
-    forged = replace(run, chain=C.build_chain(run.run_id, run.task_hash, ents, run.chain["result_sha256"]))
+    first = replace(run.attempts[0], failure_reasons=sorted({*run.attempts[0].failure_reasons, reason}))
+    run = replace(run, attempts=[first, *run.attempts[1:]])
+    forged = replace(run, chain=C.build_chain(run.run_id, run.task_hash, ents, C.result_digest(run)))
     assert C.verify_chain(forged, res) == []
     return forged, res
 

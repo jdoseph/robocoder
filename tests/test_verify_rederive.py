@@ -163,3 +163,19 @@ def test_rechained_heldout_subset_is_mismatch(tmp_path):
     run = seal(last(run, heldout_total=3))
     rep = verify_result(run, tmp_path / "r", replay=False)
     assert rep.status == "MISMATCH" and any("held-out seeds" in p for p in rep.problems)
+
+
+def test_regraded_row_with_a_heldout_failure_still_verifies(tmp_path, monkeypatch):
+    """The first attempt passed the visible seeds and failed held-out ones; its bundle report alone looks like a pass."""
+    from robocoder import taskversion
+
+    run = load(HELDOUT_FAIL)
+    if task_hash(get_task(run.task)) != run.task_hash:
+        pytest.skip("arm_reach changed since the round")
+    real = taskversion.task_hash
+    monkeypatch.setattr(taskversion, "task_hash", lambda t: real(t) + "-v2")  # simulated rule change
+    new = replace(run, task_hash=run.task_hash + "-v2")
+    entry = {"previous": {k: getattr(run, k) for k in C.REGRADE_FIELDS}, "new": {k: getattr(new, k) for k in C.REGRADE_FIELDS}}
+    sealed, chain = C.rechain_regrade(run, new, entry)
+    rep = verify_result(replace(new, chain=chain, regrades=[sealed]), ROWS)
+    assert rep.status == "VERIFIED", rep.problems
