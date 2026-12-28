@@ -36,7 +36,6 @@ from robocoder.verify import verify_result
 
 SUBMISSIONS_DIR = "submissions"
 RESULT_FILENAME = "result.json"
-VERDICT_FILENAME = "verdict.json"
 VERDICT_SCHEMA_VERSION = 1
 
 STATUS_VERIFIED = "VERIFIED"
@@ -122,10 +121,6 @@ class SubmissionVerdict:
     seeds_replayed: int = 0
     verified_at: str = ""
     schema_version: int = VERDICT_SCHEMA_VERSION
-
-    @property
-    def is_verified(self) -> bool:
-        return self.status == STATUS_VERIFIED and not self.reasons
 
     def to_dict(self) -> dict[str, Any]:
         return {

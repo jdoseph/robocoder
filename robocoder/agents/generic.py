@@ -486,7 +486,6 @@ class GenericAgent:
 
     def limit_text(self, log: str) -> str:
         return limit_scan_text(self.config.usage_format, log)
-        self.detected_model: str | None = None  # what the CLI itself reported; saved as RunResult.reported_model, label stays `model`
 
     def _sub(self, text: str, values: dict[str, str]) -> str:
         return _PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), text)

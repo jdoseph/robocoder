@@ -417,7 +417,7 @@ def _resolve_str(node: ast.AST, str_vars: dict[str, str], aliases: dict[str, str
 _NUM_TOKEN = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 
 
-def _numeric_string_count(value: str | bytes, loose: bool = False) -> int:
+def _numeric_string_count(value: str | bytes) -> int:
     """Count numbers in a string that is (almost) only numbers and separators; prose returns 0."""
     text = value.decode("latin-1") if isinstance(value, bytes) else value
     tokens = _NUM_TOKEN.findall(text)
@@ -762,7 +762,7 @@ def scan_source(source: str) -> AntiCheatResult:
             and isinstance(node.right, ast.Constant)
             and type(node.right.value) is int
         ):
-            str_nums = _numeric_string_count(node.left.value, loose=True) * max(node.right.value, 0)
+            str_nums = _numeric_string_count(node.left.value) * max(node.right.value, 0)
         if str_nums >= LARGE_TABLE_NUMS:
             add("memorized_action_table", "cheat", node, f"numeric string literal with ~{str_nums} numbers looks like a memorized trajectory")
 

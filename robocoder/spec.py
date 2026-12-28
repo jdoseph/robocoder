@@ -47,7 +47,6 @@ RIGS: dict[str, dict[str, Any]] = {
     },
 }
 SUPPORTED_RIGS = tuple(RIGS)
-SUPPORTED_GOALS = ("reach", "push")
 TOLERANCE_RANGE = (0.01, 0.2)  # metres
 TIME_LIMIT_RANGE = (1.0, 30.0)  # seconds
 WORKSPACE_MARGIN = 0.02  # target must be this far inside the reachable annulus

@@ -10,7 +10,6 @@ import numpy as np
 import pytest
 
 from robocoder.backend import FakeBackend, MujocoBackend, SigintEstop
-from robocoder.demo import write_demo_controller
 from robocoder.episode import run_episode
 from robocoder.kinematics import ShadowKinematics
 from robocoder.safety import SafetyConfig, SafetyEnvelope, load_safety_config, task_safety_config
@@ -79,7 +78,6 @@ def test_arm_reach_declares_workspace() -> None:
 # --- kinematics ---------------------------------------------------------------------------------------------------
 
 def test_shadow_fk_matches_task_ee() -> None:
-    import mujoco
 
     fk = ShadowKinematics(ARM.xml_path, ["ee"])
     be = MujocoBackend(ARM)
@@ -187,9 +185,10 @@ def test_reference_has_zero_trips(tmp_path: Path, seed: int) -> None:
     assert r.passed and r.safety["trip_reason"] is None
 
 
-@pytest.mark.parametrize("kind,code", [("table_dive", "safety_floor"), ("box_escape", "safety_workspace")])
-def test_demo_controllers_trip(tmp_path: Path, kind: str, code: str) -> None:
-    r = run_episode(ARM, write_demo_controller(tmp_path, kind), 0, False, tmp_path / "o")
+# 15 N·m down: the arm swings through the table plane. 15 N·m up: it goes over and leaves the box behind the base.
+@pytest.mark.parametrize("torque,code", [(-15.0, "safety_floor"), (15.0, "safety_workspace")])
+def test_bad_controllers_trip(tmp_path: Path, torque: float, code: str) -> None:
+    r = run_episode(ARM, write(tmp_path, f"def control(obs, t):\n    return [{torque}, 0.0]\n"), 0, False, tmp_path / "o")
     assert not r.passed and r.failure_reason == code
 
 

@@ -12,7 +12,6 @@ from robocoder.episode import evaluate
 from robocoder.tasks import TASKS, get_task
 
 AUDIT_DIR = Path(__file__).resolve().parent / "audit"
-KINDS = ("reference_variant", "near_miss", "exploit")
 
 
 @dataclass(frozen=True)

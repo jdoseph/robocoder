@@ -306,7 +306,7 @@ def feedback_note(failed: int, total: int) -> str:
 
 
 def overfit_arm_reach_source(task: TaskSpec) -> str:
-    """Demo controller for the tests and the feature video: memorizes the visible targets.
+    """Demo controller for the tests: memorizes the visible targets.
 
     On a visible seed it behaves like the reference; on any other target it outputs zero torque.
     """

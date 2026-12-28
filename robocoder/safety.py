@@ -16,7 +16,6 @@ from typing import Any, Callable, Mapping, Sequence
 NONFINITE, JOINT_LIMIT, VEL_LIMIT = "safety_nonfinite", "safety_joint_limit", "safety_vel_limit"
 WATCHDOG, ESTOP, SUSTAINED = "safety_watchdog", "safety_estop", "safety_sustained_clamp"
 WORKSPACE, FLOOR = "safety_workspace", "safety_floor"
-TRIP_CODES = (NONFINITE, JOINT_LIMIT, VEL_LIMIT, WATCHDOG, ESTOP, SUSTAINED, WORKSPACE, FLOOR)
 
 _EFFORT_ONLY = ("torque_max", "max_action_delta")
 _POSITION_ONLY = ("q_min", "q_max", "max_relative_target")

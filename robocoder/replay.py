@@ -35,7 +35,6 @@ from robocoder.types import EpisodeReport, Sample
 CHECK_NAME = "replay_check.json"
 DEFAULT_TOLERANCE = 1e-9
 MAX_LATENCY_STEPS = 1000
-STATUSES = ("verified", "diverged", "no_replay_data", "task_changed")
 
 
 @dataclass
