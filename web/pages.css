@@ -754,7 +754,7 @@ h1[tabindex="-1"]:not(.kbd-focus):focus {
   }
 }
 
-/* New run (#/new): Advanced. The base form styles are in style.css. */
+/* New run (#/new). The base form styles are in style.css. */
 #nr-advanced > summary {
   min-height: 44px;
   align-content: center;
@@ -763,13 +763,38 @@ h1[tabindex="-1"]:not(.kbd-focus):focus {
   cursor: pointer;
 }
 
-#nr-advanced > label:not(:first-of-type) {
-  margin-top: 14px;
+#newrun #newrun-form {
+  gap: 20px;
+}
+
+#newrun-form .wf-field label {
+  min-height: 24px; /* a click on it goes to the field */
+}
+
+#newrun-form .wf-field .hint {
+  margin-bottom: 4px; /* clear of the focus ring */
+}
+
+#newrun-form .wf-field[hidden] {
+  display: none;
+}
+
+#nr-attempts,
+#nr-trials {
+  width: 96px; /* as wide as the number it takes */
+}
+
+#nr-advanced > .wf-field {
+  margin-top: 8px;
+}
+
+#nr-advanced > .wf-field + .wf-field {
+  margin-top: 20px;
 }
 
 #nr-advanced fieldset {
   min-width: 0;
-  margin: 14px 0 0;
+  margin: 20px 0 0;
   padding: 4px 12px;
   border: 1.5px solid var(--control-border);
   border-radius: 8px;

@@ -274,7 +274,8 @@ test("robocoder serve: a run with 2 trials from the form, on the run page, after
     });
     await page.goto(`${origin}${DATA}#/new`);
     await page.locator("#nr-task").selectOption("cartpole_balance");
-    await page.locator("#nr-model").fill("claude-test-1");
+    await page.locator("#nr-model").selectOption({ label: "Another model" });
+    await page.locator("#nr-model-other").fill("claude-test-1");
     await page.locator("#nr-key").fill(KEY);
     await page.locator("#nr-attempts").fill("2");
     await page.locator("#nr-advanced > summary").click();

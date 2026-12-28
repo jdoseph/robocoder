@@ -108,6 +108,14 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 - A fresh install has no `results/index.json`: a 404 for that default file counts as no runs, on both servers, and the header says "no results/index.json" (`web/app.js`, `tests/no-results.spec.mjs`). Bad JSON, any other status, no answer, and a 404 for an explicit `?data=` show "Could not load results" on every page. Both servers answer 403 for a file without read permission and 500 for other errors than a missing file, so those cases do not read as no runs.
 - Spec `tests/start.spec.mjs` (real server; the whole path at 1440 and 390 px by keyboard, refusals, reload and Stop).
 
+### New run form (`#/new`, `web/pages/new.js`)
+
+- One column. Each field has its label above it, then a hint where one helps, then the control, all joined with `for` and `aria-describedby`. The styles are the `.wf-field` ones in `web/pages.css`.
+- Model is a list of the models of the chosen provider, or of the CLI agent chosen in Advanced, with the default first and preselected. Another provider or agent brings its own list and default. The lists come from `models` in `GET /api/session`, and their only source is `MODELS` in `robocoder/agents/models.py`: change models there, not in the page.
+- "Another model" at the end of the list shows a Model id field, because the server accepts any well-formed id and models come out faster than this list changes. A CLI agent left on its default sends no `model`.
+- Errors are checked on Start run and shown in plain words under their field. The first bad field gets the focus, and Advanced opens if it is in there. Only with two or more errors is there also a summary at the top, with a link to each field.
+- Spec `tests/new-run-models.spec.mjs` (fake API with made-up models; one test on a real server) and `tests/new-run.spec.mjs`.
+
 ### New run with the server's key (`#/new`, `web/pages/new.js`)
 
 - Under `robocoder serve --use-env-keys`, the key field is optional for each provider that `GET /api/session` marks `true` in `env_keys`, and the form says that the run uses the server's key. With an empty field no `X-Api-Key` header is sent; a key typed in the form is sent and wins. The page only gets booleans, never a key.

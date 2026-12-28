@@ -22,7 +22,8 @@ const KEY = "sk-ant-test-0123456789abcdefghij";
 const fill = async (page, attempts) => {
   await page.locator("#nr-task").selectOption("cartpole_balance");
   await page.locator("#nr-provider").selectOption("anthropic");
-  await page.locator("#nr-model").fill("claude-test-1");
+  await page.locator("#nr-model").selectOption({ label: "Another model" });
+  await page.locator("#nr-model-other").fill("claude-test-1");
   await page.locator("#nr-attempts").fill(String(attempts));
   await page.locator("#nr-key").fill(KEY);
 };

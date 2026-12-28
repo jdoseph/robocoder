@@ -29,7 +29,7 @@ test("a provider with a server key needs no key in the form, and none is sent", 
   await expect(key(page)).not.toHaveAttribute("required");
   await expect(key(page)).toBeEnabled();
   await expect(page.locator("#nr-agent option").first()).toHaveText("The provider above, with the server's key");
-  await page.locator("#nr-model").fill("m1");
+  await page.locator("#nr-model-other").fill("m1");
   await start(page).click();
   await expect(page).toHaveURL(/#\/run\/live$/);
   expect(api.sent).toEqual([{ body: { task_id: "arm_reach", provider: "anthropic", model: "m1", max_attempts: 5 }, key: undefined }]);
@@ -37,7 +37,7 @@ test("a provider with a server key needs no key in the form, and none is sent", 
 
 test("a key typed in the form is sent and wins over the server's", async ({ page }) => {
   const api = await open(page, { anthropic: true, openai: false });
-  await page.locator("#nr-model").fill("m1");
+  await page.locator("#nr-model-other").fill("m1");
   await key(page).fill(KEY);
   await expect(page.locator("#nr-agent option").first()).toHaveText("The provider above, with your API key");
   await start(page).click();
@@ -50,9 +50,9 @@ test("a provider without a server key still needs one, also after changing the p
   await page.locator("#nr-provider").selectOption("openai");
   await expect(form(page)).not.toContainText(HINT);
   await expect(key(page)).toHaveAttribute("required");
-  await page.locator("#nr-model").fill("m1");
+  await page.locator("#nr-model-other").fill("m1");
   await start(page).click();
-  await expect(page.locator(".wf-error-summary")).toContainText("Enter your API key.");
+  await expect(page.locator("#nr-key-error")).toHaveText("Enter your API key.");
   expect(api.sent).toEqual([]);
   await page.locator("#nr-provider").selectOption("anthropic");
   await expect(form(page)).toContainText(HINT);
@@ -68,9 +68,9 @@ for (const [name, env] of [["no env_keys (an older server)", undefined], ["env_k
     await expect(form(page)).not.toContainText(HINT);
     await expect(form(page)).toContainText("Kept in this tab only and sent only in a request header.");
     await expect(key(page)).toHaveAttribute("required");
-    await page.locator("#nr-model").fill("m1");
+    await page.locator("#nr-model-other").fill("m1");
     await start(page).click();
-    await expect(page.locator(".wf-error-summary")).toContainText("Enter your API key.");
+    await expect(page.locator("#nr-key-error")).toHaveText("Enter your API key.");
     expect(api.sent).toEqual([]);
   });
 }
@@ -79,7 +79,7 @@ test("a server restarted without the flag: the form asks for the key instead of 
   const api = await open(page, { anthropic: true, openai: false });
   api.post = (r) => (r.request().headers()["x-csrf-token"] === "csrf-2" ? accept(r) : r.fulfill({ status: 403, json: { error: "forbidden" } }));
   api.session = { ...api.session, csrf: "csrf-2", env_keys: { anthropic: false, openai: false } };
-  await page.locator("#nr-model").fill("m1");
+  await page.locator("#nr-model-other").fill("m1");
   await start(page).click();
   await expect(form(page).getByRole("alert")).toHaveText("The server was restarted and has no key for anthropic now. Enter your API key, then try again.");
   await expect(key(page)).toHaveAttribute("required");

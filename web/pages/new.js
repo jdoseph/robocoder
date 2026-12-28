@@ -1,9 +1,11 @@
 // New run page (#/new), moved out of web/workbench.js (docs/WEB_FIRST.md W0c).
+// The models offered per provider and CLI agent come from the server (robocoder/agents/models.py).
 // Basic: task, provider, model, attempts, key. Advanced (W4b): the CLI agents, trials and more tasks, all with working defaults.
 import { NO_ANSWER, noAnswerPage, sessionInfo, startLive, withSession } from "../workbench.js";
 import { taskLabel } from "./session.js";
 import { errorSummary } from "./ui.js";
 
+const PROVIDERS = { anthropic: "Anthropic", openai: "OpenAI" };
 const CLI_AGENTS = { claude: "Claude Code (claude)", agy: "Antigravity CLI (agy)" };
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/; // MODEL_RE, MAX_ATTEMPTS and MAX_TRIALS in robocoder/runs.py
 const MAX = 8;
@@ -28,6 +30,15 @@ function show(ctx, params, stale, sess) {
     return;
   }
   const agent = params.get("agent") || "", task = params.get("task") || "";
+  // One field: label, hint, control, and errorSummary() puts its error under the control.
+  const field = (input, text, hint) => {
+    if (hint) {
+      hint.id = `${input.id}-hint`;
+      input.setAttribute("aria-describedby", hint.id);
+    }
+    return el("div", { class: "wf-field" }, el("label", { for: input.id }, text), hint, input);
+  };
+  const hintText = (text) => el("p", { class: "hint" }, text);
   const opt = (v, on, text = v) => el("option", { value: v, ...(on ? { selected: "" } : {}) }, text);
   const providers = Array.isArray(sess.providers) ? sess.providers.map(String) : [];
   const tasks = Array.isArray(sess.tasks) ? sess.tasks.map(String) : [];
@@ -35,8 +46,9 @@ function show(ctx, params, stale, sess) {
   const problems = errorSummary(); // in the page only while it shows, so the form never holds two alerts
   const f = {
     task: el("select", { id: "nr-task", name: "task" }, ...tasks.map((t) => opt(t, t === task, taskLabel(t)))),
-    provider: el("select", { id: "nr-provider", name: "provider" }, ...providers.map((p) => opt(p, p === agent))),
-    model: el("input", { id: "nr-model", name: "model", type: "text", autocomplete: "off", spellcheck: "false" }),
+    provider: el("select", { id: "nr-provider", name: "provider" }, ...providers.map((p) => opt(p, p === agent, PROVIDERS[p] || p))),
+    model: el("select", { id: "nr-model", name: "model" }),
+    other: el("input", { id: "nr-model-other", name: "model-other", type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", required: "" }),
     attempts: el("input", { id: "nr-attempts", name: "attempts", type: "number", min: "1", max: String(MAX), value: "5" }),
     key: el("input", { id: "nr-key", name: "key", type: "password", autocomplete: "off" }),
     agent: el("select", { id: "nr-agent", name: "agent" }, el("option", { value: "" }, "The provider above, with your API key"),
@@ -44,7 +56,19 @@ function show(ctx, params, stale, sess) {
     trials: el("input", { id: "nr-trials", name: "trials", type: "number", min: "1", max: String(MAX), value: "1" }),
   };
   const more = (tasks.length > 1 ? tasks : []).map((t) => el("input", { type: "checkbox", name: "more", value: t }));
-  const modelLabel = el("span", {}), keyHint = el("span", { class: "hint" });
+  const keyHint = hintText(""), otherHint = hintText("");
+  const otherField = field(f.other, "Model id", otherHint);
+  let example = ""; // a real id from the list, for the hint and the errors of the field above
+  const fillModels = () => {
+    const list = sess.models?.[f.agent.value || f.provider.value], models = Array.isArray(list) ? list : [];
+    f.model.replaceChildren(...models.map((m, i) => opt(m.id, i === 0, i === 0 ? `${m.label} (default)` : m.label)), opt("", !models.length, "Another model"));
+    f.other.value = "";
+    const real = models.find((m) => m.id !== "default");
+    example = real ? `, for example ${real.id}` : "";
+    otherHint.textContent = `As ${f.agent.value || PROVIDERS[f.provider.value] || "the provider"} writes it${example}.`;
+  };
+  // "" when the CLI agent is to use its own default
+  const modelId = () => (f.model.value === "" ? f.other.value.trim() : f.model.value === "default" ? "" : f.model.value);
   const plan = el("p", { class: "hint", id: "nr-plan", role: "status" });
   const chosen = () => [f.task.value, ...more.filter((c) => c.checked && c.value !== f.task.value).map((c) => c.value)];
   // Providers the server has a key for (robocoder serve --use-env-keys): booleans only, the key itself never comes here.
@@ -55,10 +79,9 @@ function show(ctx, params, stale, sess) {
   const sync = () => {
     const cli = f.agent.value;
     f.provider.disabled = f.key.disabled = Boolean(cli);
-    f.model.required = !cli; // announced only: check() reports what is missing
-    f.key.required = !cli && !serverKey();
+    otherField.hidden = f.model.value !== "";
+    f.key.required = !cli && !serverKey(); // announced only: check() reports what is missing
     f.agent.options[0].textContent = `The provider above, with ${serverKey() && !f.key.value ? "the server's key" : "your API key"}`;
-    modelLabel.textContent = cli ? "Model (optional)" : "Model";
     keyHint.textContent = cli ? `Not needed: ${cli} uses its own login on this computer.`
       : (serverKey() ? "Optional: without a key here, the run uses the server's key. A key you enter is kept" : "Kept") + " in this tab only and sent only in a request header. Never saved or shown again.";
     for (const c of more) c.parentElement.hidden = c.value === f.task.value; // the main task always runs
@@ -69,19 +92,22 @@ function show(ctx, params, stale, sess) {
   };
 
   const check = () => {
-    const cli = f.agent.value, model = f.model.value.trim(), items = [];
+    const cli = f.agent.value, model = modelId(), items = [];
     const bad = (input, message) => items.push({ fieldId: input.id, message });
-    if (!model && !cli) bad(f.model, "Enter a model name.");
-    else if (model && !MODEL_RE.test(model)) bad(f.model, "Model: use up to 64 letters, digits and . _ : / - and start with a letter or digit.");
-    if (!inRange(f.attempts)) bad(f.attempts, `Attempts: enter a whole number from 1 to ${MAX}.`);
+    if (f.model.value === "" && !MODEL_RE.test(model)) {
+      bad(f.other, !model ? `Enter a model id${example}.`
+        : /\s/.test(model) ? `A model id has no spaces. Enter it as the provider writes it${example}.`
+          : `This is not a model id. Copy it from the provider's list of models${example}.`);
+    }
+    if (!inRange(f.attempts)) bad(f.attempts, `Enter a number of attempts from 1 to ${MAX}.`);
     if (!cli && !f.key.value && !serverKey()) bad(f.key, "Enter your API key.");
-    if (!inRange(f.trials)) bad(f.trials, `Trials: enter a whole number from 1 to ${MAX}.`);
+    if (!inRange(f.trials)) bad(f.trials, `Enter a number of trials from 1 to ${MAX}.`);
     return items;
   };
 
   // Only what differs from the server's defaults is added, so a run of one task with a key is the same request as ever.
   const request = () => {
-    const names = chosen(), cli = f.agent.value, model = f.model.value.trim(), trials = f.trials.valueAsNumber;
+    const names = chosen(), cli = f.agent.value, model = modelId(), trials = f.trials.valueAsNumber;
     return {
       ...(names.length > 1 ? { tasks: names } : { task_id: names[0] }),
       ...(trials > 1 ? { trials } : {}),
@@ -110,27 +136,36 @@ function show(ctx, params, stale, sess) {
   };
 
   const advanced = el("details", { id: "nr-advanced", ...(CLI_AGENTS[agent] ? { open: "" } : {}) }, el("summary", {}, "Advanced"),
-    el("label", {}, "Agent", f.agent, el("span", { class: "hint" }, "claude and agy must be installed and logged in on this computer.")),
-    el("label", {}, "Trials per task", f.trials),
+    field(f.agent, "Agent", hintText("claude and agy must be installed and logged in on this computer. The Model list above follows this choice.")),
+    field(f.trials, "Trials per task", hintText(`How often each task is run from the start, from 1 to ${MAX}.`)),
     more.length ? el("fieldset", {}, el("legend", {}, "Also run these tasks"), ...more.map((c) => el("label", {}, c, taskLabel(c.value)))) : null);
   const submit = el("button", { type: "submit", class: "btn primary", id: "nr-start" }, "Start run");
   const title = head(el, "New run");
   const form = el("form", { id: "newrun-form", novalidate: "" }, title,
-    el("label", {}, "Task", f.task), el("label", {}, "Provider", f.provider), el("label", {}, modelLabel, f.model), el("label", {}, "Attempts", f.attempts),
-    el("label", {}, "API key", f.key, keyHint), advanced, plan, err, submit);
-  form.addEventListener("input", sync);
+    field(f.task, "Task"), field(f.provider, "Provider"), field(f.model, "Model"), otherField,
+    field(f.attempts, "Attempts", hintText(`How often the model may try to solve the task, from 1 to ${MAX}.`)),
+    field(f.key, "API key", keyHint), advanced, plan, err, submit);
+  const clearProblems = () => {
+    problems.clearErrors();
+    problems.remove();
+  };
+  form.addEventListener("input", (e) => {
+    if (e.target === f.provider || e.target === f.agent) fillModels();
+    if ([f.provider, f.agent, f.model].includes(e.target)) clearProblems(); // they were about another choice
+    sync();
+  });
   let busy = false; // not `disabled`, which would drop keyboard focus
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (busy) return;
     err.hidden = true;
-    problems.clearErrors();
-    problems.remove();
+    clearProblems();
     const items = check();
     if (items.length) {
       if (items.some((i) => i.fieldId === "nr-trials")) advanced.open = true;
-      title.after(problems);
-      problems.setErrors(items);
+      if (items.length > 1) title.after(problems); // a single error is only shown beside its field
+      problems.setErrors(items, { focus: false });
+      document.getElementById(items[0].fieldId).focus();
       return;
     }
     busy = true;
@@ -146,6 +181,7 @@ function show(ctx, params, stale, sess) {
       busy = false;
     }
   });
+  fillModels();
   sync();
   ctx.app.replaceChildren(el("section", { class: "card", id: "newrun" }, form));
 }

@@ -14,6 +14,7 @@ from typing import Callable
 
 from robocoder import menagerie_catalog as catalog
 from robocoder import spec as sp
+from robocoder.agents.models import default_model
 from robocoder.menagerie import MenagerieStore
 from robocoder.redact import redact
 from robocoder.spec import CustomTaskSpec, SpecError, render_english, spec_hash, validate_gate
@@ -21,8 +22,8 @@ from robocoder.spec import CustomTaskSpec, SpecError, render_english, spec_hash,
 MAX_GOAL_CHARS = 1000
 MAX_REPAIRS = 2
 MAX_ERROR_CHARS = 300
-DEFAULT_MODELS = {"anthropic": "claude-sonnet-5-5", "openai": "gpt-5"}
 KEY_ENV = (("anthropic", "ANTHROPIC_API_KEY"), ("openai", "OPENAI_API_KEY"))
+DEFAULT_MODELS = {provider: default_model(provider) for provider, _ in KEY_ENV}
 
 SYSTEM = """You translate a robot task goal into ONE JSON object and reply with only that object (no prose).
 Schema (unknown keys are rejected):

@@ -3,6 +3,8 @@ import { test, expect } from "@playwright/test";
 
 const at = (hash) => `/web/index.html?data=${encodeURIComponent("/web/fixtures/workbench.json")}${hash}`;
 const TASKS = ["cartpole_balance", "arm_reach", "block_push"];
+// A CLI agent has a default model. The providers have no list here, so the form shows the model id field (new-run-models.spec.mjs has lists).
+const MODELS = { claude: [{ id: "default", label: "Default" }, { id: "opus", label: "Opus" }], agy: [{ id: "default", label: "Default" }] };
 const ID = "a".repeat(48);
 const KEY = "sk-ant-test-0123456789abcdefghij";
 const accept = (r) => r.fulfill({ status: 202, json: { run_id: ID, cancel_token: "tok" } });
@@ -12,7 +14,7 @@ const forbid = (r) => r.fulfill({ status: 403, json: { error: "forbidden" } });
 async function open(page, { post = accept, hash = "#/new", tasks = TASKS, loopback = true } = {}) {
   const api = { post, csrf: "csrf-1", sent: [], errs: [] };
   page.on("pageerror", (e) => api.errs.push(String(e)));
-  await page.route("**/api/session", (r) => r.fulfill({ json: { csrf: api.csrf, tasks, providers: ["anthropic", "openai"], capabilities: { loopback } } }));
+  await page.route("**/api/session", (r) => r.fulfill({ json: { csrf: api.csrf, tasks, providers: ["anthropic", "openai"], capabilities: { loopback }, models: MODELS } }));
   await page.route("**/api/runs", (r) => {
     const h = r.request().headers();
     api.sent.push({ body: r.request().postDataJSON(), key: h["x-api-key"], csrf: h["x-csrf-token"] });
@@ -44,7 +46,7 @@ test("the basic form keeps the single HTTP LLM request as it was; Advanced is cl
   await expect(page.locator("#nr-agent")).toHaveValue("");
   await expect(page.locator("#nr-attempts")).toHaveValue("5");
   await expect(page.locator("#nr-plan")).toBeHidden();
-  await page.locator("#nr-model").fill("claude-test-1");
+  await page.locator("#nr-model-other").fill("claude-test-1");
   await page.locator("#nr-key").fill(KEY);
   await start(page).click();
   await expect(page).toHaveURL(/#\/run\/live$/);
@@ -54,7 +56,7 @@ test("the basic form keeps the single HTTP LLM request as it was; Advanced is cl
 
 test("several tasks and trials are sent as a tasks list, and the form says how many runs that is", async ({ page }) => {
   const api = await open(page);
-  await page.locator("#nr-model").fill("m1");
+  await page.locator("#nr-model-other").fill("m1");
   await page.locator("#nr-key").fill(KEY);
   await advanced(page).click();
   const more = page.getByRole("group", { name: "Also run these tasks" });
@@ -93,7 +95,7 @@ test("going back from a CLI agent turns the key field on again; a model name is 
   const api = await open(page, { post: forbid });
   await advanced(page).click();
   await page.locator("#nr-agent").selectOption("claude");
-  await page.locator("#nr-model").fill("opus");
+  await page.locator("#nr-model").selectOption("opus");
   await start(page).click();
   await expect.poll(() => api.sent.length).toBe(1);
   expect(api.sent[0].body).toEqual({ task_id: "cartpole_balance", agent: "claude", model: "opus", max_attempts: 5 });
@@ -118,12 +120,12 @@ test("a server with one task shows the form without the list of more tasks", asy
   expect(api.errs).toEqual([]);
 });
 
-test("model and key are marked as required, unless a CLI agent does not need them", async ({ page }) => {
+test("the key is marked as required, unless a CLI agent does not need it", async ({ page }) => {
   await open(page);
-  for (const id of ["#nr-model", "#nr-key"]) await expect(page.locator(id)).toHaveAttribute("required");
+  await expect(page.locator("#nr-key")).toHaveAttribute("required");
   await advanced(page).click();
   await page.locator("#nr-agent").selectOption("claude");
-  for (const id of ["#nr-model", "#nr-key"]) await expect(page.locator(id)).not.toHaveAttribute("required");
+  await expect(page.locator("#nr-key")).not.toHaveAttribute("required");
 });
 
 test("a refused CLI run names the agent, not a provider", async ({ page }) => {
@@ -163,7 +165,7 @@ test("a 403 says that the run needs the local server, keeps the form, and it can
 
 test("a 403 for a plain run with a key is not called loopback-only", async ({ page }) => {
   await open(page, { post: forbid });
-  await page.locator("#nr-model").fill("m1");
+  await page.locator("#nr-model-other").fill("m1");
   await page.locator("#nr-key").fill(KEY);
   await start(page).click();
   await expect(alert(page)).toContainText("The server refused the run");
@@ -181,7 +183,7 @@ test("a 403 from a restarted server (new CSRF token) is sent again with the new 
 
 test("a server that does not answer is named, not a browser error text", async ({ page }) => {
   await open(page, { post: (r) => r.abort() });
-  await page.locator("#nr-model").fill("m1");
+  await page.locator("#nr-model-other").fill("m1");
   await page.locator("#nr-key").fill(KEY);
   await start(page).click();
   await expect(alert(page)).toHaveText("robocoder serve did not answer. Check that it is still running, then try again.");
@@ -191,20 +193,21 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   test.describe(`${viewport.width}px`, () => {
     test.use({ viewport });
 
-    test("the error summary takes focus and its links go to the bad fields (keyboard only)", async ({ page }) => {
+    test("the first bad field takes focus and the links of the error summary go to the bad fields (keyboard only)", async ({ page }) => {
       const api = await open(page);
       await advanced(page).click();
       await page.locator("#nr-trials").fill("9");
       await advanced(page).click(); // closed again: the bad field must still be reachable
       await page.locator("#nr-attempts").fill("");
-      await page.locator("#nr-model").fill("m1");
-      await page.locator("#nr-model").press("Enter");
+      await page.locator("#nr-model-other").fill("m1");
+      await page.locator("#nr-model-other").press("Enter");
       const box = page.locator(".wf-error-summary");
-      await expect(box).toBeFocused();
-      await expect(box.getByRole("link")).toHaveText(["Attempts: enter a whole number from 1 to 8.", "Enter your API key.", "Trials: enter a whole number from 1 to 8."]);
+      await expect(page.locator("#nr-attempts")).toBeFocused();
+      await box.getByRole("link").first().focus();
+      await expect(box.getByRole("link")).toHaveText(["Enter a number of attempts from 1 to 8.", "Enter your API key.", "Enter a number of trials from 1 to 8."]);
       await expect(page.locator("#nr-trials")).toHaveAttribute("aria-invalid", "true");
       await expect(page.locator("#nr-trials-error")).toBeVisible();
-      await tabTo(page, box.getByRole("link", { name: "Trials" }));
+      await tabTo(page, box.getByRole("link", { name: "trials" }));
       await page.keyboard.press("Enter");
       await expect(page.locator("#nr-trials")).toBeFocused();
       await expect(page.locator("#nr-trials")).toBeInViewport();
