@@ -215,3 +215,29 @@ def test_a_key_from_the_environment_is_redacted_even_without_a_known_shape(tmp_p
     [err] = run_agent(AgyAgent(timeout=20, jail="none", egress="off"), tmp_path, jail="none").agent_errors
     assert err.cause["kind"] == "auth" and "GEMINI_API_KEY" in err.cause["fix"]
     assert "AIzaCANARY" not in json.dumps(asdict(err))
+
+
+@pytest.mark.parametrize("cli,var", [("claude", "CLAUDE_CODE_OAUTH_TOKEN"), ("claude", "ANTHROPIC_AUTH_TOKEN"), ("agy", "GOOGLE_API_KEY"), ("agy", "AGY_AUTH_CODE")])
+def test_every_credential_a_cli_may_read_is_redacted(cli, var, tmp_path: Path, monkeypatch) -> None:
+    from robocoder.agents.agy import AgyAgent
+    monkeypatch.setenv(var, "opaqueCANARY0123456789")
+    fake_cli(tmp_path, monkeypatch, cli, f'echo "bad credential ${var}" >&2; exit 1')
+    agent = (ClaudeAgent if cli == "claude" else AgyAgent)(timeout=20, jail="none", egress="off")
+    [err] = run_agent(agent, tmp_path, jail="none").agent_errors
+    assert "bad credential [REDACTED]" in err.cause["detail"] and "opaqueCANARY" not in json.dumps(asdict(err))
+
+
+@pytest.mark.parametrize("text,kind", [
+    ("Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.", "auth"),
+    ("[404 Not Found] models/gemini-9 is not found for API version v1beta", "model"),
+])
+def test_more_cli_wordings(text, kind) -> None:
+    from robocoder.explain import explain_agent_error
+    assert explain_agent_error(ClaudeAgent(), "agent_failed", None, text)["kind"] == kind
+
+
+def test_a_finished_item_of_a_json_log_is_not_an_error_text() -> None:
+    from robocoder.agents.base import STDERR_MARK, agent_failure_summary
+    log = '{"type":"item.completed","status":"completed","result":"I looked at the rate limit code"}' + STDERR_MARK + "\nfetch failed"
+    assert agent_failure_summary(log) == "fetch failed"
+    assert agent_failure_summary('{"status":"ERROR","response":"no such model"}') == "no such model"  # agy

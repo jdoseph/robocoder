@@ -67,10 +67,10 @@ for (const width of [1280, 390]) for (const c of CASES) {
 const cause = { kind: "auth", headline: "claude is not logged in.", fix: "Run claude in a terminal and log in.", short: "the agent couldn't authenticate", detail: "exit code 1\nNot logged in" };
 const row = (err) => ({ run_id: "r1", agent: "claude", model: "default", task: "arm_reach", solved: false, attempts_used: 0, stopped_reason: "agent_error", started_at: "2026-12-28T00:00:00Z",
   attempts: [], agent_errors: [{ attempt: 1, reason: "agent_failed", message: "agent call failed: Not logged in", agent_seconds: 1, ...err }] });
-async function saved(page, err) {
+async function saved(page, err, over = {}) {
   const errs = [];
   page.on("pageerror", (e) => errs.push(String(e)));
-  await page.route("**/web/fixtures/agent-error.json", (r) => r.fulfill({ json: [row(err)] }));
+  await page.route("**/web/fixtures/agent-error.json", (r) => r.fulfill({ json: [{ ...row(err), ...over }] }));
   await page.goto(`/web/index.html?data=${encodeURIComponent("/web/fixtures/agent-error.json")}#/run/r1`);
   await expect(page.locator("#agent-error")).toBeVisible();
   return errs;
@@ -97,3 +97,9 @@ for (const [name, err] of [["without a cause", {}], ["with a malformed cause", {
     expect(errs).toEqual([]);
   });
 }
+
+test("a saved run that Stop ended does not blame an earlier agent error it recovered from", async ({ page }) => {
+  await saved(page, { cause }, { stopped_reason: "cancelled" });
+  await expect(page.locator("#agent-error")).not.toContainText(cause.headline);
+  await expect(page.locator("#runlist a[aria-current=true] .sub")).not.toContainText("authenticate");
+});

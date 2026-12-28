@@ -5,6 +5,7 @@ import threading
 
 import pytest
 
+from robocoder.agents.base import CliRun
 from robocoder.serve import make_server
 from tests.fake_llm import FakeTransport
 from tests.test_serve_runs import BODY, CANARY, DEMO, start_run, wait_done
@@ -15,7 +16,7 @@ FORBIDDEN = (403, {"error": "forbidden"})
 @pytest.fixture(params=["127.0.0.1", "0.0.0.0"])
 def srv(request, tmp_path, monkeypatch):
     for name in ("claude", "agy"):  # if the gate breaks, a test must not start the real CLI with the host's login
-        monkeypatch.setattr(f"robocoder.agents.{name}.run_cli", lambda *a, **k: (False, 0.0, "stub"))
+        monkeypatch.setattr(f"robocoder.agents.{name}.run_cli_ex", lambda *a, **k: CliRun(False, 0.0, "stub"))
     (tmp_path / "web").mkdir()
     s = make_server(root=tmp_path, host=request.param, port=0, allow_non_loopback=True, transport=FakeTransport())
     threading.Thread(target=s.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()

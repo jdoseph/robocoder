@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from typing import ClassVar
 
 from robocoder.egress import hosts_for
 from robocoder.agents.base import (
@@ -71,6 +72,7 @@ class AgyAgent:
     name: str = "agy"
     jail: str = "auto"
     egress: str = "allowlist"  # or "off" (--egress off)
+    env_allow: ClassVar[tuple[str, ...]] = AGY_ENV_ALLOW
 
     def limit_text(self, log: str) -> str:
         return agy_limit_text(log)

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from robocoder.agents.base import CliRun
 from robocoder.egress import DEFAULT_HOSTS
 from robocoder.runs import RunManager
 from tests.fake_llm import BAD, REF, FakeTransport
@@ -31,9 +32,9 @@ def cli_calls(monkeypatch):
     def run_cli(cmd, workdir, timeout, **kw):
         calls.append({"cmd": cmd, "timeout": timeout, **kw})
         (workdir / "controller.py").write_text(REF)
-        return True, 0.1, "{}"
-    monkeypatch.setattr("robocoder.agents.claude.run_cli", run_cli)
-    monkeypatch.setattr("robocoder.agents.agy.run_cli", run_cli)
+        return CliRun(True, 0.1, "{}", 0)
+    monkeypatch.setattr("robocoder.agents.claude.run_cli_ex", run_cli)
+    monkeypatch.setattr("robocoder.agents.agy.run_cli_ex", run_cli)
     return calls
 
 

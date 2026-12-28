@@ -187,8 +187,8 @@ _CAUSE_TEXT: tuple[tuple[str, re.Pattern[str]], ...] = tuple((kind, re.compile(r
     ("credit", r"credit balance|insufficient_quota|out of credits?|insufficient (?:credits?|funds|balance)"),
     ("auth", r"not logged in|not authenticated|log ?in (?:again|required|first)|please (?:run )?\W{0,2}/?log ?in|(?:invalid|incorrect|missing|no|expired) (?:x-)?api[ _-]?key"
              r"|api[ _-]?key (?:is )?(?:not valid|invalid|missing|not found|not set|required)|authentication[ _](?:error|failed|required)|unauthori[sz]ed"
-             r"|(?:error|status|http|code)\W{0,3}401\b|token (?:has |is )?expired"),
-    ("model", r"model_not_found|(?:unknown|invalid|unsupported) model\b|\bmodel\b[^\n]{0,80}(?:not found|not exist|not supported|not available|is not valid)|not_found_error[^\n]{0,60}model"),
+             r"|(?:error|status|http|code)\W{0,3}401\b|token (?:has |is )?expired|token could not be refreshed|sign in again"),
+    ("model", r"model_not_found|(?:unknown|invalid|unsupported) model\b|\bmodels?\b[^\n]{0,80}(?:not found|not exist|not supported|not available|is not valid)|not_found_error[^\n]{0,60}model"),
     ("usage_limit", r"rate[ _-]?limit|usage[ _-]?limit|weekly limit|\bquota\b|too many requests|resource[ _]exhausted|(?:error|status|http|code)\W{0,3}429\b"),
     ("network", r"ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ENETUNREACH|ETIMEDOUT|getaddrinfo|could not resolve|name resolution|name or service not known"
                 r"|network is unreachable|connection (?:refused|reset|error|timed out)|unable to connect|failed to connect|fetch failed|not in agent egress allowlist"),
@@ -196,11 +196,6 @@ _CAUSE_TEXT: tuple[tuple[str, re.Pattern[str]], ...] = tuple((kind, re.compile(r
 ))
 _HTTP_KINDS = {401: "auth", 403: "auth", 404: "model", 408: "outage", 429: "usage_limit"}
 _TEXT_HOST = re.compile(r"(?:ENOTFOUND|EAI_AGAIN|resolve host:?) +([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
-
-
-def agent_key_names(agent: Any) -> tuple[str, ...]:
-    """The API key variables a CLI agent may read (() for an HTTP agent: it holds its key itself)."""
-    return _BUILTIN_KEYS.get(str(getattr(agent, "name", ""))) or tuple(v for v in getattr(getattr(agent, "config", None), "env", ()) if v.endswith("_API_KEY"))
 
 
 def _cause_kind(reason: str, failure: Any, text: str) -> str:
@@ -222,7 +217,7 @@ def explain_agent_error(agent: Any, reason: str, failure: Any = None, text: str 
     http = _PROVIDERS.get(name)
     cfg = getattr(agent, "config", None)
     cli = str(getattr(cfg, "binary", "") or name)
-    keys = agent_key_names(agent)
+    keys = _BUILTIN_KEYS.get(name) or tuple(v for v in getattr(cfg, "env", ()) if v.endswith("_API_KEY"))
     who = http[0] if http else cli
     problem, status = getattr(failure, "problem", None), getattr(failure, "http_status", None)
     blocked = tuple(getattr(failure, "blocked_hosts", ()))

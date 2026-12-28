@@ -316,6 +316,16 @@ def _env_allowed(name: str, patterns: Sequence[str]) -> bool:
     return any(name.startswith(p[:-1]) if p.endswith("*") else name == p for p in patterns)
 
 
+_CREDENTIAL_NAME = re.compile(r"KEY|TOKEN|SECRET|AUTH|PASSWORD|CREDENTIAL|CODE\Z", re.IGNORECASE)
+
+
+def credential_values(agent: object) -> tuple[str, ...]:
+    """Values of the credential variables this CLI agent may read from the environment, to redact them from its log text:
+    many have no shape redact() knows. Values under 8 characters are flags, not credentials."""
+    allow = getattr(agent, "env_allow", ())
+    return tuple(v for k, v in os.environ.items() if len(v) >= 8 and _CREDENTIAL_NAME.search(k) and _env_allowed(k, allow))
+
+
 def filtered_env(env_allow: Sequence[str], workdir: Path, source: dict[str, str] | None = None) -> dict[str, str]:
     patterns = (*BASE_ENV_ALLOW, *env_allow)
     for p in patterns:
@@ -526,7 +536,8 @@ _CONTROL_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[
 
 def _document_error(doc: dict) -> str:
     """The error text of one JSON document of a CLI (claude is_error, codex error events, agy status), "" when it is not an error."""
-    failed = doc.get("is_error") or doc.get("error") or doc.get("type") == "error" or str(doc.get("status") or "SUCCESS").upper() != "SUCCESS"
+    status = "SUCCESS" if "type" in doc else str(doc.get("status") or "SUCCESS")  # agy; events of other CLIs have a type
+    failed = doc.get("is_error") or doc.get("error") or doc.get("type") == "error" or status.upper() != "SUCCESS"
     value = next((doc[k] for k in ("result", "error", "message", "response") if doc.get(k)), "") if failed else ""
     if isinstance(value, dict) and isinstance(value.get("message"), str):
         value = value["message"]

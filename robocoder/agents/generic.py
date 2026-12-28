@@ -482,6 +482,7 @@ class GenericAgent:
         self.jail = jail
         self.egress = egress
         self.limit_patterns = config.limit_patterns
+        self.env_allow = config.env
 
     def limit_text(self, log: str) -> str:
         return limit_scan_text(self.config.usage_format, log)

@@ -299,7 +299,8 @@ const nowAt = (l) => ({ ended: Boolean(l.ends[l.job]), attempt: Math.max(1, l.at
 // The number of the newest attempt of a run of one trial. Not the count: an attempt can start again, and old events can be lost.
 const lastNo = (r) => Math.max(1, r.attempts.at(-1)?.attempt ?? 1);
 // The cause of the agent error that ended a run of one trial.
-const lastCause = (v) => causeOf((v.saved ? v.saved.agent_errors : v.attempts)?.at(-1));
+// An earlier error that the agent recovered from is not the reason that Stop ended the run.
+const lastCause = (v) => (v.saved && !/^agent_/.test(v.saved.stopped_reason) ? null : causeOf((v.saved ? v.saved.agent_errors : v.attempts)?.at(-1)));
 const queueText = (v) => (v.position == null ? "starting" : `queued, position ${v.position}`);
 const upper = (s) => (/^trial \d+ of \d+$/.test(s) ? `T${s.slice(1)}` : s); // "Trial 1 of 2", but a task name stays as it is
 const label = (v) => (v.model && v.model !== "default" ? `${v.agent} (${v.model})` : v.agent);
@@ -520,7 +521,7 @@ function runScreen(ctx, id, params) {
     const errs = cur.saved.agent_errors || [];
     const e = errs[errs.length - 1];
     const why = ctx.REASON_LABELS[cur.saved.stopped_reason] || cur.saved.stopped_reason;
-    const c = causeOf(e);
+    const c = lastCause(cur);
     result.append(el("div", { class: "callout", id: "agent-error" }, ...(c ? errorText(el, cur.id, { ...c, detail: `${c.detail}\ncode: ${e.reason}` })
       : [el("strong", {}, `The agent stopped: ${why}. This is not a controller failure.`), el("code", {}, e ? e.message : "No error text was recorded.")]),
       el("p", {}, el("a", { class: "btn", href: newHref(cur.agent, cur.task) }, "Resume run"))));

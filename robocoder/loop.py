@@ -19,10 +19,10 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
 from robocoder import __version__
-from robocoder.agents.base import Agent, agent_failure_summary
+from robocoder.agents.base import Agent, agent_failure_summary, credential_values
 from robocoder.agents.generic import regex_problem
 from robocoder.episode import MAX_UNSOLVED_SCORE, evaluate, report_markdown
-from robocoder.explain import agent_key_names, attempt_summary, count_changed_lines, explain_agent_error, explain_attempt
+from robocoder.explain import attempt_summary, count_changed_lines, explain_agent_error, explain_attempt
 from robocoder.heldout import (
     MODE_PUBLIC_DEV,
     HeldoutConfig,
@@ -349,8 +349,7 @@ def solve(
     chain_bytes = 0
     chain_ok = True
     secrets = tuple(getattr(agent, "secrets", ()) or ())
-    # keys a CLI reads from the environment: some have no shape redact() knows, and error texts are stored and shown
-    log_secrets = (*secrets, *(v for v in map(os.environ.get, agent_key_names(agent)) if v))
+    log_secrets = (*secrets, *credential_values(agent))  # error texts are stored and shown
     memos: list[AttemptMemo] = []
     eval_notes: dict[int, str] = {}
     last_code = code
