@@ -166,8 +166,6 @@ def _check_derived(run: RunResult, results_dir: Path, rep: VerifyReport) -> None
 
 def _check_against_bundle(a: AttemptRecord, b: dict, rep: VerifyReport, *, regraded: bool) -> None:
     """The stored verdict of one attempt must follow from its bundle, which must cover the official seeds."""
-    import math
-
     from robocoder import heldout, loop
 
     tag, bad = f"attempt {a.attempt}", rep.problems.append
@@ -195,10 +193,14 @@ def _check_against_bundle(a: AttemptRecord, b: dict, rep: VerifyReport, *, regra
         if getattr(a, key) != want:
             bad(f"{tag}: row says {key}={getattr(a, key)} but the bundle records {want}")
     scores = [float(s["score"]) for s in seeds if s.get("score") is not None]
-    if ho is None and scores and not regraded:  # held-out scores are private, so only a visible-only score can be re-derived
-        want = min(loop.MAX_UNSOLVED_SCORE, max(0.0, sum(scores) / len(scores)))
-        if a.score is None or not math.isclose(a.score, want, abs_tol=1e-6):
-            bad(f"{tag}: row says score={a.score} but the bundle's visible seeds give {want:.6f}")
+    if scores and not regraded:
+        # The mean over all seeds. Held-out scores are private: each counts as 0 to 1, so they only bound it.
+        n = len(scores) + (total or 0)
+        low, high = (min(loop.MAX_UNSOLVED_SCORE, x / n) for x in (sum(scores), sum(scores) + (total or 0)))
+        if expect["passed"]:
+            low = high = 1.0
+        if a.score is None or not low - 1e-6 <= a.score <= high + 1e-6:
+            bad(f"{tag}: row says score={a.score} but the bundle allows {low:.6f} to {high:.6f}")
 
 
 def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
@@ -326,7 +328,7 @@ def _heldout(run: RunResult, task, results_dir: Path, rep: VerifyReport) -> None
         return
     cfg = resolve_heldout_config(round_id=run.heldout_round)
     if cfg.mode != "salted" or cfg.salt_fingerprint != run.heldout_salt_fingerprint:
-        rep.notes.append("held-out seeds not re-run: the row's salt is not available here (digests checked only)")
+        rep.notes.append("held-out seeds not re-run: the row's salt is not available here, so the held-out verdict is the bundle's own claim, not proven")
         return
     with tempfile.TemporaryDirectory(prefix="robocoder_verify_ho_") as tmp:
         ctrl = Path(tmp) / "controller.py"

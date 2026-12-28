@@ -179,3 +179,20 @@ def test_regraded_row_with_a_heldout_failure_still_verifies(tmp_path, monkeypatc
     sealed, chain = C.rechain_regrade(run, new, entry)
     rep = verify_result(replace(new, chain=chain, regrades=[sealed]), ROWS)
     assert rep.status == "VERIFIED", rep.problems
+
+
+@pytest.mark.parametrize("score", [0.1, 1.0, None])
+def test_resealed_score_of_an_attempt_that_failed_heldout_seeds_is_mismatch(score):
+    """The held-out part of this score is private, but 3 passed visible seeds of 13 bound it to [3/13, 0.99]."""
+    rep = verify_result(seal(first(load(HELDOUT_FAIL), score=score)), ROWS, replay=False)
+    assert rep.status == "MISMATCH" and any("score" in p for p in rep.problems)
+
+
+def test_note_says_a_heldout_verdict_is_not_proven_without_the_salt(monkeypatch):
+    from robocoder import heldout
+
+    monkeypatch.setattr(heldout, "resolve_heldout_config", lambda **kw: heldout.HeldoutConfig(mode="public-dev"))
+    run = load(VISIBLE_FAIL)
+    if task_hash(get_task(run.task)) != run.task_hash:
+        pytest.skip("arm_reach changed since the round")
+    assert any("not proven" in n for n in verify_result(run, ROWS).notes)
