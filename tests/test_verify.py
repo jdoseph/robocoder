@@ -308,3 +308,16 @@ def test_graded_row_stripped_to_look_incomplete_still_fails(solved, tmp_path):
                    stopped_reason="agent_error", agent_errors=errors)
     rep = verify_result(bare, res)  # its replay bundles are still there
     assert rep.status == "MISMATCH" and any("no hash chain" in p for p in rep.problems)
+
+
+def test_cli_looks_for_bundles_beside_the_row_before_calling_it_incomplete(solved, tmp_path, capsys):
+    run, res = clone(solved, tmp_path)
+    path = result_json(res)
+    d = json.loads(path.read_text())
+    d.update(chain=None, solved=False, score=None, attempts=[], attempts_used=0, heldout_passed=None, heldout_pass_rate=None,
+             stopped_reason="agent_error", agent_errors=json.loads(INCOMPLETE.read_text())["agent_errors"])
+    path.write_text(json.dumps(d))
+    other = tmp_path / "other"
+    (other / "replays").mkdir(parents=True)  # --results-dir (default: ./results) has bundles, but not those of this row
+    assert main(["verify", str(path), "--results-dir", str(other)]) == 2
+    assert "MISMATCH" in capsys.readouterr().out

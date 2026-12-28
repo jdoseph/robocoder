@@ -910,6 +910,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
         print(_shown(f"MISMATCH: {path}: not a readable result ({type(exc).__name__}: {exc})"), file=sys.stderr)
         return 2
     rep = verify_result(run, results_dir, replay=not args.no_replay)
+    if rep.incomplete and path.parent != results_dir:  # its bundles may be beside the file, not in --results-dir
+        rep = verify_result(run, path.parent, replay=not args.no_replay)
     if args.json:
         print(json.dumps({
             "run_id": run.run_id,
