@@ -10,18 +10,17 @@ Joseph Do picked the design on 2026-12-19. The tone is serious, clean and premiu
 
 ## Assets
 
-The kit lives in `/workspace/robocoder-spec/mascot/`, outside this repo. **Slice 1 shipped:** the shippable PNG assets (`foreman-default.png`, `expr-*.png`, `chest-*.png`, `pose-*.png`, `favicon-*.png`) are now in `web/mascot/` together with `web/mascot.js` and `web/mascot.css` (`reference-foreman.jpg` and `gen/` remain outside the repo).
+The kit lives in `/workspace/robocoder-spec/mascot/`, outside this repo. **Slice 1 shipped:** the shippable PNG assets (`foreman-default.png`, `chest-*.png`, `pose-*.png`, `favicon-*.png`) are now in `web/mascot/` together with `web/mascot.js` and `web/mascot.css` (`reference-foreman.jpg` and `gen/` remain outside the repo).
 
 | file | use |
 |---|---|
 | `reference-foreman.jpg` | the picked design; reference only, not shipped |
-| `foreman-default.png`, `expr-neutral.png` | default render (the same image) |
-| `expr-focused.png`, `expr-happy.png`, `expr-confused.png`, `expr-sleepy.png`, `expr-determined.png` | the other five expressions |
+| `foreman-default.png` | default render |
 | `chest-pass.png`, `chest-running.png`, `chest-fail.png` | chest light states |
-| `pose-front.png`, `pose-three-quarter.png`, `pose-cube.png` | full-body poses for docs, README and the hero |
+| `pose-front.png`, `pose-three-quarter.png` | full-body poses for README and the docs hero |
 | `pose-waving.png` | full-body pose for `#/new`, saved at 208 px (2x its size on the page); the 1024 px original stays in the kit |
 | `favicon-32.png`, `favicon-180.png` | head icon, cropped close from `favicon-512.png`: the tab icon and the `apple-touch-icon` of `web/index.html` and the docs page; the 180 px one is also the 28 px brand mark in the web app header |
-| `favicon-512.png`, `favicon-16.png` | head icon from the kit, not linked by any page |
+| `expr-*.png`, `pose-cube.png`, `favicon-512.png`, `favicon-16.png` | five expressions and the neutral one, a pose with a cube, more head icons; no page uses them, so they stay in the kit |
 | `face.html` | the live SVG face: 6 expressions, blink, thinking scan, chest states, per-state hat motion (`data-motion`), hover tip, in pure HTML/CSS/SVG |
 | `INTEGRATION.md` | slice brief for Neon |
 | `gen/` | drafts and rejected variants; not part of the kit, never ship |

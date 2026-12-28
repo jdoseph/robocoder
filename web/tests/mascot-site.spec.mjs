@@ -51,7 +51,7 @@ const visibleForemans = (page) => page.evaluate(() => [...document.querySelector
   .filter((n) => n.checkVisibility({ visibilityProperty: true })).map((n) => n.id || n.parentElement.id || n.tagName));
 
 // A new picture must be saved at 2x the size it is shown at. The big pictures from the kit are the only exceptions.
-const KIT = /^(foreman-default|expr-\w+|chest-\w+|pose-(front|three-quarter|cube)|favicon-512)\.png$/;
+const KIT = /^(foreman-default|chest-\w+|pose-(front|three-quarter))\.png$/;
 test("mascot pictures stay small", () => {
   const dir = resolve(import.meta.dirname, "..", "mascot");
   const pictures = readdirSync(dir).filter((f) => !f.endsWith(".glb"));

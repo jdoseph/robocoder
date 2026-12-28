@@ -2,9 +2,6 @@
 
 Status: built (`web/index.html`, `web/app.js`). The rest of this file is the original plan; where they differ, `app.js` wins.
 
-![leaderboard](screenshots/leaderboard.png)
-![viewer](screenshots/viewer.png)
-
 Implemented notes:
 - Leaderboard metrics mirror `robocoder/leaderboard.py`: best run per agent and task, pass rate over tasks, mean attempts over solved, median wall time of best runs, tokens and cost summed over all runs, held-out column is the mean `heldout_pass_rate` of best runs. Durations are rounded to whole seconds first (`1m00s`, never `1m60s`).
 - The viewer shows `heldout_passed` / `heldout_pass_rate` per attempt and per run, and secondary partial credit (`score`) on the leaderboard (`Partial credit` after `Held-out`, `-` when unscored), run header, attempt buttons, and `#partial-credit` when present.
