@@ -101,8 +101,10 @@ def explain_no_clip(error: str | None) -> dict[str, str]:
 
 def _has_imageio_ffmpeg() -> bool:
     try:
-        import imageio_ffmpeg  # noqa: F401  solve() prefers its ffmpeg
-    except ImportError:
+        import imageio_ffmpeg  # solve() prefers its ffmpeg
+
+        imageio_ffmpeg.get_ffmpeg_exe()
+    except (ImportError, RuntimeError):  # RuntimeError: installed, but it finds no binary (#141)
         return False
     return True
 

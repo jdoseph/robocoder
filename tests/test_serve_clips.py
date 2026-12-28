@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -124,6 +125,17 @@ def test_a_missing_ffmpeg_is_named(monkeypatch):
     monkeypatch.setitem(sys.modules, "imageio_ffmpeg", None)  # not installed
     said = runs.explain_no_clip(None)
     assert "no ffmpeg" in said["headline"] and "sudo apt install ffmpeg" in said["fix"]
+
+
+def test_an_imageio_ffmpeg_without_its_binary_is_no_ffmpeg(monkeypatch):
+    def get_ffmpeg_exe():
+        raise RuntimeError("No ffmpeg exe could be found.")
+
+    monkeypatch.setitem(sys.modules, "imageio_ffmpeg", SimpleNamespace(get_ffmpeg_exe=get_ffmpeg_exe))
+    monkeypatch.setattr(runs.shutil, "which", lambda name: None)
+    assert "no ffmpeg" in runs.explain_no_clip(None)["headline"]
+    monkeypatch.setattr(runs.shutil, "which", lambda name: "/usr/bin/ffmpeg")
+    assert "could not be made" in runs.explain_no_clip(None)["headline"]
 
 
 CHILD = """
