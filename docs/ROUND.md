@@ -14,7 +14,9 @@ What it does, in order:
 4. Writes `results/round-<ROUND_ID>.suite.toml` (same content every time) and runs `nice -n 10 robocoder suite` on it: one job at a time, finished jobs skipped, incomplete ones retried.
 5. `robocoder leaderboard` (includes the grader audit), then `robocoder verify` on each `results/*.json` row.
 
-Settings (environment): `ROUND_AGENT` (claude), `ROUND_MODEL` (default), `ROUND_TASKS` (`all` or `a,b,c`), `ROUND_TRIALS` (5; fewer is refused unless `ROUND_ALLOW_PREVIEW=1`, and then the ranking stays labelled preview), `ROUND_ATTEMPTS` (4), `ROUND_TIMEOUT` (seconds per agent call), `ROUND_ID` (today's date), `ROUND_DIR` (repo root), `ROUND_PYTHON` (python), `ROUND_SKIP_AUDIT=1`.
+Settings (environment): `ROUND_AGENT` (claude), `ROUND_MODEL` (default; required for `agy`, see below), `ROUND_TASKS` (`all` or `a,b,c`), `ROUND_TRIALS` (5; fewer is refused unless `ROUND_ALLOW_PREVIEW=1`, and then the ranking stays labelled preview), `ROUND_ATTEMPTS` (4), `ROUND_TIMEOUT` (seconds per agent call), `ROUND_ID` (today's date), `ROUND_DIR` (repo root), `ROUND_PYTHON` (python), `ROUND_SKIP_AUDIT=1`.
+
+Model name: `agy` does not report which model it used, so set `ROUND_MODEL` for it, for example `ROUND_AGENT=agy ROUND_MODEL=gemini-4-neon-high`. The script does not check this. Without it the graded rows have incomplete provenance: they cannot rank, and `verify` gives MISMATCH. `claude` reports its model, so `default` works there.
 
 Resume: after a crash or usage limit run the same command again. Pass the same `ROUND_ID` if the date changed, since the round id is part of the held-out configuration that decides which results count as finished.
 

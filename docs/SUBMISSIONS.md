@@ -121,12 +121,13 @@ robocoder leaderboard --submissions-dir submissions --verdicts verdicts/index.js
 
 - `--verdicts` is the `index.json` written by the maintainer's own verification run. A missing, malformed, or non-`schema_version: 1` index, or one with `scope_errors`, ranks nothing.
 - `--submissions-dir` re-checks each bundle's hash chain and fields against its verdict. Without it, the verdicts index is trusted as is.
+- Agent and model names are not checked. Ranked submissions are in separate rows, labelled `submitted: <agent> (<model>)`, and never count toward a row of our own runs, even if they use the same names. Submissions with the same agent and model name share a row.
 - Rejected and unverified submissions are never ranked; the ranking note only counts them.
 - `run_id` is chosen by the submitter, so a rejected submission never affects another row. A submission reusing the `run_id` of a row in `results/` is ignored, identical verified copies count once, and verified submissions that share a `run_id` but disagree on the outcome are all left out.
 
 ## Verdicts in the Web Viewer
 
-The leaderboard page (`#/leaderboard`) ends with an "Outside submissions" section (`web/pages/submissions.js`). "Show verdicts" lists each submission's name, agent, model, task and status, with the reasons for each rejected one. It does not change the ranking.
+The leaderboard page (`#/leaderboard`) ends with an "Outside submissions" section (`web/pages/submissions.js`). "Show verdicts" lists each submission's name, agent, model, task and status, with the reasons for each rejected one. Each entry is marked "Submitted", and the section says that agent and model names are not checked. It does not change the ranking.
 
 To publish verdicts:
 
@@ -150,4 +151,4 @@ The viewer looks for `verdicts/index.json` next to the results file it loaded, s
 - "Verified, ranking-eligible" uses the same rule as `can_rank`. It is only a label: the ranking still comes from `robocoder leaderboard`.
 - Malformed entries are left out and counted. `robocoder leaderboard` refuses an index that has one, so no other submission in it is shown as ranking-eligible.
 - If the index has `scope_errors`, they are listed and no submission is shown as ranking-eligible.
-- The section is not shown while there are no results at all.
+- The section is also shown while there are no results.
