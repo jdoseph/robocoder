@@ -164,7 +164,7 @@ def make_clip(report: EpisodeReport, dest: Path, chosen: SeedResult | None = Non
         import imageio_ffmpeg
 
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
-    except ImportError:
+    except (ImportError, RuntimeError):  # RuntimeError: installed, but it finds no binary (#141)
         ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         return False

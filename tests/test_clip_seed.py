@@ -87,3 +87,34 @@ def test_fallback_clip_seed_passed(tmp_path):
         pytest.skip("no ffmpeg")
     assert a.passed is False
     assert a.clip_seed == 0 and a.clip_seed_passed is True
+
+
+def _broken_imageio_ffmpeg(monkeypatch):
+    """#141: the package is installed, but without its binary."""
+    import sys
+    from types import SimpleNamespace
+
+    def get_ffmpeg_exe():
+        raise RuntimeError("No ffmpeg exe could be found. Install ffmpeg on your system, or set the IMAGEIO_FFMPEG_EXE environment variable.")
+
+    monkeypatch.setitem(sys.modules, "imageio_ffmpeg", SimpleNamespace(get_ffmpeg_exe=get_ffmpeg_exe))
+
+
+def test_imageio_ffmpeg_without_a_binary_gives_no_clip(tmp_path, monkeypatch):
+    from robocoder import loop
+
+    _broken_imageio_ffmpeg(monkeypatch)
+    monkeypatch.setattr(loop.shutil, "which", lambda name: None)
+    assert loop.make_clip(_report(_seed(0, True)), tmp_path / "c.mp4") is False
+
+
+def test_imageio_ffmpeg_without_a_binary_uses_the_ffmpeg_on_the_path(tmp_path, monkeypatch):
+    from robocoder import loop
+
+    exe = tmp_path / "ffmpeg"
+    exe.write_text('#!/bin/sh\nfor last; do :; done\necho made > "$last"\n')
+    exe.chmod(0o755)
+    _broken_imageio_ffmpeg(monkeypatch)
+    monkeypatch.setattr(loop.shutil, "which", lambda name: str(exe) if name == "ffmpeg" else None)
+    assert loop.make_clip(_report(_seed(0, True)), tmp_path / "c.mp4") is True
+    assert (tmp_path / "c.mp4").read_text() == "made\n"
