@@ -77,12 +77,14 @@ def run_episode(
     wall_scale: float = 1.0,
     recorded_stop: int | None = None,
     deadline_scale: float = 1.0,
+    tight_reply: tuple[int, float] | None = None,
 ) -> SeedResult:
     """rand_salt=None runs the nominal sim (visible seeds). A held-out salt (public-dev uses "") samples this
     seed's domain-randomized physics, sensor noise and action latency; `randomization` injects a params dict directly.
     recorded_stop replays a stored wall_timeout: the episode is cut off at that step, whatever the speed of this host.
     deadline_scale stretches the per-step reply deadline (watchdog_s) and is for verify only, never for grading. That deadline
-    is counted in CPU seconds, so wall_scale alone does not stretch it; the CPU limit of the whole episode stays."""
+    is counted in CPU seconds, so wall_scale alone does not stretch it; the CPU limit of the whole episode stays.
+    tight_reply=(step, factor) is for verify only too: at that step the deadline is `factor` times the normal one."""
     backend = backend if backend is not None else MujocoBackend(task)
     if randomization is None and rand_salt is not None:
         config = load_config(task)
@@ -110,9 +112,10 @@ def run_episode(
         if config is not None and config.uses_fk and fk is None:
             fk = ShadowKinematics(task.xml_path, config.fk_sites, config.fk_joints)
         timeouts = {"step_timeout": config.watchdog_s, "step_wall_backstop": max(4 * config.watchdog_s, 1.0)} if config and config.watchdog_s else {}
+        normal_deadline = timeouts.get("step_timeout", STEP_TIMEOUT_S)
         if deadline_scale != 1.0:
             timeouts.setdefault("step_wall_backstop", 10 * STEP_TIMEOUT_S)  # else derived from the stretched deadline and stretched twice
-            timeouts["step_timeout"] = deadline_scale * timeouts.get("step_timeout", STEP_TIMEOUT_S)
+            timeouts["step_timeout"] = deadline_scale * normal_deadline
         with SigintEstop(enabled=config is not None) as sigint:
             stop = None
             if config is not None:
@@ -145,6 +148,8 @@ def run_episode(
                             break
                         if k == recorded_stop:
                             raise ControllerFailure("wall_timeout", "stopped at the recorded wall-clock cutoff")
+                        if tight_reply is not None and k == tight_reply[0]:
+                            controller.step_timeout = tight_reply[1] * normal_deadline
                         raw = controller.step(noise(obs) if noise else obs, t)  # the verifier and envelope keep the true obs
                         commands.append([float(a) for a in raw])  # what the controller asked for, before any filtering
                         if envelope is not None:

@@ -5,7 +5,8 @@ Four layers, all must hold for VERIFIED:
 2. provenance: model, CLI version and attempt budget recorded (``integrity.provenance_complete``);
 3. replay: every attempt's stored controller is re-run on its stored visible seeds under the *task as stored* and
    its pass/fail, action-log hash and trajectory hash must equal the bundle's (a stored wall_timeout is re-run up to its
-   recorded stop; a stored pass that hits a real-time limit here is re-run with relaxed limits, see ``_rerun_relaxed``).
+   recorded stop; a stored pass that hits a real-time limit here is re-run with relaxed limits, see ``_rerun_relaxed``;
+   a stored reply timeout that does not repeat here is checked at its recorded step, see ``_recheck_reply_timeout``).
    Held-out seeds are private: they are
    re-run only when the held-out salt of the row is available here, and compared by pass/fail;
 4. derived fields: ``result_sha256`` is unkeyed, so a forger can recompute it. What the row says is therefore also
@@ -29,6 +30,8 @@ from robocoder.integrity import provenance_complete
 from robocoder.types import AttemptRecord, RunResult, SeedResult
 
 RELAX = 10.0  # factor on the real-time limits when a stored pass hits one on the re-run (#140)
+TIGHTEN = 4.0  # divides the reply deadline at the recorded step of a stored reply timeout (#142)
+REPLY_TIMEOUTS = ("step_timeout", "safety_watchdog")
 HASHES = ("trajectory_sha256", "action_log_sha256")
 
 
@@ -241,8 +244,14 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
             cut = {n: s for n, s in expect.items() if s.get("failure_reason") == "wall_timeout"}
             stops = {n: k for n, s in cut.items() if (k := _recorded_stop(s, task)) is not None}
             report = evaluate(task, ctrl, seeds, Path(tmp) / "eval", render=False, recorded_stops=stops)
-            results = [_rerun_relaxed(task, ctrl, s, b["seeds"][str(s.seed)], Path(tmp) / "relaxed", tag, rep)
-                       if expect[s.seed].get("passed") is True and s.failure_reason in TIME_LIMIT_REASONS else s for s in report.seeds]
+            results = []
+            for s in report.seeds:
+                stored, rec = expect[s.seed], b["seeds"][str(s.seed)]
+                if stored.get("failure_reason") in REPLY_TIMEOUTS:
+                    s = _recheck_reply_timeout(task, ctrl, s, stored, rec, Path(tmp) / "recheck", tag, rep)
+                elif stored.get("passed") is True and s.failure_reason in TIME_LIMIT_REASONS:
+                    s = _rerun_relaxed(task, ctrl, s, rec, Path(tmp) / "relaxed", tag, rep)
+                results.append(s)
         if rec_a is not None and rec_a.passed and not all(s.passed for s in results):
             rep.problems.append(f"{tag}: row says passed=True but the re-run fails visible seeds")
         for s in results:
@@ -284,6 +293,39 @@ def _rerun_relaxed(task, ctrl: Path, s: SeedResult, rec: dict, out: Path, tag: s
         return r
     rep.problems.append(f"{tag} seed {s.seed}: the re-run hit {s.failure_reason}, and the re-run with relaxed ({RELAX:g}x) real-time limits does not "
                         f"reproduce the stored pass (passed={r.passed}, {r.failure_reason or 'no failure'}; differs: {', '.join(differs) or 'nothing'})")
+    return s
+
+
+def _recheck_reply_timeout(task, ctrl: Path, s: SeedResult, stored: dict, rec: dict, out: Path, tag: str, rep: VerifyReport) -> SeedResult:
+    """#142: the seed is stored as failed by the reply deadline, and that outcome must be reproduced. If the re-run `s` ended in
+    another way (this host may be faster), run up to the recorded step with relaxed limits, and there with the deadline
+    divided by TIGHTEN. The controller must miss that one, so the stop shows that this controller is slow at this very step,
+    also at step 0, where the hashes cover only the first observation. Everything the record says about the outcome must
+    then be equal. Accepting it means that the miss of the full deadline is taken from the record; it can only be a failure."""
+    from robocoder.episode import run_episode
+
+    def differs(r: SeedResult) -> list[str]:
+        return ([key for key in ("passed", "failure_reason", "steps", "score") if stored.get(key) != getattr(r, key)]
+                + [key for key in HASHES if rec.get(key) != getattr(r, key)])
+
+    if not differs(s):
+        return s
+    k, reason = stored.get("steps"), stored["failure_reason"]
+    where = f"{tag} seed {s.seed}: stored as {reason} at step {k}"
+    if type(k) is not int or not 0 <= k < round(task.time_limit * task.control_hz):
+        rep.problems.append(f"{where}, which is not a step of the episode")
+        return s
+    # recorded_stop: a controller that answers in time is cut off one step later, not run to the end
+    r = run_episode(task, ctrl, s.seed, False, out / f"seed_{s.seed}", wall_scale=RELAX, deadline_scale=RELAX,
+                    tight_reply=(k, 1 / TIGHTEN), recorded_stop=k + 1)
+    wrong = differs(r)
+    if not wrong:
+        rep.notes.append(f"{where}, but the re-run did not end that way on this host; up to that step it is bit-exact, and there the controller "
+                         f"misses 1/{TIGHTEN:g} of the deadline. That it missed the full deadline is taken from the record")
+        return r
+    missed = r.failure_reason in REPLY_TIMEOUTS and r.steps == k
+    rep.problems.append(f"{where}, but the re-run did not end that way, and " + ("" if missed else f"the controller does not miss 1/{TIGHTEN:g} of the deadline "
+                        f"at that step (it ended with {r.failure_reason or 'no failure'} at step {r.steps}); ") + f"differs: {', '.join(wrong)}")
     return s
 
 
