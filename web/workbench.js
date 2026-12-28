@@ -69,7 +69,7 @@ function onLiveEvent(r, type, d) {
   else if (type === "eval_done" && cur()) cur().seeds = Array.isArray(d.seeds) ? d.seeds.filter((s) => s && typeof s === "object").map((s) => ({ seed: s.seed, passed: s.passed === true, failure_reason: s.failure_reason ?? null, message: String(s.message ?? "") })) : null;
   else if (type === "attempt_finished" && cur()) {
     Object.assign(cur(), { state: d.passed ? "pass" : "fail", passed: Boolean(d.passed), score: d.score, error: d.error ?? null, cause: causeOf(d), message: String(d.message ?? ""),
-      clip: Number.isInteger(d.clip) ? `/api/runs/${r.id}/clips/${d.clip}` : null, clip_seed: d.clip_seed, clip_seed_passed: d.clip_seed_passed, no_clip: d.no_clip });
+      clip: Number.isInteger(d.clip) ? `/api/runs/${r.id}/clips/${d.clip}` : null, clip_seed: d.clip_seed, clip_seed_passed: d.clip_seed_passed, clip_gif: d.clip_gif === true, no_clip: d.no_clip });
     r.phase = "between";
   } else if (type === "cancelled") r.status = "cancelled";
   else if (type === "run_finished") {
@@ -552,7 +552,15 @@ function runScreen(ctx, id, params) {
   const seedBox = el("div", { id: "seeds", role: "group", "aria-label": "Seeds" });
   const url = at && at.clip && baseUrl ? sameOriginUrl(at.clip, baseUrl) : null;
   let video = null;
-  if (url) {
+  if (url && at.clip_gif) { // no ffmpeg on the server. Under reduced motion nothing moves until Play is pressed.
+    const picture = el("img", { class: "clip", src: url.href, width: "320", height: "240", alt: "Attempt clip" });
+    const show = (on) => { picture.hidden = !on; playbtn.setAttribute("data-state", on ? "playing" : "paused"); playbtn.setAttribute("aria-label", on ? "Pause" : "Play"); };
+    show(!matchMedia("(prefers-reduced-motion: reduce)").matches);
+    playbtn.addEventListener("click", () => show(picture.hidden));
+    scrub.disabled = true;
+    stage.append(el("div", { class: "empty" }, picture, el("p", {}, `This is a moving picture, not a video. ${at.no_clip?.headline ?? ""}`), el("p", { class: "fix" }, at.no_clip?.fix ?? "")));
+    if (Number.isInteger(at.clip_seed)) stage.append(el("span", { class: "chip" }, `Clip shows seed ${at.clip_seed}`));
+  } else if (url) {
     video = el("video", { preload: "metadata", src: url.href, muted: "", playsinline: "", "aria-label": "Attempt clip" });
     stage.append(video);
     if (Number.isInteger(at.clip_seed)) stage.append(el("span", { class: "chip" }, `Clip shows seed ${at.clip_seed}`));

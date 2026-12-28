@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -24,7 +25,25 @@ def finished(srv, body=DEMO):
     return d["run_id"], [e for _, kind, e in sse(srv, d["run_id"]) if kind == "attempt_finished"]
 
 
-def test_a_demo_run_has_a_clip_that_the_server_sends(mk):
+@pytest.fixture()
+def encoder(monkeypatch):
+    """An MP4 without ffmpeg, which CI does not have."""
+    def encode(report, dest, chosen=None):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"\0\0\0\x20ftypisom moov " + dest.name.encode())
+        return True
+    monkeypatch.setattr("robocoder.loop.make_clip", encode)
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_a_real_clip_is_an_mp4(mk):
+    srv = mk(FakeTransport())
+    run_id, [ev] = finished(srv)
+    data = req(srv, "GET", f"/api/runs/{run_id}/clips/1")[2]
+    assert ev["clip"] == 1 and "no_clip" not in ev and data[4:8] == b"ftyp" and b"moov" in data
+
+
+def test_a_demo_run_has_a_clip_that_the_server_sends(mk, encoder):
     srv = mk(FakeTransport())
     run_id, [ev] = finished(srv)
     assert (ev["clip"], ev["clip_seed"], ev["clip_seed_passed"]) == (1, 0, False) and "no_clip" not in ev
@@ -39,7 +58,7 @@ def test_a_demo_run_has_a_clip_that_the_server_sends(mk):
         assert req(srv, "GET", path)[0] == 404, path
 
 
-def test_every_trial_has_its_own_clip(mk):
+def test_every_trial_has_its_own_clip(mk, encoder):
     srv = mk(FakeTransport())
     run_id, evs = finished(srv, {"agent": "scripted", "tasks": ["cartpole_balance", "arm_reach"]})
     assert [(e["task"], e["clip"]) for e in evs] == [("cartpole_balance", 1), ("arm_reach", 2)]
@@ -59,14 +78,17 @@ def test_a_failed_drawing_names_the_reason_and_the_next_step(mk, monkeypatch):
     assert req(srv, "GET", f"/api/runs/{run_id}/clips/1")[0] == 404
 
 
-def test_a_clip_that_could_not_be_encoded_is_not_offered(mk, monkeypatch):
+def test_without_an_mp4_the_animated_gif_is_sent_with_the_reason(mk, monkeypatch):
     def cut_short(report, dest, chosen=None):
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(b"\0\0\0\x20ftypisom")
         return False
     monkeypatch.setattr("robocoder.loop.make_clip", cut_short)
-    _, [ev] = finished(mk(FakeTransport()))
-    assert "clip" not in ev and "video file" in ev["no_clip"]["headline"]
+    srv = mk(FakeTransport())
+    run_id, [ev] = finished(srv)
+    assert (ev["clip"], ev["clip_gif"], ev["clip_seed"]) == (1, True, 0) and ev["no_clip"]["fix"]
+    status, headers, data = req(srv, "GET", f"/api/runs/{run_id}/clips/1")
+    assert (status, headers["content-type"], data[:4]) == (200, "image/gif", b"GIF8")
 
 
 @pytest.mark.parametrize("gl, error, headline, fix", [

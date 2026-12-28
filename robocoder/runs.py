@@ -8,7 +8,7 @@ network, on the same queue and solve() path. `"agent": "claude"` or `"agy"` star
 API key, and the `robocoder run` defaults (jail auto, which refuses to start without bwrap, and the egress allowlist);
 neither can be changed by a request. A body may name several `tasks` and `trials`: one job runs them all in order. Events are buffered (bounded) so an SSE client can resume with
 Last-Event-ID. Each graded attempt is drawn: its attempt_finished event has `clip`, the number of an MP4 that
-GET /api/runs/<id>/clips/<n> sends, or `no_clip`, the reason in plain words. Runs write to .robocoder/playground_runs/<run_id>/ only, never to results/index.json.
+GET /api/runs/<id>/clips/<n> sends (an animated GIF, with `clip_gif`, when ffmpeg made none), or `no_clip`, the reason in plain words. Runs write to .robocoder/playground_runs/<run_id>/ only, never to results/index.json.
 
 Cleanup: a new manager deletes run dirs left by an earlier process, unless another live server holds the flock on
 playground_runs/. After that expiry is lazy: there is no timer, so a finished run stays listed and on disk past
@@ -57,7 +57,7 @@ EVENT_FIELDS: dict[str, tuple[str, ...]] = {
     "agent_done": ("attempt", "ok", "seconds", "input_tokens", "output_tokens", "cost_usd"),
     "eval_progress": ("attempt", "seed", "passed", "score", "index", "total"),
     "eval_done": ("attempt", "passed", "seconds", "seeds"),
-    "attempt_finished": ("attempt", "passed", "score", "error", "message", "cause", "clip", "clip_seed", "clip_seed_passed", "no_clip"),
+    "attempt_finished": ("attempt", "passed", "score", "error", "message", "cause", "clip", "clip_gif", "clip_seed", "clip_seed_passed", "no_clip"),
     "cancelled": ("attempts_used",),
     "trial_finished": ("solved", "attempts_used", "stopped_reason"),
     "run_finished": ("solved", "attempts_used", "stopped_reason"),
@@ -192,10 +192,12 @@ class Run:
             playable = b"moov" in path.read_bytes()  # the index of an MP4: a file that ffmpeg did not finish has none
         except OSError:
             playable = False
-        if not playable:
-            return {"no_clip": explain_no_clip(None)}
+        extra = {}
+        if not playable:  # the GIF it is made from is there: solve() copied it with the workdir
+            gif = Path(chosen.gif)
+            path, extra = out_dir / f"attempt_{attempt}" / "eval" / gif.parent.name / gif.name, {"clip_gif": True, "no_clip": explain_no_clip(None)}
         self.clips.append(path)
-        return {"clip": len(self.clips), "clip_seed": chosen.seed, "clip_seed_passed": chosen.passed}
+        return {"clip": len(self.clips), "clip_seed": chosen.seed, "clip_seed_passed": chosen.passed, **extra}
 
     def snapshot(self) -> dict:
         with self.cond:

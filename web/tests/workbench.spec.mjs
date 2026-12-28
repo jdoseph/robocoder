@@ -1,6 +1,8 @@
 import { test, expect } from "@playwright/test";
-import { spawn } from "node:child_process";
-import { resolve } from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 
 const url = (hash) => `/web/index.html?data=${encodeURIComponent("/web/fixtures/workbench.json")}#${hash}`;
 const SHOTS = process.env.SHOTS_DIR;
@@ -170,6 +172,7 @@ async function runDemo(page, origin) {
 }
 
 test("a demo run shows its video, also after a reload", async ({ page }) => {
+  test.skip(spawnSync("ffmpeg", ["-version"]).status !== 0, "needs ffmpeg; the next test covers a computer without it");
   test.setTimeout(90000);
   const { proc, origin } = await serve();
   try {
@@ -192,6 +195,35 @@ test("a demo run shows its video, also after a reload", async ({ page }) => {
     expect(errs).toEqual([]);
   } finally { proc.kill(); }
 });
+
+for (const reducedMotion of ["no-preference", "reduce"]) {
+  test(`without a working ffmpeg a demo run shows the moving picture and the reason (motion: ${reducedMotion})`, async ({ page }) => {
+    test.setTimeout(90000);
+    await page.emulateMedia({ reducedMotion });
+    const bin = mkdtempSync(join(tmpdir(), "no-ffmpeg-"));
+    writeFileSync(join(bin, "ffmpeg"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const { proc, origin } = await serve({ PATH: `${bin}:${process.env.PATH}` });
+    try {
+      const errs = watch(page);
+      await runDemo(page, origin);
+      const picture = page.locator("#stage img.clip"), play = page.locator("#playbtn");
+      if (reducedMotion === "reduce") {
+        await expect(picture, "nothing moves before Play").toBeHidden();
+        await play.click();
+      }
+      await expect(picture).toBeVisible();
+      expect(await picture.evaluate(async (i) => { await i.decode(); return [i.naturalWidth, i.naturalHeight]; })).toEqual([320, 240]);
+      await expect(page.locator("#stage")).toContainText("The video file could not be made");
+      await expect(page.locator("#stage .chip")).toHaveText("Clip shows seed 0");
+      await expect(page.locator("#scrub")).toBeDisabled();
+      await expect(play).toHaveAccessibleName("Pause");
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/gif.png` });
+      await play.click();
+      await expect(picture).toBeHidden();
+      expect(errs).toEqual([]);
+    } finally { proc.kill(); rmSync(bin, { recursive: true }); }
+  });
+}
 
 test("without a graphics driver a demo run says so, and what to do", async ({ page }) => {
   test.skip(process.platform !== "linux", "takes the EGL driver away, for the server process only");
