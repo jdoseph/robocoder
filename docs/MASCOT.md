@@ -10,7 +10,7 @@ Joseph Do picked the design on 2026-12-19. The tone is serious, clean and premiu
 
 ## Assets
 
-The kit lives in `/workspace/robocoder-spec/mascot/`, outside this repo. **Slice 1 shipped:** the shippable PNG assets (`foreman-default.png`, `chest-*.png`, `pose-*.png`, `favicon-*.png`) are now in `web/mascot/` together with `web/mascot.js` and `web/mascot.css` (`reference-foreman.jpg` and `gen/` remain outside the repo).
+The kit lives in `/workspace/robocoder-spec/mascot/`, outside this repo. **Slice 1 shipped:** the shippable PNG assets (`foreman-default.png`, `chest-*.png`, `pose-*.png`, `favicon-32.png`, `favicon-180.png`) are now in `web/mascot/` together with `web/mascot.js` and `web/mascot.css` (`reference-foreman.jpg` and `gen/` remain outside the repo).
 
 | file | use |
 |---|---|

@@ -23,7 +23,7 @@ Everything else below stays in the backlog in its existing order.
 
 - **Trust and ops:** per-trial bubblewrap jail (`e46954e`) with agent egress allowlist (`robocoder/egress.py`) and CLI env allowlist (`dad8f19`); CPU-time step timeouts T4 (`29daac4`, `b10abf8`); O5 static server allowlist (`bbd516c`); O2 GitHub Actions CI (`af86264`); T1 agent errors are not attempts (`7772371`); T7 mean-over-trials ranking (`5c0cc03`); T5 salted held-out seed rotation (`f716f4b`); T2 grader audit (`robocoder audit`); T3 task versioning and `robocoder regrade`; T6 leak audit; O1 `run --resume` and `robocoder suite`; O3 dependency lock and `env-check`; O10 log redaction.
 - **Scoring:** multi-trial `pass@1`, `pass^k`, Wilson CIs (`robocoder/stats.py`); domain randomization on held-out seeds; partial-credit `progress`; static and runtime anti-cheat (observation-perturbation check still open); deterministic replay with hash chain and `robocoder verify`; cost / tokens per solve.
-- **Agents and feedback:** signal and action plots in feedback A1 (`robocoder/plots.py`); event-based feedback frames A10 (`robocoder/events.py`); A3 fork from best attempt plus attempt memory (`robocoder/memory.py`); F plus U6 reason-code explanations (`robocoder/explain.py`); config-driven adapters for Codex, Gemini CLI, Aider and Cursor (fake-CLI tests only).
+- **Agents and feedback:** signal and action plots in feedback A1 (`robocoder/plots.py`); event-based feedback frames A10 (`robocoder/events.py`; closest approach is still open); A3 fork from best attempt plus attempt memory (`robocoder/memory.py`); F plus U6 reason-code explanations (`robocoder/explain.py`); config-driven adapters for Codex, Gemini CLI, Aider and Cursor (fake-CLI tests only).
 - **Tasks:** 7 original tasks including `so101_reach` and `so101_pick_place` in sim, the cube-stacking tasks `so101_stack` and `so101_stack_three`, the peg-in-socket task `so101_insert`, plus the harder-task ladder entries listed under item 8.
 - **Playground:** typed custom task spec (D6 slice 2) with `robocoder spec check` and `run --spec`, and `robocoder serve` with run API, SSE and cancel, driven by the New run form (`#/new`).
 - **Mascot:** all seven foreman slices, plus the 3D foreman and task robots ([MASCOT.md](MASCOT.md)).
@@ -195,7 +195,7 @@ Interleaved with D–J per the build order (`D+E -> A, F, G, B, H, I, J, C`).
 - **(C) Launch kit (drafts only)** — `S`
   - **What:** Prepare DRAFTS ONLY in [LAUNCH_DRAFT.md](LAUNCH_DRAFT.md) (never posted or submitted by bots): an X thread built around the head-to-head clip, a Show HN post, and an arXiv-style method write-up.
   - **Why:** High-signal launch copy tied to real metrics and clips maximizes reach when ready while keeping all external publishing strictly human-only.
-  - **Done when:** LAUNCH_DRAFT.md holds reviewed drafts for the X thread, Show HN post, and method write-up with explicit human-only publishing notes and zero automated posting code.
+  - **Done when:** LAUNCH_DRAFT.md holds reviewed drafts for the X thread, Show HN post, and method write-up with explicit human-only publishing notes and zero automated posting code. Today it holds one long post and short headline options; the Show HN post and the method write-up are not written.
 
 **Additional Distribution, Ecosystem, and API items:**
 
@@ -231,6 +231,7 @@ Interleaved with D–J per the build order (`D+E -> A, F, G, B, H, I, J, C`).
 
 - **A2** — Action diagnostics in feedback (clip frequency, peak action, smoothness per seed) — `S`
 - **A5** — Abstraction-level tracks reporting raw 50 Hz and optional higher-level action APIs separately — `M`
+- **A10** — Feedback frame at the closest approach (first contact, contact lost, action limit and fall are done) — `S`
 - **A11** — Prompt, tool-limit, and turn-cap parity across all agent adapters, recorded in results — `S`
 - **A6** *(P2)* — Metered practice rollouts on visible seeds counted in budget (requires jail) — `M`
 - **A7** *(P2)* — Parallel candidate attempts (`N` candidates, keep best on visible seeds, charge all `N`) — `M`
