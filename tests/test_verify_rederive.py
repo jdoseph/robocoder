@@ -191,7 +191,7 @@ def test_resealed_score_of_an_attempt_that_failed_heldout_seeds_is_mismatch(scor
 def test_note_says_a_heldout_verdict_is_not_proven_without_the_salt(monkeypatch):
     from robocoder import heldout
 
-    monkeypatch.setattr(heldout, "resolve_heldout_config", lambda **kw: heldout.HeldoutConfig(mode="public-dev"))
+    monkeypatch.setattr(heldout, "resolve_heldout_config", lambda **kw: heldout.HeldoutConfig("public-dev", None, None, "none"))
     run = load(VISIBLE_FAIL)
     if task_hash(get_task(run.task)) != run.task_hash:
         pytest.skip("arm_reach changed since the round")
