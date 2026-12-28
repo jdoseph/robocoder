@@ -71,6 +71,14 @@ def test_tampered_controller_that_passes_only_with_the_relaxed_limit_is_mismatch
     assert "trajectory_sha256" in said[0] and "action_log_sha256" in said[0]
 
 
+def test_known_limit_a_slow_controller_with_true_hashes_is_accepted_with_a_note(row):
+    """The documented trade-off: extra work that changes no action keeps both hashes, so only the note tells."""
+    run, res = row
+    rep = verify_result(tamper(run, res, 'if "cmd" not in _state:', 'if "cmd" not in _state:\n        sum(range(3_000_000))'), res)
+    assert rep.status == "VERIFIED", rep.problems
+    assert any("attempt 2 seed 2" in n and "taken from the record" in n for n in rep.notes)
+
+
 def test_tampered_controller_that_hangs_is_mismatch(row):
     run, res = row
     rep = verify_result(tamper(run, res, 'if "cmd" not in _state:', 'if "cmd" not in _state:\n        while True: pass\n    if "cmd" not in _state:'), res)
@@ -105,13 +113,13 @@ def test_only_real_time_limits_are_relaxed_and_the_cpu_limit_of_the_episode_stay
             if self.wall_scale < 10:
                 raise ControllerFailure(reason, "too slow")
             if t == 0:
-                relaxed.append((self.cpu_limit, self.wall_limit, self.step_timeout))
+                relaxed.append((self.cpu_limit, self.wall_limit, self.step_timeout, self.step_wall_backstop))
             return super().step(obs, t)
 
     monkeypatch.setattr(ep, "ControllerProcess", Slow)
     run, res = cartpole
     rep = verify_result(run, res)
     limit = ep.wall_limit_for(get_task(run.task))
-    assert relaxed == ([(limit, 10 * limit, 5.0)] * 3 if relaxed_runs else [])  # the three visible seeds, all stored as passed
+    assert relaxed == ([(limit, 10 * limit, 5.0, 5.0)] * 3 if relaxed_runs else [])  # three stored passes; wall_scale stretches the backstop to 50 s
     assert len([n for n in rep.notes if reason in n]) == len(relaxed)
     assert any("re-run passed=False" in p for p in rep.problems) is not relaxed_runs

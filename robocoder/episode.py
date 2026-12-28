@@ -111,6 +111,7 @@ def run_episode(
             fk = ShadowKinematics(task.xml_path, config.fk_sites, config.fk_joints)
         timeouts = {"step_timeout": config.watchdog_s, "step_wall_backstop": max(4 * config.watchdog_s, 1.0)} if config and config.watchdog_s else {}
         if deadline_scale != 1.0:
+            timeouts.setdefault("step_wall_backstop", 10 * STEP_TIMEOUT_S)  # else derived from the stretched deadline and stretched twice
             timeouts["step_timeout"] = deadline_scale * timeouts.get("step_timeout", STEP_TIMEOUT_S)
         with SigintEstop(enabled=config is not None) as sigint:
             stop = None
