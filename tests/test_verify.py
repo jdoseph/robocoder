@@ -216,14 +216,15 @@ def _with_wall_timeout_seed(solved, tmp_path, steps=10, corrupt=False, stored_pa
                 del r["obs"], r["chain"]
             rec["trajectory_sha256"], rec["action_log_sha256"] = chain[-1], action_log_hash(r_act)
             s = next(x for x in b["report"]["seeds"] if x["seed"] == 0)
-            s.update(passed=stored_passed, failure_reason=reason, steps=steps - 1, trajectory_sha256=chain[-1], action_log_sha256=rec["action_log_sha256"],
+            s.update(passed=stored_passed, failure_reason=reason, steps=steps - 1, score=0.0, trajectory_sha256=chain[-1], action_log_sha256=rec["action_log_sha256"],
                      message="episode exceeded the 30 s wall-clock limit (at t=0.39 s)")
+            scores = [x["score"] for x in b["report"]["seeds"]]
             b["report_sha256"] = C.sha256_hex(C.canonical(b["report"]))
         blob = C.encode_bundle(b)
         f.write_bytes(blob)
         ents.append({**{k: e[k] for k in ("attempt", "controller_sha256", "heldout_report_sha256", "replay_file", "truncation", "bytes")},
                      "report_sha256": b["report_sha256"], "replay_sha256": C.sha256_hex(blob)})
-    first = replace(run.attempts[0], failure_reasons=sorted({*run.attempts[0].failure_reasons, reason}))
+    first = replace(run.attempts[0], score=sum(scores) / len(scores), failure_reasons=sorted({*run.attempts[0].failure_reasons, reason}))
     run = replace(run, attempts=[first, *run.attempts[1:]])
     forged = replace(run, chain=C.build_chain(run.run_id, run.task_hash, ents, C.result_digest(run)))
     assert C.verify_chain(forged, res) == []

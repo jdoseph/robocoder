@@ -4,7 +4,7 @@ Four layers, all must hold for VERIFIED:
 1. chain: ``chain.verify_chain`` (result_sha256, genesis/prev/hash links, controller + report + replay-file hashes);
 2. provenance: model, CLI version and attempt budget recorded (``integrity.provenance_complete``);
 3. replay: every attempt's stored controller is re-run on its stored visible seeds under the *task as stored* and
-   its pass/fail, action-log hash and trajectory hash must equal the bundle's (a stored wall_timeout is re-run up to its
+   its outcome (``OUTCOME``), action-log hash and trajectory hash must equal the bundle's (a stored wall_timeout is re-run up to its
    recorded stop; a stored pass that hits a real-time limit here is re-run with relaxed limits, see ``_rerun_relaxed``;
    a stored reply timeout that does not repeat here is checked at its recorded step, see ``_recheck_reply_timeout``).
    Held-out seeds are private: they are
@@ -33,6 +33,8 @@ RELAX = 10.0  # factor on the real-time limits when a stored pass hits one on th
 TIGHTEN = 4.0  # divides the reply deadline at the recorded step of a stored reply timeout (#142)
 REPLY_TIMEOUTS = ("step_timeout", "safety_watchdog")
 HASHES = ("trajectory_sha256", "action_log_sha256")
+OUTCOME = ("passed", "failure_reason", "steps", "score")  # compared with the re-run for every seed (#144)
+SCORE_TOL = 1e-6  # as for the score of an attempt
 
 
 @dataclass
@@ -66,6 +68,17 @@ def resolve_result(target: str, results_dir: Path) -> Path | None:
         except (OSError, ValueError, AttributeError):
             continue
     return None
+
+
+def _outcome_diffs(stored: dict, s: SeedResult) -> list[str]:
+    """The fields of ``OUTCOME`` in which the re-run differs from the record. A missing value is a difference too."""
+    def same(key: str) -> bool:
+        a, b = stored.get(key), getattr(s, key)
+        if key == "score" and a is not None and b is not None:
+            return abs(a - b) <= SCORE_TOL
+        return a == b
+
+    return [key for key in OUTCOME if not same(key)]
 
 
 def _task_for(run: RunResult, results_dir: Path):
@@ -264,14 +277,16 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
                 if s.seed not in stops:
                     rep.problems.append(f"{tag} seed {s.seed}: stored wall_timeout is not a plausible real-time cutoff "
                                         f"(passed={stored.get('passed')}, stopped at step {stored.get('steps')} of {full})")
+                elif wrong := _outcome_diffs(stored, s):
+                    rep.problems += [f"{tag} seed {s.seed}: stored {key}={stored.get(key)} but re-run {key}={getattr(s, key)}" for key in wrong]
                 elif any(rec.get(key) != getattr(s, key) for key in HASHES):
                     rep.problems.append(f"{tag} seed {s.seed}: stored wall_timeout prefix ({stops[s.seed]} steps) does not replay bit-exactly")
                 else:
                     rep.notes.append(f"{tag} seed {s.seed}: stored as wall_timeout (host-speed cutoff) at step {stops[s.seed]}; "
                                      "the re-run up to that step is bit-exact, the cutoff itself is taken from the record")
                 continue
-            if bool(stored.get("passed")) != s.passed:
-                rep.problems.append(f"{tag} seed {s.seed}: stored passed={stored.get('passed')} but re-run passed={s.passed}")
+            for key in _outcome_diffs(stored, s):
+                rep.problems.append(f"{tag} seed {s.seed}: stored {key}={stored.get(key)} but re-run {key}={getattr(s, key)}")
             for key in HASHES:
                 if rec.get(key) != getattr(s, key):
                     rep.problems.append(f"{tag} seed {s.seed}: {key} differs on re-run")
@@ -305,8 +320,7 @@ def _recheck_reply_timeout(task, ctrl: Path, s: SeedResult, stored: dict, rec: d
     from robocoder.episode import run_episode
 
     def differs(r: SeedResult) -> list[str]:
-        return ([key for key in ("passed", "failure_reason", "steps", "score") if stored.get(key) != getattr(r, key)]
-                + [key for key in HASHES if rec.get(key) != getattr(r, key)])
+        return _outcome_diffs(stored, r) + [key for key in HASHES if rec.get(key) != getattr(r, key)]
 
     if not differs(s):
         return s

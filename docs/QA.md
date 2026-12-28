@@ -525,3 +525,7 @@ Adversarial pass over today's features. Probes: forged rows through `verify` (ha
 - Trade-off: verify proves that the controller used more than a quarter of the deadline at the recorded step, not that it missed the whole deadline.
 - Checked by hand with the real 0.5 s watchdog and 4 busy workers on 8 cores, 12 runs: the row was `VERIFIED` 12 times. The same runs without the fix gave 8 `VERIFIED` and 4 `MISMATCH`, each only from seed 0 or 1 of attempt 2.
 - The tests on this row are skipped on a CPU that cannot reproduce its hashes at all ([#143](https://github.com/jdoseph/robocoder/issues/143), open); one plain run of attempt 1 seed 0 decides that, without `verify`: it passes, but with another trajectory hash.
+
+## Seed outcomes and other CPUs in verify 2026-12-28 (lane verify1228)
+
+- `tests/test_verify_seed_outcome.py` ([#144](https://github.com/jdoseph/robocoder/issues/144)): with every hash recomputed, a changed `score`, `failure_reason` or `steps` of an ordinary seed of the real row `7bd9bfa75924416e` is `MISMATCH`, and so is a raised score of a stored `wall_timeout` and of a seed in an unsolved row, where it would raise the score on the leaderboard. All 8 tests failed before the fix.
