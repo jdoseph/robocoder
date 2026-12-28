@@ -32,8 +32,8 @@ MAX_TUNNEL_BYTES = 2 * 1024**3  # bytes relayed per tunnel (both directions) bef
 # TODO: verify against a real run of each CLI (auth/telemetry hosts differ by login method).
 DEFAULT_HOSTS: dict[str, tuple[str, ...]] = {
     "claude": ("api.anthropic.com",),
-    "agy": ("generativelanguage.googleapis.com", "cloudcode-pa.googleapis.com", "oauth2.googleapis.com",
-            "www.googleapis.com", "accounts.google.com"),
+    "agy": ("generativelanguage.googleapis.com", "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com",
+            "oauth2.googleapis.com", "www.googleapis.com", "accounts.google.com"),
 }
 
 

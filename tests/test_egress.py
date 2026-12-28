@@ -110,6 +110,32 @@ def test_default_hosts_and_policy_records():
     assert egress.policy_record(make_agent("scripted", "default"), "bwrap")["mode"] == "none"
 
 
+def test_agy_allowlist_has_the_code_assist_host_and_still_refuses_others(monkeypatch):
+    # round r20261227: every agy call died on "daily-cloudcode-pa.googleapis.com ... host not in agent egress allowlist"
+    dialled = []
+
+    def no_network(addr, *a, **k):
+        dialled.append(addr)
+        raise OSError("no network in tests")
+
+    proxy = egress.EgressProxy(egress.hosts_for(make_agent("agy", "default")), tcp=True)
+    try:
+        real = socket.create_connection
+        monkeypatch.setattr(egress.socket, "create_connection",
+                            lambda addr, *a, **k: real(addr, *a, **k) if addr[0] == "127.0.0.1" else no_network(addr))
+        addr = ("127.0.0.1", proxy.tcp_port)
+        assert b" 502 " in _connect_via(addr, "daily-cloudcode-pa.googleapis.com:443")  # allowed: the proxy dials it
+        # hosts the same agy call also asked for and does not need, a sibling name, another port, an unrelated host
+        refused = ["play.googleapis.com:443", "lh3.googleusercontent.com:443", "aicode.googleapis.com:443",
+                   "x.daily-cloudcode-pa.googleapis.com:443", "daily-cloudcode-pa.googleapis.com:80", "example.com:443"]
+        for target in refused:
+            assert b" 403 " in _connect_via(addr, target), target
+        assert dialled == [("daily-cloudcode-pa.googleapis.com", 443)]
+        assert proxy.denied == refused
+    finally:
+        proxy.close()
+
+
 def test_provenance_records_egress_and_old_digest_unchanged():
     prov = collect_provenance(make_agent("scripted", "default"), 3)
     assert prov.egress == {"mode": "none", "reason": "scripted agent makes no network calls"}
