@@ -5,7 +5,8 @@ Four layers, all must hold for VERIFIED:
 2. provenance: model, CLI version and attempt budget recorded (``integrity.provenance_complete``);
 3. replay: every attempt's stored controller is re-run on its stored visible seeds under the *task as stored* and
    its pass/fail, action-log hash and trajectory hash must equal the bundle's (a stored wall_timeout is re-run up to its
-   recorded stop). Held-out seeds are private: they are
+   recorded stop; a stored pass that hits a real-time limit here is re-run with relaxed limits, see ``_rerun_relaxed``).
+   Held-out seeds are private: they are
    re-run only when the held-out salt of the row is available here, and compared by pass/fail;
 4. derived fields: ``result_sha256`` is unkeyed, so a forger can recompute it. What the row says is therefore also
    re-derived from its attempt records and bundles (``_check_derived``), without a re-run. Cost, tokens, jail and
@@ -25,7 +26,10 @@ from pathlib import Path
 
 from robocoder.chain import _gunzip_capped, verify_chain
 from robocoder.integrity import provenance_complete
-from robocoder.types import AttemptRecord, RunResult
+from robocoder.types import AttemptRecord, RunResult, SeedResult
+
+RELAX = 10.0  # factor on the real-time limits when a stored pass hits one on the re-run (#140)
+HASHES = ("trajectory_sha256", "action_log_sha256")
 
 
 @dataclass
@@ -204,7 +208,7 @@ def _check_against_bundle(a: AttemptRecord, b: dict, rep: VerifyReport, *, regra
 
 
 def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
-    from robocoder.episode import evaluate
+    from robocoder.episode import TIME_LIMIT_REASONS, evaluate
 
     task = _task_for(run, results_dir)
     if task is None:
@@ -237,9 +241,11 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
             cut = {n: s for n, s in expect.items() if s.get("failure_reason") == "wall_timeout"}
             stops = {n: k for n, s in cut.items() if (k := _recorded_stop(s, task)) is not None}
             report = evaluate(task, ctrl, seeds, Path(tmp) / "eval", render=False, recorded_stops=stops)
-        if rec_a is not None and rec_a.passed and not all(s.passed for s in report.seeds):
+            results = [_rerun_relaxed(task, ctrl, s, b["seeds"][str(s.seed)], Path(tmp) / "relaxed", tag, rep)
+                       if expect[s.seed].get("passed") is True and s.failure_reason in TIME_LIMIT_REASONS else s for s in report.seeds]
+        if rec_a is not None and rec_a.passed and not all(s.passed for s in results):
             rep.problems.append(f"{tag}: row says passed=True but the re-run fails visible seeds")
-        for s in report.seeds:
+        for s in results:
             rep.seeds_replayed += 1
             stored, rec = expect.get(s.seed, {}), b["seeds"][str(s.seed)]
             if s.seed in cut:
@@ -249,7 +255,7 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
                 if s.seed not in stops:
                     rep.problems.append(f"{tag} seed {s.seed}: stored wall_timeout is not a plausible real-time cutoff "
                                         f"(passed={stored.get('passed')}, stopped at step {stored.get('steps')} of {full})")
-                elif any(rec.get(key) != getattr(s, key) for key in ("trajectory_sha256", "action_log_sha256")):
+                elif any(rec.get(key) != getattr(s, key) for key in HASHES):
                     rep.problems.append(f"{tag} seed {s.seed}: stored wall_timeout prefix ({stops[s.seed]} steps) does not replay bit-exactly")
                 else:
                     rep.notes.append(f"{tag} seed {s.seed}: stored as wall_timeout (host-speed cutoff) at step {stops[s.seed]}; "
@@ -257,10 +263,28 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
                 continue
             if bool(stored.get("passed")) != s.passed:
                 rep.problems.append(f"{tag} seed {s.seed}: stored passed={stored.get('passed')} but re-run passed={s.passed}")
-            for key in ("trajectory_sha256", "action_log_sha256"):
+            for key in HASHES:
                 if rec.get(key) != getattr(s, key):
                     rep.problems.append(f"{tag} seed {s.seed}: {key} differs on re-run")
     _heldout(run, task, results_dir, rep)
+
+
+def _rerun_relaxed(task, ctrl: Path, s: SeedResult, rec: dict, out: Path, tag: str, rep: VerifyReport) -> SeedResult:
+    """#140: a stored pass hit a real-time limit on this host, which may only be slower than the grading host. Run the seed
+    once more with RELAX times the reply deadline and wall clock and the same CPU limit for the episode. It counts only if it
+    passes with both stored hashes; otherwise the first re-run `s` stands. Accepting it means that verify does not prove
+    again that the controller met the deadline: only the graded run did."""
+    from robocoder.episode import run_episode
+
+    r = run_episode(task, ctrl, s.seed, False, out / f"seed_{s.seed}", wall_scale=RELAX, deadline_scale=RELAX)
+    differs = [key for key in HASHES if rec.get(key) != getattr(r, key)]
+    if r.passed and not differs:
+        rep.notes.append(f"{tag} seed {s.seed}: stored as passed, but the re-run hit {s.failure_reason} on this host; with {RELAX:g}x real-time "
+                         "limits it is bit-exact. That the controller met the deadline is taken from the record")
+        return r
+    rep.problems.append(f"{tag} seed {s.seed}: the re-run hit {s.failure_reason}, and the re-run with relaxed ({RELAX:g}x) real-time limits does not "
+                        f"reproduce the stored pass (passed={r.passed}, {r.failure_reason or 'no failure'}; differs: {', '.join(differs) or 'nothing'})")
+    return s
 
 
 def _recorded_stop(stored: dict, task) -> int | None:

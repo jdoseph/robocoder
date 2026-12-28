@@ -497,4 +497,9 @@ Adversarial pass over today's features. Probes: forged rows through `verify` (ha
 - The two rows in `tests/fixtures/round_r20261228_bf34d87/` are copies in which only `heldout_randomization` was set to null: it is private and not in the digest.
 - A regraded row whose earlier attempt failed only held-out seeds read `MISMATCH` before; it is `VERIFIED` now (same file).
 - Not caught: a recomputed digest over forged cost, tokens, jail, isolation or per-attempt leak audits (nothing else records them; that needs a signature), and, without the salt, a held-out verdict forged in both the bundle and the row. Also outside the digest and not checked: per-attempt times (they only bound the wall time), `seeds`, `safety`, `anti_cheat`, `message` and other display fields of an attempt.
-- Open: [#140](https://github.com/jdoseph/robocoder/issues/140), a genuine row reads `MISMATCH` when the re-run trips the 0.5 s controller watchdog on a slower host.
+
+## Verify on a slower host 2026-12-28 (lane watchdog140)
+
+- `tests/test_verify_relaxed.py` ([#140](https://github.com/jdoseph/robocoder/issues/140)): the real row `68ef8e4927a04757` (so101_reach, round r20261228), whose stored pass on attempt 2 seed 2 trips the controller watchdog on the re-run, is `VERIFIED` with a note. The test sets the watchdog to 0.2 s so that every host trips it; the relaxed limit is then 2 s. The same row with a changed controller and every hash recomputed passes the task with the relaxed limit and is still `MISMATCH`, because both hashes differ; a controller that hangs is `MISMATCH` too. Only real-time limits get the relaxed run, and the CPU limit of the episode stays the same.
+- Trade-off: verify no longer proves again, on a slower host, that such a seed met its deadline. The original graded run enforced it.
+- Checked by hand with the real 0.5 s watchdog and 4 busy workers on 8 cores, 12 runs: seed 2 was accepted or passed every time, the whole row was `VERIFIED` 7 times. The other 5 were `MISMATCH` only because seed 0 or 1 of attempt 2, stored as `safety_watchdog`, met the deadline this time. Open: [#142](https://github.com/jdoseph/robocoder/issues/142).

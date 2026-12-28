@@ -188,6 +188,7 @@ def python_bwrap_args(executable: Path) -> tuple[list[str], str]:
 
 # Floor of the default per-step wall backstop (CPU limits are the real step limit; this only catches a hang).
 WALL_BACKSTOP_FLOOR_S = 2.0
+STEP_TIMEOUT_S = 0.5  # CPU seconds per reply, for a task without its own watchdog_s
 
 def _controller_bwrap_cmd(cwd: Path, wall_limit: float, events_fd: int, nonce: str) -> list[str]:
     py_args, inner_python = python_bwrap_args(Path(sys.executable))
@@ -266,7 +267,7 @@ class ControllerProcess:
         controller_path: Path,
         action_dim: int,
         wall_limit: float = 30.0,
-        step_timeout: float = 0.5,
+        step_timeout: float = STEP_TIMEOUT_S,
         allow_nonfinite: bool = False,
         abort: Callable[[], bool] | None = None,
         step_wall_backstop: float | None = None,

@@ -1,0 +1,342 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "so101_reach",
+  "solved": true,
+  "attempts_used": 3,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "heldout_failed"
+      ],
+      "agent_seconds": 17.85,
+      "eval_seconds": 9.92,
+      "message": "This controller passed the visible seeds but failed 1 of 10 held-out seeds.",
+      "controller_code": "\"\"\"Damped-least-squares reach controller for the simulated SO-101.\"\"\"\nimport numpy as np\n\nLO = np.array([-1.91986, -1.74533, -1.69, -1.658063, -2.743847])\nHI = np.array([1.91986, 1.74533, 1.69, 1.658063, 2.841206])\n\nDT = 0.02\nGAIN = 0.12        # fraction of the Cartesian error corrected per step\nMAX_STEP = 0.04    # rad per control step (2 rad/s)\nMAX_LEAD = 0.15    # rad, commanded minus measured (anti-windup)\nDAMPING = 0.025\n\n_state = {}\n\n\ndef reset(seed: int) -> None:\n    _state.clear()\n    _state[\"rng\"] = np.random.default_rng(seed)\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    if \"rng\" not in _state:\n        reset(0)\n    q = np.array(obs[\"q_rad\"][:5], dtype=float)\n    err = np.array(obs[\"target\"], dtype=float) - np.array(obs[\"ee\"], dtype=float)\n    dist = float(np.linalg.norm(err))\n\n    if \"cmd\" not in _state:\n        _state.update(cmd=q.copy(), gripper=float(obs[\"q\"][5]),\n                      best=dist, best_t=t, goal=None, until=0.0)\n    cmd = _state[\"cmd\"]\n\n    # Stall detection: if stuck far from the target, move to another posture.\n    if dist < _state[\"best\"] - 0.005:\n        _state[\"best\"], _state[\"best_t\"] = dist, t\n    if _state[\"goal\"] is None and dist > 0.018 and t - _state[\"best_t\"] > 0.7:\n        mid = 0.5 * (LO + HI)\n        half = 0.5 * (HI - LO)\n        goal = mid + half * _state[\"rng\"].uniform(-0.4, 0.4, 5)\n        # Point the base toward the same place it was already heading.\n        goal[0] = q[0]\n        _state[\"goal\"], _state[\"until\"] = goal, t + 0.6\n\n    if _state[\"goal\"] is not None:\n        step = np.clip(_state[\"goal\"] - cmd, -MAX_STEP, MAX_STEP)\n        if t >= _state[\"until\"]:\n            _state.update(goal=None, best=dist, best_t=t)\n    else:\n        J = np.array(obs[\"ee_jac\"], dtype=float).reshape(3, 5)\n        e = err * min(1.0, 0.12 / max(dist, 1e-9))\n        free = np.ones(5, dtype=bool)\n        # Drop joints that sit at a limit and would be pushed further into it.\n        for _ in range(3):\n            Jf = J * free\n            step = Jf.T @ np.linalg.solve(Jf @ Jf.T + DAMPING**2 * np.eye(3), e)\n            step *= GAIN\n            blocked = ((cmd >= HI - 1e-3) & (step > 0)) | ((cmd <= LO + 1e-3) & (step < 0))\n            if not np.any(blocked & free):\n                break\n            free &= ~blocked\n        biggest = float(np.max(np.abs(step)))\n        if biggest > MAX_STEP:\n            step *= MAX_STEP / biggest\n\n    cmd = np.clip(cmd + step, q - MAX_LEAD, q + MAX_LEAD)\n    cmd = np.clip(cmd, LO, HI)\n    _state[\"cmd\"] = cmd\n\n    norm = 200.0 * (cmd - LO) / (HI - LO) - 100.0\n    return [float(v) for v in norm] + [_state[\"gripper\"]]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,70 @@\n+\"\"\"Damped-least-squares reach controller for the simulated SO-101.\"\"\"\n+import numpy as np\n+\n+LO = np.array([-1.91986, -1.74533, -1.69, -1.658063, -2.743847])\n+HI = np.array([1.91986, 1.74533, 1.69, 1.658063, 2.841206])\n+\n+DT = 0.02\n+GAIN = 0.12        # fraction of the Cartesian error corrected per step\n+MAX_STEP = 0.04    # rad per control step (2 rad/s)\n+MAX_LEAD = 0.15    # rad, commanded minus measured (anti-windup)\n+DAMPING = 0.025\n+\n+_state = {}\n+\n+\n+def reset(seed: int) -> None:\n+    _state.clear()\n+    _state[\"rng\"] = np.random.default_rng(seed)\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 6\n+    if \"rng\" not in _state:\n+        reset(0)\n+    q = np.array(obs[\"q_rad\"][:5], dtype=float)\n+    err = np.array(obs[\"target\"], dtype=float) - np.array(obs[\"ee\"], dtype=float)\n+    dist = float(np.linalg.norm(err))\n+\n+    if \"cmd\" not in _state:\n+        _state.update(cmd=q.copy(), gripper=float(obs[\"q\"][5]),\n+                      best=dist, best_t=t, goal=None, until=0.0)\n+    cmd = _state[\"cmd\"]\n+\n+    # Stall detection: if stuck far from the target, move to another posture.\n+    if dist < _state[\"best\"] - 0.005:\n+        _state[\"best\"], _state[\"best_t\"] = dist, t\n+    if _state[\"goal\"] is None and dist > 0.018 and t - _state[\"best_t\"] > 0.7:\n+        mid = 0.5 * (LO + HI)\n+        half = 0.5 * (HI - LO)\n+        goal = mid + half * _state[\"rng\"].uniform(-0.4, 0.4, 5)\n+        # Point the base toward the same place it was already heading.\n+        goal[0] = q[0]\n+        _state[\"goal\"], _state[\"until\"] = goal, t + 0.6\n+\n+    if _state[\"goal\"] is not None:\n+        step = np.clip(_state[\"goal\"] - cmd, -MAX_STEP, MAX_STEP)\n+        if t >= _state[\"until\"]:\n+            _state.update(goal=None, best=dist, best_t=t)\n+    else:\n+        J = np.array(obs[\"ee_jac\"], dtype=float).reshape(3, 5)\n+        e = err * min(1.0, 0.12 / max(dist, 1e-9))\n+        free = np.ones(5, dtype=bool)\n+        # Drop joints that sit at a limit and would be pushed further into it.\n+        for _ in range(3):\n+            Jf = J * free\n+            step = Jf.T @ np.linalg.solve(Jf @ Jf.T + DAMPING**2 * np.eye(3), e)\n+            step *= GAIN\n+            blocked = ((cmd >= HI - 1e-3) & (step > 0)) | ((cmd <= LO + 1e-3) & (step < 0))\n+            if not np.any(blocked & free):\n+                break\n+            free &= ~blocked\n+        biggest = float(np.max(np.abs(step)))\n+        if biggest > MAX_STEP:\n+            step *= MAX_STEP / biggest\n+\n+    cmd = np.clip(cmd + step, q - MAX_LEAD, q + MAX_LEAD)\n+    cmd = np.clip(cmd, LO, HI)\n+    _state[\"cmd\"] = cmd\n+\n+    norm = 200.0 * (cmd - LO) / (HI - LO) - 100.0\n+    return [float(v) for v in norm] + [_state[\"gripper\"]]\n",
+      "input_tokens": 71292,
+      "output_tokens": 2432,
+      "cost_usd": 0.0802067,
+      "clip": "clips/68ef8e4927a04757_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": false,
+      "heldout_pass_rate": 0.9,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 205,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 205,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": "r20261228/68ef8e4927a04757_a1/report.json",
+      "score": 0.9818754361963223,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 visible seeds passed, but 1 of 10 hidden seeds failed, so the controller does not generalise yet.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.78
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.3
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.02
+        }
+      ],
+      "feedback": "feedback/68ef8e4927a04757_a1.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "passed": false,
+      "failure_reasons": [
+        "safety_watchdog"
+      ],
+      "agent_seconds": 77.94,
+      "eval_seconds": 8.79,
+      "message": "seed 0: controller did not respond within 0.5 s (at t=0.00 s)",
+      "controller_code": "\"\"\"Reach controller for the simulated SO-101.\n\nThe arm geometry is recovered from the first observation's position Jacobian\n(each column is axis x (ee - joint)). That model is used to solve IK globally\nfor a joint goal; the measured error then trims the command near the target.\nWrist roll is left where it starts.\n\"\"\"\nimport math\n\nimport numpy as np\n\nLO = np.array([-1.91986, -1.74533, -1.69, -1.658063, -2.743847])\nHI = np.array([1.91986, 1.74533, 1.69, 1.658063, 2.841206])\nMID = 0.5 * (LO + HI)\nHALF = 0.5 * (HI - LO)\n\nMAX_STEP = 0.04   # rad per control step (2 rad/s)\nMAX_LEAD = 0.15   # rad, commanded minus measured (anti-windup)\nDAMPING = 0.025\nZ = np.array([0.0, 0.0, 1.0])\n\n_state = {}\n\n\ndef reset(seed: int) -> None:\n    _state.clear()\n    _state[\"seed\"] = seed\n\n\ndef _rot(axis, angle, v):\n    \"\"\"Rotate v about a unit axis (Rodrigues).\"\"\"\n    c, s = math.cos(angle), math.sin(angle)\n    return v * c + np.cross(axis, v) * s + axis * np.dot(axis, v) * (1.0 - c)\n\n\nclass Model:\n    \"\"\"Pan plus three parallel pitch joints, built at a reference posture.\"\"\"\n\n    def __init__(self, q, ee, J):\n        self.q0 = q[:4].copy()\n        self.ee0 = ee.copy()\n        # Positive pan turns the arm toward -y (rotation about -z).\n        self.p0 = np.array([ee[0] + J[1, 0], ee[1] - J[0, 0], 0.0])\n        axis = np.array([math.sin(q[0]), math.cos(q[0]), 0.0])\n        forward = np.array([math.cos(q[0]), -math.sin(q[0]), 0.0])\n        # The tip starts in front of the shoulder lift joint.\n        if np.dot(-np.cross(axis, J[:, 1]), forward) < 0:\n            axis = -axis\n        self.axis = axis\n        # A point on each of the lift, elbow and wrist flex axes.\n        self.p = [ee + np.cross(axis, J[:, j]) for j in (1, 2, 3)]\n\n    def fk(self, q):\n        \"\"\"Return tip, wrist point and the 3x4 position Jacobian.\"\"\"\n        d = q[:4] - self.q0\n        a = self.axis\n        p1, p2, p3 = self.p\n        c2 = p1 + _rot(a, d[1], p2 - p1)\n        c3 = c2 + _rot(a, d[1] + d[2], p3 - p2)\n        x = c3 + _rot(a, d[1] + d[2] + d[3], self.ee0 - p3)\n\n        def pan(v):\n            return self.p0 + _rot(Z, -d[0], v - self.p0)\n\n        x, c1, c2, c3 = pan(x), pan(p1), pan(c2), pan(c3)\n        a = _rot(Z, -d[0], a)\n        J = np.column_stack([np.cross(-Z, x - self.p0)]\n                            + [np.cross(a, x - c) for c in (c1, c2, c3)])\n        return x, c3, J\n\n\ndef _solve_ik(model, q, target, rng):\n    \"\"\"Return distinct joint goals reaching the target, best first.\"\"\"\n    half = HALF[:4] * np.array([0.5, 0.55, 0.55, 0.55])\n    lo, hi = MID[:4] - half, MID[:4] + half\n    found = []\n    for k in range(60):\n        g = q[:4].copy() if k == 0 else rng.uniform(lo, hi)\n        for _ in range(40):\n            x, _, J = model.fk(g)\n            e = target - x\n            size = float(np.linalg.norm(e))\n            if size < 1e-3:\n                break\n            e = e * min(1.0, 0.1 / size)\n            g = g + J.T @ np.linalg.solve(J @ J.T + 0.01**2 * np.eye(3), e)\n            g = np.clip(g, lo, hi)\n        if np.linalg.norm(target - model.fk(g)[0]) > 4e-3:\n            continue\n        # Penalise straight joint-space paths that dip toward the floor.\n        dip = 0.0\n        for s in np.linspace(0.1, 1.0, 10):\n            x, wrist, _ = model.fk(q[:4] + s * (g - q[:4]))\n            dip = max(dip, 0.04 - x[2], 0.06 - wrist[2])\n        cost = (float(np.max(np.abs(g - q[:4])))\n                + 0.3 * float(np.sum(((g - MID[:4]) / HALF[:4]) ** 2))\n                + 100.0 * dip)\n        found.append((cost, g))\n    goals = []\n    for _, g in sorted(found, key=lambda item: item[0]):\n        if all(np.max(np.abs(g - other[:4])) > 0.25 for other in goals):\n            goals.append(np.append(g, q[4]))\n    return goals\n\n\ndef _dls(J, e, cmd):\n    \"\"\"Damped least squares step, ignoring wrist roll and joints at a limit.\"\"\"\n    free = np.array([True, True, True, True, False])\n    for _ in range(3):\n        Jf = J * free\n        step = Jf.T @ np.linalg.solve(Jf @ Jf.T + DAMPING**2 * np.eye(3), e)\n        blocked = ((cmd >= HI - 1e-3) & (step > 0)) | ((cmd <= LO + 1e-3) & (step < 0))\n        if not np.any(blocked & free):\n            break\n        free &= ~blocked\n    return step\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q = np.array(obs[\"q_rad\"][:5], dtype=float)\n    ee = np.array(obs[\"ee\"], dtype=float)\n    target = np.array(obs[\"target\"], dtype=float)\n    J = np.array(obs[\"ee_jac\"], dtype=float).reshape(3, 5)\n    err = target - ee\n    dist = float(np.linalg.norm(err))\n\n    if \"cmd\" not in _state:\n        rng = np.random.default_rng(_state.get(\"seed\", 0))\n        goals = _solve_ik(Model(q, ee, J), q, target, rng)\n        _state.update(cmd=q.copy(), gripper=float(obs[\"q\"][5]), goals=goals,\n                      index=0, trim=np.zeros(5), since=t, arrived=None)\n\n    cmd = _state[\"cmd\"]\n    goals = _state[\"goals\"]\n\n    if goals:\n        goal = goals[_state[\"index\"] % len(goals)]\n        # \"Arrived\" also after a timeout, in case something blocks the way.\n        if _state[\"arrived\"] is None and (np.max(np.abs(goal - q)) < 0.12\n                                          or t - _state[\"since\"] > 1.6):\n            _state[\"arrived\"] = t\n        if _state[\"arrived\"] is not None and 0.004 < dist < 0.08:\n            # Integrate the measured error to remove sag and model error.\n            _state[\"trim\"] = np.clip(\n                _state[\"trim\"] + 0.07 * _dls(J, err, cmd), -0.35, 0.35)\n        move = goal + _state[\"trim\"] - cmd\n        # Still off target well after arriving: try another posture.\n        if (_state[\"arrived\"] is not None and dist > 0.018\n                and t - _state[\"arrived\"] > 1.0 and len(goals) > 1):\n            _state.update(index=_state[\"index\"] + 1, trim=np.zeros(5),\n                          since=t, arrived=None)\n    else:\n        # No IK solution: fall back to following the measured Jacobian.\n        e = err * min(1.0, 0.12 / max(dist, 1e-9))\n        move = 0.12 * _dls(J, e, cmd)\n\n    # Scale all joints together so they arrive at the same time.\n    biggest = float(np.max(np.abs(move)))\n    if biggest > MAX_STEP:\n        move = move * (MAX_STEP / biggest)\n    cmd = np.clip(cmd + move, q - MAX_LEAD, q + MAX_LEAD)\n    cmd = np.clip(cmd, LO, HI)\n    _state[\"cmd\"] = cmd\n\n    norm = 200.0 * (cmd - LO) / (HI - LO) - 100.0\n    return [float(v) for v in norm] + [_state[\"gripper\"]]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,68 +1,164 @@\n-\"\"\"Damped-least-squares reach controller for the simulated SO-101.\"\"\"\n+\"\"\"Reach controller for the simulated SO-101.\n+\n+The arm geometry is recovered from the first observation's position Jacobian\n+(each column is axis x (ee - joint)). That model is used to solve IK globally\n+for a joint goal; the measured error then trims the command near the target.\n+Wrist roll is left where it starts.\n+\"\"\"\n+import math\n+\n import numpy as np\n \n LO = np.array([-1.91986, -1.74533, -1.69, -1.658063, -2.743847])\n HI = np.array([1.91986, 1.74533, 1.69, 1.658063, 2.841206])\n+MID = 0.5 * (LO + HI)\n+HALF = 0.5 * (HI - LO)\n \n-DT = 0.02\n-GAIN = 0.12        # fraction of the Cartesian error corrected per step\n-MAX_STEP = 0.04    # rad per control step (2 rad/s)\n-MAX_LEAD = 0.15    # rad, commanded minus measured (anti-windup)\n+MAX_STEP = 0.04   # rad per control step (2 rad/s)\n+MAX_LEAD = 0.15   # rad, commanded minus measured (anti-windup)\n DAMPING = 0.025\n+Z = np.array([0.0, 0.0, 1.0])\n \n _state = {}\n \n \n def reset(seed: int) -> None:\n     _state.clear()\n-    _state[\"rng\"] = np.random.default_rng(seed)\n+    _state[\"seed\"] = seed\n+\n+\n+def _rot(axis, angle, v):\n+    \"\"\"Rotate v about a unit axis (Rodrigues).\"\"\"\n+    c, s = math.cos(angle), math.sin(angle)\n+    return v * c + np.cross(axis, v) * s + axis * np.dot(axis, v) * (1.0 - c)\n+\n+\n+class Model:\n+    \"\"\"Pan plus three parallel pitch joints, built at a reference posture.\"\"\"\n+\n+    def __init__(self, q, ee, J):\n+        self.q0 = q[:4].copy()\n+        self.ee0 = ee.copy()\n+        # Positive pan turns the arm toward -y (rotation about -z).\n+        self.p0 = np.array([ee[0] + J[1, 0], ee[1] - J[0, 0], 0.0])\n+        axis = np.array([math.sin(q[0]), math.cos(q[0]), 0.0])\n+        forward = np.array([math.cos(q[0]), -math.sin(q[0]), 0.0])\n+        # The tip starts in front of the shoulder lift joint.\n+        if np.dot(-np.cross(axis, J[:, 1]), forward) < 0:\n+            axis = -axis\n+        self.axis = axis\n+        # A point on each of the lift, elbow and wrist flex axes.\n+        self.p = [ee + np.cross(axis, J[:, j]) for j in (1, 2, 3)]\n+\n+    def fk(self, q):\n+        \"\"\"Return tip, wrist point and the 3x4 position Jacobian.\"\"\"\n+        d = q[:4] - self.q0\n+        a = self.axis\n+        p1, p2, p3 = self.p\n+        c2 = p1 + _rot(a, d[1], p2 - p1)\n+        c3 = c2 + _rot(a, d[1] + d[2], p3 - p2)\n+        x = c3 + _rot(a, d[1] + d[2] + d[3], self.ee0 - p3)\n+\n+        def pan(v):\n+            return self.p0 + _rot(Z, -d[0], v - self.p0)\n+\n+        x, c1, c2, c3 = pan(x), pan(p1), pan(c2), pan(c3)\n+        a = _rot(Z, -d[0], a)\n+        J = np.column_stack([np.cross(-Z, x - self.p0)]\n+                            + [np.cross(a, x - c) for c in (c1, c2, c3)])\n+        return x, c3, J\n+\n+\n+def _solve_ik(model, q, target, rng):\n+    \"\"\"Return distinct joint goals reaching the target, best first.\"\"\"\n+    half = HALF[:4] * np.array([0.5, 0.55, 0.55, 0.55])\n+    lo, hi = MID[:4] - half, MID[:4] + half\n+    found = []\n+    for k in range(60):\n+        g = q[:4].copy() if k == 0 else rng.uniform(lo, hi)\n+        for _ in range(40):\n+            x, _, J = model.fk(g)\n+            e = target - x\n+            size = float(np.linalg.norm(e))\n+            if size < 1e-3:\n+                break\n+            e = e * min(1.0, 0.1 / size)\n+            g = g + J.T @ np.linalg.solve(J @ J.T + 0.01**2 * np.eye(3), e)\n+            g = np.clip(g, lo, hi)\n+        if np.linalg.norm(target - model.fk(g)[0]) > 4e-3:\n+            continue\n+        # Penalise straight joint-space paths that dip toward the floor.\n+        dip = 0.0\n+        for s in np.linspace(0.1, 1.0, 10):\n+            x, wrist, _ = model.fk(q[:4] + s * (g - q[:4]))\n+            dip = max(dip, 0.04 - x[2], 0.06 - wrist[2])\n+        cost = (float(np.max(np.abs(g - q[:4])))\n+                + 0.3 * float(np.sum(((g - MID[:4]) / HALF[:4]) ** 2))\n+                + 100.0 * dip)\n+        found.append((cost, g))\n+    goals = []\n+    for _, g in sorted(found, key=lambda item: item[0]):\n+        if all(np.max(np.abs(g - other[:4])) > 0.25 for other in goals):\n+            goals.append(np.append(g, q[4]))\n+    return goals\n+\n+\n+def _dls(J, e, cmd):\n+    \"\"\"Damped least squares step, ignoring wrist roll and joints at a limit.\"\"\"\n+    free = np.array([True, True, True, True, False])\n+    for _ in range(3):\n+        Jf = J * free\n+        step = Jf.T @ np.linalg.solve(Jf @ Jf.T + DAMPING**2 * np.eye(3), e)\n+        blocked = ((cmd >= HI - 1e-3) & (step > 0)) | ((cmd <= LO + 1e-3) & (step < 0))\n+        if not np.any(blocked & free):\n+            break\n+        free &= ~blocked\n+    return step\n \n \n def control(obs: dict, t: float) -> list[float]:\n-    if \"rng\" not in _state:\n-        reset(0)\n     q = np.array(obs[\"q_rad\"][:5], dtype=float)\n-    err = np.array(obs[\"target\"], dtype=float) - np.array(obs[\"ee\"], dtype=float)\n+    ee = np.array(obs[\"ee\"], dtype=float)\n+    target = np.array(obs[\"target\"], dtype=float)\n+    J = np.array(obs[\"ee_jac\"], dtype=float).reshape(3, 5)\n+    err = target - ee\n     dist = float(np.linalg.norm(err))\n \n     if \"cmd\" not in _state:\n-        _state.update(cmd=q.copy(), gripper=float(obs[\"q\"][5]),\n-                      best=dist, best_t=t, goal=None, until=0.0)\n+        rng = np.random.default_rng(_state.get(\"seed\", 0))\n+        goals = _solve_ik(Model(q, ee, J), q, target, rng)\n+        _state.update(cmd=q.copy(), gripper=float(obs[\"q\"][5]), goals=goals,\n+                      index=0, trim=np.zeros(5), since=t, arrived=None)\n+\n     cmd = _state[\"cmd\"]\n+    goals = _state[\"goals\"]\n \n-    # Stall detection: if stuck far from the target, move to another posture.\n-    if dist < _state[\"best\"] - 0.005:\n-        _state[\"best\"], _state[\"best_t\"] = dist, t\n-    if _state[\"goal\"] is None and dist > 0.018 and t - _state[\"best_t\"] > 0.7:\n-        mid = 0.5 * (LO + HI)\n-        half = 0.5 * (HI - LO)\n-        goal = mid + half * _state[\"rng\"].uniform(-0.4, 0.4, 5)\n-        # Point the base toward the same place it was already heading.\n-        goal[0] = q[0]\n-        _state[\"goal\"], _state[\"until\"] = goal, t + 0.6\n+    if goals:\n+        goal = goals[_state[\"index\"] % len(goals)]\n+        # \"Arrived\" also after a timeout, in case something blocks the way.\n+        if _state[\"arrived\"] is None and (np.max(np.abs(goal - q)) < 0.12\n+                                          or t - _state[\"since\"] > 1.6):\n+            _state[\"arrived\"] = t\n+        if _state[\"arrived\"] is not None and 0.004 < dist < 0.08:\n+            # Integrate the measured error to remove sag and model error.\n+            _state[\"trim\"] = np.clip(\n+                _state[\"trim\"] + 0.07 * _dls(J, err, cmd), -0.35, 0.35)\n+        move = goal + _state[\"trim\"] - cmd\n+        # Still off target well after arriving: try another posture.\n+        if (_state[\"arrived\"] is not None and dist > 0.018\n+                and t - _state[\"arrived\"] > 1.0 and len(goals) > 1):\n+            _state.update(index=_state[\"index\"] + 1, trim=np.zeros(5),\n+                          since=t, arrived=None)\n+    else:\n+        # No IK solution: fall back to following the measured Jacobian.\n+        e = err * min(1.0, 0.12 / max(dist, 1e-9))\n+        move = 0.12 * _dls(J, e, cmd)\n \n-    if _state[\"goal\"] is not None:\n-        step = np.clip(_state[\"goal\"] - cmd, -MAX_STEP, MAX_STEP)\n-        if t >= _state[\"until\"]:\n-            _state.update(goal=None, best=dist, best_t=t)\n-    else:\n-        J = np.array(obs[\"ee_jac\"], dtype=float).reshape(3, 5)\n-        e = err * min(1.0, 0.12 / max(dist, 1e-9))\n-        free = np.ones(5, dtype=bool)\n-        # Drop joints that sit at a limit and would be pushed further into it.\n-        for _ in range(3):\n-            Jf = J * free\n-            step = Jf.T @ np.linalg.solve(Jf @ Jf.T + DAMPING**2 * np.eye(3), e)\n-            step *= GAIN\n-            blocked = ((cmd >= HI - 1e-3) & (step > 0)) | ((cmd <= LO + 1e-3) & (step < 0))\n-            if not np.any(blocked & free):\n-                break\n-            free &= ~blocked\n-        biggest = float(np.max(np.abs(step)))\n-        if biggest > MAX_STEP:\n-            step *= MAX_STEP / biggest\n-\n-    cmd = np.clip(cmd + step, q - MAX_LEAD, q + MAX_LEAD)\n+    # Scale all joints together so they arrive at the same time.\n+    biggest = float(np.max(np.abs(move)))\n+    if biggest > MAX_STEP:\n+        move = move * (MAX_STEP / biggest)\n+    cmd = np.clip(cmd + move, q - MAX_LEAD, q + MAX_LEAD)\n     cmd = np.clip(cmd, LO, HI)\n     _state[\"cmd\"] = cmd\n \n",
+      "input_tokens": 165959,
+      "output_tokens": 12201,
+      "cost_usd": 0.24908070000000002,
+      "clip": "clips/68ef8e4927a04757_a2.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": {
+        "total_steps": 51,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": [
+          "safety_watchdog"
+        ]
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 51,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.3333333333333333,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "1 of 3 seeds passed; 2 seeds failed because the controller stopped sending commands in time. Failures began around t=0.00 s. Regression: 1/3 seeds pass now, down from 3/3.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "safety_watchdog",
+          "sim_time": 0.0
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "safety_watchdog",
+          "sim_time": 0.0
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.02
+        }
+      ],
+      "feedback": "feedback/68ef8e4927a04757_a2.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 3,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 72.71,
+      "eval_seconds": 107.7,
+      "message": "all seeds passed",
+      "controller_code": "\"\"\"Damped-least-squares reach controller for the simulated SO-101.\"\"\"\nimport math\n\nimport numpy as np\n\nLO = np.array([-1.91986, -1.74533, -1.69, -1.658063, -2.743847])\nHI = np.array([1.91986, 1.74533, 1.69, 1.658063, 2.841206])\n\nDT = 0.02\nGAIN = 0.12        # fraction of the Cartesian error corrected per step\nMAX_STEP = 0.04    # rad per control step (2 rad/s)\nMAX_LEAD = 0.15    # rad, commanded minus measured (anti-windup)\nDAMPING = 0.025\n\n_state = {}\n\n\ndef _wrap(a: float) -> float:\n    return math.atan2(math.sin(a), math.cos(a))\n\n\ndef _ik_goals(obs: dict, q: np.ndarray) -> list:\n    \"\"\"Joint postures that put the tip on the target, best first.\n\n    The arm is a pan joint followed by three parallel pitch joints, so the\n    current Jacobian and tip position give the whole geometry. Closed form and\n    cheap enough to run inside one control step.\n    \"\"\"\n    J = np.array(obs[\"ee_jac\"], dtype=float).reshape(3, 5)\n    ee = np.array(obs[\"ee\"], dtype=float)\n    target = np.array(obs[\"target\"], dtype=float)\n\n    # Pan axis: choose the rotation sign that puts it near the base.\n    options = [(s, np.array([ee[0] - s * J[1, 0], ee[1] + s * J[0, 0]]))\n               for s in (1.0, -1.0)]\n    s, p0 = min(options, key=lambda o: math.hypot(o[1][0] - 0.039, o[1][1]))\n    heading = s * q[0]\n    h = np.array([math.cos(heading), math.sin(heading)])\n    n = np.array([-h[1], h[0]])\n    tip_r, lat = float((ee[:2] - p0) @ h), float((ee[:2] - p0) @ n)\n\n    # Vectors from each pitch joint to the tip, as (radial, height).\n    def vectors(sig):\n        return [np.array([-sig * J[2, i], sig * float(J[:2, i] @ h)])\n                for i in (1, 2, 3)]\n\n    def shoulder_error(sig):\n        v = vectors(sig)[0]\n        return math.hypot(tip_r - v[0] - 0.03, ee[2] - v[1] - 0.12)\n\n    sig = min((1.0, -1.0), key=shoulder_error)\n    v1, v2, v3 = vectors(sig)\n    r1, z1 = tip_r - v1[0], ee[2] - v1[1]\n    links = [v1 - v2, v2 - v3, v3]\n    L1, L2, L3 = (float(np.linalg.norm(v)) for v in links)\n    a1, a2, a3 = (math.atan2(v[1], v[0]) for v in links)\n    if min(L1, L2, L3) < 0.02:\n        return []\n\n    mid = 0.5 * (LO + HI)\n    half = 0.5 * (HI - LO)\n    rel = target[:2] - p0\n    r_abs = math.sqrt(max(float(rel @ rel) - lat * lat, 0.0))\n    found = []\n    for r in (r_abs, -r_abs):  # reaching forward, or back over the base\n        pan = s * _wrap(math.atan2(rel[1], rel[0]) - math.atan2(lat, r))\n        if not LO[0] + 0.02 <= pan <= HI[0] - 0.02:\n            continue\n        R, Z = r - r1, target[2] - z1\n        for k in range(120):  # sweep the angle of the last link\n            f3 = -math.pi + k * math.pi / 60\n            wr, wz = R - L3 * math.cos(f3), Z - L3 * math.sin(f3)\n            c = (wr * wr + wz * wz - L1 * L1 - L2 * L2) / (2 * L1 * L2)\n            if abs(c) > 1.0:\n                continue\n            for beta in (math.acos(c), -math.acos(c)):\n                f1 = math.atan2(wz, wr) - math.atan2(L2 * math.sin(beta),\n                                                     L1 + L2 * math.cos(beta))\n                f2 = f1 + beta\n                goal = np.array([\n                    pan,\n                    q[1] - sig * _wrap(f1 - a1),\n                    q[2] - sig * _wrap((f2 - f1) - (a2 - a1)),\n                    q[3] - sig * _wrap((f3 - f2) - (a3 - a2)),\n                    q[4],\n                ])\n                if np.any(goal < LO + 0.03) or np.any(goal > HI - 0.03):\n                    continue\n                elbow_z = z1 + L1 * math.sin(f1)\n                wrist_z = elbow_z + L2 * math.sin(f2)\n                low = max(0.0, 0.06 - min(elbow_z, wrist_z))  # floor\n                # Targets come from postures in the middle half of the ranges.\n                extreme = np.maximum(\n                    np.abs(goal[:4] - mid[:4]) / half[:4] - 0.5, 0.0)\n                cost = (float(np.linalg.norm(goal - q))\n                        + 4.0 * float(extreme.sum()) + 100.0 * low)\n                found.append((cost, goal))\n    found.sort(key=lambda item: item[0])\n    return [goal for _, goal in found]\n\n\ndef reset(seed: int) -> None:\n    _state.clear()\n    _state[\"rng\"] = np.random.default_rng(seed)\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    if \"rng\" not in _state:\n        reset(0)\n    q = np.array(obs[\"q_rad\"][:5], dtype=float)\n    err = np.array(obs[\"target\"], dtype=float) - np.array(obs[\"ee\"], dtype=float)\n    dist = float(np.linalg.norm(err))\n\n    if \"cmd\" not in _state:\n        _state.update(cmd=q.copy(), gripper=float(obs[\"q\"][5]),\n                      best=dist, best_t=t, goal=None, until=0.0, tried=[])\n    cmd = _state[\"cmd\"]\n\n    # Stall detection: if stuck far from the target, move to another posture.\n    if dist < _state[\"best\"] - 0.005:\n        _state[\"best\"], _state[\"best_t\"] = dist, t\n    if _state[\"goal\"] is None and dist > 0.018 and t - _state[\"best_t\"] > 0.6:\n        # Pick an IK solution unlike the ones already tried.\n        tried = _state[\"tried\"]\n        goal = next((g for g in _ik_goals(obs, q)\n                     if all(np.max(np.abs(g - old)) > 0.35 for old in tried)), None)\n        if goal is None:\n            mid = 0.5 * (LO + HI)\n            half = 0.5 * (HI - LO)\n            goal = mid + half * _state[\"rng\"].uniform(-0.4, 0.4, 5)\n            # Point the base toward the same place it was already heading.\n            goal[0] = q[0]\n            tried.clear()\n        else:\n            tried.append(goal)\n        travel = float(np.max(np.abs(goal - cmd))) / MAX_STEP * DT\n        _state[\"goal\"], _state[\"until\"] = goal, t + travel + 0.4\n\n    if _state[\"goal\"] is not None:\n        step = np.clip(_state[\"goal\"] - cmd, -MAX_STEP, MAX_STEP)\n        arrived = np.max(np.abs(_state[\"goal\"] - q)) < 0.02\n        if t >= _state[\"until\"] or arrived:\n            _state.update(goal=None, best=dist, best_t=t)\n    else:\n        J = np.array(obs[\"ee_jac\"], dtype=float).reshape(3, 5)\n        e = err * min(1.0, 0.12 / max(dist, 1e-9))\n        free = np.ones(5, dtype=bool)\n        # Drop joints that sit at a limit and would be pushed further into it.\n        for _ in range(3):\n            Jf = J * free\n            step = Jf.T @ np.linalg.solve(Jf @ Jf.T + DAMPING**2 * np.eye(3), e)\n            step *= GAIN\n            blocked = ((cmd >= HI - 1e-3) & (step > 0)) | ((cmd <= LO + 1e-3) & (step < 0))\n            if not np.any(blocked & free):\n                break\n            free &= ~blocked\n        biggest = float(np.max(np.abs(step)))\n        if biggest > MAX_STEP:\n            step *= MAX_STEP / biggest\n\n    cmd = np.clip(cmd + step, q - MAX_LEAD, q + MAX_LEAD)\n    cmd = np.clip(cmd, LO, HI)\n    _state[\"cmd\"] = cmd\n\n    norm = 200.0 * (cmd - LO) / (HI - LO) - 100.0\n    return [float(v) for v in norm] + [_state[\"gripper\"]]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,164 +1,164 @@\n-\"\"\"Reach controller for the simulated SO-101.\n-\n-The arm geometry is recovered from the first observation's position Jacobian\n-(each column is axis x (ee - joint)). That model is used to solve IK globally\n-for a joint goal; the measured error then trims the command near the target.\n-Wrist roll is left where it starts.\n-\"\"\"\n+\"\"\"Damped-least-squares reach controller for the simulated SO-101.\"\"\"\n import math\n \n import numpy as np\n \n LO = np.array([-1.91986, -1.74533, -1.69, -1.658063, -2.743847])\n HI = np.array([1.91986, 1.74533, 1.69, 1.658063, 2.841206])\n-MID = 0.5 * (LO + HI)\n-HALF = 0.5 * (HI - LO)\n \n-MAX_STEP = 0.04   # rad per control step (2 rad/s)\n-MAX_LEAD = 0.15   # rad, commanded minus measured (anti-windup)\n+DT = 0.02\n+GAIN = 0.12        # fraction of the Cartesian error corrected per step\n+MAX_STEP = 0.04    # rad per control step (2 rad/s)\n+MAX_LEAD = 0.15    # rad, commanded minus measured (anti-windup)\n DAMPING = 0.025\n-Z = np.array([0.0, 0.0, 1.0])\n \n _state = {}\n \n \n+def _wrap(a: float) -> float:\n+    return math.atan2(math.sin(a), math.cos(a))\n+\n+\n+def _ik_goals(obs: dict, q: np.ndarray) -> list:\n+    \"\"\"Joint postures that put the tip on the target, best first.\n+\n+    The arm is a pan joint followed by three parallel pitch joints, so the\n+    current Jacobian and tip position give the whole geometry. Closed form and\n+    cheap enough to run inside one control step.\n+    \"\"\"\n+    J = np.array(obs[\"ee_jac\"], dtype=float).reshape(3, 5)\n+    ee = np.array(obs[\"ee\"], dtype=float)\n+    target = np.array(obs[\"target\"], dtype=float)\n+\n+    # Pan axis: choose the rotation sign that puts it near the base.\n+    options = [(s, np.array([ee[0] - s * J[1, 0], ee[1] + s * J[0, 0]]))\n+               for s in (1.0, -1.0)]\n+    s, p0 = min(options, key=lambda o: math.hypot(o[1][0] - 0.039, o[1][1]))\n+    heading = s * q[0]\n+    h = np.array([math.cos(heading), math.sin(heading)])\n+    n = np.array([-h[1], h[0]])\n+    tip_r, lat = float((ee[:2] - p0) @ h), float((ee[:2] - p0) @ n)\n+\n+    # Vectors from each pitch joint to the tip, as (radial, height).\n+    def vectors(sig):\n+        return [np.array([-sig * J[2, i], sig * float(J[:2, i] @ h)])\n+                for i in (1, 2, 3)]\n+\n+    def shoulder_error(sig):\n+        v = vectors(sig)[0]\n+        return math.hypot(tip_r - v[0] - 0.03, ee[2] - v[1] - 0.12)\n+\n+    sig = min((1.0, -1.0), key=shoulder_error)\n+    v1, v2, v3 = vectors(sig)\n+    r1, z1 = tip_r - v1[0], ee[2] - v1[1]\n+    links = [v1 - v2, v2 - v3, v3]\n+    L1, L2, L3 = (float(np.linalg.norm(v)) for v in links)\n+    a1, a2, a3 = (math.atan2(v[1], v[0]) for v in links)\n+    if min(L1, L2, L3) < 0.02:\n+        return []\n+\n+    mid = 0.5 * (LO + HI)\n+    half = 0.5 * (HI - LO)\n+    rel = target[:2] - p0\n+    r_abs = math.sqrt(max(float(rel @ rel) - lat * lat, 0.0))\n+    found = []\n+    for r in (r_abs, -r_abs):  # reaching forward, or back over the base\n+        pan = s * _wrap(math.atan2(rel[1], rel[0]) - math.atan2(lat, r))\n+        if not LO[0] + 0.02 <= pan <= HI[0] - 0.02:\n+            continue\n+        R, Z = r - r1, target[2] - z1\n+        for k in range(120):  # sweep the angle of the last link\n+            f3 = -math.pi + k * math.pi / 60\n+            wr, wz = R - L3 * math.cos(f3), Z - L3 * math.sin(f3)\n+            c = (wr * wr + wz * wz - L1 * L1 - L2 * L2) / (2 * L1 * L2)\n+            if abs(c) > 1.0:\n+                continue\n+            for beta in (math.acos(c), -math.acos(c)):\n+                f1 = math.atan2(wz, wr) - math.atan2(L2 * math.sin(beta),\n+                                                     L1 + L2 * math.cos(beta))\n+                f2 = f1 + beta\n+                goal = np.array([\n+                    pan,\n+                    q[1] - sig * _wrap(f1 - a1),\n+                    q[2] - sig * _wrap((f2 - f1) - (a2 - a1)),\n+                    q[3] - sig * _wrap((f3 - f2) - (a3 - a2)),\n+                    q[4],\n+                ])\n+                if np.any(goal < LO + 0.03) or np.any(goal > HI - 0.03):\n+                    continue\n+                elbow_z = z1 + L1 * math.sin(f1)\n+                wrist_z = elbow_z + L2 * math.sin(f2)\n+                low = max(0.0, 0.06 - min(elbow_z, wrist_z))  # floor\n+                # Targets come from postures in the middle half of the ranges.\n+                extreme = np.maximum(\n+                    np.abs(goal[:4] - mid[:4]) / half[:4] - 0.5, 0.0)\n+                cost = (float(np.linalg.norm(goal - q))\n+                        + 4.0 * float(extreme.sum()) + 100.0 * low)\n+                found.append((cost, goal))\n+    found.sort(key=lambda item: item[0])\n+    return [goal for _, goal in found]\n+\n+\n def reset(seed: int) -> None:\n     _state.clear()\n-    _state[\"seed\"] = seed\n-\n-\n-def _rot(axis, angle, v):\n-    \"\"\"Rotate v about a unit axis (Rodrigues).\"\"\"\n-    c, s = math.cos(angle), math.sin(angle)\n-    return v * c + np.cross(axis, v) * s + axis * np.dot(axis, v) * (1.0 - c)\n-\n-\n-class Model:\n-    \"\"\"Pan plus three parallel pitch joints, built at a reference posture.\"\"\"\n-\n-    def __init__(self, q, ee, J):\n-        self.q0 = q[:4].copy()\n-        self.ee0 = ee.copy()\n-        # Positive pan turns the arm toward -y (rotation about -z).\n-        self.p0 = np.array([ee[0] + J[1, 0], ee[1] - J[0, 0], 0.0])\n-        axis = np.array([math.sin(q[0]), math.cos(q[0]), 0.0])\n-        forward = np.array([math.cos(q[0]), -math.sin(q[0]), 0.0])\n-        # The tip starts in front of the shoulder lift joint.\n-        if np.dot(-np.cross(axis, J[:, 1]), forward) < 0:\n-            axis = -axis\n-        self.axis = axis\n-        # A point on each of the lift, elbow and wrist flex axes.\n-        self.p = [ee + np.cross(axis, J[:, j]) for j in (1, 2, 3)]\n-\n-    def fk(self, q):\n-        \"\"\"Return tip, wrist point and the 3x4 position Jacobian.\"\"\"\n-        d = q[:4] - self.q0\n-        a = self.axis\n-        p1, p2, p3 = self.p\n-        c2 = p1 + _rot(a, d[1], p2 - p1)\n-        c3 = c2 + _rot(a, d[1] + d[2], p3 - p2)\n-        x = c3 + _rot(a, d[1] + d[2] + d[3], self.ee0 - p3)\n-\n-        def pan(v):\n-            return self.p0 + _rot(Z, -d[0], v - self.p0)\n-\n-        x, c1, c2, c3 = pan(x), pan(p1), pan(c2), pan(c3)\n-        a = _rot(Z, -d[0], a)\n-        J = np.column_stack([np.cross(-Z, x - self.p0)]\n-                            + [np.cross(a, x - c) for c in (c1, c2, c3)])\n-        return x, c3, J\n-\n-\n-def _solve_ik(model, q, target, rng):\n-    \"\"\"Return distinct joint goals reaching the target, best first.\"\"\"\n-    half = HALF[:4] * np.array([0.5, 0.55, 0.55, 0.55])\n-    lo, hi = MID[:4] - half, MID[:4] + half\n-    found = []\n-    for k in range(60):\n-        g = q[:4].copy() if k == 0 else rng.uniform(lo, hi)\n-        for _ in range(40):\n-            x, _, J = model.fk(g)\n-            e = target - x\n-            size = float(np.linalg.norm(e))\n-            if size < 1e-3:\n-                break\n-            e = e * min(1.0, 0.1 / size)\n-            g = g + J.T @ np.linalg.solve(J @ J.T + 0.01**2 * np.eye(3), e)\n-            g = np.clip(g, lo, hi)\n-        if np.linalg.norm(target - model.fk(g)[0]) > 4e-3:\n-            continue\n-        # Penalise straight joint-space paths that dip toward the floor.\n-        dip = 0.0\n-        for s in np.linspace(0.1, 1.0, 10):\n-            x, wrist, _ = model.fk(q[:4] + s * (g - q[:4]))\n-            dip = max(dip, 0.04 - x[2], 0.06 - wrist[2])\n-        cost = (float(np.max(np.abs(g - q[:4])))\n-                + 0.3 * float(np.sum(((g - MID[:4]) / HALF[:4]) ** 2))\n-                + 100.0 * dip)\n-        found.append((cost, g))\n-    goals = []\n-    for _, g in sorted(found, key=lambda item: item[0]):\n-        if all(np.max(np.abs(g - other[:4])) > 0.25 for other in goals):\n-            goals.append(np.append(g, q[4]))\n-    return goals\n-\n-\n-def _dls(J, e, cmd):\n-    \"\"\"Damped least squares step, ignoring wrist roll and joints at a limit.\"\"\"\n-    free = np.array([True, True, True, True, False])\n-    for _ in range(3):\n-        Jf = J * free\n-        step = Jf.T @ np.linalg.solve(Jf @ Jf.T + DAMPING**2 * np.eye(3), e)\n-        blocked = ((cmd >= HI - 1e-3) & (step > 0)) | ((cmd <= LO + 1e-3) & (step < 0))\n-        if not np.any(blocked & free):\n-            break\n-        free &= ~blocked\n-    return step\n+    _state[\"rng\"] = np.random.default_rng(seed)\n \n \n def control(obs: dict, t: float) -> list[float]:\n+    if \"rng\" not in _state:\n+        reset(0)\n     q = np.array(obs[\"q_rad\"][:5], dtype=float)\n-    ee = np.array(obs[\"ee\"], dtype=float)\n-    target = np.array(obs[\"target\"], dtype=float)\n-    J = np.array(obs[\"ee_jac\"], dtype=float).reshape(3, 5)\n-    err = target - ee\n+    err = np.array(obs[\"target\"], dtype=float) - np.array(obs[\"ee\"], dtype=float)\n     dist = float(np.linalg.norm(err))\n \n     if \"cmd\" not in _state:\n-        rng = np.random.default_rng(_state.get(\"seed\", 0))\n-        goals = _solve_ik(Model(q, ee, J), q, target, rng)\n-        _state.update(cmd=q.copy(), gripper=float(obs[\"q\"][5]), goals=goals,\n-                      index=0, trim=np.zeros(5), since=t, arrived=None)\n+        _state.update(cmd=q.copy(), gripper=float(obs[\"q\"][5]),\n+                      best=dist, best_t=t, goal=None, until=0.0, tried=[])\n+    cmd = _state[\"cmd\"]\n \n-    cmd = _state[\"cmd\"]\n-    goals = _state[\"goals\"]\n+    # Stall detection: if stuck far from the target, move to another posture.\n+    if dist < _state[\"best\"] - 0.005:\n+        _state[\"best\"], _state[\"best_t\"] = dist, t\n+    if _state[\"goal\"] is None and dist > 0.018 and t - _state[\"best_t\"] > 0.6:\n+        # Pick an IK solution unlike the ones already tried.\n+        tried = _state[\"tried\"]\n+        goal = next((g for g in _ik_goals(obs, q)\n+                     if all(np.max(np.abs(g - old)) > 0.35 for old in tried)), None)\n+        if goal is None:\n+            mid = 0.5 * (LO + HI)\n+            half = 0.5 * (HI - LO)\n+            goal = mid + half * _state[\"rng\"].uniform(-0.4, 0.4, 5)\n+            # Point the base toward the same place it was already heading.\n+            goal[0] = q[0]\n+            tried.clear()\n+        else:\n+            tried.append(goal)\n+        travel = float(np.max(np.abs(goal - cmd))) / MAX_STEP * DT\n+        _state[\"goal\"], _state[\"until\"] = goal, t + travel + 0.4\n \n-    if goals:\n-        goal = goals[_state[\"index\"] % len(goals)]\n-        # \"Arrived\" also after a timeout, in case something blocks the way.\n-        if _state[\"arrived\"] is None and (np.max(np.abs(goal - q)) < 0.12\n-                                          or t - _state[\"since\"] > 1.6):\n-            _state[\"arrived\"] = t\n-        if _state[\"arrived\"] is not None and 0.004 < dist < 0.08:\n-            # Integrate the measured error to remove sag and model error.\n-            _state[\"trim\"] = np.clip(\n-                _state[\"trim\"] + 0.07 * _dls(J, err, cmd), -0.35, 0.35)\n-        move = goal + _state[\"trim\"] - cmd\n-        # Still off target well after arriving: try another posture.\n-        if (_state[\"arrived\"] is not None and dist > 0.018\n-                and t - _state[\"arrived\"] > 1.0 and len(goals) > 1):\n-            _state.update(index=_state[\"index\"] + 1, trim=np.zeros(5),\n-                          since=t, arrived=None)\n+    if _state[\"goal\"] is not None:\n+        step = np.clip(_state[\"goal\"] - cmd, -MAX_STEP, MAX_STEP)\n+        arrived = np.max(np.abs(_state[\"goal\"] - q)) < 0.02\n+        if t >= _state[\"until\"] or arrived:\n+            _state.update(goal=None, best=dist, best_t=t)\n     else:\n-        # No IK solution: fall back to following the measured Jacobian.\n+        J = np.array(obs[\"ee_jac\"], dtype=float).reshape(3, 5)\n         e = err * min(1.0, 0.12 / max(dist, 1e-9))\n-        move = 0.12 * _dls(J, e, cmd)\n+        free = np.ones(5, dtype=bool)\n+        # Drop joints that sit at a limit and would be pushed further into it.\n+        for _ in range(3):\n+            Jf = J * free\n+            step = Jf.T @ np.linalg.solve(Jf @ Jf.T + DAMPING**2 * np.eye(3), e)\n+            step *= GAIN\n+            blocked = ((cmd >= HI - 1e-3) & (step > 0)) | ((cmd <= LO + 1e-3) & (step < 0))\n+            if not np.any(blocked & free):\n+                break\n+            free &= ~blocked\n+        biggest = float(np.max(np.abs(step)))\n+        if biggest > MAX_STEP:\n+            step *= MAX_STEP / biggest\n \n-    # Scale all joints together so they arrive at the same time.\n-    biggest = float(np.max(np.abs(move)))\n-    if biggest > MAX_STEP:\n-        move = move * (MAX_STEP / biggest)\n-    cmd = np.clip(cmd + move, q - MAX_LEAD, q + MAX_LEAD)\n+    cmd = np.clip(cmd + step, q - MAX_LEAD, q + MAX_LEAD)\n     cmd = np.clip(cmd, LO, HI)\n     _state[\"cmd\"] = cmd\n \n",
+      "input_tokens": 191626,
+      "output_tokens": 10922,
+      "cost_usd": 0.23518350000000002,
+      "clip": "clips/68ef8e4927a04757_a3.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 205,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 205,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": "r20261228/68ef8e4927a04757_a3/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too. Progress: 3/3 seeds pass now, up from 1/3.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.78
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.3
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.02
+        }
+      ],
+      "feedback": "feedback/68ef8e4927a04757_a3.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 902.32,
+  "started_at": "2026-12-28T11:08:44+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "68ef8e4927a04757",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [
+    {
+      "attempt": 3,
+      "reason": "agent_failed",
+      "message": "agent call failed: (call timed out)",
+      "agent_seconds": 600.01,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "scrub_dropped": null
+    }
+  ],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 2,
+  "max_attempts": 4,
+  "task_version": 4,
+  "task_hash": "ccf638acee3cb6b054bbd1b39c6ea6ef3bd37314f5a3b5b954377404ff0fd4f8",
+  "score": 1.0,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "5ac51bea25857f9e37103d85845311c9edf1c0f8142ad6204e8ee09c6eacfdad",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "69848c56a058d85caa9372e53dc89ca757449d536b9fd841cd4911bacbb5b408",
+        "report_sha256": "ef7d4c020cdf9e98e231a4c7bd49b4cff81310f21a7ecdd92ea70c089ef23368",
+        "heldout_report_sha256": "962b8d043f556c60244393be6de83e261e1635d9b4f047d612b9ece132de6d4d",
+        "replay_file": "replays/68ef8e4927a04757/attempt_1.json.gz",
+        "replay_sha256": "06e1d543dd1baa94a9ce761616d669bf9aebfbd69fea65dd353f9cd33cf7da04",
+        "truncation": "full",
+        "bytes": 95507,
+        "prev": "5ac51bea25857f9e37103d85845311c9edf1c0f8142ad6204e8ee09c6eacfdad",
+        "hash": "118c8ce8a946e07971cf568f304449db92187daa99345136848e659cbfab7600"
+      },
+      {
+        "attempt": 2,
+        "controller_sha256": "4c25c964e80efc6438846e33ea99501cec8a1dca1a5c874843e92e2f2c29627c",
+        "report_sha256": "4fd88731e3babb227e9f90bd35042d7d0ddd0930b92ab18838c3ddd86db1a905",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/68ef8e4927a04757/attempt_2.json.gz",
+        "replay_sha256": "ce9ec22b641f44d91731adc89d0e933a350669d9fa25375592b51b34d8cb91c2",
+        "truncation": "full",
+        "bytes": 28586,
+        "prev": "118c8ce8a946e07971cf568f304449db92187daa99345136848e659cbfab7600",
+        "hash": "41f18ee53efc7b58f1d7b83ededfdd3b7c686f7a8102cf81f11a17a910e47801"
+      },
+      {
+        "attempt": 3,
+        "controller_sha256": "b471c8f5b1a5d5f27745c2937839513719710b207066fb889c78ce232080e9c4",
+        "report_sha256": "5a9f2f803e9b5c0797cd797bb079c11fe5e48b55385e4720b661f509b27c8b69",
+        "heldout_report_sha256": "cdf969564b43980ab895470464a420635d9df436311c4368117e5247cc33e787",
+        "replay_file": "replays/68ef8e4927a04757/attempt_3.json.gz",
+        "replay_sha256": "64c715fc284c47d6097a2205f3421d2dfc99e43dc829d028ff931fec9157566b",
+        "truncation": "full",
+        "bytes": 97036,
+        "prev": "41f18ee53efc7b58f1d7b83ededfdd3b7c686f7a8102cf81f11a17a910e47801",
+        "hash": "65c5eb7634db543f195d372b6554e41aaf853f866cdc31cc3a27d5cbee84d25b"
+      }
+    ],
+    "head": "65c5eb7634db543f195d372b6554e41aaf853f866cdc31cc3a27d5cbee84d25b",
+    "result_sha256": "1b38df3a78856cd4eb6956f3215a813d9fc9249f6e1f558f93e0704c05b5220d"
+  }
+}

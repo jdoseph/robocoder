@@ -17,7 +17,7 @@ from robocoder.kinematics import ShadowKinematics
 from robocoder.randomize import load_config, sample_params, sensor_noise_for
 from robocoder.render import Snapshot, render_episode
 from robocoder.safety import ESTOP, WATCHDOG, SafetyEnvelope, task_safety_config
-from robocoder.sandbox import ControllerFailure, ControllerProcess, isolation_mode
+from robocoder.sandbox import STEP_TIMEOUT_S, ControllerFailure, ControllerProcess, isolation_mode
 from robocoder.taskversion import task_hash
 from robocoder.replay_record import ReplayRecorder
 from robocoder.types import EpisodeReport, Sample, SeedResult, TaskSpec, Verdict
@@ -76,10 +76,13 @@ def run_episode(
     randomization: Mapping[str, Any] | None = None,
     wall_scale: float = 1.0,
     recorded_stop: int | None = None,
+    deadline_scale: float = 1.0,
 ) -> SeedResult:
     """rand_salt=None runs the nominal sim (visible seeds). A held-out salt (public-dev uses "") samples this
     seed's domain-randomized physics, sensor noise and action latency; `randomization` injects a params dict directly.
-    recorded_stop replays a stored wall_timeout: the episode is cut off at that step, whatever the speed of this host."""
+    recorded_stop replays a stored wall_timeout: the episode is cut off at that step, whatever the speed of this host.
+    deadline_scale stretches the per-step reply deadline (watchdog_s) and is for verify only, never for grading. That deadline
+    is counted in CPU seconds, so wall_scale alone does not stretch it; the CPU limit of the whole episode stays."""
     backend = backend if backend is not None else MujocoBackend(task)
     if randomization is None and rand_salt is not None:
         config = load_config(task)
@@ -107,6 +110,8 @@ def run_episode(
         if config is not None and config.uses_fk and fk is None:
             fk = ShadowKinematics(task.xml_path, config.fk_sites, config.fk_joints)
         timeouts = {"step_timeout": config.watchdog_s, "step_wall_backstop": max(4 * config.watchdog_s, 1.0)} if config and config.watchdog_s else {}
+        if deadline_scale != 1.0:
+            timeouts["step_timeout"] = deadline_scale * timeouts.get("step_timeout", STEP_TIMEOUT_S)
         with SigintEstop(enabled=config is not None) as sigint:
             stop = None
             if config is not None:
