@@ -96,12 +96,13 @@ nice -n 10 $PY -m robocoder.cli suite "$SUITE" 9>&- 2>&1 | tee "$suite_out" 9>&-
 suite_rc=${PIPESTATUS[0]}
 echo "suite exit code: $suite_rc (0 all solved, 1 some graded unsolved, with or without incomplete jobs, 2 incomplete jobs and none unsolved)"
 incomplete="$(sed -n 's/^Summary:.* \([0-9][0-9]*\) incomplete.*/\1/p' "$suite_out" | tail -1)"
+crashed="$(grep -cE '^[^ ].* ERROR      ' "$suite_out")"  # not in the Summary: it counts only jobs that gave a result
 if [[ $suite_rc -ne 0 ]] && { ! grep -qE '^Summary:| SKIPPED ' "$suite_out" || { ! grep -q '^Summary:' "$suite_out" && grep -q '^Traceback' "$suite_out"; }; }; then
   echo "suite produced no summary: it crashed or ran nothing"; rc=4
-elif [[ "${incomplete:-0}" -gt 0 || $suite_rc -gt 2 ]]; then
-  # exit 3 covers both causes; this line tells them apart
+elif [[ "${incomplete:-0}" -gt 0 || $crashed -gt 0 || $suite_rc -gt 2 ]]; then
+  # exit 3 covers all three causes; this line tells them apart
   limits="$(grep -cE '^[^ ].* INCOMPLETE .* stopped=agent_limit( |$)' "$suite_out")"
-  echo "INCOMPLETE jobs: $limits usage limit, $(( ${incomplete:-0} - limits )) other agent error; re-run the same command to retry only those"; rc=3
+  echo "INCOMPLETE jobs: $limits usage limit, $(( ${incomplete:-0} - limits )) other agent error, $crashed crashed job; re-run the same command to retry only those"; rc=3
 fi
 rm -f -- "$suite_out"; suite_out=""
 

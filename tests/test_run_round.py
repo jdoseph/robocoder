@@ -160,6 +160,16 @@ def test_exit_3_says_how_many_jobs_hit_a_usage_limit(tmp_path, monkeypatch, reas
     assert f"INCOMPLETE jobs: {limits} usage limit, {others} other agent error" in p.stdout
 
 
+@pytest.mark.parametrize("suite_rc", ["1", "2"])
+def test_exit_3_when_a_job_crashed_beside_finished_jobs(tmp_path, monkeypatch, suite_rc):
+    # the Summary line counts only jobs that gave a result, so a crashed job is not in its "incomplete"
+    _run_env(monkeypatch, FAKE_SUITE_RC=suite_rc, FAKE_SUITE_OUT="so101_stack        ERROR      RuntimeError: boom\\n"
+             "Summary: 1 solved, 0 unsolved, 0 incomplete (0 agent errors)\\n")
+    p = _fake_run(tmp_path)
+    assert p.returncode == 3, p.stdout + p.stderr
+    assert "INCOMPLETE jobs: 0 usage limit, 0 other agent error, 1 crashed job" in p.stdout
+
+
 def test_exit_3_beats_verify_failure_only_by_size(tmp_path, monkeypatch):
     # both 3 and 2 apply: the larger code wins
     _run_env(monkeypatch, FAKE_SUITE_RC="2", FAKE_SUITE_OUT="Summary: 3 jobs, 1 incomplete\\n", FAKE_BAD_ROW="a.json")

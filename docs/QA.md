@@ -470,4 +470,4 @@ Adversarial pass over today's features. Probes: forged rows through `verify` (ha
 
 - `tests/test_egress.py`: the `agy` allowlist lets `daily-cloudcode-pa.googleapis.com` through and still refuses the other hosts `agy` asks for (`play`, `aicode`, `lh3`), a subdomain and another port.
 - `tests/test_verify.py`: a real row of the round whose agent failed before any attempt was graded is `INCOMPLETE` (exit 3), not `MISMATCH`. A row that claims any verdict, a graded row without its chain, and a graded row stripped to look incomplete while its replay bundles exist are still `MISMATCH`.
-- `tests/test_run_round.py`: an incomplete row does not fail the verify step of a round and is counted apart; a graded row without its chain still gives exit 2. With exit 3 the log says how many jobs hit a usage limit and how many had another agent error.
+- `tests/test_run_round.py`: an incomplete row does not fail the verify step of a round and is counted apart; a graded row without its chain still gives exit 2. With exit 3 the log says how many jobs hit a usage limit, had another agent error or crashed; a crashed job beside finished ones gave exit 0 before.

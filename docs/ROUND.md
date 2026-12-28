@@ -18,7 +18,7 @@ Settings (environment): `ROUND_AGENT` (claude), `ROUND_MODEL` (default), `ROUND_
 
 Resume: after a crash or usage limit run the same command again. Pass the same `ROUND_ID` if the date changed, since the round id is part of the held-out configuration that decides which results count as finished.
 
-Exit code: 0 finished and every graded row verified (unsolved tasks are normal data), 2 a row failed `verify` (a row without any graded attempt is counted as incomplete, not as failed), 3 incomplete jobs after the suite (agent error, such as a call timeout, or usage limit: the log line `INCOMPLETE jobs: N usage limit, M other agent error` tells which; re-run the same command), 4 the suite crashed or printed no summary, 5 the leaderboard step failed, 6 no result rows, 64 bad settings, invalid suite or a round already running. When several apply the largest wins.
+Exit code: 0 finished and every graded row verified (unsolved tasks are normal data), 2 a row failed `verify` (a row without any graded attempt is counted as incomplete, not as failed), 3 incomplete jobs after the suite (usage limit, other agent error such as a call timeout, or crashed job: the log line `INCOMPLETE jobs: N usage limit, M other agent error, K crashed job` tells which; re-run the same command), 4 the suite crashed or printed no summary, 5 the leaderboard step failed, 6 no result rows, 64 bad settings, invalid suite or a round already running. When several apply the largest wins.
 
 The lock fd (9) is closed for every child process (`9>&-`), so a stray background child of the suite or an agent cannot keep the round locked after the script exits.
 
