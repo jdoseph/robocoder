@@ -3,6 +3,7 @@ import gzip
 import json
 import shutil
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -264,3 +265,46 @@ def test_wall_timeout_label_on_a_complete_episode_is_mismatch(tmp_path):
 def test_wall_timeout_label_with_trivial_prefix_is_mismatch(solved, tmp_path):
     run, res = _with_wall_timeout_seed(solved, tmp_path, steps=1)
     assert not verify_result(run, res).ok
+
+
+# ---- incomplete rows (round r20261227: the agent call timed out 3 times, no attempt was graded) ----
+
+INCOMPLETE = Path(__file__).parent / "fixtures" / "round_r20261227" / "2026-12-27_claude_so101_stack_three_620172fad6104e81.json"
+
+
+def test_incomplete_row_is_incomplete_not_verified_and_not_mismatch(tmp_path, capsys):
+    run = RunResult.from_json(INCOMPLETE.read_text())
+    rep = verify_result(run, tmp_path)
+    assert (rep.status, rep.ok, rep.problems) == ("INCOMPLETE", False, [])
+    assert any("not ranked" in n for n in rep.notes)
+    assert not I.is_publishable(run)
+    assert main(["verify", str(INCOMPLETE), "--results-dir", str(tmp_path)]) == 3
+    out = capsys.readouterr().out
+    assert "INCOMPLETE" in out and "not ranked" in out and "MISMATCH" not in out
+    assert verify_result(replace(run, stopped_reason="agent_limit"), tmp_path).status == "INCOMPLETE"
+
+
+@pytest.mark.parametrize("change", [
+    {"solved": True}, {"score": 1.0}, {"score": 0.0}, {"heldout_passed": True}, {"heldout_pass_rate": 1.0}, {"attempts_used": 1},
+    {"stopped_reason": None}, {"stopped_reason": "cancelled"}, {"agent_errors": []}, {"chain": {"attempts": []}}, {"regrades": [{}]},
+], ids=lambda c: "-".join(f"{k}={v}" for k, v in c.items()))
+def test_row_that_claims_any_grading_is_not_excused_as_incomplete(tmp_path, change):
+    run = replace(RunResult.from_json(INCOMPLETE.read_text()), **change)
+    assert verify_result(run, tmp_path).status == "MISMATCH"
+
+
+def test_graded_row_without_chain_still_fails(solved, tmp_path):
+    run, res = clone(solved, tmp_path)
+    errors = RunResult.from_json(INCOMPLETE.read_text()).agent_errors
+    assert verify_result(replace(run, chain=None), res).status == "MISMATCH"
+    # stopped by an agent error after a graded attempt: there is a verdict, so there must be a chain
+    assert verify_result(replace(run, chain=None, solved=False, stopped_reason="agent_error", agent_errors=errors), res).status == "MISMATCH"
+
+
+def test_graded_row_stripped_to_look_incomplete_still_fails(solved, tmp_path):
+    run, res = clone(solved, tmp_path)
+    errors = RunResult.from_json(INCOMPLETE.read_text()).agent_errors
+    bare = replace(run, chain=None, solved=False, score=None, attempts=[], attempts_used=0, heldout_passed=None, heldout_pass_rate=None,
+                   stopped_reason="agent_error", agent_errors=errors)
+    rep = verify_result(bare, res)  # its replay bundles are still there
+    assert rep.status == "MISMATCH" and any("no hash chain" in p for p in rep.problems)

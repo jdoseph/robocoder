@@ -927,7 +927,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
             print(_shown(f"  problem: {p}"))
         for n in rep.notes:
             print(_shown(f"  note: {n}"))
-    return 0 if rep.ok else 2
+    return 0 if rep.ok else 3 if rep.incomplete else 2
 
 
 def cmd_export_lerobot(args: argparse.Namespace) -> int:
@@ -1126,7 +1126,7 @@ def main(argv: list[str] | None = None) -> int:
     p_lb.add_argument("--verdicts", default=None, help="optional path to verdicts/index.json (or directory containing index.json) for outside submissions")
     p_lb.set_defaults(func=cmd_leaderboard)
 
-    p_verify = sub.add_parser("verify", help="re-check a result's hash chain, provenance and replay its stored controller on its stored seeds (exit 0 VERIFIED, 2 MISMATCH/REJECTED)")
+    p_verify = sub.add_parser("verify", help="re-check a result's hash chain, provenance and replay its stored controller on its stored seeds (exit 0 VERIFIED, 2 MISMATCH/REJECTED, 3 INCOMPLETE: no attempt was graded, not ranked)")
     p_verify.add_argument("target", help="a result .json, a run id / file stem under --results-dir, or a submissions/<name>/ directory")
     p_verify.add_argument("--results-dir", default="results", help="results directory holding replays/ (default: results; for a path target its parent is used when it has replays/)")
     p_verify.add_argument("--no-replay", action="store_true", help="check hashes only; do not re-run the controller")

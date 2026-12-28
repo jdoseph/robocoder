@@ -465,3 +465,9 @@ Adversarial pass over today's features. Probes: forged rows through `verify` (ha
 - `tests/test_results_archive.py`: the 10 public-dev rows of 2026-12-13 are not on the board, in `results/index.json` or in `runs.csv`; all 10 load from `results/archive/public-dev-2026-12-13/` with their controllers and clips. `web/tests/real-data.spec.mjs` opens them in the viewer.
 - `tests/test_submissions_leaderboard.py`: an outside submission named `claude`, `gemini`, `agy` or `scripted` gets its own `submitted: ...` row and leaves the row of our own runs unchanged.
 - `web/tests/submissions-verdicts.spec.mjs` (390 and 1440 px): each outside submission is marked "Submitted", its names are shown as text, and the Agents table does not change. A board without own results still lists the submissions.
+
+## Fixes from graded round r20261227 2026-12-27 (lane roundfix)
+
+- `tests/test_egress.py`: the `agy` allowlist lets `daily-cloudcode-pa.googleapis.com` through and still refuses the other hosts `agy` asks for (`play`, `aicode`, `lh3`), a subdomain and another port.
+- `tests/test_verify.py`: a real row of the round whose agent failed before any attempt was graded is `INCOMPLETE` (exit 3), not `MISMATCH`. A row that claims any verdict, a graded row without its chain, and a graded row stripped to look incomplete while its replay bundles exist are still `MISMATCH`.
+- `tests/test_run_round.py`: an incomplete row does not fail the verify step of a round and is counted apart; a graded row without its chain still gives exit 2. With exit 3 the log says how many jobs hit a usage limit and how many had another agent error.

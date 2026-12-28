@@ -9,6 +9,7 @@ Three layers, all must hold for VERIFIED:
 Regraded rows: the original certificate stays valid (genesis bound to the original task hash) and each regrade entry is
 sealed into the chain (``chain._check_regrades``). The original bundles were produced under the old task, so layer 3
 instead re-runs the last attempt's controller under the current task and checks it against the latest regrade verdict.
+A row whose agent failed before any attempt was graded has nothing to certify: it is INCOMPLETE, never VERIFIED or ranked.
 """
 
 from __future__ import annotations
@@ -30,9 +31,12 @@ class VerifyReport:
     problems: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     seeds_replayed: int = 0
+    incomplete: bool = False  # nothing was graded: neither verified (ok stays False) nor a mismatch
 
     @property
     def status(self) -> str:
+        if self.incomplete:
+            return "INCOMPLETE"
         return "VERIFIED" if self.ok else "MISMATCH"
 
 
@@ -60,8 +64,21 @@ def _task_for(run: RunResult, results_dir: Path):
     return TASKS.get(run.task) or find_task(run.task, registry_for_results(results_dir))
 
 
+def _nothing_graded(run: RunResult, results_dir: Path) -> bool:
+    """The agent failed or hit its limit before any attempt was graded, and the row claims no verdict of any kind.
+    A replay bundle for the run means an attempt was graded after all, so the missing chain is a real problem."""
+    return (run.stopped_reason in ("agent_error", "agent_limit") and bool(run.agent_errors) and not run.solved
+            and not run.attempts and run.attempts_used == 0 and run.score is None and run.heldout_passed is None
+            and run.heldout_pass_rate is None and run.chain is None and not run.regrades
+            and not (Path(results_dir) / "replays" / run.run_id).exists())
+
+
 def verify_result(run: RunResult, results_dir: Path, *, replay: bool = True) -> VerifyReport:
     rep = VerifyReport(run.run_id)
+    if _nothing_graded(run, results_dir):
+        rep.incomplete = True
+        rep.notes.append(f"incomplete, not ranked: stopped by {run.stopped_reason} before any attempt was graded, so there is nothing to verify")
+        return rep
     rep.problems += verify_chain(run, results_dir)
     if not provenance_complete(run):
         rep.problems.append("provenance incomplete (model, CLI version, attempt budget or chain missing)")

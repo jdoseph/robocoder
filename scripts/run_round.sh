@@ -94,12 +94,14 @@ echo "--- suite (resume-safe; jobs run one at a time under nice -n 10) ---"
 suite_out="$(mktemp)" || die "cannot create temp file"
 nice -n 10 $PY -m robocoder.cli suite "$SUITE" 9>&- 2>&1 | tee "$suite_out" 9>&-
 suite_rc=${PIPESTATUS[0]}
-echo "suite exit code: $suite_rc (0 all solved, 1 some graded unsolved: normal, 2 incomplete jobs)"
+echo "suite exit code: $suite_rc (0 all solved, 1 some graded unsolved, with or without incomplete jobs, 2 incomplete jobs and none unsolved)"
 incomplete="$(sed -n 's/^Summary:.* \([0-9][0-9]*\) incomplete.*/\1/p' "$suite_out" | tail -1)"
 if [[ $suite_rc -ne 0 ]] && { ! grep -qE '^Summary:| SKIPPED ' "$suite_out" || { ! grep -q '^Summary:' "$suite_out" && grep -q '^Traceback' "$suite_out"; }; }; then
   echo "suite produced no summary: it crashed or ran nothing"; rc=4
 elif [[ "${incomplete:-0}" -gt 0 || $suite_rc -gt 2 ]]; then
-  echo "INCOMPLETE jobs (agent error or usage limit): re-run the same command to retry only those"; rc=3
+  # exit 3 covers both causes; this line tells them apart
+  limits="$(grep -cE '^[^ ].* INCOMPLETE .* stopped=agent_limit( |$)' "$suite_out")"
+  echo "INCOMPLETE jobs: $limits usage limit, $(( ${incomplete:-0} - limits )) other agent error; re-run the same command to retry only those"; rc=3
 fi
 rm -f -- "$suite_out"; suite_out=""
 
@@ -109,15 +111,20 @@ lb_args=()
 nice -n 10 $PY -m robocoder.cli leaderboard "${lb_args[@]}" 9>&- || { echo "leaderboard failed"; rc=$(( rc > 5 ? rc : 5 )); }
 
 echo "--- verify every row ---"
-n=0; bad=0
+n=0; bad=0; inc=0
 shopt -s nullglob
 for f in results/*.json; do
   b="$(basename "$f")"
   [[ "$b" == index.json || "$b" == gate.json ]] && continue
   n=$((n + 1))
-  if nice -n 10 $PY -m robocoder.cli verify "$f" --results-dir results 9>&-; then :; else bad=$((bad + 1)); echo "VERIFY FAILED: $b"; fi
+  nice -n 10 $PY -m robocoder.cli verify "$f" --results-dir results 9>&-
+  case $? in
+    0) ;;
+    3) inc=$((inc + 1));;  # INCOMPLETE: no attempt was graded, never ranked
+    *) bad=$((bad + 1)); echo "VERIFY FAILED: $b";;
+  esac
 done
-echo "verified rows: $((n - bad))/$n"
+echo "verified rows: $((n - bad - inc))/$n$([[ $inc -eq 0 ]] || echo " ($inc incomplete, not ranked)")"
 if [[ $n -eq 0 ]]; then echo "no result rows found"; rc=$(( rc > 6 ? rc : 6 )); fi
 [[ $bad -eq 0 ]] || rc=$(( rc > 2 ? rc : 2 ))
 

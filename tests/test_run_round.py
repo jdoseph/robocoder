@@ -55,6 +55,25 @@ def test_round_end_to_end_and_resume(tmp_path):
     assert len([f for f in (tmp_path / "results").glob("*.json") if f.name not in ("index.json", "gate.json")]) == 2
 
 
+def test_incomplete_row_does_not_fail_the_verify_step_but_a_tampered_row_does(tmp_path):
+    import json
+    import shutil
+    assert _run(tmp_path).returncode == 0
+    res = tmp_path / "results"
+    graded = sorted(f for f in res.glob("*.json") if f.name not in ("index.json", "gate.json"))
+    row = ROOT / "tests" / "fixtures" / "round_r20261227" / "2026-12-27_claude_so101_stack_three_620172fad6104e81.json"
+    shutil.copy(row, res)
+    p = _run(tmp_path)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "verified rows: 2/3 (1 incomplete, not ranked)" in p.stdout and "VERIFY FAILED" not in p.stdout
+    d = json.loads(graded[0].read_text())
+    d["chain"] = None
+    graded[0].write_text(json.dumps(d))
+    p = _run(tmp_path)
+    assert p.returncode == 2, p.stdout + p.stderr
+    assert f"VERIFY FAILED: {graded[0].name}" in p.stdout and "verified rows: 1/3 (1 incomplete, not ranked)" in p.stdout
+
+
 def test_second_instance_refused(tmp_path):
     import fcntl
     (tmp_path / "results").mkdir()
@@ -127,6 +146,16 @@ def test_exit_3_when_suite_reports_incomplete_jobs(tmp_path, monkeypatch):
     p = _fake_run(tmp_path)
     assert p.returncode == 3, p.stdout + p.stderr
     assert "INCOMPLETE jobs" in p.stdout
+
+
+@pytest.mark.parametrize("reasons,limits,others", [(("agent_error", "agent_error"), 0, 2), (("agent_limit", "agent_error"), 1, 1)])
+def test_exit_3_says_how_many_jobs_hit_a_usage_limit(tmp_path, monkeypatch, reasons, limits, others):
+    jobs = "".join(f"so101_stack        INCOMPLETE attempts=0 heldout=None mode=salted wall=9s stopped={r} agent_errors=3 trial=1\\n"
+                   "    last agent error (attempt 1): text with stopped=agent_limit in it\\n" for r in reasons)
+    _run_env(monkeypatch, FAKE_SUITE_RC="1", FAKE_SUITE_OUT=jobs + "Summary: 5 solved, 1 unsolved, 2 incomplete (6 agent errors)\\n")
+    p = _fake_run(tmp_path)
+    assert p.returncode == 3, p.stdout + p.stderr
+    assert f"INCOMPLETE jobs: {limits} usage limit, {others} other agent error" in p.stdout
 
 
 def test_exit_3_beats_verify_failure_only_by_size(tmp_path, monkeypatch):
