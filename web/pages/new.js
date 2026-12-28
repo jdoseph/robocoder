@@ -58,14 +58,15 @@ function show(ctx, params, stale, sess) {
   const more = (tasks.length > 1 ? tasks : []).map((t) => el("input", { type: "checkbox", name: "more", value: t }));
   const keyHint = hintText(""), otherHint = hintText("");
   const otherField = field(f.other, "Model id", otherHint);
-  let example = ""; // a real id from the list, for the hint and the errors of the field above
+  let who = "", example = ""; // whose ids they are and a real one, for the hint and the errors of that field
   const fillModels = () => {
     const list = sess.models?.[f.agent.value || f.provider.value], models = Array.isArray(list) ? list : [];
     f.model.replaceChildren(...models.map((m, i) => opt(m.id, i === 0, i === 0 ? `${m.label} (default)` : m.label)), opt("", !models.length, "Another model"));
     f.other.value = "";
     const real = models.find((m) => m.id !== "default");
     example = real ? `, for example ${real.id}` : "";
-    otherHint.textContent = `As ${f.agent.value || PROVIDERS[f.provider.value] || "the provider"} writes it${example}.`;
+    who = CLI_AGENTS[f.agent.value]?.replace(/ \(.*/, "") || PROVIDERS[f.provider.value] || "the provider";
+    otherHint.textContent = `As ${who} writes it${example}.`;
   };
   // "" when the CLI agent is to use its own default
   const modelId = () => (f.model.value === "" ? f.other.value.trim() : f.model.value === "default" ? "" : f.model.value);
@@ -96,8 +97,8 @@ function show(ctx, params, stale, sess) {
     const bad = (input, message) => items.push({ fieldId: input.id, message });
     if (f.model.value === "" && !MODEL_RE.test(model)) {
       bad(f.other, !model ? `Enter a model id${example}.`
-        : /\s/.test(model) ? `A model id has no spaces. Enter it as the provider writes it${example}.`
-          : `This is not a model id. Copy it from the provider's list of models${example}.`);
+        : /\s/.test(model) ? `A model id has no spaces. Enter it as ${who} writes it${example}.`
+          : `This is not a model id. Copy it from ${who}'s list of models${example}.`);
     }
     if (!inRange(f.attempts)) bad(f.attempts, `Enter a number of attempts from 1 to ${MAX}.`);
     if (!cli && !f.key.value && !serverKey()) bad(f.key, "Enter your API key.");
@@ -145,26 +146,29 @@ function show(ctx, params, stale, sess) {
     field(f.task, "Task"), field(f.provider, "Provider"), field(f.model, "Model"), otherField,
     field(f.attempts, "Attempts", hintText(`How often the model may try to solve the task, from 1 to ${MAX}.`)),
     field(f.key, "API key", keyHint), advanced, plan, err, submit);
-  const clearProblems = () => {
-    problems.clearErrors();
+  let shown = [];
+  const showProblems = (items) => {
+    shown = items;
     problems.remove();
+    if (items.length > 1) title.after(problems); // a single error is only shown beside its field
+    problems.setErrors(items, { focus: false });
   };
   form.addEventListener("input", (e) => {
     if (e.target === f.provider || e.target === f.agent) fillModels();
-    if ([f.provider, f.agent, f.model].includes(e.target)) clearProblems(); // they were about another choice
     sync();
+    if (![f.provider, f.agent, f.model].includes(e.target)) return;
+    const now = check(), left = shown.filter((i) => now.some((n) => n.fieldId === i.fieldId)); // the others were about the old choice
+    if (left.length < shown.length) showProblems(left);
   });
   let busy = false; // not `disabled`, which would drop keyboard focus
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (busy) return;
     err.hidden = true;
-    clearProblems();
     const items = check();
+    showProblems(items);
     if (items.length) {
       if (items.some((i) => i.fieldId === "nr-trials")) advanced.open = true;
-      if (items.length > 1) title.after(problems); // a single error is only shown beside its field
-      problems.setErrors(items, { focus: false });
       document.getElementById(items[0].fieldId).focus();
       return;
     }

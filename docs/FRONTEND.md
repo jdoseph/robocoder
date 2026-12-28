@@ -113,7 +113,7 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 - One column. Each field has its label above it, then a hint where one helps, then the control, all joined with `for` and `aria-describedby`. The styles are the `.wf-field` ones in `web/pages.css`.
 - Model is a list of the models of the chosen provider, or of the CLI agent chosen in Advanced, with the default first and preselected. Another provider or agent brings its own list and default. The lists come from `models` in `GET /api/session`, and their only source is `MODELS` in `robocoder/agents/models.py`: change models there, not in the page.
 - "Another model" at the end of the list shows a Model id field, because the server accepts any well-formed id and models come out faster than this list changes. A CLI agent left on its default sends no `model`.
-- Errors are checked on Start run and shown in plain words under their field. The first bad field gets the focus, and Advanced opens if it is in there. Only with two or more errors is there also a summary at the top, with a link to each field.
+- Errors are checked on Start run and shown in plain words under their field. The first bad field gets the focus, and Advanced opens if it is in there. Only with two or more errors is there also a summary at the top, with a link to each field. Another provider, agent or model takes away the errors that no longer hold and keeps the rest.
 - Spec `tests/new-run-models.spec.mjs` (fake API with made-up models; one test on a real server) and `tests/new-run.spec.mjs`.
 
 ### New run with the server's key (`#/new`, `web/pages/new.js`)

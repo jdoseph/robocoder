@@ -68,6 +68,32 @@ test("a CLI agent has its own list; its default sends no model", async ({ page }
   expect(api.sent).toEqual([{ task_id: "arm_reach", agent: "claude", max_attempts: 5 }]);
 });
 
+test("changing the model takes away its own error and keeps the others", async ({ page }) => {
+  await open(page);
+  await model(page).selectOption({ label: "Another model" });
+  await page.locator("#nr-attempts").fill("20");
+  await start(page).click();
+  await expect(summary(page).getByRole("link")).toHaveCount(3);
+  await model(page).focus();
+  await model(page).selectOption("ant-two");
+  await expect(summary(page).getByRole("link")).toHaveText(["Enter a number of attempts from 1 to 8.", "Enter your API key."]);
+  await expect(model(page)).toBeFocused();
+  await expect(page.locator("#nr-key-error")).toBeVisible();
+  await page.locator("#nr-advanced > summary").click();
+  await page.locator("#nr-agent").selectOption("claude"); // it needs no key
+  await expect(page.locator("#nr-key-error")).toHaveCount(0);
+  await expect(page.locator("#nr-attempts-error")).toBeVisible();
+  await expect(summary(page)).toHaveCount(0); // one is left
+});
+
+test("a CLI agent's other model id is explained with the agent's name", async ({ page }) => {
+  await open(page, "#/new?agent=claude");
+  await model(page).selectOption({ label: "Another model" });
+  await other(page).fill("opus 5.5");
+  await start(page).click();
+  await expect(page.locator("#nr-model-other-error")).toHaveText("A model id has no spaces. Enter it as Claude Code writes it, for example big.");
+});
+
 test("a model chosen for a CLI agent is sent", async ({ page }) => {
   const api = await open(page, "#/new?agent=claude");
   await model(page).selectOption("big");
@@ -84,9 +110,9 @@ test("another model: a name instead of an id is explained beside the field, whic
   const error = page.locator("#nr-model-other-error");
   for (const [typed, text] of [
     ["", "Enter a model id, for example ant-one."],
-    ["opus 5.5", "A model id has no spaces. Enter it as the provider writes it, for example ant-one."],
-    ["modèle", "This is not a model id. Copy it from the provider's list of models, for example ant-one."],
-    ["m".repeat(65), "This is not a model id. Copy it from the provider's list of models, for example ant-one."],
+    ["opus 5.5", "A model id has no spaces. Enter it as Anthropic writes it, for example ant-one."],
+    ["modèle", "This is not a model id. Copy it from Anthropic's list of models, for example ant-one."],
+    ["m".repeat(65), "This is not a model id. Copy it from Anthropic's list of models, for example ant-one."],
   ]) {
     await other(page).fill(typed);
     await start(page).click();
@@ -103,7 +129,7 @@ test("another model: a name instead of an id is explained beside the field, whic
   expect(api.sent.map((b) => b.model)).toEqual(["my/model:1"]);
 });
 
-test("changing the provider empties the other model id and takes old errors away", async ({ page }) => {
+test("changing the provider empties the other model id and takes its error away", async ({ page }) => {
   await open(page);
   await model(page).selectOption({ label: "Another model" });
   await other(page).fill("opus 5.5");
@@ -112,8 +138,8 @@ test("changing the provider empties the other model id and takes old errors away
   await provider(page).selectOption("openai");
   await expect(model(page)).toHaveValue("oai-one");
   await expect(summary(page)).toHaveCount(0);
-  await expect(page.locator(".wf-field-error")).toHaveCount(0);
-  await expect(page.locator("#newrun-form [aria-invalid]")).toHaveCount(0);
+  await expect(page.locator(".wf-field-error")).toHaveText(["Enter your API key."]); // still true
+  await expect(page.locator("#newrun-form [aria-invalid]")).toHaveCount(1);
   await model(page).selectOption({ label: "Another model" });
   await expect(other(page)).toHaveValue("");
 });
@@ -162,6 +188,6 @@ test("robocoder serve: each provider offers real models and the default is sent"
     await key(page).fill(KEY);
     await start(page).click();
     await expect.poll(() => sent.length).toBe(1);
-    expect(sent[0].model).toBe(await model(page).inputValue());
+    expect(sent[0].model).toBe((await (await page.request.get(`${origin}/api/session`)).json()).models.openai[0].id);
   } finally { proc.kill(); }
 });

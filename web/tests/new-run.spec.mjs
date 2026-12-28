@@ -203,7 +203,6 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       await page.locator("#nr-model-other").press("Enter");
       const box = page.locator(".wf-error-summary");
       await expect(page.locator("#nr-attempts")).toBeFocused();
-      await box.getByRole("link").first().focus();
       await expect(box.getByRole("link")).toHaveText(["Enter a number of attempts from 1 to 8.", "Enter your API key.", "Enter a number of trials from 1 to 8."]);
       await expect(page.locator("#nr-trials")).toHaveAttribute("aria-invalid", "true");
       await expect(page.locator("#nr-trials-error")).toBeVisible();
