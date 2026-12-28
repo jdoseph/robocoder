@@ -1,12 +1,15 @@
 """``robocoder verify``: re-check a result's score certificate.
 
-Three layers, all must hold for VERIFIED:
+Four layers, all must hold for VERIFIED:
 1. chain: ``chain.verify_chain`` (result_sha256, genesis/prev/hash links, controller + report + replay-file hashes);
 2. provenance: model, CLI version and attempt budget recorded (``integrity.provenance_complete``);
 3. replay: every attempt's stored controller is re-run on its stored visible seeds under the *task as stored* and
    its pass/fail, action-log hash and trajectory hash must equal the bundle's (a stored wall_timeout is re-run up to its
    recorded stop). Held-out seeds are private: they are
-   re-run only when the held-out salt of the row is available here, and compared by pass/fail.
+   re-run only when the held-out salt of the row is available here, and compared by pass/fail;
+4. derived fields: ``result_sha256`` is unkeyed, so a forger can recompute it. What the row says is therefore also
+   re-derived from its attempt records and bundles (``_check_derived``), without a re-run. Cost, tokens, jail and
+   isolation have no second source: the digest shows a hand edit of them, not a recomputed one.
 Regraded rows: the original certificate stays valid (genesis bound to the original task hash) and each regrade entry is
 sealed into the chain (``chain._check_regrades``). The original bundles were produced under the old task, so layer 3
 instead re-runs the last attempt's controller under the current task and checks it against the latest regrade verdict.
@@ -22,7 +25,7 @@ from pathlib import Path
 
 from robocoder.chain import _gunzip_capped, verify_chain
 from robocoder.integrity import provenance_complete
-from robocoder.types import RunResult
+from robocoder.types import AttemptRecord, RunResult
 
 
 @dataclass
@@ -86,6 +89,10 @@ def verify_result(run: RunResult, results_dir: Path, *, replay: bool = True) -> 
     broken = bool(rep.problems)
     if not broken:
         _check_score_consistency(run, rep)  # chain-independent, so it also runs under --no-replay
+        try:
+            _check_derived(run, results_dir, rep)
+        except Exception as exc:  # malformed records must read as MISMATCH, never crash the leaderboard
+            rep.problems.append(f"derived fields could not be checked: {type(exc).__name__}: {exc}")
     if broken or not replay:
         rep.ok = not rep.problems
         return rep  # no point replaying files whose hashes already fail
@@ -107,6 +114,91 @@ def _check_score_consistency(run: RunResult, rep: VerifyReport) -> None:
         got, want = run.score, run.attempts[-1].score
         if (got is None) != (want is None) or (got is not None and not math.isclose(got, want, abs_tol=1e-9)):
             rep.problems.append(f"row score {got} differs from the last attempt score {want}")
+
+
+def _check_derived(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
+    """Re-derive row and attempt fields from the attempt records and the chained bundles, by the rules of ``loop.solve``."""
+    from robocoder.leakaudit import summarize_attempts
+
+    attempts, errors, last = run.attempts, run.agent_errors, run.attempts[-1]
+    bad = rep.problems.append
+    if run.attempts_used != len(attempts):
+        bad(f"row says attempts_used={run.attempts_used} but records {len(attempts)} attempts")
+    for key in ("max_attempts", "harness_version"):
+        if getattr(run, key) != getattr(run.provenance, key):
+            bad(f"row says {key}={getattr(run, key)} but its provenance says {getattr(run.provenance, key)}")
+    if not run.regrades:  # a regrade changes the row's verdict and leaves the attempts as first graded
+        if run.solved != last.passed:
+            bad(f"row says solved={run.solved} but the last attempt says passed={last.passed}")
+        for key in ("heldout_passed", "heldout_pass_rate"):
+            if getattr(run, key) != getattr(last, key):
+                bad(f"row says {key}={getattr(run, key)} but the last attempt says {getattr(last, key)}")
+
+    spent = [a.agent_seconds + a.eval_seconds for a in attempts] + [e.agent_seconds for e in errors]
+    slack = 0.01 * (2 * len(spent) + 1)  # every stored time is rounded to 0.01 s
+    if run.total_wall_seconds is None or not run.total_wall_seconds >= sum(spent) - slack:
+        bad(f"row says total_wall_seconds={run.total_wall_seconds} but its attempts and agent errors took {sum(spent):.2f} s")
+
+    audited = [a for a in attempts if a.leak_audit]
+    error_audits = [(k, e.leak_audit) for k, e in enumerate(errors, 1) if e.leak_audit]
+    if audited or error_audits or run.leak_audit is not None:
+        expect = summarize_attempts([a.leak_audit for a in audited], [a.attempt for a in audited],
+                                    [x for _, x in error_audits], [k for k, _ in error_audits])
+        if run.leak_audit != expect:
+            bad("row leak_audit does not equal the roll-up of its attempts' leak audits")
+
+    limited = bool(errors) and errors[-1].reason == "agent_limit"
+    if last.passed or len(attempts) == run.max_attempts:
+        possible: set[str | None] = {None}
+    elif limited:
+        possible = {"agent_limit"}
+    else:  # the run ended early: cancelled, or its last agent calls failed
+        possible = {"cancelled", "agent_error"} if errors else {"cancelled"}
+    if run.stopped_reason not in possible:
+        bad(f"stopped_reason={run.stopped_reason!r} does not fit {len(attempts)} of {run.max_attempts} attempts, "
+            f"last passed={last.passed}, {len(errors)} agent errors")
+
+    root = Path(results_dir).resolve()
+    for a, e in zip(attempts, run.chain["attempts"]):
+        b = json.loads(_gunzip_capped((root / e["replay_file"]).read_bytes()))
+        _check_against_bundle(a, b, rep, regraded=bool(run.regrades) and a is last)
+
+
+def _check_against_bundle(a: AttemptRecord, b: dict, rep: VerifyReport, *, regraded: bool) -> None:
+    """The stored verdict of one attempt must follow from its bundle, which must cover the official seeds."""
+    import math
+
+    from robocoder import heldout, loop
+
+    tag, bad = f"attempt {a.attempt}", rep.problems.append
+    seeds, official = b["report"]["seeds"], sorted(loop.SEEDS)
+    for what, got in (("report", [int(s["seed"]) for s in seeds]), ("replay", [int(s) for s in b["seeds"]])):
+        if sorted(got) != official:
+            bad(f"{tag}: bundle {what} seeds {sorted(got)} are not the official seeds {official}")
+    visible = all(s["passed"] for s in seeds)
+    reasons = sorted({s["failure_reason"] for s in seeds if s["failure_reason"]})
+    ho = b.get("heldout")
+    passed = rate = total = None
+    if (ho is not None) != visible:
+        bad(f"{tag}: visible seeds passed={visible} but the bundle {'has' if ho else 'lacks'} a held-out record")
+    if ho is not None:
+        failed, total = ho["failed"], ho["total"]
+        if total != heldout.HELDOUT_COUNT or len(ho["outcome_sha256"]) != total:
+            bad(f"{tag}: bundle records {total} held-out seeds, not the official {heldout.HELDOUT_COUNT}")
+        passed, rate = failed == 0, round((total - failed) / total, 4)
+        if failed:
+            reasons = ["heldout_failed"]
+    expect = {"passed": visible and passed is True, "heldout_passed": passed, "heldout_pass_rate": rate, "failure_reasons": reasons}
+    if a.heldout_total is not None:  # not recorded by older harnesses
+        expect["heldout_total"] = total
+    for key, want in expect.items():
+        if getattr(a, key) != want:
+            bad(f"{tag}: row says {key}={getattr(a, key)} but the bundle records {want}")
+    scores = [float(s["score"]) for s in seeds if s.get("score") is not None]
+    if ho is None and scores and not regraded:  # held-out scores are private, so only a visible-only score can be re-derived
+        want = min(loop.MAX_UNSOLVED_SCORE, max(0.0, sum(scores) / len(scores)))
+        if a.score is None or not math.isclose(a.score, want, abs_tol=1e-6):
+            bad(f"{tag}: row says score={a.score} but the bundle's visible seeds give {want:.6f}")
 
 
 def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
@@ -131,20 +223,11 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
         tag = f"attempt {e['attempt']}"
         b = json.loads(_gunzip_capped((root / e["replay_file"]).read_bytes()))
         rec_a = by_n.get(e["attempt"])
-        # result_sha256 is unkeyed, so row-level verdicts are only trustworthy if they agree with the verified bundle.
-        ho = b.get("heldout")
-        if rec_a is not None and ho and rec_a.heldout_passed is not None and (ho["failed"] == 0) != bool(rec_a.heldout_passed):
-            rep.problems.append(f"{tag}: row says held-out passed={rec_a.heldout_passed} but the bundle records {ho['failed']}/{ho['total']} held-out failures")
         from robocoder import loop
 
-        seeds = sorted(int(s) for s in b["seeds"])
-        if seeds != sorted(loop.SEEDS):
-            # the official visible set, not whatever the bundle lists: a re-chained subset must not verify
-            rep.problems.append(f"{tag}: bundle visible seeds {seeds} are not the official seeds {sorted(loop.SEEDS)}")
-            continue
-        if sorted(int(s["seed"]) for s in b["report"]["seeds"]) != seeds:
-            rep.problems.append(f"{tag}: bundle report seeds differ from its recorded seeds")
-            continue
+        seeds = sorted(loop.SEEDS)  # the official set, never the bundle's own list
+        if any(sorted(int(s) for s in got) != seeds for got in (b["seeds"], [x["seed"] for x in b["report"]["seeds"]])):
+            continue  # reported by _check_derived
         expect = {s["seed"]: s for s in b["report"]["seeds"]}
         with tempfile.TemporaryDirectory(prefix="robocoder_verify_") as tmp:
             ctrl = Path(tmp) / "controller.py"
@@ -175,12 +258,6 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
             for key in ("trajectory_sha256", "action_log_sha256"):
                 if rec.get(key) != getattr(s, key):
                     rep.problems.append(f"{tag} seed {s.seed}: {key} differs on re-run")
-    if run.attempts_used != len(run.attempts):
-        rep.problems.append(f"row says attempts_used={run.attempts_used} but records {len(run.attempts)} attempts")
-    if run.attempts:
-        last = run.attempts[-1]
-        if run.solved != last.passed:
-            rep.problems.append(f"row says solved={run.solved} but the last attempt says passed={last.passed}")
     _heldout(run, task, results_dir, rep)
 
 
@@ -192,24 +269,14 @@ def _recorded_stop(stored: dict, task) -> int | None:
 
 
 def _replay_regraded(run: RunResult, task, results_dir: Path, rep: VerifyReport) -> None:
-    """Regraded rows: the original bundles were made under an older task, so (a) every attempt's stored pass/fail must
-    still match its bundle report (regrades never touch earlier attempts) and (b) the last controller is re-run under the
-    current task and ``solved``, ``score`` and the held-out verdict must all equal what the re-run produces."""
+    """Regraded rows: the original bundles were made under an older task, so every attempt is checked against its
+    bundle by ``_check_derived`` only. Here the last controller is re-run under the current task, and ``solved``, ``score`` and the held-out verdict must all equal what the re-run produces."""
     import math
 
     from robocoder import loop
     from robocoder.episode import evaluate
     from robocoder.heldout import evaluate_heldout_scored, resolve_heldout_config
 
-    root = Path(results_dir).resolve()
-    for a, e in zip(run.attempts, run.chain["attempts"]):
-        b = json.loads(_gunzip_capped((root / e["replay_file"]).read_bytes()))
-        if sorted(int(s["seed"]) for s in b["report"]["seeds"]) != sorted(loop.SEEDS):
-            rep.problems.append(f"attempt {e['attempt']}: bundle report seeds are not the official seeds {sorted(loop.SEEDS)}")
-        if a.passed != all(s.get("passed") for s in b["report"]["seeds"]):
-            rep.problems.append(f"attempt {e['attempt']}: stored passed={a.passed} contradicts its bundle report")
-    if run.attempts_used != len(run.attempts):
-        rep.problems.append(f"row says attempts_used={run.attempts_used} but records {len(run.attempts)} attempts")
     last = run.attempts[-1]
     with tempfile.TemporaryDirectory(prefix="robocoder_verify_rg_") as tmp:
         ctrl = Path(tmp) / "controller.py"
