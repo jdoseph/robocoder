@@ -7,7 +7,8 @@ redact_obj. A body with `"agent": "scripted"` is the keyless demo: the zero-acti
 network, on the same queue and solve() path. `"agent": "claude"` or `"agy"` starts that CLI with the host's own login, no
 API key, and the `robocoder run` defaults (jail auto, which refuses to start without bwrap, and the egress allowlist);
 neither can be changed by a request. A body may name several `tasks` and `trials`: one job runs them all in order. Events are buffered (bounded) so an SSE client can resume with
-Last-Event-ID. Runs write to .robocoder/playground_runs/<run_id>/ only, never to results/index.json.
+Last-Event-ID. Each graded attempt is drawn: its attempt_finished event has `clip`, the number of an MP4 that
+GET /api/runs/<id>/clips/<n> sends, or `no_clip`, the reason in plain words. Runs write to .robocoder/playground_runs/<run_id>/ only, never to results/index.json.
 
 Cleanup: a new manager deletes run dirs left by an earlier process, unless another live server holds the flock on
 playground_runs/. After that expiry is lazy: there is no timer, so a finished run stays listed and on disk past
@@ -24,6 +25,7 @@ import os
 import re
 import secrets
 import shutil
+import sys
 import threading
 import time
 import weakref
@@ -32,7 +34,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from robocoder.redact import redact, redact_obj
-from robocoder.types import TaskSpec
+from robocoder.types import EpisodeReport, TaskSpec
 
 MAX_EVENTS = 2000
 MAX_ATTEMPTS = 8
@@ -55,7 +57,7 @@ EVENT_FIELDS: dict[str, tuple[str, ...]] = {
     "agent_done": ("attempt", "ok", "seconds", "input_tokens", "output_tokens", "cost_usd"),
     "eval_progress": ("attempt", "seed", "passed", "score", "index", "total"),
     "eval_done": ("attempt", "passed", "seconds", "seeds"),
-    "attempt_finished": ("attempt", "passed", "score", "error", "message", "cause"),
+    "attempt_finished": ("attempt", "passed", "score", "error", "message", "cause", "clip", "clip_seed", "clip_seed_passed", "no_clip"),
     "cancelled": ("attempts_used",),
     "trial_finished": ("solved", "attempts_used", "stopped_reason"),
     "run_finished": ("solved", "attempts_used", "stopped_reason"),
@@ -71,6 +73,27 @@ def _finite(obj):
     if isinstance(obj, (list, tuple)):
         return [_finite(v) for v in obj]
     return obj
+
+
+def explain_no_clip(error: str | None) -> dict[str, str]:
+    """Why a graded attempt has no clip and what to do, for the page. `error`: the render error; None when drawing worked."""
+    again = "start robocoder serve again, then start a new run."
+    if error is None:
+        return {"headline": "The video file could not be made from the pictures.",
+                "fix": f"Check that the disk is not full and that imageio-ffmpeg is installed (pip install imageio-ffmpeg), {again}", "detail": ""}
+    gl = os.environ.get("MUJOCO_GL", "").strip().lower()
+    wrong = next((name for name in ("MUJOCO_EGL_DEVICE_ID", "PYOPENGL_PLATFORM") if name in error), None)
+    if gl in ("disable", "disabled", "off", "false", "0"):
+        headline, fix = f"Drawing is turned off on this server (MUJOCO_GL={gl}).", "Start robocoder serve again without MUJOCO_GL, then start a new run."
+    elif wrong:
+        headline, fix = f"The setting {wrong} does not fit this computer.", f"Start robocoder serve again without {wrong}, then start a new run."
+    elif re.search(r"EGL|GLContext|OpenGL|GLError|gladLoad|OSMesa|GLFW", error, re.IGNORECASE):
+        headline = f"This computer has no working graphics driver for drawing (MUJOCO_GL={gl or 'not set'})."
+        fix = (f"Install one (Debian or Ubuntu: sudo apt install libegl1 libegl-mesa0), {again}" if gl == "egl" and sys.platform == "linux"
+               else f"Set MUJOCO_GL to a renderer that works here (egl on Linux, cgl or glfw on macOS), {again}")
+    else:
+        headline, fix = "The video could not be drawn.", "Open the details for the exact error."
+    return {"headline": headline, "fix": fix, "detail": error}
 
 
 class RunError(Exception):
@@ -117,6 +140,7 @@ class Run:
         self.next_id = 1
         self.finished_at: float | None = None
         self.thread: threading.Thread | None = None
+        self.clips: list[Path] = []  # clip n of the events is clips[n - 1]
         self.in_agent_call = False  # solve() is waiting for the model, not simulating
 
     def push(self, event: dict) -> None:
@@ -139,6 +163,27 @@ class Run:
                 self.cond.wait(timeout)
             return [(i, e) for i, e in self.events if i > last_id], self.done
 
+    def clip_fields(self, out_dir: Path, solve_id: str, attempt: int) -> dict[str, Any]:
+        """The clip that solve() saved for a graded attempt, or why there is none."""
+        from robocoder.loop import pick_clip_seed
+        try:
+            report = EpisodeReport.from_json((out_dir / f"attempt_{attempt}" / "eval" / "report.json").read_text(encoding="utf-8"))
+            chosen = pick_clip_seed(report)
+        except (OSError, ValueError, TypeError, KeyError):
+            return {"no_clip": explain_no_clip("The report of this attempt could not be read.")}
+        if chosen is None:
+            error = next((s.render_error for s in report.seeds if s.render_error), None)
+            return {"no_clip": explain_no_clip(error or "Nothing was simulated.")}
+        path = self.dir / "results" / "clips" / f"{solve_id}_a{attempt}.mp4"
+        try:
+            playable = b"moov" in path.read_bytes()  # the index of an MP4: a file that ffmpeg did not finish has none
+        except OSError:
+            playable = False
+        if not playable:
+            return {"no_clip": explain_no_clip(None)}
+        self.clips.append(path)
+        return {"clip": len(self.clips), "clip_seed": chosen.seed, "clip_seed_passed": chosen.passed}
+
     def snapshot(self) -> dict:
         with self.cond:
             return {"run_id": self.id, "kind": self.kind, "status": self.status, "position": self.position,
@@ -148,7 +193,7 @@ class Run:
 
 
 class RunManager:
-    def __init__(self, root: Path, transport: Callable | None = None, render: bool = False,
+    def __init__(self, root: Path, transport: Callable | None = None, render: bool = True,
                  solve_fn: Callable | None = None) -> None:
         self.root = Path(root)
         self.transport = transport  # test seam: Python argument only, no CLI flag or env var
@@ -164,6 +209,13 @@ class RunManager:
         self._closed = False
         self._sweep_leftovers()
         _MANAGERS.add(self)
+        if render:
+            # The first renderer registers an exit hook that closes the display. Make it now, and move our hook behind it:
+            # the last one registered runs first, so the worker has stopped drawing by then.
+            from robocoder.webapi import _open_display
+            _open_display()
+            atexit.unregister(_close_managers)
+            atexit.register(_close_managers)
 
     def close(self, timeout: float = CLOSE_WAIT_S) -> None:
         """Refuse new runs, cancel all current ones and wait until the worker is out of MuJoCo.
@@ -380,7 +432,14 @@ class RunManager:
         where: dict[str, Any] = {}  # with several jobs: the task and trial that each event belongs to
         renamed = {"run_started": "trial_started", "run_finished": "trial_finished"} if many else {}
 
+        out_dir, solve_id = run.dir / "work", ""
+
         def on_event(ev: dict) -> None:
+            nonlocal solve_id
+            if ev.get("type") == "run_started":
+                solve_id = str(ev.get("run_id", ""))
+            if ev.get("type") == "attempt_finished" and self.render and not ev.get("error"):  # an error: nothing was graded
+                ev = {**ev, **run.clip_fields(out_dir, solve_id, ev["attempt"])}
             if ev.get("type") in ("attempt_started", "agent_done"):  # solve() sends these right around the model call
                 run.in_agent_call = ev["type"] == "attempt_started"
             kind = renamed.get(ev.get("type", ""), ev.get("type", ""))
@@ -404,7 +463,8 @@ class RunManager:
             for task, trial in jobs:
                 if many:
                     where.update(task=task, trial=trial)
-                result = solve(run.custom.get(task) or TASKS[task], agent, run.max_attempts, run.dir / "work" / (f"{task}_t{trial}" if many else ""),
+                    out_dir = run.dir / "work" / f"{task}_t{trial}"
+                result = solve(run.custom.get(task) or TASKS[task], agent, run.max_attempts, out_dir,
                                results_dir=run.dir / "results", render=self.render, on_event=on_event, cancel=run.cancel,
                                **({"trial": trial} if many else {}))
                 rows.append({"task": task, "trial": trial, "solved": result.solved, "attempts_used": result.attempts_used,

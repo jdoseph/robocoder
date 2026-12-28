@@ -17,6 +17,14 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 | Real agent rounds | `robocoder run --agent claude` and `--agent agy`, results in `results/` | see LEADERBOARD.md |
 | Verification skill | `.cursor/skills/verify-robocoder/scripts/doctor.sh` | mujoco, 7 tasks (doctor fixed 2026-12-13 16:20 JST, it still expected 5), EGL render, Playwright and Chrome all OK |
 
+## Clips of browser runs 2026-12-28 (lane issue138)
+
+- [#138](https://github.com/jdoseph/robocoder/issues/138): runs started in the web app were never drawn, and the page blamed EGL. `RunManager` and `make_server` now draw by default.
+- `tests/test_serve_clips.py`: a demo run has a playable MP4 at `GET /api/runs/<id>/clips/<n>`; every trial has its own; a failed drawing or encoding gives the reason and the grade stays the same; an exit waits for the drawing before MuJoCo closes the display.
+- `web/tests/workbench.spec.mjs`, against a real `robocoder serve`: a demo run shows a video that plays, also after a reload. With the EGL driver hidden from the server process (`__EGL_VENDOR_LIBRARY_FILENAMES=/nonexistent.json`, Linux only) the page names the missing driver and the packages to install.
+- Cost, scripted agent, 3 seeds, median of 3 runs on an 8-core box without a GPU: `cartpole_balance` +1.2 s per attempt (0.2 to 1.4 s), `arm_reach` +1.5 s (0.2 to 1.7 s), `pick_place` +2.1 s (1.8 to 3.8 s). At most 46 frames of 320 x 240 are drawn per seed, so a longer episode does not draw more. A cartpole attempt takes about 270 KiB more disk until the run expires.
+- Known limits: a clip that is playing starts again when the page redraws for the next attempt of the same run. A clip is slower than real time for a short episode, as in `robocoder run`.
+
 ## Static file errors and dotfiles 2026-12-26 (lanes fix128, dotfiles)
 
 - `tests/test_serve_static_errors.py` ([#128](https://github.com/jdoseph/robocoder/issues/128), `robocoder serve`): 404 only for a missing or refused file, 403 without permission for the file or its directory, 500 for a symlink loop and other open errors. A refused path stays 404 when its file is unreadable.

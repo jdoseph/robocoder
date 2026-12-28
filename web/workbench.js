@@ -68,7 +68,8 @@ function onLiveEvent(r, type, d) {
   else if (type === "agent_done") r.phase = "evaluating";
   else if (type === "eval_done" && cur()) cur().seeds = Array.isArray(d.seeds) ? d.seeds.filter((s) => s && typeof s === "object").map((s) => ({ seed: s.seed, passed: s.passed === true, failure_reason: s.failure_reason ?? null, message: String(s.message ?? "") })) : null;
   else if (type === "attempt_finished" && cur()) {
-    Object.assign(cur(), { state: d.passed ? "pass" : "fail", passed: Boolean(d.passed), score: d.score, error: d.error ?? null, cause: causeOf(d), message: String(d.message ?? "") });
+    Object.assign(cur(), { state: d.passed ? "pass" : "fail", passed: Boolean(d.passed), score: d.score, error: d.error ?? null, cause: causeOf(d), message: String(d.message ?? ""),
+      clip: Number.isInteger(d.clip) ? `/api/runs/${r.id}/clips/${d.clip}` : null, clip_seed: d.clip_seed, clip_seed_passed: d.clip_seed_passed, no_clip: d.no_clip });
     r.phase = "between";
   } else if (type === "cancelled") r.status = "cancelled";
   else if (type === "run_finished") {
@@ -418,6 +419,19 @@ function taskRobot(el, task, moving) {
   return [moving ? robot.host : make(), el("p", { class: "muted" }, "Illustration of the task, not this attempt.")];
 }
 
+// Why the stage has no video. A browser run says so itself (robocoder/runs.py explain_no_clip); a saved run keeps no reason.
+function noClip(el, cur, at) {
+  const text = (t) => [el("p", {}, t)];
+  if (!cur.live) return text("No video for this attempt. None was saved with this run.");
+  if (!at || at.state === "run") return text(isActive(cur) ? "The video appears here when the attempt has been graded." : "No video: no attempt was graded.");
+  if (at.state === "stop") return text("No video for this attempt. It was stopped before it was graded.");
+  if (at.error) return text("No video for this attempt. The agent call failed, so there was nothing to run.");
+  const why = at.no_clip;
+  if (typeof why?.headline !== "string") return text("No video for this attempt.");
+  return [...text(`No video for this attempt. ${why.headline}`), el("p", { class: "fix" }, String(why.fix ?? "")),
+    ...(why.detail ? [el("details", {}, el("summary", {}, "Details"), el("p", {}, el("code", {}, String(why.detail))))] : [])];
+}
+
 // Redrawing the run list or the trials must not drop keyboard focus from the link it is on.
 function keepRowFocus(root, redraw) {
   const href = document.activeElement?.closest("#runlist a, #strip a")?.getAttribute("href");
@@ -544,7 +558,7 @@ function runScreen(ctx, id, params) {
     if (Number.isInteger(at.clip_seed)) stage.append(el("span", { class: "chip" }, `Clip shows seed ${at.clip_seed}`));
   } else {
     const metrics = at ? [dur2(at.agent_seconds) && `agent ${dur2(at.agent_seconds)}`, dur2(at.eval_seconds) && `eval ${dur2(at.eval_seconds)}`, Number.isFinite(at.score) ? `partial credit ${ctx.pct(at.score)}` : null, Number.isFinite(at.cost_usd) ? `$${at.cost_usd.toFixed(2)}` : null].filter(Boolean) : [];
-    stage.append(el("div", { class: "empty", id: "no-clip" }, ...taskRobot(el, cur.jobs ? jobTask(cur.live, at?.job ?? 0) : cur.task, id != null && !live.runs.some(isActive)), el("p", {}, "No video for this attempt. Rendering needs EGL (", el("code", {}, "MUJOCO_GL=egl"), ")."), metrics.length ? el("p", { class: "metrics" }, metrics.join(" · ")) : null));
+    stage.append(el("div", { class: "empty", id: "no-clip" }, ...taskRobot(el, cur.jobs ? jobTask(cur.live, at?.job ?? 0) : cur.task, id != null && !live.runs.some(isActive)), ...noClip(el, cur, at), metrics.length ? el("p", { class: "metrics" }, metrics.join(" · ")) : null));
     playbtn.disabled = true;
     scrub.disabled = true;
   }

@@ -8,7 +8,8 @@ backslash/NUL/".."). Errors carry fixed text and never echo request data; the ac
 and status only. Runs: POST /api/runs (key only in the X-Api-Key header or, with use_env_keys, the server's
 environment; one run at a time, up to 5 wait; the scripted demo and the CLI agents take no key; when non-loopback is
 allowed, everything but one HTTP-LLM run of one task with a key in the header is refused with 403),
-GET /api/runs (job list, loopback servers only), GET /api/runs/<id> (snapshot), GET /api/runs/<id>/events (SSE with Last-Event-ID), POST /api/runs/<id>/cancel (X-Cancel-Token); see robocoder/runs.py.
+GET /api/runs (job list, loopback servers only), GET /api/runs/<id> (snapshot), GET /api/runs/<id>/events (SSE with Last-Event-ID),
+GET /api/runs/<id>/clips/<n> (the MP4 of an attempt), POST /api/runs/<id>/cancel (X-Cancel-Token); see robocoder/runs.py.
 POST /api/spec/check validates a custom task spec sent in the body (robocoder/webapi.py).
 POST /api/spec/draft drafts such a spec from a plain-English goal; a named model
 drafter is called with the request's X-Api-Key or, with use_env_keys, the server's key for it.
@@ -122,7 +123,7 @@ class _Server(ThreadingHTTPServer):
 
 
 def make_server(root: Path | None = None, host: str = "127.0.0.1", port: int = 0, allow_non_loopback: bool = False,
-                transport=None, render: bool = False, use_env_keys: bool = False) -> _Server:
+                transport=None, render: bool = True, use_env_keys: bool = False) -> _Server:
     """transport is a test seam (a Python argument on purpose: there is no CLI flag or env var for it)."""
     from robocoder import webapi  # noqa: F401  loads MuJoCo here: an exit while a handler thread imports it segfaults (#125)
     from robocoder.runs import RunManager
@@ -312,6 +313,20 @@ class _Handler(BaseHTTPRequestHandler):
                 if m.group(2):
                     return self._events(run)
                 return self._json(200, redact_obj(run.snapshot()))  # the model name may be a pasted key
+            m = re.fullmatch(r"/api/runs/([0-9a-f]{48})/clips/([1-9][0-9]{0,3})", path)
+            if m:
+                run = self.server.manager.get(m.group(1))
+                clips = run.clips if run else []
+                try:
+                    data = clips[int(m.group(2)) - 1].read_bytes()  # 40 small frames: a few KB
+                except (IndexError, FileNotFoundError):  # the second: the run expired just now
+                    return self._fail(404)
+                except OSError:
+                    return self._fail(500)
+                self._headers(200, TYPES[".mp4"], len(data))
+                if self.command != "HEAD":
+                    self.wfile.write(data)
+                return
             m = PREVIEW_RE.fullmatch(path)
             if m:
                 from robocoder.webapi import PREVIEWS
