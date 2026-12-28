@@ -224,7 +224,9 @@ def _run_seed(task: TaskSpec, controller_path: Path, seed: int, render: bool, ou
               estop: Callable[[], bool] | None, rand_salt: str | None, recorded_stop: int | None) -> SeedResult:
     """One graded seed. A stalled host can push any controller over a time limit (a stall is even charged as CPU time on a
     VM), so a time-limit failure only counts once a further run stops at the same step, or no run of TIME_LIMIT_RUNS ends
-    without one. The simulation is deterministic: a repeated run differs in nothing but time."""
+    without one. The simulation is deterministic: a repeated run differs in nothing but time. Further runs get
+    CONFIRM_WALL_SCALE times the wall clock (a busy host stays busy) and the same CPU limits, so a controller that only
+    waits is failed for certain above that, not above the first wall limit."""
     stops: list[tuple[str | None, int]] = []
     while True:
         scale = {"wall_scale": CONFIRM_WALL_SCALE} if stops else {}
@@ -237,7 +239,7 @@ def _run_seed(task: TaskSpec, controller_path: Path, seed: int, render: bool, ou
         if confirmed or len(stops) == TIME_LIMIT_RUNS or (estop is not None and estop()):
             return r
     if stops:
-        r = replace(r, message=f"{r.message} [{len(stops)} earlier run(s) of this seed hit a time limit that did not repeat]")
+        r = replace(r, message=f"{r.message} [{len(stops)} earlier run(s) of this seed hit a time limit that did not repeat with more wall time]")
     return r
 
 

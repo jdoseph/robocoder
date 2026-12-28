@@ -78,15 +78,35 @@ def test_stops_at_different_steps_end_after_three_runs(tmp_path, monkeypatch):
     assert not s.passed and s.failure_reason == "wall_timeout" and len(calls) == 3
 
 
-def test_other_failures_and_an_estop_are_not_run_again(tmp_path, monkeypatch):
+def test_an_estop_after_a_time_limit_prevents_the_confirming_run(tmp_path, monkeypatch):
+    runs = []
+
+    class Cut(ControllerProcess):
+        def step(self, obs, t):
+            runs.append(self)
+            raise ControllerFailure("step_timeout", "cut off")
+
+    monkeypatch.setattr(ep, "ControllerProcess", Cut)
+    task = get_task("cartpole_balance")
+    s = ep.evaluate(task, task.reference_path, [0, 1], tmp_path / "o", render=False, estop=lambda: bool(runs))
+    assert len(runs) == 1 and [x.failure_reason for x in s.seeds] == ["step_timeout"]
+
+
+def test_waiting_is_bounded_by_the_confirming_wall_limit(tmp_path, monkeypatch):
+    """A controller that waits without using CPU gets CONFIRM_WALL_SCALE times the wall limit and not more."""
+    monkeypatch.setattr(ep, "wall_limit_for", lambda task: 1.0)
+    path = tmp_path / "controller.py"
+    path.write_text("import threading\ndef control(obs, t):\n    threading.Event().wait(0.4)\n    return [0.0, 0.0]\n")
+    s = ep.evaluate(ARM, path, [0], tmp_path / "o", render=False).seeds[0]
+    assert not s.passed and s.failure_reason == "wall_timeout" and "4 s wall-clock" in s.message
+
+
+def test_other_failures_are_not_run_again(tmp_path, monkeypatch):
     seen = _stall(monkeypatch, set())
     path = tmp_path / "controller.py"
     path.write_text("def control(obs, t):\n    return [1 / 0]\n")
     assert not ep.evaluate(ARM, path, [0], tmp_path / "o", render=False).passed
     assert len(seen) == 1
-    path.write_text(HANG)
-    ep.evaluate(ARM, path, [0], tmp_path / "p", render=False, estop=lambda: len(seen) == 2)
-    assert len(seen) == 2
 
 
 def test_wall_scale_gives_wall_time_but_not_cpu_time(tmp_path):
