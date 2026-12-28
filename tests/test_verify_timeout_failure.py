@@ -15,7 +15,7 @@ from robocoder.tasks import get_task
 from robocoder.taskversion import task_hash
 from robocoder.types import RunResult
 from robocoder.verify import verify_result
-from tests.test_verify_relaxed import ROW, ROWS, same_maths, tamper  # noqa: F401  (same_maths is a fixture)
+from tests.test_verify_relaxed import ROW, ROWS, tamper
 
 PLAN = 'if "cmd" not in _state:'
 
@@ -33,7 +33,7 @@ def fast_host(monkeypatch):
 
 
 @pytest.fixture
-def row(same_maths, tmp_path):
+def row(tmp_path):
     run = RunResult.from_json(next(ROWS.glob(f"*_{ROW}.json")).read_text())
     if task_hash(get_task(run.task)) != run.task_hash:
         pytest.skip("so101_reach changed since the round")
@@ -103,7 +103,8 @@ def test_forged_score_is_mismatch_also_when_the_rerun_misses_the_deadline(row, m
     run, res = row
     real = ep.task_safety_config
     monkeypatch.setattr(ep, "task_safety_config", lambda t: replace(real(t), watchdog_s=0.2))  # a slower host
-    assert verify_result(run, res).status == "VERIFIED"
+    rep = verify_result(run, res)
+    assert rep.status == "VERIFIED", rep.problems
     rep = verify_result(edit_seed(run, res, 2, 0, score=0.9), res)
     assert rep.status == "MISMATCH" and about(rep.problems, "attempt 2 seed 0"), rep.problems
 

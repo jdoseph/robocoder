@@ -1,5 +1,5 @@
-"""#140: a stored pass whose re-run hits a real-time limit is run once more with relaxed limits, and accepted only if both
-hashes equal the stored ones. Real row 68ef8e4927a04757 (so101_reach, round r20261228): the first call of the attempt 2
+"""#140: a stored pass whose re-run hits a real-time limit is run once more with relaxed limits, and accepted only if it
+agrees with the record. Real row 68ef8e4927a04757 (so101_reach, round r20261228): the first call of the attempt 2
 controller plans for about 0.7 s of CPU, so its stored pass on seed 2 trips the 0.5 s watchdog on most hosts."""
 import gzip
 import json
@@ -21,21 +21,8 @@ ROWS = Path(__file__).parent / "fixtures" / "round_r20261228_bf34d87"
 ROW = "68ef8e4927a04757"
 
 
-@pytest.fixture(scope="session")
-def same_maths(tmp_path_factory):
-    """#143: on some CPUs glibc picks other maths routines, and no stored hash of the row can be reproduced there. Checked without
-    verify, on a seed far from any time limit, so that a fault of verify still fails the tests."""
-    run = RunResult.from_json(next(ROWS.glob(f"*_{ROW}.json")).read_text())
-    b = json.loads(gzip.decompress((ROWS / "replays" / ROW / "attempt_1.json.gz").read_bytes()))
-    d = tmp_path_factory.mktemp("maths")
-    (d / "controller.py").write_text(b["controller"])
-    r = ep.run_episode(get_task(run.task), d / "controller.py", 0, False, d / "seed_0", wall_scale=10, deadline_scale=10)
-    if task_hash(get_task(run.task)) == run.task_hash and r.passed and r.trajectory_sha256 != b["seeds"]["0"]["trajectory_sha256"]:
-        pytest.skip("this CPU does not reproduce the row bit by bit (#143)")
-
-
 @pytest.fixture
-def row(same_maths, tmp_path, monkeypatch):
+def row(tmp_path, monkeypatch):
     run = RunResult.from_json(next(ROWS.glob(f"*_{ROW}.json")).read_text())
     if task_hash(get_task(run.task)) != run.task_hash:
         pytest.skip("so101_reach changed since the round")

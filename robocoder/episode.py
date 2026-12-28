@@ -78,13 +78,16 @@ def run_episode(
     recorded_stop: int | None = None,
     deadline_scale: float = 1.0,
     tight_reply: tuple[int, float] | None = None,
+    guide: Sequence[Sequence[float]] | None = None,
 ) -> SeedResult:
     """rand_salt=None runs the nominal sim (visible seeds). A held-out salt (public-dev uses "") samples this
     seed's domain-randomized physics, sensor noise and action latency; `randomization` injects a params dict directly.
     recorded_stop replays a stored wall_timeout: the episode is cut off at that step, whatever the speed of this host.
     deadline_scale stretches the per-step reply deadline (watchdog_s) and is for verify only, never for grading. That deadline
     is counted in CPU seconds, so wall_scale alone does not stretch it; the CPU limit of the whole episode stays.
-    tight_reply=(step, factor) is for verify only too: at that step the deadline is `factor` times the normal one."""
+    tight_reply=(step, factor) is for verify only too: at that step the deadline is `factor` times the normal one.
+    guide (verify only) holds the recorded actions. They drive the simulation, while the recording keeps what the controller
+    itself answers, so that rounding differences between CPUs do not build up through the feedback loop (#143)."""
     backend = backend if backend is not None else MujocoBackend(task)
     if randomization is None and rand_salt is not None:
         config = load_config(task)
@@ -157,6 +160,10 @@ def run_episode(
                             if envelope.tripped:
                                 break
                         recorder.action(raw)  # the post-filter action actually handed to the backend
+                        if guide is not None:
+                            if k >= len(guide):
+                                raise ControllerFailure("wall_timeout", "the recorded actions end here")
+                            raw = [float(a) for a in guide[k]]
                         if latency:  # actuator/command latency: the action issued at step k lands at step k + latency
                             pending.append(raw)
                             raw = pending.popleft() if len(pending) > latency else None

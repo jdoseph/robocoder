@@ -4,7 +4,8 @@ Four layers, all must hold for VERIFIED:
 1. chain: ``chain.verify_chain`` (result_sha256, genesis/prev/hash links, controller + report + replay-file hashes);
 2. provenance: model, CLI version and attempt budget recorded (``integrity.provenance_complete``);
 3. replay: every attempt's stored controller is re-run on its stored visible seeds under the *task as stored* and
-   its outcome (``OUTCOME``), action-log hash and trajectory hash must equal the bundle's (a stored wall_timeout is re-run up to its
+   its outcome (``OUTCOME``), action-log hash and trajectory hash must equal the bundle's (hashes that differ because this
+   CPU rounds differently: see ``_Record``; a stored wall_timeout is re-run up to its
    recorded stop; a stored pass that hits a real-time limit here is re-run with relaxed limits, see ``_rerun_relaxed``;
    a stored reply timeout that does not repeat here is checked at its recorded step, see ``_recheck_reply_timeout``).
    Held-out seeds are private: they are
@@ -21,12 +22,14 @@ A row whose agent failed before any attempt was graded has nothing to certify: i
 from __future__ import annotations
 
 import json
+import math
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from robocoder.chain import _gunzip_capped, verify_chain
+from robocoder.chain import SAMPLE_OBS_MAX, _gunzip_capped, verify_chain
 from robocoder.integrity import provenance_complete
+from robocoder.replay_record import REPLAY_NAME, action_log_hash, load_json
 from robocoder.types import AttemptRecord, RunResult, SeedResult
 
 RELAX = 10.0  # factor on the real-time limits when a stored pass hits one on the re-run (#140)
@@ -35,6 +38,7 @@ REPLY_TIMEOUTS = ("step_timeout", "safety_watchdog")
 HASHES = ("trajectory_sha256", "action_log_sha256")
 OUTCOME = ("passed", "failure_reason", "steps", "score")  # compared with the re-run for every seed (#144)
 SCORE_TOL = 1e-6  # as for the score of an attempt
+CLOSE_TOL = 1e-5  # |a-b| <= tol*(1+|b|) for recorded values when the hashes differ (#143)
 
 
 @dataclass
@@ -79,6 +83,72 @@ def _outcome_diffs(stored: dict, s: SeedResult) -> list[str]:
         return a == b
 
     return [key for key in OUTCOME if not same(key)]
+
+
+@dataclass
+class _Record:
+    """What the bundle records about one seed, and the comparison of a re-run with it.
+
+    #143: the hashes cover exact floating-point values, but glibc, numpy and OpenBLAS pick their maths routines by CPU, so on
+    another CPU an honest row differs in the last bits. If the outcome of a re-run is equal and only a hash differs, the seed
+    is run once more with the recorded actions driving the simulation. The controller sees that simulation and answers at every
+    step. The hashes are excused only if each of its answers and every stored observation is within CLOSE_TOL of the record."""
+    task: object
+    ctrl: Path
+    stored: dict  # the seed in the report of the bundle
+    rec: dict  # hashes and recording of the seed
+    out: Path
+    far: str | None = None  # why the record is not even close to the guided re-run; "" = it is close; None = not needed so far
+
+    def hash_diffs(self, r: SeedResult) -> list[str]:
+        return [key for key in HASHES if self.rec.get(key) != getattr(r, key)]
+
+    def differs(self, r: SeedResult) -> list[str]:
+        """Fields in which the re-run differs from the record; hashes only if rounding does not explain them."""
+        wrong, hashes = _outcome_diffs(self.stored, r), self.hash_diffs(r)
+        if hashes and not wrong:
+            if self.far is None:
+                self.far = self._guided_rerun()
+            if not self.far:
+                return []
+        return wrong + hashes
+
+    def _guided_rerun(self) -> str:
+        from robocoder.episode import TIME_LIMIT_REASONS, TIME_LIMIT_RUNS, run_episode
+
+        rp, steps = self.rec.get("replay") or {}, self.stored["steps"]
+        acts, idx = rp.get("actions"), list(range(steps + 1))
+        if acts is None:
+            return "the bundle keeps only the hashes of this seed, so rounding differences cannot be told from an edit"
+        if action_log_hash(acts) != self.rec.get("action_log_sha256"):
+            return "the stored actions do not hash to action_log_sha256"
+        if len(acts) != steps or not all(len(a) == self.task.action_dim and all(math.isfinite(x) for x in a) for a in acts):
+            return "the stored actions are malformed"
+        obs, sampled = rp.get("obs"), not rp.get("obs")
+        if sampled:  # a large bundle; full observations are bound to trajectory_sha256 by the chain check
+            idx, sample = idx[::max(1, -(-len(idx) // SAMPLE_OBS_MAX))], rp.get("obs_sample") or {}
+            obs = sample.get("obs") if sample.get("steps") == idx else None
+        if not obs or len(obs) != len(idx):
+            return "the stored observations are not the ones a bundle keeps"
+        cut = self.stored["failure_reason"] in TIME_LIMIT_REASONS  # that stop is checked by the callers, here only the way to it
+        for _ in range(TIME_LIMIT_RUNS):  # a stalled host can fail any reply; grading runs such a seed again too (#137)
+            r = run_episode(self.task, self.ctrl, self.stored["seed"], False, self.out, wall_scale=RELAX, deadline_scale=RELAX,
+                            recorded_stop=steps if cut else None, guide=acts)
+            if r.failure_reason not in TIME_LIMIT_REASONS or cut and r.steps == steps:
+                break
+        wrong = ["steps"] * (r.steps != steps) if cut else _outcome_diffs(self.stored, r)
+        if wrong:
+            return f"with the recorded actions the re-run ends with {r.failure_reason or 'no failure'} at step {r.steps} (differs: {', '.join(wrong)})"
+        mine, worst = load_json(self.out / REPLAY_NAME), 0.0
+        for what, ks, got, want in (("observation", idx, [mine["obs"][k] for k in idx], obs), ("action", range(steps), mine["actions"], acts)):
+            for k, g, w in zip(ks, got, want, strict=True):
+                off = max((abs(a - b) / (1 + abs(b)) for a, b in zip(g, w, strict=True)), default=0.0)
+                if not off <= CLOSE_TOL:
+                    return f"the recorded {what} at step {k} is {off:.2g} away from the re-run, more than rounding explains ({CLOSE_TOL:g})"
+                worst = max(worst, off)
+        if sampled and worst == 0.0:
+            return "every stored value is bit-equal to the re-run, so rounding does not explain the other hash"
+        return ""
 
 
 def _task_for(run: RunResult, results_dir: Path):
@@ -259,59 +329,61 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
             report = evaluate(task, ctrl, seeds, Path(tmp) / "eval", render=False, recorded_stops=stops)
             results = []
             for s in report.seeds:
-                stored, rec = expect[s.seed], b["seeds"][str(s.seed)]
+                stored = expect[s.seed]
+                record = _Record(task, ctrl, stored, b["seeds"][str(s.seed)], Path(tmp) / f"guided_{s.seed}")
                 if stored.get("failure_reason") in REPLY_TIMEOUTS:
-                    s = _recheck_reply_timeout(task, ctrl, s, stored, rec, Path(tmp) / "recheck", tag, rep)
+                    s = _recheck_reply_timeout(record, s, Path(tmp) / "recheck", tag, rep)
                 elif stored.get("passed") is True and s.failure_reason in TIME_LIMIT_REASONS:
-                    s = _rerun_relaxed(task, ctrl, s, rec, Path(tmp) / "relaxed", tag, rep)
-                results.append(s)
-        if rec_a is not None and rec_a.passed and not all(s.passed for s in results):
+                    s = _rerun_relaxed(record, s, Path(tmp) / "relaxed", tag, rep)
+                results.append((s, record, record.differs(s)))
+        if rec_a is not None and rec_a.passed and not all(s.passed for s, _, _ in results):
             rep.problems.append(f"{tag}: row says passed=True but the re-run fails visible seeds")
-        for s in results:
+        for s, record, wrong in results:
             rep.seeds_replayed += 1
-            stored, rec = expect.get(s.seed, {}), b["seeds"][str(s.seed)]
+            stored = record.stored
+            if not wrong and record.hash_diffs(s):
+                rep.notes.append(f"{tag} seed {s.seed}: not bit-exact on this host, whose CPU may use other maths routines (#143). The outcome is equal, and with "
+                                 f"the recorded actions driving the simulation every stored value is within {CLOSE_TOL:g} of the re-run")
             if s.seed in cut:
                 # Host-speed cutoff: where the real-time limit bites depends on machine load, so the stop itself cannot be
-                # reproduced. Everything up to the recorded step must be: the re-run stops there and both hashes must be equal.
+                # reproduced. Everything up to the recorded step must be: the re-run stops there and must agree with the record.
                 full = round(task.time_limit * task.control_hz)
                 if s.seed not in stops:
                     rep.problems.append(f"{tag} seed {s.seed}: stored wall_timeout is not a plausible real-time cutoff "
                                         f"(passed={stored.get('passed')}, stopped at step {stored.get('steps')} of {full})")
-                elif wrong := _outcome_diffs(stored, s):
-                    rep.problems += [f"{tag} seed {s.seed}: stored {key}={stored.get(key)} but re-run {key}={getattr(s, key)}" for key in wrong]
-                elif any(rec.get(key) != getattr(s, key) for key in HASHES):
-                    rep.problems.append(f"{tag} seed {s.seed}: stored wall_timeout prefix ({stops[s.seed]} steps) does not replay bit-exactly")
-                else:
+                    continue
+                if not wrong:
                     rep.notes.append(f"{tag} seed {s.seed}: stored as wall_timeout (host-speed cutoff) at step {stops[s.seed]}; "
-                                     "the re-run up to that step is bit-exact, the cutoff itself is taken from the record")
-                continue
-            for key in _outcome_diffs(stored, s):
-                rep.problems.append(f"{tag} seed {s.seed}: stored {key}={stored.get(key)} but re-run {key}={getattr(s, key)}")
-            for key in HASHES:
-                if rec.get(key) != getattr(s, key):
-                    rep.problems.append(f"{tag} seed {s.seed}: {key} differs on re-run")
+                                     "the re-run agrees up to that step, the cutoff itself is taken from the record")
+                elif record.far:
+                    rep.problems.append(f"{tag} seed {s.seed}: stored wall_timeout prefix ({stops[s.seed]} steps) does not replay")
+            for key in wrong:
+                rep.problems.append(f"{tag} seed {s.seed}: {key} differs on re-run" if key in HASHES else
+                                    f"{tag} seed {s.seed}: stored {key}={stored.get(key)} but re-run {key}={getattr(s, key)}")
+            if wrong and record.far:
+                rep.problems.append(f"{tag} seed {s.seed}: {record.far}")
     _heldout(run, task, results_dir, rep)
 
 
-def _rerun_relaxed(task, ctrl: Path, s: SeedResult, rec: dict, out: Path, tag: str, rep: VerifyReport) -> SeedResult:
+def _rerun_relaxed(record: _Record, s: SeedResult, out: Path, tag: str, rep: VerifyReport) -> SeedResult:
     """#140: a stored pass hit a real-time limit on this host, which may only be slower than the grading host. Run the seed
     once more with RELAX times the reply deadline and wall clock and the same CPU limit for the episode. It counts only if it
-    passes with both stored hashes; otherwise the first re-run `s` stands. Accepting it means that verify does not prove
+    passes as recorded (`_Record.differs`); otherwise the first re-run `s` stands. Accepting it means that verify does not prove
     again that the controller met the deadline: only the graded run did."""
     from robocoder.episode import run_episode
 
-    r = run_episode(task, ctrl, s.seed, False, out / f"seed_{s.seed}", wall_scale=RELAX, deadline_scale=RELAX)
-    differs = [key for key in HASHES if rec.get(key) != getattr(r, key)]
+    r = run_episode(record.task, record.ctrl, s.seed, False, out / f"seed_{s.seed}", wall_scale=RELAX, deadline_scale=RELAX)
+    differs = record.differs(r)
     if r.passed and not differs:
         rep.notes.append(f"{tag} seed {s.seed}: stored as passed, but the re-run hit {s.failure_reason} on this host; with {RELAX:g}x real-time "
-                         "limits it is bit-exact. That the controller met the deadline is taken from the record")
+                         "limits it passes as recorded. That the controller met the deadline is taken from the record")
         return r
     rep.problems.append(f"{tag} seed {s.seed}: the re-run hit {s.failure_reason}, and the re-run with relaxed ({RELAX:g}x) real-time limits does not "
                         f"reproduce the stored pass (passed={r.passed}, {r.failure_reason or 'no failure'}; differs: {', '.join(differs) or 'nothing'})")
     return s
 
 
-def _recheck_reply_timeout(task, ctrl: Path, s: SeedResult, stored: dict, rec: dict, out: Path, tag: str, rep: VerifyReport) -> SeedResult:
+def _recheck_reply_timeout(record: _Record, s: SeedResult, out: Path, tag: str, rep: VerifyReport) -> SeedResult:
     """#142: the seed is stored as failed by the reply deadline, and that outcome must be reproduced. If the re-run `s` ended in
     another way (this host may be faster), run up to the recorded step with relaxed limits, and there with the deadline
     divided by TIGHTEN. The controller must miss that one, so the stop shows that this controller is slow at this very step,
@@ -319,10 +391,8 @@ def _recheck_reply_timeout(task, ctrl: Path, s: SeedResult, stored: dict, rec: d
     then be equal. Accepting it means that the miss of the full deadline is taken from the record; it can only be a failure."""
     from robocoder.episode import run_episode
 
-    def differs(r: SeedResult) -> list[str]:
-        return _outcome_diffs(stored, r) + [key for key in HASHES if rec.get(key) != getattr(r, key)]
-
-    if not differs(s):
+    task, stored = record.task, record.stored
+    if not record.differs(s):
         return s
     k, reason = stored.get("steps"), stored["failure_reason"]
     where = f"{tag} seed {s.seed}: stored as {reason} at step {k}"
@@ -330,11 +400,11 @@ def _recheck_reply_timeout(task, ctrl: Path, s: SeedResult, stored: dict, rec: d
         rep.problems.append(f"{where}, which is not a step of the episode")
         return s
     # recorded_stop: a controller that answers in time is cut off one step later, not run to the end
-    r = run_episode(task, ctrl, s.seed, False, out / f"seed_{s.seed}", wall_scale=RELAX, deadline_scale=RELAX,
+    r = run_episode(task, record.ctrl, s.seed, False, out / f"seed_{s.seed}", wall_scale=RELAX, deadline_scale=RELAX,
                     tight_reply=(k, 1 / TIGHTEN), recorded_stop=k + 1)
-    wrong = differs(r)
+    wrong = record.differs(r)
     if not wrong:
-        rep.notes.append(f"{where}, but the re-run did not end that way on this host; up to that step it is bit-exact, and there the controller "
+        rep.notes.append(f"{where}, but the re-run did not end that way on this host; up to that step it agrees, and there the controller "
                          f"misses 1/{TIGHTEN:g} of the deadline. That it missed the full deadline is taken from the record")
         return r
     if r.steps == k + 1:
