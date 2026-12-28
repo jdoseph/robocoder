@@ -46,6 +46,17 @@ const shape = (d, r) => ({
 });
 export const tasksName = (tasks) => (tasks.length > 1 ? `${taskLabel(tasks[0])} and ${tasks.length - 1} more ${tasks.length === 2 ? "task" : "tasks"}` : taskLabel(tasks[0]));
 
+// Why an agent call failed, as the harness words it (robocoder/explain.py). Rows from before that field, or a malformed one: null.
+const causeOf = (e) => (["headline", "fix", "short", "detail"].every((k) => typeof e?.cause?.[k] === "string") ? e.cause : null);
+const early = (cause) => (cause ? `stopped early: ${cause.short}` : "stopped early");
+let errorOpen = null; // the attempt whose error details are open: a live run draws its page again on every event
+function errorText(el, key, { headline, fix, detail }) {
+  const details = el("details", {}, el("summary", {}, "Details"), el("pre", {}, detail));
+  details.open = errorOpen === key;
+  details.addEventListener("toggle", () => { if (details.isConnected) errorOpen = details.open ? key : errorOpen === key ? null : errorOpen; });
+  return [el("strong", {}, headline), el("p", { class: "fix" }, fix), details];
+}
+
 function onLiveEvent(r, type, d) {
   if (isMany(r) && Object.hasOwn(d, "trial")) r.job = jobOf(r, d); // on every event of a trial, so also when the first ones are lost
   const cur = () => r.attempts[r.attempts.length - 1];
@@ -57,7 +68,7 @@ function onLiveEvent(r, type, d) {
   else if (type === "agent_done") r.phase = "evaluating";
   else if (type === "eval_done" && cur()) cur().seeds = Array.isArray(d.seeds) ? d.seeds.filter((s) => s && typeof s === "object").map((s) => ({ seed: s.seed, passed: s.passed === true, failure_reason: s.failure_reason ?? null, message: String(s.message ?? "") })) : null;
   else if (type === "attempt_finished" && cur()) {
-    Object.assign(cur(), { state: d.passed ? "pass" : "fail", passed: Boolean(d.passed), score: d.score, error: d.error ?? null, message: String(d.message ?? "") });
+    Object.assign(cur(), { state: d.passed ? "pass" : "fail", passed: Boolean(d.passed), score: d.score, error: d.error ?? null, cause: causeOf(d), message: String(d.message ?? "") });
     r.phase = "between";
   } else if (type === "cancelled") r.status = "cancelled";
   else if (type === "run_finished") {
@@ -272,12 +283,12 @@ function normLive(l) {
 }
 // One entry per trial. The server keeps only the last events of a run, so after a reload a past trial or attempt can have no record.
 function jobList(l, attempts) {
-  const words = { solved: "solved", out: "not solved", error: "stopped early", cancelled: "stopped" };
+  const words = { solved: "solved", out: "not solved", cancelled: "stopped" };
   return Array.from({ length: l.tasks.length * l.trials }, (_, job) => {
     const mine = attempts.filter((a) => a.job === job), end = l.ends[job];
     const status = end?.status ?? (job > l.job ? null : l.status === "solved" ? "solved" : job < l.job ? "ended" : l.status);
     const known = Math.max(end?.used ?? 0, mine.at(-1)?.attempt ?? 0, status === "ended" ? l.max : 0); // attempts up to this one did start
-    return { name: jobName(l, job), status, text: words[status] ?? status ?? "not started", attempts: mine, known };
+    return { name: jobName(l, job), status, text: status === "error" ? early(mine.at(-1)?.cause) : words[status] ?? status ?? "not started", attempts: mine, known };
   });
 }
 const solvedText = ({ jobs }) => `solved ${jobs.some((j) => j.status === "ended") ? "at least " : ""}${jobs.filter((j) => j.status === "solved").length} of ${jobs.length} trials`;
@@ -287,6 +298,8 @@ const cutText = (v) => (v.status === "cancelled" ? "stopped" : v.live.stopped_re
 const nowAt = (l) => ({ ended: Boolean(l.ends[l.job]), attempt: Math.max(1, l.attempts.findLast((a) => a.job === l.job)?.attempt ?? 1), name: jobName(l, Math.max(0, l.job)) });
 // The number of the newest attempt of a run of one trial. Not the count: an attempt can start again, and old events can be lost.
 const lastNo = (r) => Math.max(1, r.attempts.at(-1)?.attempt ?? 1);
+// The cause of the agent error that ended a run of one trial.
+const lastCause = (v) => causeOf((v.saved ? v.saved.agent_errors : v.attempts)?.at(-1));
 const queueText = (v) => (v.position == null ? "starting" : `queued, position ${v.position}`);
 const upper = (s) => (/^trial \d+ of \d+$/.test(s) ? `T${s.slice(1)}` : s); // "Trial 1 of 2", but a task name stays as it is
 const label = (v) => (v.model && v.model !== "default" ? `${v.agent} (${v.model})` : v.agent);
@@ -438,7 +451,7 @@ function runScreen(ctx, id, params) {
   const nowText = ({ ended, name, attempt }, max) => (ended ? `${name} has ended` : `${name}, attempt ${attempt} of ${max}`);
   const stateText = (v) => v.live?.phase === "lost" && isActive(v) ? "connection lost" : v.jobs && v.status === "running" ? nowText(nowAt(v.live), v.max)
     : v.jobs && v.status !== "queued" ? [cutText(v), solvedText(v)].filter(Boolean).join(", ") : v.status === "running" ? `attempt ${lastNo(v)} of ${v.max}` : v.status === "queued" ? queueText(v)
-    : v.status === "solved" ? `solved in ${v.saved ? v.saved.attempts_used : lastNo(v)}` : v.status === "error" ? "stopped early" : v.status === "cancelled" ? "stopped" : "failed";
+    : v.status === "solved" ? `solved in ${v.saved ? v.saved.attempts_used : lastNo(v)}` : v.status === "error" ? early(lastCause(v)) : v.status === "cancelled" ? "stopped" : "failed";
   const rows = (vs) => vs.map((v) => el("li", {}, el("a", { href: runHref(v.id), ...(v.id === cur.id ? { "aria-current": "true" } : {}) },
     mark(v), el("span", { class: labelClass("task", taskLabel(v.task)) }, taskLabel(v.task)), el("span", { class: "sub" }, `${label(v)}, ${stateText(v)}`))));
   const ul = el("ul", {}, ...rows(items));
@@ -492,7 +505,10 @@ function runScreen(ctx, id, params) {
     if (sum) result.append(el("p", { class: "mono summary" }, sum));
     if (at.state === "fail") {
       const head = fail.seed != null ? `Seed ${fail.seed} failed${fail.t != null ? ` at ${fail.t} s` : ""}` : seeds.some((s) => !s.passed) ? "A seed failed" : "Held-out seeds failed";
-      if (at.error) result.append(el("div", { class: "callout", role: "alert" }, el("strong", {}, "The agent hit an error"), el("code", {}, String(at.error))));
+      if (at.error) {
+        const c = at.cause ?? { headline: "The agent call failed.", fix: "Open the details for the exact error.", detail: at.message };
+        result.append(el("div", { class: "callout", role: "alert" }, ...errorText(el, `${cur.id} ${at.key}`, { ...c, detail: [c.detail, `code: ${at.error}`].filter(Boolean).join("\n") })));
+      }
       else result.append(el("div", { class: "callout" }, el("strong", {}, head), el("code", {}, fail.rest || (at.failure_reasons || []).join(", ") || "No details were recorded.")));
     } else if (at.heldout_passed === true) {
       result.append(el("p", { class: "heldout-line" }, Number.isInteger(at.heldout_total) && at.heldout_total > 0 && Number.isFinite(at.heldout_pass_rate)
@@ -504,7 +520,9 @@ function runScreen(ctx, id, params) {
     const errs = cur.saved.agent_errors || [];
     const e = errs[errs.length - 1];
     const why = ctx.REASON_LABELS[cur.saved.stopped_reason] || cur.saved.stopped_reason;
-    result.append(el("div", { class: "callout", id: "agent-error" }, el("strong", {}, `The agent stopped: ${why}. This is not a controller failure.`), el("code", {}, e ? e.message : "No error text was recorded."),
+    const c = causeOf(e);
+    result.append(el("div", { class: "callout", id: "agent-error" }, ...(c ? errorText(el, cur.id, { ...c, detail: `${c.detail}\ncode: ${e.reason}` })
+      : [el("strong", {}, `The agent stopped: ${why}. This is not a controller failure.`), el("code", {}, e ? e.message : "No error text was recorded.")]),
       el("p", {}, el("a", { class: "btn", href: newHref(cur.agent, cur.task) }, "Resume run"))));
   }
 

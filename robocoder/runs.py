@@ -55,7 +55,7 @@ EVENT_FIELDS: dict[str, tuple[str, ...]] = {
     "agent_done": ("attempt", "ok", "seconds", "input_tokens", "output_tokens", "cost_usd"),
     "eval_progress": ("attempt", "seed", "passed", "score", "index", "total"),
     "eval_done": ("attempt", "passed", "seconds", "seeds"),
-    "attempt_finished": ("attempt", "passed", "score", "error", "message"),
+    "attempt_finished": ("attempt", "passed", "score", "error", "message", "cause"),
     "cancelled": ("attempts_used",),
     "trial_finished": ("solved", "attempts_used", "stopped_reason"),
     "run_finished": ("solved", "attempts_used", "stopped_reason"),

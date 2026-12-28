@@ -273,7 +273,7 @@ def test_builtin_agents_wire_hosts_into_run_cli(tmp_path, monkeypatch, name, mod
     import importlib
     mod = importlib.import_module(f"robocoder.agents.{module}")
     seen = []
-    monkeypatch.setattr(mod, "run_cli", lambda *a, **kw: seen.append(kw) or (_ for _ in ()).throw(RuntimeError("stop")))
+    monkeypatch.setattr(mod, "run_cli_ex", lambda *a, **kw: seen.append(kw) or (_ for _ in ()).throw(RuntimeError("stop")))
     for egr, want in [("allowlist", egress.DEFAULT_HOSTS[name]), ("off", None)]:
         with pytest.raises(RuntimeError):
             make_agent(name, "default", egress=egr).write_controller(tmp_path, "hi")

@@ -4,6 +4,7 @@ The API key is a constructor argument, kept on the instance only: never read fro
 URL, never logged. Only the fixed provider endpoints below are reachable (no base_url parameter)."""
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import time
@@ -13,7 +14,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
 
-from robocoder.agents.base import AgentCallResult
+from robocoder.agents.base import AgentCallResult, AgentFailure
 from robocoder.redact import redact
 
 # provider -> (url, auth style)
@@ -65,6 +66,10 @@ def urllib_transport(url: str, headers: dict, body: bytes, timeout: float) -> tu
     except urllib.error.HTTPError as e:
         with e:
             return e.code, e.read(100_000)
+
+
+def _is_timeout(exc: Exception) -> bool:
+    return isinstance(exc, TimeoutError) or (isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, TimeoutError))
 
 
 class HttpLlmAgent:
@@ -142,20 +147,23 @@ class HttpLlmAgent:
             check_url(url)
             status, raw = self._transport(url, headers, body, self._timeout)
         except Exception as exc:
-            return finish(False, f"http_llm: request failed: {type(exc).__name__}: {exc}")
+            problem = "timeout" if _is_timeout(exc) else "network" if isinstance(exc, (OSError, http.client.HTTPException)) else None
+            return finish(False, f"http_llm: request failed: {type(exc).__name__}: {exc}", failure=AgentFailure(problem, limit_s=self._timeout))
         text = raw.decode("utf-8", errors="replace")
         if status != 200:
-            return finish(False, f"http_llm: HTTP {status}: {redact(text, self.secrets)[:1000]}")
+            return finish(False, f"http_llm: HTTP {status}: {redact(text, self.secrets)[:1000]}", failure=AgentFailure(http_status=status))
         try:
             data = json.loads(text)
             reply, tin, tout = self._parse(data)
         except (ValueError, AttributeError, IndexError, TypeError) as exc:
-            return finish(False, f"http_llm: unparseable response ({type(exc).__name__}): {redact(text, self.secrets)[:500]}")
+            return finish(False, f"http_llm: unparseable response ({type(exc).__name__}): {redact(text, self.secrets)[:500]}",
+                          failure=AgentFailure("bad_reply"))
         usage = dict(input_tokens=tin if isinstance(tin, int) and not isinstance(tin, bool) else None,
                      output_tokens=tout if isinstance(tout, int) and not isinstance(tout, bool) else None,
                      reported_model=redact(data["model"], self.secrets) if isinstance(data.get("model"), str) else None)
         code = extract_controller(reply)
         if code is None:
-            return finish(False, f"http_llm: reply had no closed fenced code block with controller.py; reply was:\n{redact(reply, self.secrets)[:2000]}", **usage)
+            return finish(False, f"http_llm: reply had no closed fenced code block with controller.py; reply was:\n{redact(reply, self.secrets)[:2000]}",
+                          failure=AgentFailure("bad_reply"), **usage)
         (workdir / "controller.py").write_text(redact(code, self.secrets), encoding="utf-8")
         return finish(True, f"http_llm: wrote controller.py ({len(code)} chars)\n{reply}", **usage)

@@ -22,7 +22,7 @@ from robocoder import __version__
 from robocoder.agents.base import Agent, agent_failure_summary
 from robocoder.agents.generic import regex_problem
 from robocoder.episode import MAX_UNSOLVED_SCORE, evaluate, report_markdown
-from robocoder.explain import attempt_summary, count_changed_lines, explain_attempt
+from robocoder.explain import agent_key_names, attempt_summary, count_changed_lines, explain_agent_error, explain_attempt
 from robocoder.heldout import (
     MODE_PUBLIC_DEV,
     HeldoutConfig,
@@ -51,6 +51,7 @@ SEEDS = [0, 1, 2]
 DEFAULT_MAX_CONSECUTIVE_AGENT_ERRORS = 3
 LIMIT_WINDOW_BYTES = 16384  # agent-config limit regexes only see the tail of the log, one capped line at a time
 MAX_LIMIT_LINE = 1000
+CAUSE_DETAIL_CHARS = 1500  # raw error text kept in AgentErrorRecord.cause
 
 _JSON_NON_STATUS_NUM = re.compile(
     r'"[^"]*(?:token|ms|sec|byte|size|count|id|pid|port|line)[^"]*"\s*:\s*\d+',
@@ -348,6 +349,8 @@ def solve(
     chain_bytes = 0
     chain_ok = True
     secrets = tuple(getattr(agent, "secrets", ()) or ())
+    # keys a CLI reads from the environment: some have no shape redact() knows, and error texts are stored and shown
+    log_secrets = (*secrets, *(v for v in map(os.environ.get, agent_key_names(agent)) if v))
     memos: list[AttemptMemo] = []
     eval_notes: dict[int, str] = {}
     last_code = code
@@ -394,7 +397,7 @@ def solve(
             if cancelled():
                 stopped_reason = "cancelled"
                 break
-            log_text = _read_agent_log(call.log_path, workdir, secrets)
+            log_text = _read_agent_log(call.log_path, workdir, log_secrets)
             leak = audit_workdir(workdir, task, log_path=call.log_path, heldout_seeds=leak_seeds, secrets=leak_secrets)
             scan = getattr(agent, "limit_text", None)
             limit_match = detect_agent_limit(scan(log_text) if scan else log_text, getattr(agent, "limit_patterns", ()))
@@ -426,6 +429,8 @@ def solve(
 
             if error is not None:
                 reason, message = error
+                raw = message if call.ok else agent_failure_summary(log_text, CAUSE_DETAIL_CHARS)
+                cause = redact_obj(explain_agent_error(agent, reason, call.failure, raw), log_secrets)
                 agent_errors.append(AgentErrorRecord(
                     attempt=n,
                     reason=reason,
@@ -436,21 +441,22 @@ def solve(
                     cost_usd=call.cost_usd,
                     leak_audit=leak,
                     scrub_dropped=_rel_paths(dropped, workdir, secrets) or None,
+                    cause=cause,
                 ))
                 error_audits.append(leak)
                 _copy_workdir(workdir, out_dir / f"agent_error_{len(agent_errors)}")
                 if reason == "agent_limit":
                     stopped_reason = "agent_limit"
-                    emit("attempt_finished", attempt=n, passed=False, error=reason, message=message)
+                    emit("attempt_finished", attempt=n, passed=False, error=reason, message=message, cause=cause)
                     break
                 consecutive_errors += 1
                 if consecutive_errors >= max_consecutive_agent_errors:
                     stopped_reason = "agent_error"
-                    emit("attempt_finished", attempt=n, passed=False, error=reason, message=message)
+                    emit("attempt_finished", attempt=n, passed=False, error=reason, message=message, cause=cause)
                     break
                 retry_note = message + "\n\n"
                 drop_next = drop_note(_rel_paths(dropped, workdir, secrets))
-                emit("attempt_finished", attempt=n, passed=False, error=reason, message=message)
+                emit("attempt_finished", attempt=n, passed=False, error=reason, message=message, cause=cause)
                 continue
 
             consecutive_errors = 0

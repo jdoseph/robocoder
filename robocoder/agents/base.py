@@ -42,11 +42,22 @@ BUILTIN_AGENT_NAMES = ("claude", "agy", "scripted")
 
 
 @dataclass(frozen=True)
+class AgentFailure:
+    """Facts about a failed agent call that its log text alone does not say for sure; robocoder.explain words them."""
+    problem: str | None = None  # timeout | not_found | no_jail | proxy_set | network | bad_reply; None: see the codes and the log
+    exit_code: int | None = None
+    http_status: int | None = None
+    limit_s: float | None = None  # the time limit of the call
+    blocked_hosts: tuple[str, ...] = ()  # host:port the egress allowlist refused during the call
+
+
+@dataclass(frozen=True)
 class CliRun:
     ok: bool
     seconds: float
     output: str
     returncode: int | None = None  # None: not started, timed out or killed
+    failure: AgentFailure | None = None  # None when ok
 
 
 @dataclass(frozen=True)
@@ -58,6 +69,7 @@ class AgentCallResult:
     output_tokens: int | None = None
     cost_usd: float | None = None
     reported_model: str | None = None  # model name the CLI itself reported, if any
+    failure: AgentFailure | None = None
 
 
 class Agent(Protocol):
@@ -335,7 +347,8 @@ def run_cli_ex(
         # fail closed: an unjailed agent can `find /` and read every reference controller and task source
         return CliRun(False, 0.0, "refusing to run the agent CLI without a filesystem jail: bubblewrap (bwrap) is not available "
                                   "and --jail auto will not silently fall back. Install bubblewrap, or pass --jail none to accept "
-                                  "that the agent can read the whole filesystem (such runs are not isolated).")
+                                  "that the agent can read the whole filesystem (such runs are not isolated).",
+                      failure=AgentFailure("no_jail"))
     env = filtered_env(env_allow, workdir)
     proxy: egress.EgressProxy | None = None
     sock_dir: str | None = None
@@ -348,7 +361,8 @@ def run_cli_ex(
             if clash:
                 return CliRun(False, time.monotonic() - start,
                               f"egress refused: {', '.join(clash)} is set in the environment and robocoder would have to overwrite it "
-                              "to enforce the agent's egress allowlist. Unset it, or run with --egress off to keep your proxy.")
+                              "to enforce the agent's egress allowlist. Unset it, or run with --egress off to keep your proxy.",
+                              failure=AgentFailure("proxy_set"))
             if effective_jail == "bwrap":
                 sock_dir = egress.make_socket_dir()
                 proxy = egress.EgressProxy(egress_hosts, unix_path=os.path.join(sock_dir, "proxy.sock"))
@@ -374,7 +388,8 @@ def run_cli_ex(
                 start_new_session=True,
             )
         except OSError as exc:
-            return CliRun(False, time.monotonic() - start, f"agent command not found or not runnable: {exc}")
+            return CliRun(False, time.monotonic() - start, f"agent command not found or not runnable: {exc}",
+                          failure=AgentFailure("not_found"))
 
         def collect() -> tuple[str, str]:
             out_f.seek(0)
@@ -398,9 +413,12 @@ def run_cli_ex(
                 pass
         stdout, stderr = collect()
         out = stdout + (STDERR_MARK + "\n" + stderr if stderr else "")
+        blocked = tuple(dict.fromkeys(proxy.denied)) if proxy is not None else ()
         if timed_out:
-            return CliRun(False, time.monotonic() - start, f"{out}\n--- timed out after {timeout:.0f} s ---", None)
-        return CliRun(proc.returncode == 0, time.monotonic() - start, out, proc.returncode)
+            return CliRun(False, time.monotonic() - start, f"{out}\n--- timed out after {timeout:.0f} s ---", None,
+                          AgentFailure("timeout", limit_s=timeout, blocked_hosts=blocked))
+        return CliRun(proc.returncode == 0, time.monotonic() - start, out, proc.returncode,
+                      None if proc.returncode == 0 else AgentFailure(exit_code=proc.returncode, blocked_hosts=blocked))
     finally:
         out_f.close()
         err_f.close()
@@ -506,18 +524,26 @@ FAILURE_SUMMARY_CHARS = 500
 _CONTROL_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
+def _document_error(doc: dict) -> str:
+    """The error text of one JSON document of a CLI (claude is_error, codex error events, agy status), "" when it is not an error."""
+    failed = doc.get("is_error") or doc.get("error") or doc.get("type") == "error" or str(doc.get("status") or "SUCCESS").upper() != "SUCCESS"
+    value = next((doc[k] for k in ("result", "error", "message", "response") if doc.get(k)), "") if failed else ""
+    if isinstance(value, dict) and isinstance(value.get("message"), str):
+        value = value["message"]
+    return str(value).strip()
+
+
 def agent_failure_summary(log: str, limit: int = FAILURE_SUMMARY_CHARS) -> str:
     """One short, human-readable reason a CLI call failed, taken from an (already redacted) agent.log.
 
-    Preference: stderr tail, else an is_error JSON result, else the tail of non-JSON stdout. "" when the log says nothing."""
+    The stderr tail and the error documents of JSON stdout (last, so that a long stderr cannot push them out), else the
+    tail of non-JSON stdout. "" when the log says nothing."""
     stdout, stderr, _, timed_out = split_agent_log(log)
-    text = stderr.strip()
-    if not text:
-        docs = result_documents(stdout)
-        if docs is None:
-            text = stdout.strip()
-        else:
-            text = "\n".join(str(d.get("result") or d.get("error") or "") for d in docs if d.get("is_error") or d.get("error")).strip()
+    docs = result_documents(stdout)
+    errors = [t for t in map(_document_error, docs or ()) if t]
+    text = "\n".join(x for x in (stderr.strip(), *errors) if x)
+    if not text and docs is None:
+        text = stdout.strip()
     text = _CONTROL_RE.sub("", text)  # no terminal escapes / control bytes in records, FEEDBACK.md or CLI output
     if len(text) > limit:
         text = "..." + text[-limit:]

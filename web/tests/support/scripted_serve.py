@@ -1,8 +1,10 @@
 """Test-only: `robocoder serve` with a scripted LLM transport, so Playwright can drive POST /api/runs, SSE and Stop.
 
-Usage: python scripted_serve.py <mode>   (mode: solve = bad controller then the reference one; slow = never solves)
+Usage: python scripted_serve.py <mode>   (mode: solve = bad controller then the reference one; slow = never solves;
+badkey, badmodel = the provider refuses every call the way api.anthropic.com does)
 Prints the served URL on one line. Each fake provider call takes DELAY seconds.
 """
+import json
 import sys
 import threading
 import time
@@ -23,8 +25,14 @@ class Slow(FakeTransport):
         return super().__call__(url, headers, body, timeout)
 
 
+def refuse(url, headers, body, timeout):
+    status, kind, message = ((401, "authentication_error", "invalid x-api-key") if mode == "badkey"
+                             else (404, "not_found_error", f"model: {json.loads(body)['model']}"))
+    return status, json.dumps({"type": "error", "error": {"type": kind, "message": message}}).encode()
+
+
 mode = sys.argv[1] if len(sys.argv) > 1 else "solve"
-transport = Slow(codes=(BAD, REF) if mode == "solve" else (BAD,))
+transport = refuse if mode in ("badkey", "badmodel") else Slow(codes=(BAD, REF) if mode == "solve" else (BAD,))
 server = make_server(root=REPO, port=0, transport=transport)
 print(f"http://127.0.0.1:{server.server_address[1]}", flush=True)
 try:

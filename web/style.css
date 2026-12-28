@@ -101,6 +101,12 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .callout { border-radius:10px; padding:12px 14px; background:var(--fail-tint); color:var(--fail-ink) }
 .callout strong { font-weight:700; display:block }
 .callout code { font-size:14px; overflow-wrap:anywhere; display:block; margin-top:4px }
+.callout .fix { margin:6px 0 0; color:var(--ink) }
+.callout details { margin-top:6px }
+.callout summary { cursor:pointer; min-height:32px; display:flex; align-items:center; font-weight:500 }
+.callout summary::before { content:"▸"; margin-right:6px }
+.callout details[open] summary::before { content:"▾" }
+.callout pre { margin:4px 0 0; font-size:14px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:240px; overflow:auto }
 .heldout-line { background:var(--pass-tint); color:var(--pass-ink); border-radius:10px; padding:8px 14px; margin:0 }
 #actions { display:flex; gap:8px; flex-wrap:wrap }
 #live { margin-top:auto; border-top:1px solid var(--line); padding-top:16px; display:flex; align-items:center; gap:12px }

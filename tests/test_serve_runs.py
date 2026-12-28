@@ -539,3 +539,17 @@ def test_demo_is_403_when_non_loopback_is_allowed_but_a_keyed_run_still_starts(t
         srv.server_close()
     out = capfd.readouterr()
     assert "CANARY" not in out.out + out.err
+
+
+def test_failed_agent_call_sends_its_cause_without_the_key(mk):
+    srv = mk(FakeTransport(mode="echo_error"))
+    _, d = start_run(srv, body={**BODY, "max_attempts": 1})
+    ends = [e[2] for e in sse(srv, d["run_id"]) if e[1] == "attempt_finished"]
+    assert ends[-1]["error"] == "agent_failed" and ends[-1]["cause"]["kind"] == "auth"
+    assert "ANTHROPIC_API_KEY" in ends[-1]["cause"]["fix"] and "CANARY" not in json.dumps(ends)
+
+
+def test_no_key_is_refused_before_a_run_starts(mk):
+    t = FakeTransport()
+    status, d = start_run(mk(t), key="")
+    assert status == 400 and "api key" in d["error"] and t.calls == 0

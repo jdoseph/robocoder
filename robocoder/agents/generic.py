@@ -524,5 +524,6 @@ class GenericAgent:
         log_path = workdir / "agent.log"
         log_path.write_text(out)
         self.detected_model = parse_model(out, cfg.model_json_path, cfg.model_regex)
-        return AgentCallResult(run.ok, run.seconds, log_path, *parse_usage(cfg.usage_format, out), reported_model=self.detected_model)
+        return AgentCallResult(run.ok, run.seconds, log_path, *parse_usage(cfg.usage_format, out), reported_model=self.detected_model,
+                               failure=run.failure)
 

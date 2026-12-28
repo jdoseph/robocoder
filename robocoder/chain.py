@@ -62,6 +62,14 @@ def provenance_payload(prov: Any) -> dict | None:
     return d
 
 
+def agent_error_payload(err: Any) -> dict:
+    """An agent error as hashed. `cause` is left out when None so digests of results saved before it existed still verify."""
+    d = asdict(err)
+    if d.get("cause") is None:
+        d.pop("cause", None)
+    return d
+
+
 def result_digest(run: RunResult) -> str:
     """sha256 of the verdict-bearing fields of a result (who ran what, in which held-out mode, and what it scored), so
     editing a pass/fail, score, agent, mode or provenance value after the fact breaks verification."""
@@ -79,7 +87,7 @@ def result_digest(run: RunResult) -> str:
         # fields the leaderboard ranks on or audits: cost/tokens/time, attempt count, why it stopped, isolation, leaks
         "attempts_used": run.attempts_used, "max_attempts": run.max_attempts, "total_wall_seconds": run.total_wall_seconds,
         "stopped_reason": run.stopped_reason, "jail": run.jail, "isolation": run.isolation, "leak_audit": run.leak_audit,
-        "agent_errors": [asdict(e) for e in run.agent_errors],
+        "agent_errors": [agent_error_payload(e) for e in run.agent_errors],
     })))
 
 
