@@ -323,9 +323,11 @@ def _recheck_reply_timeout(task, ctrl: Path, s: SeedResult, stored: dict, rec: d
         rep.notes.append(f"{where}, but the re-run did not end that way on this host; up to that step it is bit-exact, and there the controller "
                          f"misses 1/{TIGHTEN:g} of the deadline. That it missed the full deadline is taken from the record")
         return r
-    missed = r.failure_reason in REPLY_TIMEOUTS and r.steps == k
-    rep.problems.append(f"{where}, but the re-run did not end that way, and " + ("" if missed else f"the controller does not miss 1/{TIGHTEN:g} of the deadline "
-                        f"at that step (it ended with {r.failure_reason or 'no failure'} at step {r.steps}); ") + f"differs: {', '.join(wrong)}")
+    if r.steps == k + 1:
+        said = f"the controller does not miss 1/{TIGHTEN:g} of the deadline at that step"
+    else:
+        said = f"the re-run up to that step ends with {r.failure_reason or 'no failure'} at step {r.steps} (differs: {', '.join(wrong)})"
+    rep.problems.append(f"{where}, but the re-run did not end that way, and {said}")
     return s
 
 

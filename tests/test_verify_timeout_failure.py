@@ -15,7 +15,7 @@ from robocoder.tasks import get_task
 from robocoder.taskversion import task_hash
 from robocoder.types import RunResult
 from robocoder.verify import verify_result
-from tests.test_verify_relaxed import ROW, ROWS, tamper
+from tests.test_verify_relaxed import ROW, ROWS, same_maths, tamper  # noqa: F401  (same_maths is a fixture)
 
 PLAN = 'if "cmd" not in _state:'
 
@@ -33,7 +33,7 @@ def fast_host(monkeypatch):
 
 
 @pytest.fixture
-def row(tmp_path):
+def row(same_maths, tmp_path):
     run = RunResult.from_json(next(ROWS.glob(f"*_{ROW}.json")).read_text())
     if task_hash(get_task(run.task)) != run.task_hash:
         pytest.skip("so101_reach changed since the round")
@@ -168,4 +168,4 @@ def test_step_timeout_with_other_actions_before_the_stop_is_mismatch(late, fast_
     assert C.verify_chain(run, tmp_path / "r") == []
     rep = verify_result(run, tmp_path / "r")
     assert rep.status == "MISMATCH"
-    assert any("trajectory_sha256" in p and "action_log_sha256" in p for p in about(rep.problems, "attempt 1 seed 0")), rep.problems
+    assert any("differs: trajectory_sha256, action_log_sha256" in p for p in about(rep.problems, "attempt 1 seed 0")), rep.problems
