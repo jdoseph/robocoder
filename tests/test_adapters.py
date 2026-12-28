@@ -61,6 +61,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     agents_dir.mkdir()
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("ROBOCODER_AGENTS_DIR", str(agents_dir))
+    monkeypatch.chdir(tmp_path)  # the version probe runs a fake CLI here, and some of them write controller.py
     return bin_dir, agents_dir
 
 
