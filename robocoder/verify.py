@@ -4,7 +4,8 @@ Three layers, all must hold for VERIFIED:
 1. chain: ``chain.verify_chain`` (result_sha256, genesis/prev/hash links, controller + report + replay-file hashes);
 2. provenance: model, CLI version and attempt budget recorded (``integrity.provenance_complete``);
 3. replay: every attempt's stored controller is re-run on its stored visible seeds under the *task as stored* and
-   its pass/fail, action-log hash and trajectory hash must equal the bundle's. Held-out seeds are private: they are
+   its pass/fail, action-log hash and trajectory hash must equal the bundle's (a stored wall_timeout is re-run up to its
+   recorded stop). Held-out seeds are private: they are
    re-run only when the held-out salt of the row is available here, and compared by pass/fail.
 Regraded rows: the original certificate stays valid (genesis bound to the original task hash) and each regrade entry is
 sealed into the chain (``chain._check_regrades``). The original bundles were produced under the old task, so layer 3
@@ -148,23 +149,26 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
         with tempfile.TemporaryDirectory(prefix="robocoder_verify_") as tmp:
             ctrl = Path(tmp) / "controller.py"
             ctrl.write_text(b["controller"], encoding="utf-8")
-            report = evaluate(task, ctrl, seeds, Path(tmp) / "eval", render=False)
-            prefix_problems = {
-                s.seed: _prefix_problems(tag, s, b["seeds"][str(s.seed)], expect[s.seed], task, Path(tmp) / "eval")
-                for s in report.seeds if expect.get(s.seed, {}).get("failure_reason") == "wall_timeout"
-            }
+            cut = {n: s for n, s in expect.items() if s.get("failure_reason") == "wall_timeout"}
+            stops = {n: k for n, s in cut.items() if (k := _recorded_stop(s, task)) is not None}
+            report = evaluate(task, ctrl, seeds, Path(tmp) / "eval", render=False, recorded_stops=stops)
         if rec_a is not None and rec_a.passed and not all(s.passed for s in report.seeds):
             rep.problems.append(f"{tag}: row says passed=True but the re-run fails visible seeds")
         for s in report.seeds:
             rep.seeds_replayed += 1
             stored, rec = expect.get(s.seed, {}), b["seeds"][str(s.seed)]
-            if s.seed in prefix_problems:
-                # Host-speed cutoff: where the real-time limit bites depends on machine load, so neither the stored verdict
-                # nor the full-length hashes are reproducible. The stored prefix still has to replay bit-exactly.
-                rep.problems += prefix_problems[s.seed]
-                if not prefix_problems[s.seed]:
-                    rep.notes.append(f"{tag} seed {s.seed}: stored as wall_timeout (host-speed cutoff); stored prefix replays bit-exactly, "
-                                     f"full-length hashes and verdict not compared")
+            if s.seed in cut:
+                # Host-speed cutoff: where the real-time limit bites depends on machine load, so the stop itself cannot be
+                # reproduced. Everything up to the recorded step must be: the re-run stops there and both hashes must be equal.
+                full = round(task.time_limit * task.control_hz)
+                if s.seed not in stops:
+                    rep.problems.append(f"{tag} seed {s.seed}: stored wall_timeout is not a plausible real-time cutoff "
+                                        f"(passed={stored.get('passed')}, stopped at step {stored.get('steps')} of {full})")
+                elif any(rec.get(key) != getattr(s, key) for key in ("trajectory_sha256", "action_log_sha256")):
+                    rep.problems.append(f"{tag} seed {s.seed}: stored wall_timeout prefix ({stops[s.seed]} steps) does not replay bit-exactly")
+                else:
+                    rep.notes.append(f"{tag} seed {s.seed}: stored as wall_timeout (host-speed cutoff) at step {stops[s.seed]}; "
+                                     "the re-run up to that step is bit-exact, the cutoff itself is taken from the record")
                 continue
             if bool(stored.get("passed")) != s.passed:
                 rep.problems.append(f"{tag} seed {s.seed}: stored passed={stored.get('passed')} but re-run passed={s.passed}")
@@ -180,29 +184,11 @@ def _replay(run: RunResult, results_dir: Path, rep: VerifyReport) -> None:
     _heldout(run, task, results_dir, rep)
 
 
-def _prefix_problems(tag: str, s, rec: dict, stored: dict, task, eval_dir: Path) -> list[str]:
-    """Compare a stored wall_timeout seed's recorded obs/actions with the same prefix of the re-run's own recording."""
-    from robocoder.replay_record import load_json
-
-    where = f"{tag} seed {s.seed}"
-    old = rec.get("replay") or {}
-    n_obs = len(old.get("obs") or [])
-    # The label is unkeyed data, so it only earns the exemption if it is plausible: a cut-off seed cannot have passed,
-    # must have run more than the first step, and must be shorter than a full episode.
-    full = round(task.time_limit * task.control_hz) + 1
-    if stored.get("passed") or n_obs < 2 or n_obs >= full:
-        return [f"{where}: stored wall_timeout is not a plausible real-time cutoff (passed={stored.get('passed')}, {n_obs} of {full} steps)"]
-    try:
-        mine = load_json(eval_dir / s.replay_file)
-    except Exception as exc:
-        return [f"{where}: re-run recorded no replay to compare the stored wall_timeout prefix ({type(exc).__name__})"]
-    # compare the overlap: a re-run on a loaded host may itself be cut off earlier than the stored one
-    m_obs, o_obs = mine.get("obs") or [], old.get("obs") or []
-    m_act, o_act = mine.get("actions") or [], old.get("actions") or []
-    k, a = min(len(m_obs), len(o_obs)), min(len(m_act), len(o_act))
-    if k < 2 or m_obs[:k] != o_obs[:k] or m_act[:a] != o_act[:a]:
-        return [f"{where}: stored wall_timeout prefix ({n_obs} steps) does not replay bit-exactly (prefix diverges on re-run)"]
-    return []
+def _recorded_stop(stored: dict, task) -> int | None:
+    """Step of a stored wall_timeout, or None if the label is not plausible. The label is unkeyed data: a cut-off seed
+    cannot have passed, must have run more than the first step, and must be shorter than a full episode."""
+    k, full = stored.get("steps"), round(task.time_limit * task.control_hz)
+    return k if not stored.get("passed") and type(k) is int and 1 <= k < full else None
 
 
 def _replay_regraded(run: RunResult, task, results_dir: Path, rep: VerifyReport) -> None:

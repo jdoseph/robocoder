@@ -193,7 +193,7 @@ def test_no_replay_still_rejects_solved_with_low_score(solved, tmp_path):
 
 
 # --- host-speed (wall_timeout) seeds: stored verdict is load-dependent, the stored prefix must still replay bit-exactly --------
-def _with_wall_timeout_seed(solved, tmp_path, steps=10, corrupt=False, stored_passed=False):
+def _with_wall_timeout_seed(solved, tmp_path, steps=10, corrupt=False, stored_passed=False, sampled=False, reason="wall_timeout"):
     """Clone the fixture and rewrite attempt 1 seed 0 as a truncated wall_timeout (as in row 621a323406224259), re-chained."""
     from robocoder import chain as C
     from robocoder.replay_record import ReplayRecorder, action_log_hash
@@ -213,9 +213,11 @@ def _with_wall_timeout_seed(solved, tmp_path, steps=10, corrupt=False, stored_pa
             rr.obs, rr.actions = r_obs, r_act
             chain = rr.chain()
             r.update(obs=r_obs, actions=r_act, chain=[c[:16] for c in chain], trajectory_sha256=chain[-1], termination="controller_failure")
+            if sampled:  # large bundles keep no full observations (as in rows 00afc351f7564eec and a022d58afd514378)
+                del r["obs"], r["chain"]
             rec["trajectory_sha256"], rec["action_log_sha256"] = chain[-1], action_log_hash(r_act)
             s = next(x for x in b["report"]["seeds"] if x["seed"] == 0)
-            s.update(passed=stored_passed, failure_reason="wall_timeout", trajectory_sha256=chain[-1], action_log_sha256=rec["action_log_sha256"],
+            s.update(passed=stored_passed, failure_reason=reason, steps=steps - 1, trajectory_sha256=chain[-1], action_log_sha256=rec["action_log_sha256"],
                      message="episode exceeded the 30 s wall-clock limit (at t=0.39 s)")
             b["report_sha256"] = C.sha256_hex(C.canonical(b["report"]))
         blob = C.encode_bundle(b)
@@ -248,18 +250,30 @@ def test_wall_timeout_label_cannot_hide_a_stored_pass(solved, tmp_path):
     assert not rep.ok and any("wall_timeout" in p for p in rep.problems)
 
 
-def test_wall_timeout_label_on_a_complete_episode_is_mismatch(tmp_path):
-    """An episode that ran its full length was not cut off by a real-time limit."""
-    from types import SimpleNamespace
+def test_wall_timeout_seed_of_a_truncated_bundle_replays_to_its_recorded_stop(solved, tmp_path):
+    """#137: 'stored wall_timeout is not a plausible real-time cutoff (0 of N steps)' only because the bundle was truncated."""
+    run, res = _with_wall_timeout_seed(solved, tmp_path, sampled=True)
+    rep = verify_result(run, res)
+    assert rep.ok, rep.problems
+    (tmp_path / "bad").mkdir()
+    run, res = _with_wall_timeout_seed(solved, tmp_path / "bad", sampled=True, corrupt=True)
+    rep = verify_result(run, res)
+    assert not rep.ok and any("prefix" in p for p in rep.problems)
 
-    from robocoder.tasks import get_task
-    from robocoder.verify import _prefix_problems
+
+def test_step_timeout_label_on_a_seed_that_runs_on_time_is_mismatch(solved, tmp_path):
+    run, res = _with_wall_timeout_seed(solved, tmp_path, reason="step_timeout")
+    assert not verify_result(run, res).ok
+
+
+def test_wall_timeout_label_on_a_complete_episode_is_mismatch():
+    """An episode that ran its full length was not cut off by a real-time limit."""
+    from robocoder.verify import _recorded_stop
 
     t = get_task("cartpole_balance")
-    full = round(t.time_limit * t.control_hz) + 1
-    rec = {"replay": {"obs": [[0.0]] * full, "actions": [[0.0]] * (full - 1)}}
-    probs = _prefix_problems("attempt 1", SimpleNamespace(seed=0, replay_file="x"), rec, {"passed": False}, t, tmp_path)
-    assert probs and "plausible" in probs[0]
+    full = round(t.time_limit * t.control_hz)
+    assert _recorded_stop({"passed": False, "steps": full}, t) is None
+    assert _recorded_stop({"passed": False, "steps": full - 1}, t) == full - 1
 
 
 def test_wall_timeout_label_with_trivial_prefix_is_mismatch(solved, tmp_path):

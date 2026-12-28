@@ -5,7 +5,7 @@ import math
 import time
 from collections import deque
 from pathlib import Path
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any, Callable, Mapping, Sequence
 
 from robocoder.diagnostics import build_diagnostics, diagnostics_markdown
@@ -24,6 +24,9 @@ from robocoder.types import EpisodeReport, Sample, SeedResult, TaskSpec, Verdict
 
 WALL_LIMIT_S = 30.0
 MAX_UNSOLVED_SCORE = 0.99
+TIME_LIMIT_REASONS = ("step_timeout", WATCHDOG, "wall_timeout")  # measured in host time, not in simulated steps
+TIME_LIMIT_RUNS = 3  # runs of one seed before a time limit that keeps moving counts as a failure
+CONFIRM_WALL_SCALE = 4.0  # wall-clock allowance of a confirming run; the CPU limits do not change
 WALL_PER_SIM_S = 1.5  # wall seconds allowed per simulated second, so long tasks keep the same per-step budget
 
 
@@ -71,9 +74,12 @@ def run_episode(
     fk: Callable[[Sequence[float]], Mapping[str, Sequence[float]]] | None = None,
     rand_salt: str | None = None,
     randomization: Mapping[str, Any] | None = None,
+    wall_scale: float = 1.0,
+    recorded_stop: int | None = None,
 ) -> SeedResult:
     """rand_salt=None runs the nominal sim (visible seeds). A held-out salt (public-dev uses "") samples this
-    seed's domain-randomized physics, sensor noise and action latency; `randomization` injects a params dict directly."""
+    seed's domain-randomized physics, sensor noise and action latency; `randomization` injects a params dict directly.
+    recorded_stop replays a stored wall_timeout: the episode is cut off at that step, whatever the speed of this host."""
     backend = backend if backend is not None else MujocoBackend(task)
     if randomization is None and rand_salt is not None:
         config = load_config(task)
@@ -109,7 +115,7 @@ def run_episode(
             try:
                 with ControllerProcess(
                     controller_path, task.action_dim, wall_limit_for(task), allow_nonfinite=envelope is not None,
-                    abort=stop if envelope is not None else None, **timeouts
+                    abort=stop if envelope is not None else None, wall_scale=wall_scale, **timeouts
                 ) as controller:
                     if hasattr(backend, "randomize"):
                         backend.randomize(randomization)
@@ -131,6 +137,8 @@ def run_episode(
                         if envelope is None and estop is not None and estop():
                             cancelled = True  # tasks without a safety envelope still honour an external stop
                             break
+                        if k == recorded_stop:
+                            raise ControllerFailure("wall_timeout", "stopped at the recorded wall-clock cutoff")
                         raw = controller.step(noise(obs) if noise else obs, t)  # the verifier and envelope keep the true obs
                         commands.append([float(a) for a in raw])  # what the controller asked for, before any filtering
                         if envelope is not None:
@@ -212,6 +220,27 @@ def run_episode(
     )
 
 
+def _run_seed(task: TaskSpec, controller_path: Path, seed: int, render: bool, out_dir: Path, *,
+              estop: Callable[[], bool] | None, rand_salt: str | None, recorded_stop: int | None) -> SeedResult:
+    """One graded seed. A stalled host can push any controller over a time limit (a stall is even charged as CPU time on a
+    VM), so a time-limit failure only counts once a further run stops at the same step, or no run of TIME_LIMIT_RUNS ends
+    without one. The simulation is deterministic: a repeated run differs in nothing but time."""
+    stops: list[tuple[str | None, int]] = []
+    while True:
+        scale = {"wall_scale": CONFIRM_WALL_SCALE} if stops else {}
+        r = run_episode(task, controller_path, seed, render, out_dir, estop=estop, rand_salt=rand_salt, recorded_stop=recorded_stop, **scale)
+        stop = (r.failure_reason, r.steps)
+        if r.failure_reason not in TIME_LIMIT_REASONS or stop == ("wall_timeout", recorded_stop):
+            break
+        confirmed = stop in stops
+        stops.append(stop)
+        if confirmed or len(stops) == TIME_LIMIT_RUNS or (estop is not None and estop()):
+            return r
+    if stops:
+        r = replace(r, message=f"{r.message} [{len(stops)} earlier run(s) of this seed hit a time limit that did not repeat]")
+    return r
+
+
 def evaluate(
     task: TaskSpec,
     controller_path: Path,
@@ -220,15 +249,18 @@ def evaluate(
     render: bool = True,
     rand_salt: str | None = None,
     estop: Callable[[], bool] | None = None,
+    recorded_stops: Mapping[int, int] | None = None,
 ) -> EpisodeReport:
     """rand_salt=None: nominal physics. Otherwise every seed runs under its domain-randomized physics (held-out).
-    estop is passed to every episode (an envelope trips safety_estop; without one the episode ends as 'cancelled')."""
+    estop is passed to every episode (an envelope trips safety_estop; without one the episode ends as 'cancelled').
+    recorded_stops (seed -> step) replays stored wall_timeout cutoffs, see run_episode."""
     if not seeds:
         raise ValueError("seeds must not be empty")
     start = time.monotonic()
     results = []
     for seed in seeds:
-        results.append(run_episode(task, controller_path, seed, render, out_dir / f"seed_{seed}", estop=estop, rand_salt=rand_salt))
+        results.append(_run_seed(task, controller_path, seed, render, out_dir / f"seed_{seed}", estop=estop, rand_salt=rand_salt,
+                                 recorded_stop=(recorded_stops or {}).get(seed)))
         if estop is not None and estop():
             break  # cancelled: do not start the remaining seeds (the caller discards this report)
     passed = bool(results) and all(r.passed for r in results)

@@ -270,10 +270,13 @@ class ControllerProcess:
         allow_nonfinite: bool = False,
         abort: Callable[[], bool] | None = None,
         step_wall_backstop: float | None = None,
+        wall_scale: float = 1.0,
     ) -> None:
         self.controller_path = Path(controller_path).resolve()
         self.action_dim = action_dim
-        self.wall_limit = wall_limit
+        self.wall_scale = wall_scale  # stretches the wall-clock limits only; every CPU limit stays as it is
+        self.cpu_limit = wall_limit  # input of the child's RLIMIT_CPU
+        self.wall_limit = wall_limit * wall_scale
         self.step_timeout = step_timeout
         self.allow_nonfinite = allow_nonfinite  # let a safety envelope see NaN/inf instead of bad_action
         self.abort = abort  # polled while waiting on the controller; True kills the wait at once (e-stop)
@@ -373,7 +376,7 @@ class ControllerProcess:
         os.set_blocking(events_r, False)
         self._events_r = events_r
         if bwrap_available():
-            cmd = _controller_bwrap_cmd(cwd, self.wall_limit, events_w, self._nonce)
+            cmd = _controller_bwrap_cmd(cwd, self.cpu_limit, events_w, self._nonce)
             env = {
                 "PATH": "/venv/bin:/usr/bin:/bin",
                 "PYTHONHASHSEED": "0",
@@ -381,7 +384,7 @@ class ControllerProcess:
                 "OMP_NUM_THREADS": "1",
             }
         else:
-            cmd = [sys.executable, "-B", "-P", "-s", str(HOST_SCRIPT), "controller.py", str(self.wall_limit), str(events_w), self._nonce]
+            cmd = [sys.executable, "-B", "-P", "-s", str(HOST_SCRIPT), "controller.py", str(self.cpu_limit), str(events_w), self._nonce]
             if unshare_available():
                 cmd = ["unshare", "-rn", *cmd]
             env = {
@@ -501,6 +504,7 @@ class ControllerProcess:
         step_deadline = started + step_limit
         if wall_backstop is None:
             wall_backstop = self.step_wall_backstop if self.step_wall_backstop is not None else max(10 * step_limit, WALL_BACKSTOP_FLOOR_S)
+        wall_backstop *= self.wall_scale
         backstop = started + wall_backstop
         base = self._cpu_baseline()
         next_cpu_check = 0.0
