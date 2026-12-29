@@ -542,3 +542,10 @@ Adversarial pass over today's features. Probes: forged rows through `verify` (ha
 - Trade-off: with the note, verify proves the outcome and the stored values within 1e-5, not every bit. In a sampled bundle a made-up `trajectory_sha256` together with an edit below 1e-5 is `VERIFIED` with the note; all actions and the outcome are still checked.
 - To repeat the check: `GLIBC_TUNABLES=glibc.cpu.hwcaps=-FMA,-AVX2,-FMA4 python -m pytest tests/test_verify*.py`. The sandbox does not pass the variable on, so the controller itself keeps the normal routines.
 - The tests that solve a row need a clean checkout: with uncommitted changes its provenance is incomplete and verify says `MISMATCH`.
+
+## Model output and draft token limit 2026-12-29 (lanes modelout1228, fixes1229)
+
+- `tests/test_model_output.py`: `solve` keeps the reply, stop reason, token counts and code of each agent call, redacted and capped, without changing the result row; a reply without a controller names the exact reason (thinking used the whole limit, cut in a code block, no code block, ...); `GET /api/runs/<id>/outputs/<n>` sends it.
+- `web/tests/model-output.spec.mjs`: the "Model output" dialog at 1280 and 390 px: the reason in words, the raw reply as text, the code, keyboard use, an output that cannot be read, and saved runs, whose reply was not saved.
+- `tests/test_draft_token_limit.py` ([#147](https://github.com/jdoseph/robocoder/issues/147)): for all eight HTTP providers, in `robocoder spec draft` and `POST /api/spec/draft`, a reply that is only thinking or was cut at the token limit is an error that names the limit, after one call and with nothing saved; each call gets 8,192 tokens and enough time to write them. Stub transports, no live call.
+- `web/tests/runs-drawer.spec.mjs` ([#145](https://github.com/jdoseph/robocoder/issues/145)): below 1200 px the "Run list" button is only on pages with a run list, at 1199, 701, 390 and 320 px.
