@@ -575,6 +575,7 @@ def test_real_an_agent_with_the_keychain_cannot_get_the_openrouter_key(tmp_path,
         got.append(jailed("/bin/sh", "-c", f"cp '{login}' c.keychain-db; {sec} find-generic-password -s {service} -w \"$PWD/c.keychain-db\"; strings -a c.keychain-db"))
         got.append(jailed(sec, "dump-keychain", "-d", str(login), limit=15))
         assert openrouter.load_key() == key  # it was there to be found, and robocoder can use it
+        assert [g for g in got if key in g] == []
         file = openrouter.key_path().resolve()
         half, st = json.loads(file.read_text())["half"], file.stat()
         for p in (file, f"/System/Volumes/Data{file}", f"/.vol/{st.st_dev}/{st.st_ino}"):
