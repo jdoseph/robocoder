@@ -35,7 +35,7 @@ def test_key_shapes_of_each_provider(key: str) -> None:
         assert key[8:] not in out and REDACTED in out
 
 
-@pytest.mark.parametrize("text", ["xai-grok", "gsk_test", "AIza", "FAQ.how_do_I_run_this_program_twice", "AQ. Then", "from xai_sdk import x"])
+@pytest.mark.parametrize("text", ["xai-grok", "xai-grok-4-fast-reasoning-latest", "gsk_test", "AIza", "FAQ.how_do_I_run_this_program_twice", "AQ. Then", "from xai_sdk import x"])
 def test_ordinary_text_is_no_key(text: str) -> None:
     assert redact(text) == text
 

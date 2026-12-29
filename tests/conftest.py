@@ -8,6 +8,15 @@ def _private_heldout_reports(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_provider_keys_of_the_host(monkeypatch):
+    """A key in the developer's environment must not change a result or reach a provider."""
+    from robocoder.specdraft import KEY_ENV
+
+    for _, var in KEY_ENV:
+        monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _episode_wall_limit_is_not_a_host_speed_test(monkeypatch):
     """The 30 s per-episode wall limit is a production safety net, not something reference-controller tests
     should measure: on a loaded box (parallel lanes, CI shards) a correct controller can take several times

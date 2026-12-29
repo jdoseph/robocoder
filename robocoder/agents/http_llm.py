@@ -156,6 +156,8 @@ class HttpLlmAgent:
         text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
         if isinstance(text, list):  # mistral: chunks, the thinking of a reasoning model among them
             text = "".join(c.get("text", "") for c in text if c.get("type") == "text")
+        if not isinstance(text, str):
+            raise TypeError("the content is not text")
         return text, usage.get("prompt_tokens"), usage.get("completion_tokens")
 
     def _stop(self, data: dict) -> tuple[str | None, list[str], bool]:
@@ -178,11 +180,12 @@ class HttpLlmAgent:
         if status == 200 and self.provider == "openrouter":  # an error after the model started comes as a 200 with the real code inside
             try:
                 data = json.loads(raw)
-                code = (data.get("error") or (data.get("choices") or [{}])[0].get("error") or {}).get("code")
-            except (ValueError, AttributeError, IndexError, TypeError, KeyError):
+                error = data.get("error") or (data.get("choices") or [{}])[0].get("error")
+            except (ValueError, AttributeError, LookupError, TypeError, RecursionError):
                 return status, raw  # the caller says that it is unreadable
-            if isinstance(code, int) and 400 <= code <= 599:
-                return code, raw
+            if error:
+                code = error.get("code") if isinstance(error, dict) else None
+                return (code if type(code) is int and 400 <= code <= 599 else 502), raw
         return status, raw
 
     def complete(self, system: str, user: str) -> str:

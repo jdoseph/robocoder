@@ -149,6 +149,27 @@ def test_openrouter_error_inside_a_200(where, tmp_path: Path) -> None:
         HttpLlmAgent("openrouter", "m", KEY, transport=Stub(body)).complete("s", "u")
 
 
+@pytest.mark.parametrize("body", [{"error": "boom"}, {"error": {"message": "boom"}}, {"choices": [{"message": {"content": ""}, "error": {"code": "x", "message": "boom"}}]}])
+def test_openrouter_error_without_a_status_is_still_an_error(body, tmp_path: Path) -> None:
+    res = write("openrouter", Stub(body), tmp_path)
+    assert not res.ok and res.failure.http_status == 502 and "boom" in res.log_path.read_text()
+
+
+@pytest.mark.parametrize("provider", CHAT)
+@pytest.mark.parametrize("content", [5, {"a": 1}, [5], [{"type": "text", "text": 5}]])
+def test_odd_content_is_an_agent_error_not_a_crash(provider, content, tmp_path: Path) -> None:
+    assert write(provider, Stub(chat_reply(content)), tmp_path).failure.problem == "bad_reply"
+    with pytest.raises(RuntimeError):
+        HttpLlmAgent(provider, "m", KEY, transport=Stub(chat_reply(content))).complete("s", "u")
+
+
+@pytest.mark.parametrize("candidate", [5, {"content": 5}, {"content": {"parts": [5]}}, {"content": {"parts": [{"text": 5}]}}, {"content": {"parts": {"a": 1}}}])
+def test_odd_google_reply_is_an_agent_error_not_a_crash(candidate, tmp_path: Path) -> None:
+    assert write("google", Stub({"candidates": [candidate]}), tmp_path).failure.problem == "bad_reply"
+    with pytest.raises(RuntimeError):
+        HttpLlmAgent("google", "m", KEY, transport=Stub({"candidates": [candidate]})).complete("s", "u")
+
+
 @pytest.mark.parametrize("provider", NEW)
 def test_the_key_stays_out_of_logs_and_errors(provider, tmp_path: Path) -> None:
     stub = Stub({"error": {"message": f"bad key {KEY}"}}, 401)

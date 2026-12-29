@@ -16,7 +16,7 @@ import tempfile
 
 # Common provider key shapes (not preceded by a word char, so "task-x" is safe): sk-... (Anthropic, OpenAI, DeepSeek, OpenRouter),
 # xai-..., gsk_... (Groq), AIza... and AQ.... (Google). Mistral keys have no prefix: only the exact match finds them.
-_KEY_SHAPES = re.compile(r"(?<![A-Za-z0-9_])(?:sk-[A-Za-z0-9][A-Za-z0-9_\-]{7,}|xai-[A-Za-z0-9_\-]{20,}|gsk_[A-Za-z0-9]{20,}"
+_KEY_SHAPES = re.compile(r"(?<![A-Za-z0-9_])(?:sk-[A-Za-z0-9][A-Za-z0-9_\-]{7,}|xai-[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}"
                          r"|AIza[A-Za-z0-9_\-]{30,}|AQ\.[A-Za-z0-9_\-]{30,})")
 
 
