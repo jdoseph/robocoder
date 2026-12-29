@@ -21,10 +21,11 @@ try {
     ["chest-pass", "happy", "pass", 4, 200],
     ["chest-fail", "confused", "fail", 7, 200],
     ["pose-three-quarter", "neutral", "idle", 4, 260], // docs hero
+    ["pose-front", "neutral", "idle", 4, 120], // README.md
     ["pose-waving", "neutral", "idle", 1.3, 104], // #/new; he waves when he first appears
   ].filter(wanted)) {
     const page = await browser.newPage({ viewport: { width: size, height: size }, deviceScaleFactor: 2 });
-    await page.route("**/web/poster.html", (r) => r.fulfill({ contentType: "text/html", body: `<body style="margin:0"><div id="host" style="width:${size}px;height:${size}px"><img src="mascot/pose-front.png" alt="" width="${size}"></div>` }));
+    await page.route("**/web/poster.html", (r) => r.fulfill({ contentType: "text/html", body: `<body style="margin:0"><div id="host" style="width:${size}px;height:${size}px"><img src="mascot/foreman-default.png" alt="" width="${size}"></div>` }));
     await page.goto(`http://localhost:${port}/web/poster.html`);
     await page.evaluate(async ([state, n]) => {
       const raf = window.requestAnimationFrame.bind(window);

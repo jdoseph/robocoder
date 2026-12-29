@@ -4,6 +4,7 @@ import struct
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from robocoder.leaderboard import render_html
 
@@ -44,6 +45,14 @@ def test_icons_are_small_square_pngs(size: int) -> None:
     data = (MASCOT / f"favicon-{size}.png").read_bytes()
     assert data[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", data[16:24]) == (size, size)
     assert len(data) < 20_000
+
+
+def test_readme_picture_has_no_box_on_github_in_light_or_dark_mode() -> None:
+    picture = Image.open(MASCOT / "pose-front.png")
+    assert (picture.mode, picture.size) == ("RGBA", (240, 240))  # twice the 120 px it is shown at
+    alpha = picture.getchannel("A")
+    assert [alpha.getpixel(at) for at in ((0, 0), (239, 0), (0, 239), (239, 239))] == [0, 0, 0, 0]
+    assert alpha.getpixel((120, 120)) == 255  # foreman himself is there
 
 
 def test_readme_opens_with_a_small_foreman_above_the_title() -> None:

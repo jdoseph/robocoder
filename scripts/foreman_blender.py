@@ -4,7 +4,7 @@
 
 Blender is needed only to rebuild the file; the site, the tests and CI use the committed .glb.
 Everything here is written in glTF axes: +Y up, foreman faces +Z, so its left (the arm side) is +X.
-The ground is y = 0 and one unit is 500 px of web/mascot/pose-front.png. Every bone's rest axes are
+The ground is y = 0 and one unit is 500 px of pose-front.png of the kit. Every bone's rest axes are
 those world axes, so a turn about x is the same turn on every bone.
 """
 
@@ -81,7 +81,7 @@ def turns(n):
 
 # --- the capsule shell ---------------------------------------------------------------------------
 
-# (radius, y) up the side of pose-front.png; above the brim the crown is flatter, so a sinking hat does not show it
+# (radius, y) up the side of that picture; above the brim the crown is flatter, so a sinking hat does not show it
 KNOTS = np.array([
     (0.100, 0.08), (0.148, 0.12), (0.184, 0.16), (0.229, 0.22), (0.282, 0.32), (0.315, 0.42),
     (0.334, 0.52), (0.3455, 0.64), (0.349, 0.76), (0.345, 0.88), (0.334, 1.00), (0.308, 1.11),

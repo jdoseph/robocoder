@@ -51,13 +51,12 @@ function watch(page) {
 const visibleForemans = (page) => page.evaluate(() => [...document.querySelectorAll('#app svg.foreman, #app img[src*="mascot/"], #app canvas')]
   .filter((n) => n.checkVisibility({ visibilityProperty: true })).map((n) => n.id || n.parentElement.id || n.tagName));
 
-// A new picture must be saved at 2x the size it is shown at. The big picture from the kit, for the README, is the only exception.
-const KIT = /^pose-front\.png$/;
+// A new picture must be saved at 2x the size it is shown at.
 test("mascot pictures stay small", () => {
   const dir = resolve(import.meta.dirname, "..", "mascot");
   const pictures = readdirSync(dir).filter((f) => !f.endsWith(".glb"));
   expect(pictures).toContain("pose-waving.png");
-  const tooBig = pictures.map((f) => [f, statSync(join(dir, f)).size]).filter(([f, bytes]) => bytes > (KIT.test(f) ? 600_000 : 60_000));
+  const tooBig = pictures.map((f) => [f, statSync(join(dir, f)).size]).filter(([f, bytes]) => bytes > 60_000);
   expect(tooBig).toEqual([]);
 });
 

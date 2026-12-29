@@ -17,7 +17,7 @@ The kit lives in `/workspace/robocoder-spec/mascot/`, outside this repo. **Slice
 | `reference-foreman.jpg` | the picked design; reference only, not shipped |
 | `foreman-default.png` | above the run list with nothing to report: a 400 px transparent still of the 3D model |
 | `chest-pass.png`, `chest-running.png`, `chest-fail.png` | the same for a run that passed, runs or failed; 400 px, transparent. The kit has 1024 px renders under the same names |
-| `pose-front.png` | full-body pose for the README, the 1024 px opaque render of the kit |
+| `pose-front.png` | top of the README: a 240 px transparent still of the 3D model, so it has no box on GitHub in light or dark mode. The kit has the opaque 1024 px render under the same name |
 | `pose-three-quarter.png` | docs hero: a 520 px transparent still of the 3D model, in the pose the canvas rests in |
 | `pose-waving.png` | `#/new`: a 208 px transparent still of the 3D model in his `wave` clip; the 1024 px original stays in the kit |
 | `favicon-32.png`, `favicon-180.png` | head icon, cropped close from `favicon-512.png`: the tab icon and the `apple-touch-icon` of `web/index.html` and the docs page |
@@ -164,7 +164,7 @@ At most one foreman per view in the web app. The brand mark in the header is the
 - An unknown address now says "Page not found"; before, it silently showed the latest run. Old `#/play` links still open the runs page.
 - The brand's hat tips on hover and on keyboard focus. The mark is one picture, so `web/style.css` draws a second copy of it cut to the hat and rotates that. Off under reduced motion.
 
-Save a new picture at 2x the size it is shown at: a test caps the pictures in `web/mascot/` at 60 KB each, and `pose-front.png` from the kit at 600 KB.
+Save a new picture at 2x the size it is shown at: a test caps the pictures in `web/mascot/` at 60 KB each.
 
 Tests: `web/tests/mascot-site.spec.mjs`.
 
