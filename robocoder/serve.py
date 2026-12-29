@@ -19,6 +19,8 @@ A draft or preview whose client closes the connection is stopped, and its result
 POST /api/openrouter/connect starts OpenRouter's OAuth PKCE flow, GET /api/openrouter/callback ends it and stores the key on
 this computer, POST /api/openrouter/disconnect deletes it (loopback servers only; robocoder/openrouter.py). An openrouter run
 without a key in the header uses that key. GET /api/openrouter/models is OpenRouter's public models list.
+GET /api/cli-agents says which coding CLIs are installed and signed in, POST /api/cli-agents/refresh checks again, and
+POST /api/cli-agents/<id>/login starts a CLI's own login (loopback servers only, fixed commands; robocoder/cliagents.py).
 GET /api/menagerie lists the MuJoCo Menagerie robots and which are downloaded; POST /api/menagerie/<robot_id>/fetch
 downloads one into the user's cache (loopback servers only). No other request starts a download.
 POST /api/tasks/rename and /api/tasks/delete give such a saved task a display name, or delete it (loopback servers only).
@@ -58,6 +60,7 @@ STATIC_DIRS = ("web", "results", "docs")
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 PREVIEW_RE = re.compile(r"/api/spec/preview/([0-9a-f]{48})/(still\.png|do_nothing\.gif|contact_sheet\.png)")
 FETCH_RE = re.compile(r"/api/menagerie/([a-z][a-z0-9_]{0,63})/fetch")
+CLI_LOGIN_RE = re.compile(r"/api/cli-agents/(claude|codex|agy|gemini|cursor|aider)/login")
 RUN_ID_RE = re.compile(r"^[0-9a-f]{48}$")
 KEEPALIVE_S = 15.0
 STREAM_CHUNK = 64 * 1024
@@ -100,6 +103,7 @@ class _Server(ThreadingHTTPServer):
         self.use_env_keys = False
         self.manager = None
         self.openrouter = None
+        self.cli_agents = None
         self.interrupted = False
         self.set_hosts(hosts)
 
@@ -144,6 +148,7 @@ def make_server(root: Path | None = None, host: str = "127.0.0.1", port: int = 0
                 transport=None, render: bool = True, use_env_keys: bool = False) -> _Server:
     """transport is a test seam (a Python argument on purpose: there is no CLI flag or env var for it)."""
     from robocoder import webapi  # noqa: F401  loads MuJoCo here: an exit while a handler thread imports it segfaults (#125)
+    from robocoder.cliagents import Detector
     from robocoder.openrouter import MODELS_URL, MODELS_TIMEOUT_S, OpenRouter
     from robocoder.runs import RunManager
     root = Path(root if root is not None else REPO_ROOT).resolve()
@@ -165,6 +170,7 @@ def make_server(root: Path | None = None, host: str = "127.0.0.1", port: int = 0
         server.ip_literals_ok = True
     server.set_hosts(hosts)
     server.manager = RunManager(root, transport=transport, render=render)
+    server.cli_agents = Detector()
     # a server with a fake transport does not reach the internet for the models list either
     server.openrouter = OpenRouter(transport, fetch=transport and (lambda: transport(MODELS_URL, {}, b"", MODELS_TIMEOUT_S)[1]))
     return server
@@ -361,6 +367,13 @@ class _Handler(BaseHTTPRequestHandler):
                 except Exception:
                     return self._fail(500)  # fixed text: the exception may carry the code
                 return self._send(302, "text/plain", b"", {"Location": target})
+            if path == "/api/cli-agents":
+                if self._non_loopback():
+                    return self._fail(403)
+                try:
+                    return self._json(200, self.server.cli_agents.payload())
+                except Exception:
+                    return self._fail(500)
             if path == "/api/agents":
                 from robocoder.webapi import agents_payload
                 try:
@@ -439,10 +452,11 @@ class _Handler(BaseHTTPRequestHandler):
             return self._fail(411)
         cancel = re.fullmatch(r"/api/runs/([0-9a-f]{48})/cancel", path)
         fetch = FETCH_RE.fullmatch(path)
+        cli_login = CLI_LOGIN_RE.fullmatch(path)
         if path not in ("/api/runs", "/api/spec/check", "/api/spec/draft", "/api/spec/approve", "/api/spec/preview",
                         "/api/tasks/rename", "/api/tasks/delete",
-                        "/api/openrouter/connect", "/api/openrouter/disconnect",
-                        "/api/export/lerobot", VERDICTS_PATH) and not cancel and not fetch:
+                        "/api/openrouter/connect", "/api/openrouter/disconnect", "/api/cli-agents/refresh",
+                        "/api/export/lerobot", VERDICTS_PATH) and not cancel and not fetch and not cli_login:
             return self._fail(404)
         if "?" in self.path:
             return self._fail(400)  # nothing may travel in a query string (a key there would land in proxies and logs)
@@ -490,6 +504,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(status, reply)
         if path in ("/api/openrouter/connect", "/api/openrouter/disconnect"):
             return self._openrouter(path.endswith("/connect"), payload)
+        if cli_login or path == "/api/cli-agents/refresh":
+            return self._cli_agents(cli_login and cli_login.group(1), payload)
         if path == "/api/spec/check":
             from robocoder import webapi
             with webapi.NATIVE_WORK:
@@ -579,6 +595,21 @@ class _Handler(BaseHTTPRequestHandler):
         except OSError:  # fixed text: the real one has a path
             return self._json(500, {"error": "The saved OpenRouter key could not be deleted from this computer."})
         self._json(200, {"connected": False})
+
+    def _cli_agents(self, login: str | None, payload: dict) -> None:
+        if self._non_loopback():
+            return self._fail(403)  # it starts programs of this computer
+        if payload:
+            return self._fail(400)
+        from robocoder.cliagents import LoginRefused
+        try:
+            if login:
+                return self._json(202, self.server.cli_agents.login(login))
+            return self._json(200, self.server.cli_agents.payload(refresh=True))
+        except LoginRefused as exc:
+            return self._json(409, {"error": str(exc)})
+        except Exception:
+            return self._fail(500)
 
     def _publish_verdicts(self, body: bytes) -> None:
         from robocoder import webapi

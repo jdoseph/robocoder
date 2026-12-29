@@ -22,6 +22,10 @@ env = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KE
 # Optional user config and the usual Python tool install dirs (uv tool / pipx venvs); only bound if they exist in $HOME.
 ro_binds = [".aider.conf.yml", ".local/share/uv", ".local/share/pipx"]
 
+[egress]
+# Hosts the jail lets the CLI reach (https). Not yet checked against a real run: a blocked host is named in the attempt's error.
+hosts = ["api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com", "api.deepseek.com", "openrouter.ai"]
+
 [rate_limit]
 patterns = ["RateLimitError"]
 exit_codes = []

@@ -79,6 +79,10 @@ MODELS: dict[str, tuple[tuple[str, str], ...]] = {
         ("gemini-4-neon-high", "Gemini 4 Neon, high thinking"),
         ("gemini-4-neon-xhigh", "Gemini 4 Neon, extra high thinking"),
     ),
+    "codex": ((CLI_DEFAULT, "Set in Codex"),),
+    "gemini": ((CLI_DEFAULT, "Set in Gemini CLI"),),
+    "cursor": ((CLI_DEFAULT, "Set in Cursor CLI"),),
+    "aider": ((CLI_DEFAULT, "Set in Aider"),),
 }
 
 

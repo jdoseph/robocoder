@@ -4,7 +4,7 @@ One worker at a time (MuJoCo/EGL and hide_salt_env are process-wide), backed by 
 then 429). The API key lives only on the HttpLlmAgent instance until its run completes or is cancelled: it is never
 written to disk by this module, never logged, and every event/snapshot/error that leaves the manager goes through
 redact_obj. A body with `"agent": "scripted"` is the keyless demo: the zero-action baseline, with no provider, model or
-network, on the same queue and solve() path. `"agent": "claude"` or `"agy"` starts that CLI with the host's own login, no
+network, on the same queue and solve() path. `"agent": "claude"` or another of CLI_AGENTS starts that CLI with the host's own login, no
 API key, and the `robocoder run` defaults (jail auto, which refuses to start without bwrap, and the egress allowlist);
 neither can be changed by a request. A body may name several `tasks` and `trials`: one job runs them all in order. Events are buffered (bounded) so an SSE client can resume with
 Last-Event-ID. Each graded attempt is drawn: its attempt_finished event has `clip`, the number of an MP4 that
@@ -48,7 +48,8 @@ MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$")
 RUN_ID_RE = re.compile(r"[0-9a-f]{48}")  # secrets.token_hex(24)
 BODY_KEYS = {"kind", "task_id", "tasks", "trials", "max_attempts"}  # what every kind "run" body may have; by who solves it:
 HTTP_BODY_KEYS = BODY_KEYS | {"provider", "model"}
-AGENT_BODY_KEYS = {"scripted": BODY_KEYS | {"agent"}, "claude": BODY_KEYS | {"agent", "model"}, "agy": BODY_KEYS | {"agent", "model"}}
+CLI_AGENTS = ("claude", "agy", "codex", "gemini", "cursor", "aider")  # the last four are agents/*.toml files
+AGENT_BODY_KEYS = {"scripted": BODY_KEYS | {"agent"}, **dict.fromkeys(CLI_AGENTS, BODY_KEYS | {"agent", "model"})}
 TRY_OUT_KEYS = {"kind", "task_id", "provider", "model", "max_attempts"}
 # event type -> fields that may leave the server (solve()'s own run_id stays internal; ids here are server-minted)
 EVENT_FIELDS: dict[str, tuple[str, ...]] = {
@@ -374,7 +375,10 @@ class RunManager:
             if api_key:
                 raise RunError(400, f"the {request.provider} agent takes no api key")
             from robocoder.agents import make_agent
-            agent = make_agent(request.provider, request.model)  # default jail and egress, as in `robocoder run`
+            try:
+                agent = make_agent(request.provider, request.model)  # default jail and egress, as in `robocoder run`
+            except KeyError:  # its agents/*.toml is gone or not valid; the real text can have a path
+                raise RunError(400, "unknown agent") from None
         else:
             from robocoder.agents.http_llm import HttpLlmAgent
             try:

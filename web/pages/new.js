@@ -1,12 +1,14 @@
 // New run page (#/new), moved out of web/workbench.js (docs/WEB_FIRST.md W0c).
 // The models offered per provider and CLI agent come from the server (robocoder/agents/models.py).
+// "Who writes the code" (cliagents.js) offers the CLIs that robocoder serve found; without its answer the Agent list in Advanced does.
 // Basic: task, provider, model, attempts, key. Advanced (W4b): the CLI agents, trials and more tasks, all with working defaults.
 import { NO_ANSWER, noAnswerPage, sessionInfo, startLive, withSession } from "../workbench.js";
 import { PROVIDERS, taskLabel } from "./session.js";
+import { cliCards, cliRows } from "./cliagents.js";
 import { openrouterCard, openrouterModels } from "./openrouter.js";
 import { errorSummary } from "./ui.js";
 
-const CLI_AGENTS = { claude: "Claude Code (claude)", agy: "Antigravity CLI (agy)" };
+const CLI_AGENTS = { claude: "Claude Code (claude)", agy: "Antigravity CLI (agy)", codex: "Codex (codex)", gemini: "Gemini CLI (gemini)", cursor: "Cursor CLI (cursor)", aider: "Aider (aider)" };
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/; // MODEL_RE, MAX_ATTEMPTS and MAX_TRIALS in robocoder/runs.py
 const MAX = 8;
 const KEPT = "robocoder-new-run"; // sessionStorage: the task and attempts while the browser is at OpenRouter. Never a key.
@@ -97,6 +99,7 @@ function show(ctx, params, stale, sess) {
   const chosen = () => [f.task.value, ...more.filter((c) => c.checked && c.value !== f.task.value).map((c) => c.value)];
   // Providers the server has a key for (robocoder serve --use-env-keys): booleans only, the key itself never comes here.
   let envKeys = sess.env_keys;
+  let cards = null; // "Who writes the code", once the server has said which CLIs it has
   const account = (provider = f.provider.value) => provider === "openrouter" && Boolean(connection?.connected);
   const serverKey = (provider = f.provider.value) => account(provider) || envKeys?.[provider] === true;
   const inRange = (input) => Number.isInteger(input.valueAsNumber) && input.valueAsNumber >= 1 && input.valueAsNumber <= MAX;
@@ -104,6 +107,7 @@ function show(ctx, params, stale, sess) {
   const sync = () => {
     const cli = f.agent.value;
     f.provider.disabled = f.key.disabled = Boolean(cli);
+    for (const n of [connection?.node, f.provider.parentElement, f.key.parentElement]) if (n) n.hidden = Boolean(cli && cards); // with the cards it is clear why
     otherField.hidden = f.model.value !== "";
     f.key.required = !cli && !serverKey(); // announced only: check() reports what is missing
     connection?.update({ chosen: viaOpenrouter() });
@@ -155,7 +159,8 @@ function show(ctx, params, stale, sess) {
       }
     }
     const j = await res.json().catch(() => null);
-    if (!res.ok) throw new Error(res.status < 500 || !j?.error || j.error === "server error" ? `The server refused this (${res.status}). Reload the page, then try again.` : j.error);
+    const reason = [409, 500].includes(res.status) && typeof j?.error === "string" && j.error !== "server error"; // written for the page
+    if (!res.ok) throw new Error(reason ? j.error : `The server refused this (${res.status}). Reload the page, then try again.`);
     return j ?? {};
   };
   const send = async (body, key) => {
@@ -177,8 +182,9 @@ function show(ctx, params, stale, sess) {
     }
   };
 
+  const agentField = field(f.agent, "Agent", hintText("A coding agent must be installed and logged in on this computer. The Model list above follows this choice."));
   const advanced = el("details", { id: "nr-advanced", ...(CLI_AGENTS[agent] ? { open: "" } : {}) }, el("summary", {}, "Advanced"),
-    field(f.agent, "Agent", hintText("claude and agy must be installed and logged in on this computer. The Model list above follows this choice.")),
+    agentField,
     field(f.trials, "Trials per task", hintText(`How often each task is run from the start, from 1 to ${MAX}.`)),
     more.length ? el("fieldset", {}, el("legend", {}, "Also run these tasks"), ...more.map((c) => el("label", {}, c, taskLabel(c.value)))) : null);
   const outcome = params.get("openrouter");
@@ -211,6 +217,7 @@ function show(ctx, params, stale, sess) {
     problems.setErrors(items, { focus: false });
   };
   form.addEventListener("input", (e) => {
+    if (e.target.name === "who") return; // its change event sets f.agent, which comes here
     if (e.target === f.provider || e.target === f.agent) fillModels();
     if (e.target === f.provider) f.key.value = ""; // it belongs to the other provider
     sync();
@@ -246,4 +253,20 @@ function show(ctx, params, stale, sess) {
   fillModels();
   sync();
   ctx.app.replaceChildren(el("section", { class: "card", id: "newrun" }, form));
+  if (sess.capabilities?.cli_agents !== true) return;
+  const looking = el("p", { class: "hint", id: "nr-looking" }, "Looking for coding agents on this computer…");
+  f.task.parentElement.after(looking);
+  cliRows().then((rows) => {
+    looking.remove();
+    if (stale() || !rows) return;
+    const pick = (id) => {
+      f.agent.value = id;
+      f.agent.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    cards = cliCards({ el, rows, chosen: f.agent.value, bwrap: sess.capabilities.bwrap === true, post, pick, gone: stale });
+    f.task.parentElement.after(cards);
+    agentField.hidden = true;
+    if (CLI_AGENTS[agent] && !err.textContent && !shown.length) advanced.open = false; // it was open only to show the Agent list
+    sync();
+  });
 }

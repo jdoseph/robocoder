@@ -26,6 +26,10 @@ env = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI"]
 ro_binds = [".nvm", ".npm-global"]
 rw_binds = [".gemini/settings.json", ".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".gemini/tmp"]
 
+[egress]
+# Hosts the jail lets the CLI reach (https). Not yet checked against a real run: a blocked host is named in the attempt's error.
+hosts = ["generativelanguage.googleapis.com", "cloudcode-pa.googleapis.com", "oauth2.googleapis.com"]
+
 [rate_limit]
 patterns = ["RESOURCE_EXHAUSTED", "exceeded your current quota"]
 exit_codes = []

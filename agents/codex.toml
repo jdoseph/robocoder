@@ -27,6 +27,10 @@ ro_binds = [".nvm", ".npm-global", ".local/share/pnpm"]
 # Home-relative auth/config state; Codex writes sessions and refreshes tokens there. Verify for your install.
 rw_binds = [".codex"]
 
+[egress]
+# Hosts the jail lets the CLI reach (https). Not yet checked against a real run: a blocked host is named in the attempt's error.
+hosts = ["api.openai.com", "chatgpt.com", "auth.openai.com"]
+
 [rate_limit]
 # Added to the harness-wide patterns (rate limit, usage limit, quota, too many requests, 429, ...).
 patterns = ["usage limit", "insufficient_quota"]

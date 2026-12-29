@@ -22,6 +22,10 @@ env = ["CURSOR_API_KEY"]
 ro_binds = [".local/share/cursor-agent"]
 rw_binds = [".cursor", ".config/cursor"]
 
+[egress]
+# Hosts the jail lets the CLI reach (https). Not yet checked against a real run: a blocked host is named in the attempt's error.
+hosts = ["api2.cursor.sh"]
+
 [rate_limit]
 patterns = ["usage limit"]
 exit_codes = []

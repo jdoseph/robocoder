@@ -808,9 +808,100 @@ h1[tabindex="-1"]:not(.kbd-focus):focus {
   display: none;
 }
 
+.conn-card[hidden] {
+  display: none;
+}
+
+#newrun #nr-who {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+#nr-who > legend {
+  margin-bottom: 8px;
+  padding: 0;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.who-list,
+.who-list > details[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.who-list > details > summary {
+  min-height: 44px;
+  align-content: center;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.who-list > details > .who-card + .who-card {
+  margin-top: 10px;
+}
+
+.who-card {
+  padding: 8px 14px;
+}
+
+.who-card:has(> :nth-child(2)) {
+  padding-bottom: 14px;
+}
+
+.conn-card.who-card[data-state] {
+  border-color: var(--control-border);
+}
+
+.conn-card.who-card:has(input:checked) {
+  border-color: var(--ink);
+  background: var(--accent-tint-2);
+}
+
+#newrun .who-card > label {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  font-weight: 400;
+}
+
+#newrun .who-card input {
+  flex: none;
+  width: 20px;
+  min-height: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--ink);
+}
+
+.who-command {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.who-command > code {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg);
+  font: 400 14px/1.4 var(--mono);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
 .linkbtn {
   min-height: 44px;
-  padding: 0 4px;
+  padding: 0;
   border: 0;
   background: none;
   font: 500 15px var(--font);
