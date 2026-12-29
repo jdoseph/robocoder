@@ -293,6 +293,14 @@ def test_real_earlier_sessions_stay_closed_and_new_ones_work(box) -> None:
                    "ln {0}/history.jsonl ./k; cat ./k", "rm -rf {0}/projects/old"):
         assert "SECRET" not in run(script.format(state)).output, script
     assert (state / "projects" / "old" / "t.jsonl").read_text() == "SECRET"
+    # other names of the same files: upper case (the disk ignores case), the data volume, the inode
+    for old in (state / "projects" / "old" / "t.jsonl", state / "history.jsonl"):
+        st = old.stat()
+        names = [str(old).replace("projects", "PROJECTS").replace("history", "HISTORY"), str(old).replace("/old/", "/OLD/").replace("jsonl", "JSONL"),
+                 f"/System/Volumes/Data{old}", f"/.vol/{st.st_dev}/{st.st_ino}", f"/.nofollow{old}"]
+        assert Path(names[0]).read_text() == "SECRET"  # so the names do lead there outside the jail
+        for name in names:
+            assert "SECRET" not in run(f"cat '{name}'").output, name
     r = run(f"mkdir {state}/projects/new && echo n > {state}/projects/new/a && mv {state}/projects/new/a {state}/projects/new/b && cat {state}/projects/new/b && mkdir {state}/sessions && rm -r {state}/projects/new")
     assert r.ok and "n" in r.output, r.output
 

@@ -202,7 +202,7 @@ Attempt workdirs are created in a temporary directory outside the repo, and arti
 
 What the profile enforces:
 
-- **Read only:** `/usr`, `/bin`, `/sbin`, `/System/Library` and the system's shared libraries, the command line developer tools, a few files of `/private/etc`, the CLI's install (found as for bwrap) and its `ro_binds`. Above these, single directories can be looked up but not listed.
+- **Read only:** `/usr`, `/bin`, `/sbin`, `/System/Library` and the system's shared libraries, the command line developer tools, a few files of `/private/etc`, the CLI's install (found as for bwrap) and its `ro_binds`. The directories above these can be looked up but not listed, except `/`, `/etc`, `/tmp` and `/var` themselves.
 - **Read and write:** the workdir of the attempt, a private temp directory (`TMPDIR`), and the CLI's `rw_binds`. For a settings file also the `.lock` and `.tmp` files beside it.
 - **Closed:** everything else, so the home directory, other repos, other attempts and the shared `/tmp`. The robocoder checkout and any installed `robocoder` package stay closed even inside an open tree. No signals to other programs, no arguments or environment of other processes, no `launchctl`, AppleEvents or `open`.
 - **Earlier sessions:** Seatbelt cannot cover a directory with an empty one, so each entry that exists in a `HISTORY_DIRS` directory at the start is closed by name, and the CLI can add new ones. With more than 1500 entries, the largest directories are closed for reading as a whole instead: the CLI can write there but not read back. The directories above cannot be renamed, because that would open what is closed inside them.
@@ -210,9 +210,11 @@ What the profile enforces:
 
 Extra access that an adapter must name (`mac_services`):
 
-- `keychain` (`claude`, `agy`): their login is in the login keychain, and a renewed login has to be stored there. Seatbelt can open the keychain only as a whole. macOS still asks before a program reads an item that belongs to another one, but items made with `/usr/bin/security` can be read without a question.
-- `trustd` (`agy`): the certificate check of macOS, which Go programs use. This system service can itself make network requests to check certificates.
+- `keychain` (`claude`, `agy`): their login is in the login keychain, and a renewed login has to be stored there. Seatbelt can open the keychain only as a whole. macOS still asks before a program reads an item that belongs to another one, but items made with `/usr/bin/security` can be read without a question. The agent could also damage the keychain file.
+- `trustd` (`agy`): the certificate check of macOS, which Go programs use. This system service is outside the sandbox and can make network requests for a certificate check. An agent that writes its own certificate could choose the address, so for `agy` the allowlist is not airtight.
 - `loopback` (`agy`): it starts a language server on a random port of this Mac. The agent can listen on local ports and connect to them, except to ports on which something listened when the call began, such as `robocoder serve`. A local service started later during the call can be reached.
+
+As on Linux, the CLI's own settings are writable. An agent could leave a hook or an MCP server in `~/.claude` that your next `claude` session runs outside the sandbox.
 
 Weaker than the bwrap jail: the names of old sessions can be listed, a history index file is unreadable instead of empty, and a session that another program adds during the call can be read. There is no process namespace, so a background process that leaves the process group can outlive the call, still inside the sandbox. Apple calls `sandbox-exec` deprecated, but it works on current macOS and Claude Code and Codex use it too. A sandbox cannot start inside another one, so `agy` runs without its own `--sandbox` here, and a CLI that starts its own `sandbox-exec` for each command (Codex) cannot run commands in this jail. This jail holds the agent CLI only. The controller that the agent wrote still runs on macOS without a filesystem jail (`isolation: audit_hook`, see "Sandbox model").
 
