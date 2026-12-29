@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { attempt1, liveRun } from "./support/live_run.mjs";
 
 const url = (hash) => `/web/index.html?data=${encodeURIComponent("/web/fixtures/workbench.json")}#${hash}`;
 // The Run list button is in the static page; it works once the first render is done, which ends by focusing the heading.
@@ -107,3 +108,52 @@ test("768px: the drawer keeps its place and the page beside it stays usable; tur
   await expect.poll(() => inertCount(page)).toBe(0);
   expect((await page.locator("#runlist").boundingBox()).width).toBe(248);
 });
+
+// #148: an attempt of the live run that starts or ends redraws the page.
+for (const width of [390, 768]) {
+  for (const hash of ["/", "/run/live"]) {
+    test(`${width}px ${hash}: the open drawer stays open and keeps the focus and its place while the live run updates`, async ({ page }) => {
+      const errs = [];
+      page.on("pageerror", (e) => errs.push(String(e)));
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.setViewportSize({ width, height: 700 });
+      await liveRun(page);
+      await page.goto(url(hash));
+      await expect.poll(() => page.evaluate(() => Boolean(window.stream))).toBe(true);
+      await attempt1(page);
+      await expect(page.locator("#result h2")).toHaveText("Attempt 1 is running");
+      const toggle = page.locator("#drawer-toggle"), rows = page.locator("#runlist ul");
+      await toggle.click();
+      const send = (type, d) => page.evaluate(([t, x]) => window.stream.on[t]({ data: JSON.stringify({ type: t, ...x }) }), [type, d]);
+      const stays = async (focused, text) => {
+        await expect(page.locator("#result h2")).toHaveText(text);
+        await expect(page.locator("#runlist")).toBeVisible();
+        await expect(toggle).toHaveAttribute("aria-expanded", "true");
+        await expect(focused).toBeFocused();
+        expect(await rows.evaluate((n) => n.scrollTop)).toBe(40);
+        for (const s of ["#runcard", "#sim", "#top nav"]) await expect(page.locator(s), s).toHaveJSProperty("inert", width === 390);
+      };
+      await page.addStyleTag({ content: "#runlist ul { max-height:120px }" }); // so that it scrolls with any number of runs
+      const all = page.locator("#runlist a.all");
+      await all.focus();
+      await rows.evaluate((n) => { n.scrollTop = 40; });
+      await send("attempt_finished", { attempt: 1, passed: false });
+      await stays(all, /^Attempt 1 (?!is running)/);
+      const row = page.locator("#runlist li a").nth(1);
+      await row.focus();
+      await rows.evaluate((n) => { n.scrollTop = 40; });
+      await send("attempt_started", { attempt: 2 });
+      await stays(row, "Attempt 2 is running");
+      await toggle.focus();
+      await send("attempt_finished", { attempt: 2, passed: false });
+      await stays(toggle, /^Attempt 2 (?!is running)/);
+      await toggle.click();
+      await expect(page.locator("#runlist")).toBeHidden();
+      expect(await inertCount(page)).toBe(0);
+      await send("attempt_started", { attempt: 3 });
+      await expect(page.locator("#result h2")).toHaveText("Attempt 3 is running");
+      await expect(page.locator("#runlist")).toBeHidden(); // closed stays closed
+      expect(errs).toEqual([]);
+    });
+  }
+}

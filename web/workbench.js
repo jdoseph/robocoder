@@ -485,7 +485,10 @@ function runScreen(ctx, id, params) {
   const rows = (vs) => vs.map((v) => el("li", {}, el("a", { href: runHref(v.id), ...(v.id === cur.id ? { "aria-current": "true" } : {}) },
     mark(v), el("span", { class: labelClass("task", taskLabel(v.task)) }, taskLabel(v.task)), el("span", { class: "sub" }, `${label(v)}, ${stateText(v)}`))));
   const ul = el("ul", {}, ...rows(items));
-  const list = el("nav", { id: "runlist", "aria-label": "Runs" }, homeForeman(el, cur), ul,
+  const old = document.getElementById("runlist");
+  const wasOpen = Boolean(old?.classList.contains("open")); // app.js closes the drawer before it goes to another page, not before a redraw
+  const scrolled = old?.querySelector("ul").scrollTop ?? 0;
+  const list = el("nav", { id: "runlist", "aria-label": "Runs", class: wasOpen ? "open" : "" }, homeForeman(el, cur), ul,
     el("a", { class: "all", href: "#/leaderboard" }, "All runs"));
 
   // selected attempt
@@ -684,7 +687,9 @@ function runScreen(ctx, id, params) {
   if (kept) {
     keepRowFocus(list, () => card.previousElementSibling.replaceWith(list));
     card.nextElementSibling.replaceWith(sim);
-  } else ctx.app.replaceChildren(list, card, sim);
+  } else if (wasOpen) keepRowFocus(list, () => ctx.app.replaceChildren(list, card, sim));
+  else ctx.app.replaceChildren(list, card, sim);
+  if (kept || wasOpen) ul.scrollTop = scrolled;
   if (groups && shown.sel !== sel) { // show the tile of the attempt on screen, moving only the box, not the page
     const tileNow = strip.querySelector("[aria-current=step]")?.closest("[role=group]");
     if (tileNow) strip.scrollTop += tileNow.getBoundingClientRect().top - strip.getBoundingClientRect().top - strip.clientHeight / 3;

@@ -847,7 +847,7 @@ async function main() {
   const drawerOpen = () => Boolean(document.getElementById("runlist")?.classList.contains("open"));
   const render = async (moveFocus = true, from = document.activeElement) => {
     const my = ++gen;
-    setDrawer(false);
+    if (moveFocus) setDrawer(false); // a redraw of the same page leaves it as it is (#148)
     try {
       const routes = await routesReady;
       await mascotReady;
@@ -880,6 +880,8 @@ async function main() {
         lastPath = null;
         app.replaceChildren(errorView("render-error", `Could not render: ${e.message}`));
       }
+    } finally {
+      if (my === gen) setDrawer(drawerOpen()); // the page behind an open drawer is new, or the drawer is gone
     }
   };
   drawerToggle?.addEventListener("click", () => { if (document.getElementById("runlist")) setDrawer(!drawerOpen()); });
