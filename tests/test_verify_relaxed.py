@@ -19,6 +19,7 @@ from robocoder.verify import verify_result
 
 ROWS = Path(__file__).parent / "fixtures" / "round_r20261228_bf34d87"
 ROW = "68ef8e4927a04757"
+PATIENT_S = 3600.0  # reply limit where a test needs the reply: a host that freezes for 90 s can charge all of it as CPU time (#146)
 
 
 @pytest.fixture
@@ -35,14 +36,14 @@ def row(tmp_path, monkeypatch):
 
 @pytest.fixture
 def slow_host(monkeypatch):
-    """Relaxed runs get 60 s per reply, once verify has asked for 10 times the 0.2 s watchdog of `row` (#146): on a slow CI runner
+    """Relaxed runs get PATIENT_S per reply, once verify has asked for 10 times the 0.2 s watchdog of `row` (#146): on a slow CI runner
     the first call can take more than those 2 s of CPU. The test of the hanging controller keeps the limit that verify sets."""
     class Patient(ControllerProcess):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             if self.wall_scale >= 10:  # a run with relaxed limits
                 assert self.step_timeout == pytest.approx(10 * 0.2)  # what verify asked for
-                self.step_timeout = self.step_wall_backstop = 60.0
+                self.step_timeout = self.step_wall_backstop = PATIENT_S
 
     monkeypatch.setattr(ep, "ControllerProcess", Patient)
 

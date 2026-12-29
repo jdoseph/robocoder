@@ -15,7 +15,7 @@ from robocoder.tasks import get_task
 from robocoder.taskversion import task_hash
 from robocoder.types import RunResult
 from robocoder.verify import HASHES, verify_result
-from tests.test_verify_relaxed import ROW, ROWS, slow_host, tamper  # noqa: F401  (slow_host is a fixture)
+from tests.test_verify_relaxed import PATIENT_S, ROW, ROWS, slow_host, tamper  # noqa: F401  (slow_host is a fixture)
 
 PLAN = 'if "cmd" not in _state:'
 ROUNDING = "not bit-exact on this host"  # the note of #143
@@ -28,7 +28,7 @@ def fast_host(monkeypatch):
     class Fast(ControllerProcess):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
-            self.step_timeout = self.step_wall_backstop = 60.0
+            self.step_timeout = self.step_wall_backstop = PATIENT_S
 
     monkeypatch.setattr(ep, "ControllerProcess", Fast)
 
@@ -78,6 +78,7 @@ def test_real_row_whose_stored_watchdog_failures_meet_the_deadline_verifies_with
     ctrl = tmp_path / "controller.py"
     ctrl.write_text(run.attempts[1].controller_code)
     s = ep.run_episode(get_task(run.task), ctrl, 2, False, tmp_path / "seed_2")
+    assert s.passed, s.message
     bundle = json.loads(gzip.decompress((res / run.chain["attempts"][1]["replay_file"]).read_bytes()))
     exact = all(bundle["seeds"]["2"][key] == getattr(s, key) for key in HASHES)
     notes = about(rep.notes, "attempt 2 seed 2")
