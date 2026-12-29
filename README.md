@@ -40,7 +40,8 @@ sudo apt-get install bubblewrap libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libo
 
 5. **Run your first task with an agent.** Press **New run** and choose `cartpole_balance`, the easiest task. Then choose who writes the code:
    - A model of Anthropic, OpenAI, Google Gemini, xAI (Grok), Mistral, DeepSeek, Groq or OpenRouter: pick the provider, then choose a model and enter your API key.
-   - Claude Code or Antigravity: open **Advanced** and pick the agent. It must be installed and logged in on this computer. This needs bubblewrap, so it works on Linux only.
+   - OpenRouter without copying a key: press **Connect OpenRouter** and sign in there. The key is saved in `~/.config/robocoder/openrouter.json` on this computer, readable only by you. **Disconnect** deletes it.
+   - Claude Code, Codex, Antigravity, Gemini CLI, Cursor or Aider: the page shows which ones are ready on this computer. Pick one. If it is not signed in or not installed, its card says what to do. This needs bubblewrap, so it works on Linux only.
 
    Press **Start run**. This uses your API credit or your plan's quota.
 
@@ -52,7 +53,7 @@ sudo apt-get install bubblewrap libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libo
 
 **If the install fails:** check `python3 --version`. A conda `base` environment often has an older Python. Run `conda deactivate`, install Python 3.12 (`brew install python@3.12` on macOS), delete `.venv` and repeat step 2.
 
-**If Claude Code or Antigravity does not start:** bubblewrap is missing or blocked. Ubuntu 24.04 can block it. `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` allows it until the next restart, but turns off a protection for the whole computer. A run with an API key works without bubblewrap.
+**If Claude Code or another coding agent does not start:** bubblewrap is missing or blocked. Ubuntu 24.04 can block it. `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` allows it until the next restart, but turns off a protection for the whole computer. A run with an API key works without bubblewrap.
 
 **If task previews have no pictures:** robocoder draws them with `MUJOCO_GL=egl` on Linux and `MUJOCO_GL=cgl` on macOS. On macOS, try `MUJOCO_GL=glfw`.
 
@@ -64,7 +65,7 @@ To add a built-in task in code, make a folder in `robocoder/tasks/` and register
 
 ## Add an agent or submit a run
 
-Any coding agent with a command line can be added with one small TOML file. Copy [agents/example.toml.disabled](agents/example.toml.disabled) to `agents/<name>.toml` and see [the adapter docs](docs/ARCHITECTURE.md#adapter-layer). Files for Codex, Gemini, Aider and Cursor are already there. The web app does not list these agents yet, so start them with `.venv/bin/robocoder run --agent <name> --task cartpole_balance`.
+Any coding agent with a command line can be added with one small TOML file. Copy [agents/example.toml.disabled](agents/example.toml.disabled) to `agents/<name>.toml` and see [the adapter docs](docs/ARCHITECTURE.md#adapter-layer). Files for Codex, Gemini, Aider and Cursor are already there. The web app lists only those. Start any other agent with `.venv/bin/robocoder run --agent <name> --task cartpole_balance`.
 
 To share a result, open a pull request with a run made by `robocoder run`. Browser runs cannot be submitted. [docs/SUBMISSIONS.md](docs/SUBMISSIONS.md) has the steps.
 

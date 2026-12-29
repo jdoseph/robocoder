@@ -114,11 +114,27 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 ### New run form (`#/new`, `web/pages/new.js`)
 
 - One column. Each field has its label above it, then a hint where one helps, then the control, all joined with `for` and `aria-describedby`. The styles are the `.wf-field` ones in `web/pages.css`.
-- Model is a list of the models of the chosen provider, or of the CLI agent chosen in Advanced, with the default first and preselected. Another provider or agent brings its own list and default. The lists come from `models` in `GET /api/session`, and their only source is `MODELS` in `robocoder/agents/models.py`: change models there, not in the page.
+- Model is a list of the models of the chosen provider, or of the CLI agent chosen on the form, with the default first and preselected. Another provider or agent brings its own list and default. The lists come from `models` in `GET /api/session`, and their only source is `MODELS` in `robocoder/agents/models.py`: change models there, not in the page.
 - Provider lists every HTTP provider that `GET /api/session` names, by its name in `PROVIDERS` (`web/pages/session.js`, also used by the task builder). Another provider empties the API key field, because a key belongs to one provider. Spec `tests/providers.spec.mjs` (real server, 1280 and 390 px).
 - "Another model" at the end of the list shows a Model id field, because the server accepts any well-formed id and models come out faster than this list changes. A CLI agent left on its default sends no `model`.
 - Errors are checked on Start run and shown in plain words under their field. The first bad field gets the focus, and Advanced opens if it is in there. Only with two or more errors is there also a summary at the top, with a link to each field. Another provider, agent or model takes away the errors that no longer hold and keeps the rest.
 - Spec `tests/new-run-models.spec.mjs` (fake API with made-up models; one test on a real server) and `tests/new-run.spec.mjs`.
+
+### Connect OpenRouter (`#/new`, `web/pages/openrouter.js`)
+
+- A card above Provider. "Connect OpenRouter" posts to `/api/openrouter/connect` and opens the address in the reply, only if it is OpenRouter's. The user signs in there and comes back to `#/new?agent=openrouter&openrouter=<outcome>`. The outcome is one of four fixed words; the page turns it into a text and removes it from the address. The task and attempts are kept in `sessionStorage` meanwhile, never a key.
+- Connected: the card says "OpenRouter connected" and has a Disconnect link, which deletes the key from this computer. The key at OpenRouter itself stays until the user removes it there, and the page says so. The API key field is optional; a typed key wins. With nothing else chosen, a connected OpenRouter is the preselected provider.
+- With OpenRouter as provider, Model lists what `GET /api/openrouter/models` gives, in one `optgroup` per maker (Claude, GPT, Gemini, Grok and DeepSeek first, newest model first). Until it arrives, and if it fails, the short list of `models.py` shows. The default stays the first model of `models.py`.
+- The page only learns whether a key is stored. Under `--allow-non-loopback` the card says why there is no button.
+- Spec `tests/openrouter-connect.spec.mjs`: fake API at 1440 and 390 px, and the whole flow on a real server with a stubbed OpenRouter.
+
+### Coding agents on this computer (`#/new`, `web/pages/cliagents.js`)
+
+- "Who writes the code" has a radio card for the API provider and one for each CLI that `GET /api/cli-agents` reports, in plain words: "Claude Code: signed in, ready", "Codex: installed, not signed in", "Gemini CLI: not installed". Those that are not installed are in a closed list below the others.
+- Ready ones can be chosen and need no key; the provider and key fields are hidden then. A CLI whose sign-in could not be checked can be chosen too.
+- "Sign in" starts the CLI's own login on the server, and the card asks every 2 s until it ends. When that is not possible (no display, over SSH, or a CLI that signs in only in a terminal), the card has the one-line command with a Copy button. A CLI that is not installed has its install line. "Check again" asks the server for a new check.
+- The cards replace the Agent list in Advanced. Without an answer from the server, that list stays.
+- Spec `tests/cli-agents.spec.mjs` (fake API, 1440 and 390 px).
 
 ### New run with the server's key (`#/new`, `web/pages/new.js`)
 
