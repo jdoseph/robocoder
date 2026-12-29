@@ -40,7 +40,7 @@ sudo apt-get install bubblewrap libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libo
 
 5. **Run your first task with an agent.** Press **New run** and choose `cartpole_balance`, the easiest task. Then choose who writes the code:
    - A model of Anthropic, OpenAI, Google Gemini, xAI (Grok), Mistral, DeepSeek, Groq or OpenRouter: pick the provider, then choose a model and enter your API key.
-   - OpenRouter without copying a key: press **Connect OpenRouter** and sign in there. The key is saved in `~/.config/robocoder/openrouter.json` on this computer, readable only by you. **Disconnect** deletes it.
+   - OpenRouter without copying a key: press **Connect OpenRouter** and sign in there. The key is saved in your macOS Keychain. On Linux it is saved in your system keyring, if you ran `.venv/bin/pip install keyring` and a keyring such as GNOME Keyring is running. Otherwise it goes to `~/.config/robocoder/openrouter.json`, a file only you can read. The card says which one is used, and **Disconnect** deletes the key.
    - Claude Code, Codex, Antigravity, Gemini CLI, Cursor or Aider: the page shows which ones are ready on this computer. Pick one. If it is not signed in or not installed, its card says what to do. This needs bubblewrap, so it works on Linux only.
 
    Press **Start run**. This uses your API credit or your plan's quota.

@@ -18,8 +18,9 @@ def _no_provider_keys_of_the_host(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_stored_key_of_the_host(tmp_path_factory, monkeypatch):
-    """`Connect OpenRouter` keeps a key in the user's config directory: tests neither use nor change it."""
+    """`Connect OpenRouter` keeps a key in the keychain or the config directory of the user: tests neither use nor change it."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))
+    monkeypatch.setenv("ROBOCODER_KEYCHAIN", "off")  # servers that a test starts get it too
 
 
 @pytest.fixture(autouse=True)

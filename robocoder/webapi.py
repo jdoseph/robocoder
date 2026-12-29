@@ -458,11 +458,12 @@ def session_capabilities(*, allow_non_loopback: bool, use_env_keys: bool) -> dic
 
 
 def session_payload(server: Any) -> dict[str, Any]:
-    """Payload for `GET /api/session`: csrf, tasks, task_names, providers, models, active_run_id, isolation_mode, openrouter (connected or not), env_keys, capabilities."""
+    """Payload for `GET /api/session`: csrf, tasks, task_names, providers, models, active_run_id, isolation_mode, openrouter (connected or not, and where the key is kept), env_keys, capabilities."""
     allow_non_loopback = bool(getattr(server, "allow_non_loopback", False) or getattr(server, "ip_literals_ok", False))
     use_env_keys = bool(getattr(server, "use_env_keys", False)) and not allow_non_loopback
     root = getattr(server, "root", None)
     custom = _registered_custom_tasks(root) if root is not None else []
+    kept_in = None if allow_non_loopback else openrouter.stored()[1]  # where the key is, never the key
     return {
         "csrf": server.csrf,
         "tasks": sorted(TASKS) + [row["id"] for row in custom],
@@ -471,7 +472,7 @@ def session_payload(server: Any) -> dict[str, Any]:
         "models": models_payload(),
         "active_run_id": None if allow_non_loopback else server.manager.active_id(),  # ids are capabilities
         "isolation_mode": str(sandbox.isolation_mode()),
-        "openrouter": {"available": not allow_non_loopback, "connected": not allow_non_loopback and bool(openrouter.load_key())},
+        "openrouter": {"available": not allow_non_loopback, "connected": kept_in is not None, "kept_in": kept_in},
         "env_keys": provider_env_keys(use_env_keys=use_env_keys, allow_non_loopback=allow_non_loopback),
         "capabilities": session_capabilities(allow_non_loopback=allow_non_loopback, use_env_keys=use_env_keys),
     }

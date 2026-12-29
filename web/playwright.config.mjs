@@ -1,5 +1,7 @@
 import { defineConfig } from "@playwright/test";
 
+process.env.ROBOCODER_KEYCHAIN = "off"; // the servers that specs start neither read nor change the keychain of this computer
+
 const port = Number(process.env.PW_PORT || 4173);
 export default defineConfig({
   testDir: "tests",

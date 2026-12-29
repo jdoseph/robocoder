@@ -173,7 +173,7 @@ function show(ctx, params, stale, sess) {
       if (now.csrf !== csrf) { // the server was restarted since the page was opened: the refusal was about the old token
         csrf = now.csrf;
         envKeys = now.env_keys;
-        connection?.update({ connected: now.openrouter?.connected === true, chosen: viaOpenrouter() });
+        connection?.update({ connected: now.openrouter?.connected === true, keptIn: now.openrouter?.kept_in, chosen: viaOpenrouter() });
         sync();
         if (!body.agent && !key && !serverKey(body.provider)) throw new Error(`The server was restarted and has no key for ${body.provider} now. Enter your API key, then try again.`);
         try { return await startLive(csrf, body, key); } catch (again) { if (again.status !== 403) throw again; ex = again; }

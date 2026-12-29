@@ -20,6 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
+keychain = ["keyring>=25; sys_platform == 'linux'"]  # keeps the OpenRouter key in the Secret Service; macOS needs no package
 
 [project.scripts]
 robocoder = "robocoder.cli:main"

@@ -6,12 +6,14 @@ const OUTCOMES = { // what the callback says, as one word in the address
   connected: ["status", "OpenRouter is connected. Choose a model and start the run."],
   cancelled: ["alert", "OpenRouter was not connected. You can try again."],
   failed: ["alert", "Connecting OpenRouter did not finish, so no key was saved. Try again."],
-  not_saved: ["alert", "OpenRouter answered, but the key could not be saved on this computer. Check that your config folder can be written, then try again."],
+  not_saved: ["alert", "OpenRouter answered, but the key could not be saved on this computer. Unlock your keychain, or without one check that your config folder can be written, then try again."],
 };
+
+const KEPT_IN = { macos_keychain: "in your macOS Keychain", secret_service: "in your system keyring", file: "in a file in your config folder that only you can read" };
 
 // post(path): POST {} with the CSRF token, gives the reply or throws a text for the page. changed(): the card changed the state or the provider.
 export function openrouterCard({ el, info, outcome, post, leave, use, changed }) {
-  let connected = info.connected === true, busy = false, chosen = false;
+  let connected = info.connected === true, keptIn = info.kept_in, busy = false, chosen = false;
   const title = el("p", { class: "conn-title", id: "or-title" });
   const text = el("p", { class: "hint" });
   const status = el("p", { class: "conn-note", role: "status", hidden: "" });
@@ -57,7 +59,7 @@ export function openrouterCard({ el, info, outcome, post, leave, use, changed })
   const show = () => {
     node.dataset.state = connected ? "ready" : "off";
     title.textContent = connected ? "OpenRouter connected" : "OpenRouter";
-    text.textContent = connected ? "Runs with OpenRouter need no key here. The key is kept on this computer only."
+    text.textContent = connected ? `Runs with OpenRouter need no key here. The key is kept ${Object.hasOwn(KEPT_IN, keptIn ?? "") ? KEPT_IN[keptIn] : "on this computer only"}.`
       : info.available ? "One account for Claude, GPT, Gemini, Grok, DeepSeek and more. Sign in once, no key to copy."
         : "Connecting an account works only on your own computer. This server was started with --allow-non-loopback, so enter a key below.";
     actions.replaceChildren(...(connected ? (chosen ? [disconnect] : [pick, disconnect]) : info.available ? [connect] : []));
@@ -68,10 +70,11 @@ export function openrouterCard({ el, info, outcome, post, leave, use, changed })
   return {
     node,
     get connected() { return connected; },
-    update(state) { // chosen: OpenRouter is the provider now; connected: the server says so after a restart
-      if ((state.connected ?? connected) === connected && state.chosen === chosen) return;
+    update(state) { // chosen: OpenRouter is the provider now; connected, keptIn: the server says so after a restart
+      if ((state.connected ?? connected) === connected && (state.keptIn ?? keptIn) === keptIn && state.chosen === chosen) return;
       const focused = node.contains(document.activeElement);
       connected = state.connected ?? connected;
+      keptIn = state.keptIn ?? keptIn;
       chosen = state.chosen;
       show();
       if (focused && !node.contains(document.activeElement)) (connected ? disconnect : connect).focus();

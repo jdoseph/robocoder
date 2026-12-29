@@ -1,0 +1,87 @@
+"""The OS keychain for the one key that robocoder stores (robocoder/openrouter.py).
+
+macOS: the login keychain, through Apple's `security`. Linux: the Secret Service (GNOME Keyring, KWallet), through the optional
+`keyring` package. Only these two: the other backends of `keyring` include plain files. The key is never in a command line,
+which other programs can read, and no error has its text. ROBOCODER_KEYCHAIN=off turns the keychain off."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+
+PLATFORM = sys.platform
+SECURITY = "/usr/bin/security"
+SERVICE, ACCOUNT = "robocoder", "openrouter"
+TIMEOUT_S = 60.0  # the system may ask the user to unlock the keychain
+NOT_FOUND = 44  # the exit status of `security` for errSecItemNotFound
+MAX_LINE = 4095  # `security -i` reads its commands into a buffer of 4096 bytes
+
+
+class KeychainError(OSError):
+    """The keychain refused, is locked, or did not answer."""
+
+
+class MacKeychain:
+    kept_in = "macos_keychain"
+
+    def _run(self, *args: str, stdin: str = "") -> tuple[int, str]:
+        try:
+            done = subprocess.run([SECURITY, *args], input=stdin, capture_output=True, text=True, timeout=TIMEOUT_S)
+        except (OSError, ValueError, subprocess.SubprocessError):  # its output could have the key
+            raise KeychainError("the macOS Keychain did not answer") from None
+        return done.returncode, done.stdout
+
+    def get(self) -> str | None:
+        status, out = self._run("find-generic-password", "-s", SERVICE, "-a", ACCOUNT, "-w")
+        if status not in (0, NOT_FOUND):
+            raise KeychainError("the macOS Keychain could not be read")
+        return None if status else out.removesuffix("\n")
+
+    def set(self, key: str) -> None:
+        line = f"add-generic-password -U -s {SERVICE} -a {ACCOUNT} -X {key.encode().hex()}\n"
+        if len(line) > MAX_LINE:
+            raise KeychainError("the key is too long for the macOS Keychain")
+        if self._run("-i", stdin=line)[0]:
+            raise KeychainError("the macOS Keychain could not be written")
+
+    def delete(self) -> None:
+        if self._run("delete-generic-password", "-s", SERVICE, "-a", ACCOUNT)[0] not in (0, NOT_FOUND):
+            raise KeychainError("the key could not be deleted from the macOS Keychain")
+
+
+class SecretService:
+    kept_in = "secret_service"
+
+    def __init__(self, backend) -> None:
+        self._backend = backend
+
+    def _call(self, name: str, *args: str) -> str | None:
+        try:
+            return getattr(self._backend, name)(SERVICE, ACCOUNT, *args)
+        except Exception:  # of keyring, secretstorage or D-Bus
+            raise KeychainError("the system keyring refused or is locked") from None
+
+    def get(self) -> str | None:
+        return self._call("get_password")
+
+    def set(self, key: str) -> None:
+        self._call("set_password", key)
+
+    def delete(self) -> None:
+        if self.get() is not None:  # deleting what is not there is an error in keyring
+            self._call("delete_password")
+
+
+def find() -> MacKeychain | SecretService | None:
+    """The keychain of this computer, or None: then the key is kept in a private file."""
+    if os.environ.get("ROBOCODER_KEYCHAIN") == "off":
+        return None
+    if PLATFORM == "darwin":
+        return MacKeychain() if os.access(SECURITY, os.X_OK) else None
+    if PLATFORM == "linux":
+        try:
+            from keyring.backends import SecretService as backend
+            return SecretService(backend.Keyring()) if backend.Keyring.viable else None  # viable: the service answers on D-Bus
+        except Exception:
+            return None
+    return None

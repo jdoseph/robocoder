@@ -8,10 +8,10 @@ import { join, resolve } from "node:path";
 const MODELS = { anthropic: [{ id: "ant-one", label: "Ant One" }], openrouter: [{ id: "openai/two", label: "Two" }, { id: "x/static", label: "Static" }] };
 const LIVE = { live: true, groups: [{ maker: "Anthropic (Claude)", models: [{ id: "anthropic/one", label: "One" }] }, { maker: "OpenAI (GPT)", models: [{ id: "openai/new", label: "<b>New</b>" }, { id: "openai/two", label: "Two" }] }] };
 
-async function open(page, { connected = false, available = true, hash = "#/new", models = LIVE } = {}) {
+async function open(page, { connected = false, available = true, keptIn = "file", hash = "#/new", models = LIVE } = {}) {
   const api = { sent: [], posts: [], errs: [], connected, connect: (r) => r.fulfill({ json: { auth_url: "https://openrouter.ai/auth?state=s" } }) };
   page.on("pageerror", (e) => api.errs.push(String(e)));
-  await page.route("**/api/session", (r) => r.fulfill({ json: { csrf: api.csrf ?? "c", tasks: ["arm_reach", "block_push"], providers: ["anthropic", "openrouter"], models: MODELS, openrouter: { available, connected: api.connected } } }));
+  await page.route("**/api/session", (r) => r.fulfill({ json: { csrf: api.csrf ?? "c", tasks: ["arm_reach", "block_push"], providers: ["anthropic", "openrouter"], models: MODELS, openrouter: { available, connected: api.connected, kept_in: api.connected ? keptIn : null } } }));
   await page.route("**/api/openrouter/models", (r) => (models ? r.fulfill({ json: models }) : r.fulfill({ status: 500, json: { error: "server error" } })));
   await page.route("**/api/openrouter/connect", (r) => { api.posts.push(["connect", r.request().headers()["x-csrf-token"], r.request().postData()]); return api.connect(r); });
   await page.route("**/api/openrouter/disconnect", (r) => { api.posts.push(["disconnect", r.request().headers()["x-csrf-token"], r.request().postData()]); api.connected = false; return r.fulfill({ json: { connected: false } }); });
@@ -63,6 +63,24 @@ for (const width of [1440, 390]) {
     expect(api.posts).toEqual([["disconnect", "c", "{}"]]);
   });
 }
+
+for (const [keptIn, text] of [["macos_keychain", "The key is kept in your macOS Keychain."], ["secret_service", "The key is kept in your system keyring."],
+  ["file", "The key is kept in a file in your config folder that only you can read."], ["<b>x</b>", "The key is kept on this computer only."]]) {
+  test(`the card says where the key is kept: ${keptIn}`, async ({ page }) => {
+    await open(page, { connected: true, keptIn });
+    await expect(card(page).locator("p.hint")).toHaveText(`Runs with OpenRouter need no key here. ${text}`);
+  });
+}
+
+test("a server restarted with a keychain: the card says the new place", async ({ page }) => {
+  const api = await open(page, { connected: true });
+  await expect(card(page)).toContainText("in a file");
+  api.csrf = "new";
+  await page.route("**/api/session", (r) => r.fulfill({ json: { csrf: "new", tasks: ["arm_reach"], providers: ["anthropic", "openrouter"], models: MODELS, openrouter: { available: true, connected: true, kept_in: "macos_keychain" } } }));
+  await page.route("**/api/runs", (r) => r.fulfill({ status: 403, json: { error: "forbidden" } }));
+  await page.getByRole("button", { name: "Start run" }).click();
+  await expect(card(page)).toContainText("in your macOS Keychain");
+});
 
 test("the models come grouped by maker, with the usual default; markup stays text", async ({ page }) => {
   await open(page);
@@ -159,6 +177,7 @@ s.serve_forever()`;
     await expect(card(page)).toContainText("OpenRouter connected");
     expect(page.url()).toBe(`${origin}/web/index.html#/new?agent=openrouter`);
     await expect(page.locator("#nr-task")).toHaveValue("block_push");
+    await expect(card(page)).toContainText("in a file in your config folder"); // the specs run with ROBOCODER_KEYCHAIN=off
     const file = join(cfg, "robocoder", "openrouter.json");
     expect(JSON.parse(readFileSync(file, "utf8")).key).toBe(KEY);
     expect(statSync(file).mode & 0o777).toBe(0o600);

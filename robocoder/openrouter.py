@@ -2,8 +2,9 @@
 
 The flow is https://openrouter.ai/docs/guides/overview/auth/oauth (read 2026-12-29): the browser goes to AUTH_URL with a
 callback on this server, OpenRouter sends it back with a code, and the server exchanges that code for a key at KEYS_URL.
-The browser never gets the code verifier or the key. The verifier is in memory only. The key is in one file of the user's
-config directory, mode 0600, read again for every run, and is not in results/, in a log or in a reply.
+The browser never gets the code verifier or the key. The verifier is in memory only. The key is in the OS keychain
+(robocoder/keychain.py) or, on a computer without one, in a file of the user's config directory, mode 0600. It is read again
+for every run, and is not in results/, in a log or in a reply.
 Models: https://openrouter.ai/docs/api/api-reference/models/get-models. That request has no key in it."""
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlencode
 
+from robocoder import keychain
 from robocoder.agents.http_llm import Transport, _NoRedirect, check_url, urllib_transport
 from robocoder.agents.models import MODELS
 from robocoder.runs import MODEL_RE
@@ -42,7 +44,11 @@ MAX_MODELS_BYTES = 8_000_000
 MAKERS = {"anthropic": "Anthropic (Claude)", "openai": "OpenAI (GPT)", "google": "Google (Gemini)", "x-ai": "xAI (Grok)", "deepseek": "DeepSeek"}
 
 
-# ---- the key file
+# ---- the key: in the keychain, or in a file
+
+_lock = threading.RLock()  # the page and a run can ask at the same time
+_move_failed = False  # a keychain that refused an older key file is not asked again: it may show the user a prompt each time
+
 
 def key_path() -> Path:
     base = os.environ.get("XDG_CONFIG_HOME", "")
@@ -54,7 +60,63 @@ def _key_ok(key: object) -> bool:
 
 
 def load_key() -> str:
-    """The stored key, or "". A symlink, or a file that is not ours or that others can read, does not count."""
+    """The stored key, or ""."""
+    return stored()[0]
+
+
+def stored() -> tuple[str, str | None]:
+    """The key and where it is kept: "macos_keychain", "secret_service" or "file"; or ("", None).
+
+    A key file next to a keychain is from before the keychain, or from a time without it: it is moved there."""
+    global _move_failed
+    with _lock:
+        key, chain = _read_file(), keychain.find()
+        if key and chain and not _move_failed:
+            try:
+                _to_keychain(chain, key)
+                return key, chain.kept_in
+            except OSError:
+                _move_failed = True
+        if key:
+            return key, "file"
+        try:
+            key = chain.get() if chain else None
+        except keychain.KeychainError:
+            key = None
+        return (key, chain.kept_in) if _key_ok(key) else ("", None)
+
+
+def save_key(key: str) -> None:
+    """Raises OSError if the key cannot be saved. A keychain that refuses does not get a plain file instead."""
+    global _move_failed
+    with _lock:
+        chain = keychain.find()
+        if chain:
+            _to_keychain(chain, key)
+            _move_failed = False
+        else:
+            _write_file(key)
+
+
+def delete_key() -> None:
+    with _lock:
+        try:
+            _delete_file()
+        finally:  # both, also when one of them fails
+            chain = keychain.find()
+            if chain:
+                chain.delete()
+
+
+def _to_keychain(chain: keychain.MacKeychain | keychain.SecretService, key: str) -> None:
+    chain.set(key)
+    if chain.get() != key:  # the exit status of `security -i` alone does not prove it
+        raise keychain.KeychainError("the keychain did not keep the key")
+    _delete_file()
+
+
+def _read_file() -> str:
+    """The key in the file, or "". A symlink, or a file that is not ours or that others can read, does not count."""
     try:
         fd = os.open(key_path(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError:
@@ -71,7 +133,7 @@ def load_key() -> str:
     return key if _key_ok(key) else ""
 
 
-def save_key(key: str) -> None:
+def _write_file(key: str) -> None:
     path = key_path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".openrouter-")  # mode 0600 from the start
@@ -84,10 +146,10 @@ def save_key(key: str) -> None:
         raise
 
 
-def delete_key() -> None:
+def _delete_file() -> None:
     path = key_path()
     path.unlink(missing_ok=True)
-    for left in path.parent.glob(".openrouter-*"):  # from a save_key() that was killed
+    for left in path.parent.glob(".openrouter-*"):  # from a _write_file() that was killed
         left.unlink(missing_ok=True)
 
 

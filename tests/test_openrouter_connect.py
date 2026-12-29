@@ -99,7 +99,7 @@ def test_connect_builds_the_documented_url_and_keeps_the_verifier(mk):
 
 def test_the_key_is_saved_private_and_never_shown(mk, config, tmp_path, capfd):
     srv = mk()
-    assert connected(srv) == {"available": True, "connected": False}
+    assert connected(srv) == {"available": True, "connected": False, "kept_in": None}
     _, q = connect(srv)
     status, headers, body = callback(srv, f"code=SECRETCODE&state={q['state']}", host=f"localhost:{srv.server_address[1]}")
     assert status == 302 and body == b""
@@ -108,7 +108,7 @@ def test_the_key_is_saved_private_and_never_shown(mk, config, tmp_path, capfd):
     assert json.loads(config.read_text())["key"] == KEY
     assert stat.S_IMODE(config.stat().st_mode) == 0o600 and stat.S_IMODE(config.parent.stat().st_mode) == 0o700
     assert os.listdir(config.parent) == ["openrouter.json"]  # no temporary file is left
-    assert connected(srv) == {"available": True, "connected": True}
+    assert connected(srv) == {"available": True, "connected": True, "kept_in": "file"}
     for path in ("/api/session", "/api/agents", "/api/health", "/api/openrouter/models"):
         assert KEY.encode() not in req(srv, "GET", path)[2]
     out = capfd.readouterr()
@@ -203,7 +203,7 @@ def test_non_loopback_servers_refuse_and_never_use_the_key(mk, config):
     openrouter.save_key(KEY)
     t = Exchange()
     srv = mk(t, allow_non_loopback=True)
-    assert connected(srv) == {"available": False, "connected": False}
+    assert connected(srv) == {"available": False, "connected": False, "kept_in": None}
     for path in ("/api/openrouter/connect", "/api/openrouter/disconnect"):
         assert post(srv, path=path)[0] == 403
     assert callback(srv, "code=a&state=b")[0] == 403
