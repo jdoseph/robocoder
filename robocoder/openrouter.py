@@ -123,8 +123,9 @@ def move_file() -> None:
 
 
 def whole_key_in_keychain() -> bool:
-    """Whether a CLI agent that can reach the keychain would find the whole key there. Moves it first, if it can."""
-    chain = keychain.find()
+    """Whether a CLI agent that can reach the keychain would find the whole key there. Moves it first, if it can.
+    With ROBOCODER_KEYCHAIN=off it only looks."""
+    chain = keychain.find(even_if_off=True)
     try:
         if not chain or not chain.has(keychain.WHOLE):
             return False
@@ -166,10 +167,17 @@ def _split(chain: Chain, key: str) -> None:
     """A one-time pad: each half alone is random and says nothing about the key but its length."""
     pad = secrets.token_bytes(len(key))
     text = base64.b64encode(pad).decode()
-    chain.set(keychain.HALF, text)
-    if chain.get(keychain.HALF) != text:  # the exit status of `security -i` alone does not prove it
-        raise keychain.KeychainError("the keychain did not keep the key")
-    _write_file({"half": base64.b64encode(bytes(a ^ b for a, b in zip(pad, key.encode("ascii"), strict=True))).decode()})
+    before = chain.get(keychain.HALF)
+    try:
+        chain.set(keychain.HALF, text)
+        if chain.get(keychain.HALF) != text:  # the exit status of `security -i` alone does not prove it
+            raise keychain.KeychainError("the keychain did not keep the key")
+        _write_file({"half": base64.b64encode(bytes(a ^ b for a, b in zip(pad, key.encode("ascii"), strict=True))).decode()})
+    except OSError:
+        if before:  # it fits the half that is still in the file
+            with suppress(keychain.KeychainError):
+                chain.set(keychain.HALF, before)
+        raise
 
 
 def _joined(chain: Chain, half: str) -> str:

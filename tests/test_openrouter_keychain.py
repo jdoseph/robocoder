@@ -307,6 +307,23 @@ def test_a_new_key_replaces_the_old_ones(chain, config):  # noqa: F811
     assert_split(chain, config, KEY)
 
 
+def test_a_save_that_fails_keeps_the_key_before_it(chain, config, monkeypatch):  # noqa: F811
+    openrouter.save_key(OLD)
+    with monkeypatch.context() as m:
+        m.setattr(openrouter, "_write_file", lambda data: (_ for _ in ()).throw(OSError("disk full")))
+        with pytest.raises(OSError):
+            openrouter.save_key(KEY)
+    assert_split(chain, config, OLD)
+
+
+def test_an_agent_is_refused_beside_a_whole_key_also_when_the_keychain_is_turned_off(chain, config, monkeypatch, tmp_path):  # noqa: F811
+    """Turned off means that robocoder does not use it. The jail still opens it."""
+    chain.put(KEY)
+    monkeypatch.setenv("ROBOCODER_KEYCHAIN", "off")
+    run, seen = agent(monkeypatch, tmp_path, chain)
+    assert not run.ok and not seen and "robocoder" in run.output and chain.read() == KEY
+
+
 def test_disconnect_removes_every_copy(mk, chain, config):  # noqa: F811
     srv = mk()
     srv.key_move.join(20)

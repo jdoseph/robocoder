@@ -311,17 +311,18 @@ def _agent_bwrap_cmd(
                 seen_dests.add(dest)
                 args += ["--bind", dest, dest]
     args += _history_masks(rw_binds)
-    for dest in seen_dests:
-        if _is_within(keys, real := Path(dest).resolve()):
-            keys.mkdir(mode=0o700, parents=True, exist_ok=True)  # or a key that is stored during the call could be read
-            args += ["--tmpfs", str(Path(dest) / keys.relative_to(real)), "--remount-ro", str(Path(dest) / keys.relative_to(real))]
 
     if egress_sock_dir is not None:
         # no network interfaces in the jail; the only way out is the relay -> unix socket -> host allowlist proxy
         relay_py, relay_args = egress.jail_relay_prefix(egress_sock_dir)
         args += ["--unshare-net", *relay_args]
         inner_cmd = [*relay_py, *inner_cmd]
-    args += ["--bind", str(workdir), str(workdir), "--chdir", str(workdir), "--", *inner_cmd]
+    args += ["--bind", str(workdir), str(workdir)]
+    for dest in (*seen_dests, str(workdir)):  # last, because a later mount covers an earlier one
+        if _is_within(keys, real := Path(dest).resolve()):
+            keys.mkdir(mode=0o700, parents=True, exist_ok=True)  # or a key that is stored during the call could be read
+            args += ["--tmpfs", str(Path(dest) / keys.relative_to(real)), "--remount-ro", str(Path(dest) / keys.relative_to(real))]
+    args += ["--chdir", str(workdir), "--", *inner_cmd]
     return args
 
 
@@ -356,7 +357,7 @@ def _agent_seatbelt_cmd(
     profile = seatbelt.agent_profile(
         workdir=workdir, tmp=canon(jail_dir / "tmp"), home=home, read=list(dict.fromkeys(read)), links=list(dict.fromkeys(links)),
         state=[canon(p) for p in rw_binds if p.exists()], history_dirs=HISTORY_DIRS, history_files=HISTORY_FILES,
-        hidden=[canon(_key_dir()), *([canon(_REPO_ROOT)] if (_REPO_ROOT / "pyproject.toml").is_file() else [])], venvs=venvs, package=[canon(_PKG_ROOT)],
+        hidden=[canon(_REPO_ROOT)] if (_REPO_ROOT / "pyproject.toml").is_file() else [], secret=[canon(_key_dir())], venvs=venvs, package=[canon(_PKG_ROOT)],
         proxy_port=proxy_port, services=services, busy_ports=seatbelt.listening_ports() if "loopback" in services else None,
     )
     path = jail_dir / "profile.sb"
@@ -437,7 +438,8 @@ def run_cli_ex(
         if whole_key_in_keychain():
             return CliRun(False, time.monotonic() - start,
                           "refusing to run the agent CLI: an older version of robocoder left your whole OpenRouter key in the keychain, where the "
-                          "agent could read it, and it could not be moved. Unlock the keychain and try again, or press Disconnect on the New run page.",
+                          "agent could read it, and it could not be moved. Unlock the keychain and try again, or press Disconnect on the New run page. With "
+                          "ROBOCODER_KEYCHAIN=off, delete the item robocoder/openrouter in the keychain yourself.",
                           failure=AgentFailure("whole_key"))
     env = filtered_env(env_allow, workdir)
     proxy: egress.EgressProxy | None = None

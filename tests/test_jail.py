@@ -244,6 +244,14 @@ def test_the_openrouter_key_file_stays_closed_when_a_cli_gets_the_directories_ab
     assert (key_dir / "openrouter.json").read_text() == '{"half": "SECRET"}'
 
 
+def test_the_openrouter_key_file_stays_closed_in_a_workdir_above_it(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "cfg" / "robocoder").mkdir(parents=True)
+    (tmp_path / "cfg" / "robocoder" / "openrouter.json").write_text("SECRET")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    ok, _, out = run_cli(["/bin/sh", "-c", "echo hi > new; cat new cfg/robocoder/openrouter.json; true"], tmp_path, 30, jail="bwrap")
+    assert ok and "hi" in out and "SECRET" not in out, out
+
+
 def test_a_key_file_made_during_a_call_is_closed_too(tmp_path: Path, monkeypatch) -> None:
     """The user connects OpenRouter while a CLI runs that has the directory above."""
     cfg, wd = tmp_path / "cfg", tmp_path / "wd"

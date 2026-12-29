@@ -98,9 +98,9 @@ class SecretService:
         raise KeychainError("the key could not be deleted from the system keyring")
 
 
-def find() -> MacKeychain | SecretService | None:
+def find(even_if_off: bool = False) -> MacKeychain | SecretService | None:
     """The keychain of this computer, or None: then the key is kept in a private file."""
-    if os.environ.get("ROBOCODER_KEYCHAIN") == "off":
+    if not even_if_off and os.environ.get("ROBOCODER_KEYCHAIN") == "off":
         return None
     if PLATFORM == "darwin":
         return MacKeychain() if os.access(SECURITY, os.X_OK) else None

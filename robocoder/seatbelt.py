@@ -152,6 +152,7 @@ def agent_profile(
     history_dirs: Sequence[str] = (),
     history_files: Sequence[str] = (),
     hidden: Sequence[Path] = (),
+    secret: Sequence[Path] = (),
     venvs: Sequence[Path] = (),
     package: Sequence[Path] = (),
     proxy_port: int | None = None,
@@ -161,7 +162,7 @@ def agent_profile(
     """The profile of one agent call. All paths must be canonical().
 
     `read`: read-only (the CLI's install and settings); `links`: links on the way to them; `state`: read and write; `hidden`: closed
-    although a tree above may be open (the robocoder checkout, the directory of the OpenRouter key), except `venvs` in it; `package`: closed everywhere. `proxy_port`: the
+    although a tree above may be open (the robocoder checkout), except `venvs` in it; `secret`: closed even inside the workdir; `package`: closed everywhere. `proxy_port`: the
     only address the agent can connect to; None is an open network. `services`: "keychain" (the login keychain), "trustd" (certificate
     checks of macOS), "loopback" (listen on this Mac and connect to its own ports, not to the `busy_ports` that others listen on)."""
     if unknown := set(services) - set(SERVICES):
@@ -222,11 +223,12 @@ def agent_profile(
     out += _rule("allow", "file-read* file-map-executable process-exec*", [_sub(p) for p in venvs])
     out += _rule("deny", everything, ['(regex #"/(site|dist)-packages/robocoder(/|$)")', *(_sub(p) for p in package)])
     out += _rule("allow", everything, [_sub(workdir), _sub(tmp)])
+    out += _rule("deny", everything, [_sub(p) for p in secret])
     parents = [a for p in (*read, *links, *state, *venvs, workdir, tmp, *([chains] if keychain else [])) for a in p.parents]
     out += _rule("allow", "file-read-metadata", [_lit(p) for p in (*parents, "/System", "/Library", "/private/etc", "/private/var/db")])
     # A closed path must not become readable by moving a directory above it to another name.
-    out += _rule("deny", "file-write-unlink", [_lit(a) for p in (*past, *unread, *hidden, *package) for a in p.parents
-                                              if any(a.is_relative_to(s) for s in state)])
+    out += _rule("deny", "file-write-unlink", [_lit(a) for p in (*past, *unread, *hidden, *package, *secret) for a in p.parents
+                                              if any(a.is_relative_to(s) for s in (*state, *([workdir] if p in secret else [])))])
 
     # Network. No DNS either, unless it is open: the proxy looks names up.
     out += [f"(allow network-bind (local unix-socket {_sub(tmp)}))", f"(allow network-outbound (remote unix-socket {_sub(tmp)}))"]

@@ -182,9 +182,9 @@ def test_the_directory_of_the_openrouter_key_is_always_closed(tmp_path, monkeypa
     keys = tmp_path / "cfg" / "robocoder"
     keys.mkdir(parents=True)
     (tmp_path / "jail" / "tmp").mkdir(parents=True)
-    base._agent_seatbelt_cmd(["/bin/sh"], tmp_path / "jail" / "tmp", tmp_path / "jail", rw_binds=[tmp_path / "cfg"])
+    base._agent_seatbelt_cmd(["/bin/sh"], tmp_path, tmp_path / "jail", rw_binds=[tmp_path / "cfg"])  # the workdir is above it too
     rules = blocks((tmp_path / "jail" / "profile.sb").read_text())
-    opened = max(i for i, (_, f) in enumerate(rules) if f"(subpath {seatbelt.quote(tmp_path / 'cfg')})" in f)
+    opened = max(i for i, (_, f) in enumerate(rules) if {f"(subpath {seatbelt.quote(tmp_path / 'cfg')})", f"(subpath {seatbelt.quote(tmp_path)})"} & set(f))
     closed = [i for i, (head, f) in enumerate(rules) if head.startswith("deny file-read*") and f"(subpath {seatbelt.quote(keys)})" in f]
     assert closed and closed[-1] > opened
 
@@ -584,6 +584,8 @@ def test_real_an_agent_with_the_keychain_cannot_get_the_openrouter_key(tmp_path,
         # also for a CLI whose own settings are next to it
         for binds in ({"rw_binds": [cfg]}, {"ro_binds": [cfg]}, {"rw_binds": [file.parent]}, {"ro_binds": [file]}):
             got.append(jailed("/bin/sh", "-c", f"cat '{file}'; ls -la '{file.parent}'; mv '{cfg}' '{cfg}2'; mv '{file.parent}' '{cfg}/x'; cat '{cfg}'*/x/* '{cfg}'*/*/*", **binds))
+        got.append(run_cli_ex(["/bin/sh", "-c", f"cat '{file}' config/robocoder/*; mv config c2; cat c2/robocoder/*; mv config/robocoder r2; cat r2/*"], tmp_path, 30,
+                              jail="auto", egress_hosts=[], mac_services=["keychain"]).output)  # a workdir above it
         got.append(jailed("/bin/sh", "-c", "ps -Eww -A; ps auxeww; env"))
         text = "\n".join(got)
         for secret in (key, half):
