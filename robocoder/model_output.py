@@ -3,7 +3,7 @@ from it or the reason there is none. solve() writes it to <out_dir>/model_output
 attempt directories: it is no part of the result row, its digests or the leak audit of an attempt directory."""
 from __future__ import annotations
 
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from robocoder.agents.base import LIMIT_STOPS, REFUSED_STOPS, AgentCallResult, result_documents, split_agent_log
 from robocoder.redact import redact, redact_obj
@@ -59,16 +59,18 @@ def _cap(text: str | None) -> tuple[str | None, bool]:
 
 
 def build_model_output(agent: Any, call: AgentCallResult, log_text: str, attempt: int, code: str | None, failure: str | None,
-                       secrets: Iterable[str] = ()) -> dict:
-    """The JSON-ready record of one agent call. `code` is the controller that was graded, `failure` the error when there is none."""
+                       secrets: Iterable[str] = (), cause: Mapping[str, str] | None = None) -> dict:
+    """The JSON-ready record of one agent call. `code` is the controller that was graded, `failure` the error when there is none,
+    `cause` its explanation (robocoder.explain)."""
     secrets = tuple(secrets)
+    never = cause is not None and cause.get("stage") == "before_model"
     if call.reply is not None:
         text, stop, failed, limit = call.reply.text, call.reply.stop_reason, False, call.reply.token_limit
         failure = failure and (call.reply.problem or failure)
     else:
         text, stop, failed = _from_log(log_text)
         limit = None
-        if getattr(agent, "name", "") == "scripted" or str(getattr(agent, "name", "")).startswith("http-"):
+        if never or getattr(agent, "name", "") == "scripted" or str(getattr(agent, "name", "")).startswith("http-"):
             text = None  # their log is written by the harness: no model answered
     text = None if text is None else redact(text, secrets)  # before the cut: a cut key matches nothing
     code = None if code is None else redact(code, secrets)
@@ -80,4 +82,5 @@ def build_model_output(agent: Any, call: AgentCallResult, log_text: str, attempt
         "input_tokens": call.input_tokens, "output_tokens": call.output_tokens,
         "reply": reply, "reply_chars": None if text is None else len(text), "reply_truncated": reply_cut,
         "code": kept, "code_truncated": code_cut, "code_source": None if code is None else "reply" if call.reply is not None else "file",
-        "failure": failure}, secrets)
+        "failure": failure,
+        "before_model": {"headline": cause["headline"], "fix": cause["fix"]} if never else None}, secrets)

@@ -1,5 +1,6 @@
 // "Model output" of one attempt: why the model stopped, its reply as it came, and the code taken from it, in a modal dialog.
 // What a model wrote is untrusted: it goes in as text nodes only.
+import { sandboxActions } from "./sandbox.js";
 import { el } from "./ui.js";
 
 const count = (n) => (Number.isInteger(n) && n >= 0 ? n.toLocaleString("en-US") : null);
@@ -35,7 +36,18 @@ function block(kind, title, text, cut, said) {
   return [el("header", {}, el("h3", {}, title), copy), pre, cut && el("p", { class: "muted" }, `Only the first ${count(text.length)} characters were kept.`)];
 }
 
+// robocoder itself gave up before a model was called, so there is no reply, stop reason or token count to show.
+function neverCalled(d, said) {
+  const { headline, fix } = d.before_model;
+  return [
+    el("p", { class: "mo-stop" }, "robocoder stopped before calling the model."),
+    el("section", {}, el("h3", {}, "Why it stopped"), el("p", { class: "mo-why" }, str(headline) ?? "No reason was recorded.")),
+    el("section", {}, el("h3", {}, "What to do"), el("p", { class: "mo-fix" }, str(fix) ?? "Check the setup of the agent."), sandboxActions(fix, said)),
+  ];
+}
+
 function content(d, said) {
+  if (d.before_model && typeof d.before_model === "object") return neverCalled(d, said);
   const reply = typeof d.reply === "string" ? d.reply : null;
   const code = str(d.code);
   const model = str(d.reported_model) ?? (d.model === "default" ? null : str(d.model));
@@ -63,7 +75,7 @@ export function openModelOutput(source, opener, back) {
   dialog.addEventListener("keydown", (e) => {
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") e.stopPropagation(); // they switch attempts on the page behind
     if (e.key !== "Tab") return;
-    const stops = [...dialog.querySelectorAll("button, pre")];
+    const stops = [...dialog.querySelectorAll("button, pre, a[href]")];
     const [from, to] = e.shiftKey ? [stops[0], stops.at(-1)] : [stops.at(-1), stops[0]];
     if (document.activeElement === from) { e.preventDefault(); to.focus(); }
   });

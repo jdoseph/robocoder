@@ -12,6 +12,8 @@ import math
 import re
 from typing import Any, Mapping, Sequence
 
+from robocoder.sandbox import agent_jail_status
+
 REASON_LABELS: dict[str, str] = {
     "timeout": "ran out of time before reaching the goal",
     "pole_fell": "the pole fell over",
@@ -185,7 +187,7 @@ _BUILTIN_KEYS = {"claude": ("ANTHROPIC_API_KEY",), "agy": ("GEMINI_API_KEY",)}
 _CAUSE_SHORT = {
     "auth": "the agent couldn't authenticate", "model": "the model name is not known", "usage_limit": "a usage limit was reached",
     "credit": "the account is out of credit", "network": "the agent couldn't reach the network", "timeout": "the agent ran out of time",
-    "cli_missing": "the agent isn't installed", "no_jail": "bubblewrap is not installed", "outage": "the provider has an outage",
+    "cli_missing": "the agent isn't installed", "no_jail": "the agent's sandbox is not available", "outage": "the provider has an outage",
     "bad_reply": "the agent returned no usable controller", "token_limit": "the model reached its token limit", "unknown": "the agent call failed",
 }
 # Error text of a CLI, or of an HTTP status that does not settle the cause; the first match wins.
@@ -200,6 +202,7 @@ _CAUSE_TEXT: tuple[tuple[str, re.Pattern[str]], ...] = tuple((kind, re.compile(r
                 r"|network is unreachable|connection (?:refused|reset|error|timed out)|unable to connect|failed to connect|fetch failed|not in agent egress allowlist"),
     ("outage", r"overloaded|internal server error|service unavailable|bad gateway|(?:error|status|http|code)\W{0,3}5\d\d\b"),
 ))
+BEFORE_MODEL = ("no_jail", "not_found", "proxy_set")  # values of AgentFailure.problem
 _HTTP_KINDS = {401: "auth", 402: "credit", 403: "auth", 404: "model", 408: "outage", 429: "usage_limit"}
 _TEXT_HOST = re.compile(r"(?:ENOTFOUND|EAI_AGAIN|resolve host:?) +([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
 
@@ -217,7 +220,8 @@ def _cause_kind(reason: str, failure: Any, text: str) -> str:
 
 
 def explain_agent_error(agent: Any, reason: str, failure: Any = None, text: str = "") -> dict[str, str]:
-    """Why an agent call failed, for people: {kind, headline, fix, short, detail}. `failure` is an agents.base.AgentFailure or
+    """Why an agent call failed, for people: {kind, headline, fix, short, detail}, and stage
+    "before_model" when no model was called. `failure` is an agents.base.AgentFailure or
     None, `text` the already redacted error text. Only `detail` holds codes and raw text; `short` completes "stopped early: ..."."""
     name, model = str(getattr(agent, "name", "the agent")), str(getattr(agent, "model", "default"))
     http = _PROVIDERS.get(name)
@@ -268,8 +272,9 @@ def explain_agent_error(agent: Any, reason: str, failure: Any = None, text: str 
         headline = f"The {cli} command was not found or could not be started on this computer."
         fix = f"Install {cli}{f' ({docs})' if docs else ''}, log in, and check that {cli} runs in a terminal. Then restart robocoder."
     elif kind == "no_jail":
-        headline = "The agent was not started because bubblewrap, which isolates it, is not installed."
-        fix = "Install bubblewrap (on Debian or Ubuntu: sudo apt install bubblewrap), then start the run again."
+        status = agent_jail_status()
+        headline = f"The agent was not started because {status['problem'] or 'no sandbox could be started'}."
+        fix = f"{status['fix']} Then start the run again.".strip()
     elif kind == "outage":
         headline = f"{who} is overloaded or has a problem right now." if http else f"The service behind {cli} is overloaded or has a problem right now."
         fix = "Your setup is probably fine. Wait a few minutes and start the run again." + (f" Current status: {http[4]}." if http else "")
@@ -281,5 +286,6 @@ def explain_agent_error(agent: Any, reason: str, failure: Any = None, text: str 
         fix = "Thinking counts toward this limit. Start the run again. If it keeps happening, use another model."
     code = getattr(failure, "exit_code", None)
     facts = [f"exit code {code}" if code is not None else "", f"hosts blocked: {', '.join(blocked)}" if blocked else "", text]
-    return {"kind": kind, "headline": headline, "fix": fix, "short": _CAUSE_SHORT[kind],
+    stage = {"stage": "before_model"} if problem in BEFORE_MODEL else {}  # robocoder gave up before the agent, so no model was called
+    return {**stage, "kind": kind, "headline": headline, "fix": fix, "short": _CAUSE_SHORT[kind],
             "detail": "\n".join(x for x in facts if x) or "The agent left no error text."}

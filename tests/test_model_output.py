@@ -202,3 +202,36 @@ def test_the_server_sends_the_output_of_each_attempt(tmp_path: Path) -> None:
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+@pytest.mark.parametrize("problem,kind,says", [("no_jail", "no_jail", "bubblewrap"), ("not_found", "cli_missing", "claude"), ("proxy_set", "network", "proxy")])
+def test_a_call_that_never_reached_a_model_has_no_reply(problem, kind, says, monkeypatch) -> None:
+    """The text of robocoder itself was shown under "What the model wrote"."""
+    from robocoder.agents.base import AgentCallResult, AgentFailure
+    from robocoder.agents.claude import ClaudeAgent
+    from robocoder.explain import explain_agent_error
+    from robocoder.model_output import build_model_output
+
+    monkeypatch.setattr("robocoder.sandbox.bwrap_available", lambda: False)
+    monkeypatch.setattr("robocoder.sandbox.seatbelt_available", lambda: False)
+    monkeypatch.setattr("robocoder.sandbox.sys.platform", "linux")
+    failure = AgentFailure(problem)
+    cause = explain_agent_error(ClaudeAgent(), "agent_failed", failure, "refusing to run")
+    assert cause["kind"] == kind and cause["stage"] == "before_model" and says in cause["headline"] and "--jail none" not in cause["fix"]
+    call = AgentCallResult(False, 0.0, Path("agent.log"), failure=failure)
+    out = build_model_output(ClaudeAgent(), call, "refusing to run", 1, None, "agent call failed: refusing to run", cause=cause)
+    assert out["reply"] is None and out["stop_text"] is None
+    assert out["before_model"] == {"headline": cause["headline"], "fix": cause["fix"]}
+
+
+def test_a_failed_call_that_may_have_reached_a_model_is_not_marked() -> None:
+    from robocoder.agents.base import AgentCallResult, AgentFailure
+    from robocoder.agents.claude import ClaudeAgent
+    from robocoder.explain import explain_agent_error
+    from robocoder.model_output import build_model_output
+
+    failure = AgentFailure(exit_code=1)
+    cause = explain_agent_error(ClaudeAgent(), "agent_failed", failure, "fetch failed")
+    assert "stage" not in cause
+    out = build_model_output(ClaudeAgent(), AgentCallResult(False, 0.0, Path("agent.log"), failure=failure), "half a reply", 1, None, "x", cause=cause)
+    assert out["reply"] == "half a reply" and out["before_model"] is None

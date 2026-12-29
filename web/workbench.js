@@ -356,7 +356,9 @@ function diffStats(at) {
 function outputOf(cur, at) {
   if (cur.live) return at.output ? { attempt: at.attempt, url: at.output } : null;
   const { agent, model, reported_model } = cur.saved;
-  return { attempt: at.attempt, data: { unsaved: true, agent, model, reported_model, input_tokens: at.input_tokens, output_tokens: at.output_tokens, code: at.controller_code, failure: at.message } };
+  // rows from before `stage` was recorded: these two kinds are always from before the call
+  const never = at.cause?.stage === "before_model" || ["no_jail", "cli_missing"].includes(at.cause?.kind);
+  return { attempt: at.attempt, data: { unsaved: true, before_model: never ? at.cause : null, agent, model, reported_model, input_tokens: at.input_tokens, output_tokens: at.output_tokens, code: at.controller_code, failure: at.message } };
 }
 
 // ---- Run screen

@@ -373,11 +373,12 @@ def solve(
             log.exception("cancel check failed; continuing")
             return False
 
-    def keep_output(name: str, n: int, call: Any, log_text: str, code: str | None = None, failure: str | None = None) -> dict[str, str]:
+    def keep_output(name: str, n: int, call: Any, log_text: str, code: str | None = None, failure: str | None = None,
+                    cause: dict | None = None) -> dict[str, str]:
         """Saves what the model answered for people to read; the event field that names the file, or {} when it could not be saved."""
         rel = f"model_output/{name}.json"
         try:
-            data = build_model_output(agent, call, log_text, n, code, failure, [*log_secrets, *leak_secrets])
+            data = build_model_output(agent, call, log_text, n, code, failure, [*log_secrets, *leak_secrets], cause)
             atomic_write_text(out_dir / rel, json.dumps(data, indent=2))
         except Exception:  # never the reason that a run ends
             log.exception("could not save the model output of attempt %d", n)
@@ -456,7 +457,7 @@ def solve(
                 ))
                 error_audits.append(leak)
                 _copy_workdir(workdir, out_dir / f"agent_error_{len(agent_errors)}")
-                kept = keep_output(f"agent_error_{len(agent_errors)}", n, call, log_text, failure=message)
+                kept = keep_output(f"agent_error_{len(agent_errors)}", n, call, log_text, failure=message, cause=cause)
                 if reason == "agent_limit":
                     stopped_reason = "agent_limit"
                     emit("attempt_finished", attempt=n, passed=False, error=reason, message=message, cause=cause, **kept)

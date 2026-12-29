@@ -14,4 +14,5 @@
 .model-output .mo-stop { color:var(--ink); font-size:17px; font-weight:500 }
 .model-output section { flex:none; display:grid; grid-template-columns:minmax(0, 1fr); gap:8px }
 .model-output pre { margin:0; padding:12px; border-radius:8px; background:var(--bg); color:var(--ink); font-size:14px; line-height:1.45; white-space:pre-wrap; overflow-wrap:anywhere; max-height:36vh; overflow:auto }
+.sb-actions { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0 0 }
 .model-output .mo-said { flex:none; min-height:36px; padding:4px 20px 12px }
