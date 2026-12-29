@@ -158,6 +158,37 @@ for (const width of [390, 768]) {
   }
 }
 
+// #149: the browser gives no click to a link that was replaced between press and release.
+test("a run pressed while the live run updates still opens, and the update shows after the release", async ({ page }) => {
+  await liveRun(page);
+  await page.goto(url("/run/live"));
+  await expect.poll(() => page.evaluate(() => Boolean(window.stream))).toBe(true);
+  await attempt1(page);
+  const h2 = page.locator("#result h2"), row = page.locator("#runlist li a").nth(1);
+  // comes back once the page has had the time to redraw, which it must not do while the button is down
+  const send = (type, d) => page.evaluate(([t, x]) => {
+    window.stream.on[t]({ data: JSON.stringify({ type: t, ...x }) });
+    return new Promise((ok) => setTimeout(ok, 300));
+  }, [type, d]);
+  await expect(h2).toHaveText("Attempt 1 is running");
+  const href = await row.getAttribute("href");
+  await row.hover();
+  await page.mouse.down();
+  await send("attempt_finished", { attempt: 1, passed: false });
+  await page.mouse.up();
+  await expect(page).toHaveURL((u) => u.hash === href);
+  await page.goBack();
+  await expect(h2).toHaveText(/^Attempt 1 (?!is running)/);
+  for (const [n, letGo] of [[2, () => page.mouse.up()], [3, () => page.evaluate(() => window.dispatchEvent(new Event("blur")))]]) { // blur: released in another window
+    await page.locator("#runcard h1").hover();
+    await page.mouse.down();
+    await send("attempt_started", { attempt: n });
+    await letGo();
+    await expect(h2).toHaveText(`Attempt ${n} is running`);
+    await page.mouse.up();
+  }
+});
+
 // #145: these pages have no run list, so a button for it would do nothing.
 for (const width of [1199, 701, 390, 320]) {
   test(`${width}px: the Run list button is only on pages with a run list`, async ({ page }) => {

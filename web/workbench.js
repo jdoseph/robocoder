@@ -27,6 +27,18 @@ const live = { runs: [], alias: null, timer: null, listeners: new Set() };
 const isActive = (r) => r.status === "queued" || r.status === "running";
 const notify = () => [...live.listeners].forEach((f) => f());
 
+// The browser gives no click to a link that was replaced between press and release, so a redraw waits for the release (#149).
+let press = null; // {over: a promise, release} while a button or finger is down
+addEventListener("pointerdown", () => {
+  if (press) return;
+  let release;
+  const over = new Promise((ok) => { release = ok; });
+  press = { over, release };
+}, true);
+const letGo = () => setTimeout(() => { press?.release(); press = null; }); // the click comes right after pointerup
+for (const type of ["pointerup", "pointercancel"]) addEventListener(type, letGo, true);
+for (const type of ["contextmenu", "blur"]) addEventListener(type, letGo); // after these the release may never be told
+
 function liveEnd(r) {
   if (r.es) { r.es.close(); r.es = null; }
 }
@@ -677,7 +689,8 @@ function runScreen(ctx, id, params) {
   const fn = () => {
     if (!list.isConnected) { live.listeners.delete(fn); return; }
     if (ownKey() !== drawn) { live.listeners.delete(fn); ctx.rerender(); return; }
-    if (listKey() !== listed) {
+    if (listKey() !== listed && press) press.over.then(fn);
+    else if (listKey() !== listed) {
       listed = listKey();
       keepRowFocus(ul, () => ul.replaceChildren(...rows(allItems())));
     }
@@ -834,5 +847,9 @@ export async function route(hash, ctx) {
   }
   if (r.name === "leaderboard") return leaderboardScreen(ctx, r.params);
   if (r.entry && r.entry.placeholder) return renderPlaceholder(ctx, r, withSession);
+  while (press) {
+    await press.over;
+    if (stale()) return;
+  }
   return runScreen(ctx, r.name === "run" ? r.id : null, r.params);
 }

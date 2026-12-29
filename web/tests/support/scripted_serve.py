@@ -1,6 +1,7 @@
 """Test-only: `robocoder serve` with a scripted LLM transport, so Playwright can drive POST /api/runs, SSE and Stop.
 
-Usage: python scripted_serve.py <mode>   (mode: solve = bad controller then the reference one; slow = never solves;
+Usage: python scripted_serve.py <mode>   (mode: solve = bad controller then the reference one; slow = never solves,
+and with the model claude-test-held attempt 1 lasts until Stop;
 badkey, badmodel = the provider refuses every call the way api.anthropic.com does;
 thinking = the model thinks until the token limit and writes no text; html = a long reply with HTML in it)
 Prints the served URL on one line. Each fake provider call takes DELAY seconds.
@@ -23,6 +24,8 @@ DELAY = 1.2
 class Slow(FakeTransport):
     def __call__(self, url, headers, body, timeout):
         time.sleep(DELAY)
+        if json.loads(body)["model"] == "claude-test-held":  # still writing attempt 1 until the run is stopped
+            server.manager.active.cancel.wait(120)
         return super().__call__(url, headers, body, timeout)
 
 

@@ -19,11 +19,11 @@ async function start(mode) {
   return { proc, origin };
 }
 const KEY = "sk-ant-test-0123456789abcdefghij";
-const fill = async (page, attempts) => {
+const fill = async (page, attempts, model = "claude-test-1") => {
   await page.locator("#nr-task").selectOption("cartpole_balance");
   await page.locator("#nr-provider").selectOption("anthropic");
   await page.locator("#nr-model").selectOption({ label: "Another model" });
-  await page.locator("#nr-model-other").fill("claude-test-1");
+  await page.locator("#nr-model-other").fill(model);
   await page.locator("#nr-attempts").fill(String(attempts));
   await page.locator("#nr-key").fill(KEY);
 };
@@ -218,8 +218,8 @@ test("a second run from the form keeps status and Stop for the first, also after
   try {
     await page.goto(newRun(origin));
     const idOf = () => page.evaluate(() => JSON.parse(sessionStorage.getItem("robocoder.live")).map((r) => r.id));
-    const begin = async (attempts) => {
-      await fill(page, attempts);
+    const begin = async (attempts, model) => {
+      await fill(page, attempts, model);
       await page.locator("#nr-start").click();
       await expect(page.locator("#live")).toBeVisible();
     };
@@ -230,7 +230,7 @@ test("a second run from the form keeps status and Stop for the first, also after
     await expect(robot.locator("img")).toBeVisible();
     await expect(robot).not.toHaveAttribute("data-view");
     await page.goto(newRun(origin));
-    await begin(4);
+    await begin(4, "claude-test-held"); // stopped in attempt 1: a graded one would show its video, not the robot (#149)
     await expect(page.locator("#live [role=status]")).toContainText("Queued, position 1.");
     const [a, b] = await idOf();
     const item = (id) => page.locator(`#runlist a[href^="#/run/${id}"]`);
