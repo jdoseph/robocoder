@@ -309,3 +309,10 @@ def test_every_url_is_on_the_allowlist():
     from robocoder.agents.http_llm import check_url
     for url in (openrouter.AUTH_URL, openrouter.KEYS_URL, openrouter.MODELS_URL):
         check_url(url)
+
+
+def test_disconnect_also_deletes_what_a_killed_save_left(config):
+    openrouter.save_key(KEY)
+    (config.parent / ".openrouter-abc123").write_text(KEY)
+    openrouter.delete_key()
+    assert os.listdir(config.parent) == []

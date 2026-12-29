@@ -15,7 +15,7 @@ export function openrouterCard({ el, info, outcome, post, leave, use, changed })
   const title = el("p", { class: "conn-title", id: "or-title" });
   const text = el("p", { class: "hint" });
   const status = el("p", { class: "conn-note", role: "status", hidden: "" });
-  const alert = el("p", { class: "err", role: "alert", hidden: "" });
+  const alert = el("p", { class: "err", role: "alert" }); // in the page only while it has a text, so the form never holds two
   const button = (label, cls, onClick) => {
     const b = el("button", { type: "button", class: cls }, label);
     b.addEventListener("click", async () => {
@@ -28,10 +28,11 @@ export function openrouterCard({ el, info, outcome, post, leave, use, changed })
     return b;
   };
   const say = (kind, words) => {
-    for (const [n, k] of [[status, "status"], [alert, "alert"]]) {
-      n.textContent = k === kind ? words : "";
-      n.hidden = !n.textContent;
-    }
+    status.textContent = kind === "status" ? words : "";
+    status.hidden = !status.textContent;
+    alert.textContent = words;
+    if (kind === "alert") status.after(alert);
+    else alert.remove();
   };
   const connect = button("Connect OpenRouter", "btn primary", async () => {
     connect.textContent = "Opening OpenRouter…";
@@ -52,7 +53,7 @@ export function openrouterCard({ el, info, outcome, post, leave, use, changed })
     changed();
   });
   const actions = el("div", { class: "conn-actions" });
-  const node = el("div", { class: "conn-card", id: "nr-openrouter", role: "group", "aria-label": "OpenRouter" }, title, text, status, alert, actions);
+  const node = el("div", { class: "conn-card", id: "nr-openrouter", role: "group", "aria-label": "OpenRouter" }, title, text, status, actions);
   const show = () => {
     node.dataset.state = connected ? "ready" : "off";
     title.textContent = connected ? "OpenRouter connected" : "OpenRouter";

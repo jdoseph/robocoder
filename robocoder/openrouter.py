@@ -85,7 +85,10 @@ def save_key(key: str) -> None:
 
 
 def delete_key() -> None:
-    key_path().unlink(missing_ok=True)
+    path = key_path()
+    path.unlink(missing_ok=True)
+    for left in path.parent.glob(".openrouter-*"):  # from a save_key() that was killed
+        left.unlink(missing_ok=True)
 
 
 # ---- the models list

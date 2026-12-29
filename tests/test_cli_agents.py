@@ -234,3 +234,18 @@ def test_a_toml_agent_that_was_removed_or_changed_has_no_card_and_cannot_run(hos
     assert (status, json.loads(data)) == (400, {"error": "unknown agent"})
     assert os.environ["PATH"]  # nothing else was started
     assert host.calls() == []
+
+
+def test_a_helper_that_outlives_the_cli_does_not_hold_up_the_answer(host, monkeypatch):
+    """The helper has a session of its own, so it survives the kill, and it keeps the CLI's stdout open."""
+    monkeypatch.setattr(cliagents, "PROBE_TIMEOUT_S", 0.5)
+    host.put("agy", 'case "$*" in --version) echo 1.6.5;; *) /usr/bin/setsid /bin/sleep 8 & exec /bin/sleep 8;; esac')
+    t = time.monotonic()
+    row = rows(cliagents.Detector())["agy"]
+    assert (row["state"], row["version"]) == ("unknown", "1.6.5") and time.monotonic() - t < 5
+
+
+def test_an_old_claude_on_a_mac_may_have_its_login_in_the_keychain(host, monkeypatch):
+    monkeypatch.setattr(cliagents.sys, "platform", "darwin")
+    host.put("claude", claude(IN, "2.1.40"))
+    assert rows(cliagents.Detector())["claude"]["state"] == "unknown"

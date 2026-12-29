@@ -15,6 +15,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -85,19 +86,19 @@ def _kill(proc: subprocess.Popen) -> None:
 
 def _run(argv: list[str], env: dict[str, str]) -> tuple[int | None, str]:
     """(exit code, start of stdout); None when it could not run or took too long."""
-    try:
-        proc = subprocess.Popen(argv, env=env, cwd=Path.home(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                start_new_session=True)
-    except OSError:
-        return None, ""
-    try:
-        out, _ = proc.communicate(timeout=PROBE_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        _kill(proc)
-        proc.communicate()
-        return None, ""
-    _kill(proc)  # nothing that it started in the background stays
-    return proc.returncode, out[:MAX_OUTPUT].decode("utf-8", errors="replace")
+    with tempfile.TemporaryFile() as out:  # not a pipe: a helper that outlives the CLI would keep it open
+        try:
+            proc = subprocess.Popen(argv, env=env, cwd=Path.home(), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            return None, ""
+        try:
+            code = proc.wait(PROBE_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            code = None
+        _kill(proc)  # nothing that it started in the background stays
+        proc.wait()
+        out.seek(0)
+        return code, out.read(MAX_OUTPUT).decode("utf-8", errors="replace")
 
 
 def _browser_here() -> bool:
@@ -126,7 +127,9 @@ def _signed_in(cli: Cli, path: str, version: str | None, env: dict[str, str]) ->
     if cli.status and known >= cli.status_since:
         return {0: True, 1: False}.get(_run([path, *cli.status], env)[0])
     if cli.credentials:
-        return (Path.home() / cli.credentials).is_file()
+        if (Path.home() / cli.credentials).is_file():
+            return True
+        return None if cli.status and sys.platform == "darwin" else False  # Claude Code uses the macOS Keychain
     if cli.login_command or (Path.home() / ".aider.conf.yml").is_file():  # Aider's keys can be in there; it is not read
         return None
     return False
