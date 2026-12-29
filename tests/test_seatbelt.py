@@ -143,6 +143,27 @@ def test_earlier_sessions_are_closed_one_by_one_and_cannot_be_moved_into_the_ope
     assert {f'(literal "{state}")', f'(literal "{state}/projects")'} <= set(unlink)
 
 
+def test_sessions_kept_by_date_are_closed_file_by_file_so_that_today_can_be_added_to(tmp_path) -> None:
+    state = tmp_path / "home" / ".cli"
+    day = state / "sessions" / "2026" / "12" / "29"
+    day.mkdir(parents=True)
+    (day / "old.jsonl").touch()
+    text = profile(tmp_path, state=[state], history_dirs=base.HISTORY_DIRS)
+    [denied] = [f for h, f in blocks(text) if h == "deny file-read* file-write*"]
+    assert denied == [f'(subpath "{day}/old.jsonl")']
+    [unlink] = [f for h, f in blocks(text) if h == "deny file-write-unlink"]
+    assert {f'(literal "{p}")' for p in (state, *list(day.parents)[:3], day)} <= set(unlink)
+
+
+def test_the_new_file_beside_a_settings_file_may_have_any_name_that_ends_in_tmp(tmp_path) -> None:
+    import re
+    state = tmp_path / "s.json"
+    state.write_text("{}")
+    [rule] = {m[1] for line in profile(tmp_path, state=[state]).splitlines() if (m := re.search(r'#"(.*)"', line)) and str(tmp_path) in line}
+    for name, ok in (("s.json.lock", True), ("s.json.tmp.1.ab", True), ("s.json.1a55-f0.tmp", True), ("s.json.backup.1", False), ("s.jsonx", False), ("s.json.a/b.tmp", False)):
+        assert bool(re.search(rule, str(tmp_path / name))) is ok, name
+
+
 def test_a_history_that_cannot_be_closed_entry_by_entry_is_closed_for_reading(tmp_path, monkeypatch) -> None:
     state = tmp_path / "home" / ".cli"
     (state / "projects" / "a\nb").mkdir(parents=True)
@@ -229,6 +250,7 @@ def test_codex_leaves_its_own_sandbox_to_ours_on_a_mac(monkeypatch) -> None:
         monkeypatch.setattr(generic, "resolve_jail_mode", lambda jail, mode=mode: mode)
         cmd, _ = codex.build_command(Path("/w"), "p")
         assert cmd[cmd.index("--sandbox") + 1] == want
+    assert codex.config.mac_services == ("keychain", "trustd")  # without them it cannot check certificates: "stage=Tls"
 
 
 def test_mac_swap_is_a_pair_of_command_elements() -> None:

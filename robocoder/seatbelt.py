@@ -107,6 +107,15 @@ def _tree(p: Path) -> str:
     return _sub(p) if p.is_dir() else _lit(p)
 
 
+def _entries(directory: Path) -> list[Path]:
+    """What is in a directory. Directories named by a number are opened up: Codex keeps its sessions as sessions/2026/12/29/<file>."""
+    out: list[Path] = []
+    for name in sorted(os.listdir(directory)):
+        e = directory / name
+        out += _entries(e) if name.isdigit() and len(name) <= 4 and e.is_dir() and not e.is_symlink() else [e]
+    return out
+
+
 def _history(state: Sequence[Path], dirs: Sequence[str], files: Sequence[str]) -> tuple[list[Path], list[Path]]:
     """What earlier sessions left in the state directories: (entries to close, directories to close for reading only).
 
@@ -117,7 +126,7 @@ def _history(state: Sequence[Path], dirs: Sequence[str], files: Sequence[str]) -
     found: list[tuple[int, Path, list[Path]]] = []
     for real in dict.fromkeys(canonical(root / name) for root in state for name in dirs if (root / name).is_dir()):
         try:
-            entries = [real / e for e in sorted(os.listdir(real))]
+            entries = _entries(real)
             for e in entries:
                 quote(e)
         except (OSError, ValueError):
@@ -196,7 +205,7 @@ def agent_profile(
     for p in state:
         if not p.is_dir():
             try:
-                beside.append(_regex(p, r"\.(lock|tmp)([./].*)?$"))
+                beside.append(_regex(p, r"\.([^/]*\.)?(lock|tmp)([.][^/]*|/.*)?$"))
             except ValueError:
                 pass  # it can still write the file in place
     out += _rule("allow", "file-read* file-write* file-map-executable process-exec*", [*(_tree(p) for p in state), *beside])

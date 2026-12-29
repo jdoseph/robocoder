@@ -28,6 +28,8 @@ ro_binds = [".nvm", ".npm-global", ".local/share/pnpm"]
 rw_binds = [".codex"]
 # On macOS Codex would start sandbox-exec for every command, which cannot start inside the sandbox-exec jail of robocoder.
 # There the jail is what limits it: Codex documents this mode for runs that are already isolated.
+# Needed to check certificates on macOS, and by a login kept in the keychain.
+mac_services = ["keychain", "trustd"]
 mac_swap = ["workspace-write", "danger-full-access"]
 
 [egress]
