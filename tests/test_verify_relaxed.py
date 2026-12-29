@@ -35,8 +35,8 @@ def row(tmp_path, monkeypatch):
 
 @pytest.fixture
 def slow_host(monkeypatch):
-    """A host too slow for the 0.2 s watchdog of `row`, but fast enough for the relaxed limit, whatever the speed of this one (#146).
-    Ten times 0.2 s is not enough on a slow CI runner, where the first call can take more than 2 s of CPU."""
+    """Relaxed runs get 60 s per reply, once verify has asked for 10 times the 0.2 s watchdog of `row` (#146): on a slow CI runner
+    the first call can take more than those 2 s of CPU. The test of the hanging controller keeps the limit that verify sets."""
     class Patient(ControllerProcess):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)

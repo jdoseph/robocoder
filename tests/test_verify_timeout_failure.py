@@ -23,12 +23,12 @@ ROUNDING = "not bit-exact on this host"  # the note of #143
 
 @pytest.fixture
 def fast_host(monkeypatch):
-    """A host on which every controller meets the normal deadline. Runs with relaxed limits keep the limits verify gives them."""
+    """A host on which every controller meets the normal and the relaxed deadline, whatever the speed of this one. The short
+    deadline that verify sets at the recorded step comes later and stays."""
     class Fast(ControllerProcess):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
-            if self.wall_scale < 10:
-                self.step_timeout = self.step_wall_backstop = 60.0
+            self.step_timeout = self.step_wall_backstop = 60.0
 
     monkeypatch.setattr(ep, "ControllerProcess", Fast)
 

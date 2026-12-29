@@ -532,7 +532,7 @@ Adversarial pass over today's features. Probes: forged rows through `verify` (ha
 - Trade-off: verify proves that the controller used more than a quarter of the deadline at the recorded step, not that it missed the whole deadline.
 - Checked by hand with the real 0.5 s watchdog and 4 busy workers on 8 cores, 12 runs: the row was `VERIFIED` 12 times. The same runs without the fix gave 8 `VERIFIED` and 4 `MISMATCH`, each only from seed 0 or 1 of attempt 2.
 - These tests were skipped on a CPU that cannot reproduce the hashes of the row; since the fix of [#143](https://github.com/jdoseph/robocoder/issues/143) they run everywhere.
-- Seed 2 of attempt 2, a stored pass, gets no note on a bit-exact CPU and exactly the #143 note on any other one. The test runs the seed itself and compares the hashes to know which case applies ([#146](https://github.com/jdoseph/robocoder/issues/146)). `GLIBC_TUNABLES` alone does not change this seed; `OPENBLAS_CORETYPE=Haswell` in the controller process does.
+- Seed 2 of attempt 2, a stored pass, gets no note on a bit-exact CPU and exactly the #143 note on any other one. The test runs the seed itself and compares the hashes to know which case applies ([#146](https://github.com/jdoseph/robocoder/issues/146)). On the lane box `GLIBC_TUNABLES` alone does not change this seed; `OPENBLAS_CORETYPE=Haswell` in the controller process does, but the sandbox passes no variables on, so a patched `Popen` had to set it.
 
 ## Seed outcomes and other CPUs in verify 2026-12-28 (lane verify1228)
 
