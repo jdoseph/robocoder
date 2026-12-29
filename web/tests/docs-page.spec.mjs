@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { alphas, box, NO_BOX } from "./support/pictures.mjs";
 
 const DOCS = "/docs/index.html";
 const APP = `/web/index.html?data=${encodeURIComponent("/web/fixtures/workbench.json")}#/`;
@@ -68,7 +69,9 @@ for (const width of [1280, 390, 320]) {
     await expect(brand).toHaveText("robocoder");
     const head = brand.locator("img");
     await expect(head).toHaveAttribute("alt", "");
-    await expect.poll(() => head.evaluate((i) => i.naturalWidth)).toBe(180);
+    await expect.poll(() => head.evaluate((i) => i.naturalWidth)).toBe(56); // sharp on a 2x screen
+    expect(await box(brand.locator(".mark"))).toEqual(NO_BOX);
+    expect(await alphas(head)).toEqual([0, 0, 0, 0, 255]);
     expect(await head.boundingBox()).toMatchObject({ width: 28, height: 28 });
     expect(await pageWidth(page)).toBeLessThanOrEqual(width);
   });

@@ -14,7 +14,7 @@ for (const [name, url, sel] of [["docs hero", "/docs/index.html", "#hero-foreman
     await page.waitForLoadState("networkidle");
     await expect(page.locator(sel)).toHaveAttribute("data-view", "png");
     await expect(page.locator(`${sel} img`)).toBeVisible();
-    expect(await page.locator(`${sel} img`).evaluate((i) => i.naturalWidth)).toBe(sel === "#home-foreman" ? 400 : 1024);
+    expect(await page.locator(`${sel} img`).evaluate((i) => i.naturalWidth)).toBe(sel === "#home-foreman" ? 400 : 520);
     await expect(page.locator(`${sel} canvas`)).toHaveCount(0);
     expect(three).toEqual([]);
     expect(errs).toEqual([]);

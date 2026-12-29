@@ -25,9 +25,9 @@ code, pre, .mono { font-family:var(--mono) }
 #top { height:60px; flex:none; display:flex; align-items:center; gap:24px; padding:0 24px 0 20px }
 .brand { display:flex; align-items:center; gap:10px; font-size:18px; font-weight:700; color:var(--ink); text-decoration:none }
 /* The brand mark is one picture. For the hat tip, ::after is a second copy cut to the hat; the picture's own hat hides while it moves. */
-.mark { width:28px; height:28px; border-radius:6px; flex:none; position:relative; overflow:hidden; background:#ebe8e3 }
+.mark { width:28px; height:28px; flex:none; position:relative }
 .mark img { display:block }
-.mark::after { content:""; position:absolute; inset:0; background:url(mascot/favicon-180.png) center / 100% 100%; opacity:0; clip-path:polygon(0 0, 100% 0, 100% 54%, 84% 54%, 78% 47%, 50% 44.5%, 22% 47%, 16% 54%, 0 54%); transform-origin:80% 54% }
+.mark::after { content:""; position:absolute; inset:0; background:url(mascot/brand.png) center / 100% 100%; opacity:0; clip-path:polygon(0 0, 100% 0, 100% 54%, 84% 54%, 78% 47%, 50% 44.5%, 22% 47%, 16% 54%, 0 54%); transform-origin:80% 54% }
 @media (prefers-reduced-motion: no-preference) {
   .mark img { transition:clip-path 0s .35s }
   .mark::after { transition:transform .35s cubic-bezier(.34, 1.56, .64, 1), opacity 0s .35s }
@@ -210,7 +210,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 #newrun { flex:1; display:flex; align-items:flex-start; justify-content:center; padding:48px 24px; overflow:auto }
 #newrun form { width:460px; display:flex; flex-direction:column; gap:14px }
 .newhead { width:100%; display:flex; align-items:center; justify-content:space-between; gap:16px }
-.newhead img { flex:none; width:104px; height:104px; border-radius:16px }
+.newhead img { flex:none; width:104px; height:104px }
 #newrun h1 { margin:0; font:700 22px var(--font); color:var(--ink) }
 #newrun label { display:flex; flex-direction:column; gap:4px; font-weight:500; color:var(--ink) }
 #newrun input, #newrun select { font:400 15px var(--font); min-height:44px; border:1.5px solid var(--control-border); border-radius:8px; padding:0 12px; background:var(--surface); color:var(--ink) }

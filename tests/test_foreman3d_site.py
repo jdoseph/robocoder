@@ -50,6 +50,8 @@ def test_hero_is_rendered_below_the_preview_banner_with_a_png_that_needs_no_scri
     assert page.index("PREVIEW: x") < page.index('id="hero-foreman"') < page.index("<h1>Leaderboard</h1>")
     assert '<img src="../web/mascot/pose-three-quarter.png" alt="foreman, the robocoder robot"' in page
     assert 'import("../web/foreman3d.js")' in page
+    hero_css = re.search(r"#hero-foreman\{([^}]*)\}", page).group(1)
+    assert not re.search("background|shadow|border|overflow", hero_css)  # no box: he stands on the page
 
 
 def test_no_hero_without_a_web_directory_to_load_it_from(tmp_path: Path) -> None:

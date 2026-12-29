@@ -1,6 +1,8 @@
 import { test, expect } from "@playwright/test";
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
+import { attempt1, liveRun } from "./support/live_run.mjs";
+import { alphas, box, NO_BOX } from "./support/pictures.mjs";
 
 // Software WebGL, so the canvas renders on machines without a GPU (CI).
 test.use({ launchOptions: { args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] }, viewport: { width: 1440, height: 900 } });
@@ -48,7 +50,7 @@ async function pixels(page, sel, test = "false") {
 async function expectPng(page, sel) {
   await expect(page.locator(sel)).toHaveAttribute("data-view", "png");
   await expect(page.locator(`${sel} img`)).toBeVisible();
-  await expect.poll(() => page.locator(`${sel} img`).evaluate((i) => i.naturalWidth)).toBe(sel === "#home-foreman" ? 400 : 1024);
+  await expect.poll(() => page.locator(`${sel} img`).evaluate((i) => i.naturalWidth)).toBe(sel === "#home-foreman" ? 400 : 520);
   await expect(page.locator(`${sel} canvas:visible`)).toHaveCount(0);
 }
 
@@ -183,7 +185,7 @@ test("docs hero at 390px: canvas above the heading, 200px wide, inside the page"
   await frames(page, 0.5);
   expect((await pixels(page, "#hero-foreman")).drawn).toBeGreaterThan(0.1);
   const box = await page.locator("#hero-foreman canvas").boundingBox();
-  expect(box.width).toBe(200);
+  expect([box.width, box.height]).toEqual([200, 200]); // the canvas does not stretch its host
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(390);
   expect((await page.locator("h1").boundingBox()).y).toBeGreaterThanOrEqual(box.y + box.height);
@@ -231,27 +233,6 @@ test("workbench home: the chest light is green after a pass and red after a fail
   }
 });
 
-// A run this tab started, on attempt 1, without a server.
-async function liveRun(page) {
-  const id = "a".repeat(48);
-  await page.addInitScript((run) => {
-    if (location.protocol === "about:") return; // no storage there
-    sessionStorage.setItem("robocoder.live", JSON.stringify([{ id: run, token: "tok" }]));
-    window.EventSource = class {
-      constructor() { this.on = {}; this.readyState = 1; window.stream = this; }
-      addEventListener(type, f) { this.on[type] = f; }
-      close() { this.readyState = 2; }
-    };
-  }, id);
-  await page.route("**/api/session", (r) => r.fulfill({ json: { csrf: "c", tasks: ["acrobot_swingup"], providers: ["anthropic"] } }));
-  await page.route(`**/api/runs/${id}`, (r) => r.fulfill({ json: { run_id: id, kind: "run", status: "running", position: null, task: "acrobot_swingup", tasks: ["acrobot_swingup"], trials: 1,
-    provider: "http-anthropic", model: "claude-haiku-5-5", max_attempts: 5, error: null, summary: null, events: 1, last_event_id: 1 } }));
-}
-const attempt1 = (page) => page.evaluate(() => {
-  const send = (type, d) => window.stream.on[type]?.({ data: JSON.stringify({ type, ...d }) });
-  send("run_started", { task: "acrobot_swingup", agent: "http-anthropic", model: "claude-haiku-5-5", max_attempts: 5 });
-  send("attempt_started", { attempt: 1 });
-});
 const RUN_VIEWS = ["#/", "#/run/live", "#/run/wb-claude-arm", "#/run/wb-claude-cartpole?a=1"];
 
 test("every view with the run list shows the same 3D foreman at the same place and size, and no second one", async ({ page }) => {
@@ -301,35 +282,22 @@ test("moving between the runs, home and other pages keeps one canvas and loads t
   expect(seen.errors).toEqual([]);
 });
 
-for (const hash of ["#/", "#/run/wb-claude-arm"]) {
-  test(`${hash}: foreman stands on the page itself, without a box, in 3D and as a picture`, async ({ page }) => {
+for (const [name, url, sel] of [["#/", home(), "#home-foreman"], ["#/run/wb-claude-arm", home("#/run/wb-claude-arm"), "#home-foreman"], ["docs hero", DOCS, "#hero-foreman"]]) {
+  test(`${name}: foreman stands on the page itself, without a box, in 3D and as a picture`, async ({ page }) => {
     await stepped(page);
     await page.addInitScript(() => { // so that the canvas can be read back after a draw
       const get = HTMLCanvasElement.prototype.getContext;
       HTMLCanvasElement.prototype.getContext = function (type, o) { return get.call(this, type, type === "webgl2" ? { ...o, preserveDrawingBuffer: true } : o); };
     });
-    await page.goto(home(hash));
-    await is3d(page, "#home-foreman");
+    await page.goto(url);
+    await is3d(page, sel);
     await frames(page, 0.5);
-    expect(await page.locator("#home-foreman").evaluate((n) => {
-      const s = getComputedStyle(n);
-      return [s.backgroundColor, s.backgroundImage, s.boxShadow, s.borderTopWidth, s.outlineStyle];
-    })).toEqual(["rgba(0, 0, 0, 0)", "none", "none", "0px", "none"]);
-    // alpha of the four corners, and of the middle of the body
-    const alphas = (sel) => page.locator(sel).evaluate(async (n) => {
-      const img = new Image();
-      img.src = n.tagName === "CANVAS" ? n.toDataURL() : n.src;
-      await img.decode();
-      const c = document.createElement("canvas");
-      const [w, h] = [c.width, c.height] = [img.width, img.height];
-      const g = c.getContext("2d");
-      g.drawImage(img, 0, 0);
-      return [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1], [w >> 1, h >> 1]].map(([x, y]) => g.getImageData(x, y, 1, 1).data[3]);
-    });
-    expect(await alphas("#home-foreman canvas")).toEqual([0, 0, 0, 0, 255]);
+    expect(await box(page.locator(sel))).toEqual(NO_BOX);
+    expect(await page.locator(sel).evaluate((n) => n.clientHeight - n.clientWidth), "square").toBe(0);
+    expect(await alphas(page.locator(`${sel} canvas`))).toEqual([0, 0, 0, 0, 255]);
     await page.emulateMedia({ reducedMotion: "reduce" });
-    await expectPng(page, "#home-foreman");
-    expect(await alphas("#home-foreman img")).toEqual([0, 0, 0, 0, 255]);
+    await expectPng(page, sel);
+    expect(await alphas(page.locator(`${sel} img`))).toEqual([0, 0, 0, 0, 255]);
   });
 }
 

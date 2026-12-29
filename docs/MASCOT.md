@@ -15,15 +15,19 @@ The kit lives in `/workspace/robocoder-spec/mascot/`, outside this repo. **Slice
 | file | use |
 |---|---|
 | `reference-foreman.jpg` | the picked design; reference only, not shipped |
-| `foreman-default.png` | default render |
-| `chest-pass.png`, `chest-running.png`, `chest-fail.png` | chest light states |
-| `pose-front.png`, `pose-three-quarter.png` | full-body poses for README and the docs hero |
-| `pose-waving.png` | full-body pose for `#/new`, saved at 208 px (2x its size on the page); the 1024 px original stays in the kit |
-| `favicon-32.png`, `favicon-180.png` | head icon, cropped close from `favicon-512.png`: the tab icon and the `apple-touch-icon` of `web/index.html` and the docs page; the 180 px one is also the 28 px brand mark in the web app header |
+| `foreman-default.png` | above the run list with nothing to report: a 400 px transparent still of the 3D model |
+| `chest-pass.png`, `chest-running.png`, `chest-fail.png` | the same for a run that passed, runs or failed; 400 px, transparent. The kit has 1024 px renders under the same names |
+| `pose-front.png` | full-body pose for the README, the 1024 px opaque render of the kit |
+| `pose-three-quarter.png` | docs hero: a 520 px transparent still of the 3D model, in the pose the canvas rests in |
+| `pose-waving.png` | `#/new`: a 208 px transparent still of the 3D model in his `wave` clip; the 1024 px original stays in the kit |
+| `favicon-32.png`, `favicon-180.png` | head icon, cropped close from `favicon-512.png`: the tab icon and the `apple-touch-icon` of `web/index.html` and the docs page |
+| `brand.png` | the 28 px brand mark in the web app header, 56 px: the head of `favicon-180.png` without its light tile. The icons keep the tile, because iOS puts black behind a transparent one |
 | `expr-*.png`, `pose-cube.png`, `favicon-512.png`, `favicon-16.png` | five expressions and the neutral one, a pose with a cube, more head icons; no page uses them, so they stay in the kit |
 | `face.html` | the live SVG face: 6 expressions, blink, thinking scan, chest states, per-state hat motion (`data-motion`), hover tip, in pure HTML/CSS/SVG |
 | `INTEGRATION.md` | slice brief for Neon |
 | `gen/` | drafts and rejected variants; not part of the kit, never ship |
+
+The stills of the 3D model and `brand.png` are made by `web/tests/support/foreman_posters.mjs` (`node tests/support/foreman_posters.mjs [name ...]` from `web/`). Run it after a change to the model or the light, and pick a second at which he does not blink. No picture, canvas or host of foreman on the site has a background, border or shadow of its own.
 
 The site uses the SVG face (`face.html`), not the PNGs, for anything animated or small. PNGs are for the hero pose, README and docs, and the favicon. `face.html` has an inline `<style>` block; `robocoder serve` sends `style-src 'self'`, so that CSS must move into a linked `.css` file. No inline styles or scripts anywhere.
 
@@ -77,7 +81,7 @@ Hat timings are those of "Hat motion per state" below. In 3D the slump and the s
 | where | host | shows |
 |---|---|---|
 | docs hero (`docs/index.html`, written by `robocoder/leaderboard.py` `hero_html`) | `#hero-foreman`, 260 px, 200 px under 700 px wide | idle |
-| workbench home (`#/`), above the runs list | `#home-foreman`, 200 px; inside the Runs drawer below 1200 px | the state of the run shown, from `runState()` |
+| every view with the run list (`#/`, `#/run/<id>`), above that list | `#home-foreman`, 200 px; inside the Runs drawer below 1200 px | the state of the run shown, from `runState()` |
 
 - **Drag** sideways to turn it. The turn glides to a stop, then the camera eases back to the resting angle. Zoom and pan are off, so the wheel and vertical swipes still scroll the page. The canvas is not a Tab stop.
 - **State:** `setState({expr, chest, label})` takes the same values as the 2D face. Each expression has a clip and an eye shape (`EXPRESSIONS`). The first time foreman shows with nothing to report, he waves. Pass, fail, retry and wave play once and hand over to `idle`; the eyes and the chest light keep the state. The 3D chest light has no check or x, so the state is also in the canvas `aria-label` and in the run card text.
@@ -85,7 +89,7 @@ Hat timings are those of "Hat motion per state" below. In 3D the slump and the s
 - **Light:** sRGB output with ACES tone mapping; a small studio of glowing panels, made in code and baked into a 64 px light map (a bigger one freezes a page without a GPU while loading), gives soft light and reflections, plus key, fill and rim lights, the key light's shadow and a soft contact shadow. Eyes and chest light skip tone mapping, so they keep their exact colours.
 - **Time:** everything moves by the clock, not by the frame, and one frame never counts for more than 0.1 s. The loop stops while foreman is off screen or the tab is hidden.
 - **PNG instead of 3D:** no WebGL 2, `prefers-reduced-motion: reduce` (also when it is switched on later), any load error, or a lost WebGL context. Without WebGL or with reduced motion, three.js is never downloaded. The PNG follows the chest state too.
-- **One foreman per view:** while the 3D one shows on home, the run card's `#run-foreman` is hidden. Run pages (`#/run/<id>`) keep the 2D one.
+- **One foreman per view:** while the 3D one shows, the run card's `#run-foreman` is hidden. At 1200 px and wider the 3D one shows on every run view; below that the 2D one shows while the drawer is closed.
 
 Tests: `web/tests/foreman3d.spec.mjs`, `web/tests/foreman3d-nowebgl.spec.mjs`, `tests/test_foreman3d_site.py`.
 
@@ -130,7 +134,7 @@ pytest tests/test_scenes_glb.py
 ```
 
 - **Swing-ups:** both follow the tasks' equations of motion without friction, slowed down: the cart-pole plays in under half the real gravity, the acrobot 1.09 times slower than real. The way down is the way up played backwards. Both use more force than the tasks allow: the cart pushes harder than 3 N, so it needs fewer swings, and the elbow peaks at 8.5 N·m (limit 8).
-- **One WebGL context:** all scenes share one canvas, which moves to the view that needs it. On home the 3D foreman has a context, so the robot stays a PNG there.
+- **WebGL contexts:** all scenes share one canvas and one context; the canvas moves to the view that needs it. A run page at 1200 px or wider has two contexts, the 3D foreman's and the scene's. On home the robot stays a PNG.
 - **Live runs:** while a run started in this tab is queued or running, the robot stays a PNG. Without a GPU, loading a scene holds up the page long enough for the live status to skip an attempt.
 - **Loading:** nothing is downloaded until the picture has been in view for 1 s. Shaders compile one material at a time behind the PNG, so the page can respond in between.
 - **PNG instead of 3D:** as for the 3D foreman. A scene that fails to load leaves the other scenes working. On Tasks the PNG is the cart-pole under the 2D foreman, who hides while the 3D one shows.
@@ -144,8 +148,7 @@ At most one foreman per view in the web app. The brand mark in the header is the
 
 | view | foreman | width, desktop / 700 px and below |
 |---|---|---|
-| `#/` | 3D or PNG above the runs list (`#home-foreman`); below 1200 px the list is a drawer, so the run card's 2D one shows until it is opened | see "3D on the site" |
-| `#/run/<id>` | `#run-foreman` in the run card, from `runState()` | 56 / 40 px |
+| `#/` and `#/run/<id>` | 3D or PNG above the run list (`#home-foreman`), from `runState()`; below 1200 px the list is a drawer, so `#run-foreman`, the 2D one in the run card, shows until it is opened | 3D 200 px; 2D 56 / 40 px |
 | `#/leaderboard` | `#lb-foreman` beside the heading, neutral; the chest shows the check only when every integrity check passes | 40 / 32 px |
 | `#/new` | `pose-waving.png` beside the heading, on the form and on the read-only notice | 104 / 80 px |
 | `#/tasks` | in the 3D scene `inspect`; with a PNG, the 2D one, neutral ("Scenes") | scene 480 px / page width less 48 px; 2D 120 / 96 px |
@@ -161,7 +164,7 @@ At most one foreman per view in the web app. The brand mark in the header is the
 - An unknown address now says "Page not found"; before, it silently showed the latest run. Old `#/play` links still open the runs page.
 - The brand's hat tips on hover and on keyboard focus. The mark is one picture, so `web/style.css` draws a second copy of it cut to the hat and rotates that. Off under reduced motion.
 
-Save a new picture at 2x the size it is shown at: a test caps the pictures in `web/mascot/` at 50 KB each, and the big ones from the kit at 600 KB.
+Save a new picture at 2x the size it is shown at: a test caps the pictures in `web/mascot/` at 60 KB each, and `pose-front.png` from the kit at 600 KB.
 
 Tests: `web/tests/mascot-site.spec.mjs`.
 

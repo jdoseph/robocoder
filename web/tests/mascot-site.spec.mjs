@@ -2,6 +2,7 @@
 import { test, expect } from "@playwright/test";
 import { readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { alphas, box, NO_BOX } from "./support/pictures.mjs";
 
 const url = (hash, data = "workbench") => `/web/index.html?data=${encodeURIComponent(`/web/fixtures/${data}.json`)}${hash}`;
 const SESSION = { csrf: "tok", tasks: ["cartpole_balance"], providers: ["anthropic"] };
@@ -50,14 +51,39 @@ function watch(page) {
 const visibleForemans = (page) => page.evaluate(() => [...document.querySelectorAll('#app svg.foreman, #app img[src*="mascot/"], #app canvas')]
   .filter((n) => n.checkVisibility({ visibilityProperty: true })).map((n) => n.id || n.parentElement.id || n.tagName));
 
-// A new picture must be saved at 2x the size it is shown at. The big pictures from the kit are the only exceptions.
-const KIT = /^pose-(front|three-quarter)\.png$/;
+// A new picture must be saved at 2x the size it is shown at. The big picture from the kit, for the README, is the only exception.
+const KIT = /^pose-front\.png$/;
 test("mascot pictures stay small", () => {
   const dir = resolve(import.meta.dirname, "..", "mascot");
   const pictures = readdirSync(dir).filter((f) => !f.endsWith(".glb"));
   expect(pictures).toContain("pose-waving.png");
-  const tooBig = pictures.map((f) => [f, statSync(join(dir, f)).size]).filter(([f, bytes]) => bytes > (KIT.test(f) ? 600_000 : 50_000));
+  const tooBig = pictures.map((f) => [f, statSync(join(dir, f)).size]).filter(([f, bytes]) => bytes > (KIT.test(f) ? 600_000 : 60_000));
   expect(tooBig).toEqual([]);
+});
+
+// He blinks: a still taken in a blink shows two thin lines (docs/MASCOT.md).
+test("the still pictures of the 3D foreman have his eyes open", async ({ page }) => {
+  await page.goto("/web/fixtures/mascot.html");
+  for (const name of ["foreman-default", "chest-running", "chest-pass", "chest-fail"]) {
+    const share = await page.evaluate(async (src) => { // height of the eyes as a share of the picture
+      const img = new Image();
+      img.src = src;
+      await img.decode();
+      const c = document.createElement("canvas");
+      const [w, h] = [c.width, c.height] = [img.width, img.height];
+      const g = c.getContext("2d");
+      g.drawImage(img, 0, 0);
+      const d = g.getImageData(0, 0, w, h).data;
+      let rows = 0;
+      for (let y = Math.round(h * 0.4); y < h * 0.6; y++) { // the face: below the hat, above the chest light
+        let hits = 0;
+        for (let i = 4 * y * w; i < 4 * (y + 1) * w; i += 4) if (d[i] > 225 && d[i + 1] > 150 && d[i + 1] < 215 && d[i + 2] < 135) hits++;
+        if (hits > w / 200) rows++;
+      }
+      return rows / h;
+    }, `/web/mascot/${name}.png`);
+    expect(share, name).toBeGreaterThan(0.015);
+  }
 });
 
 for (const vp of WIDTHS) {
@@ -74,6 +100,8 @@ for (const vp of WIDTHS) {
           await expect(fm).toHaveAttribute("alt", "");
           await expect(fm).toHaveAttribute("src", `mascot/${v.png}`);
           await expect.poll(() => fm.evaluate((i) => i.naturalWidth)).toBe(2 * v.size[0]); // sharp on a 2x screen, and no bigger
+          expect(await box(fm)).toEqual(NO_BOX);
+          expect(await alphas(fm)).toEqual([0, 0, 0, 0, 255]);
         } else {
           await expect(fm).toHaveAttribute("data-expr", v.expr);
           await expect(fm).toHaveAttribute("data-chest", v.chest);

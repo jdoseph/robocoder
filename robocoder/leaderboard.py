@@ -845,7 +845,7 @@ def render_html(overall: Table, matrix: Table, trials: tuple[list[str], list[lis
     if web_rel:
         css += (
             ".hero{display:flex;align-items:center;gap:1.5em;margin:1em 0 2em}.hero h1{margin:0 0 .3em}"
-            "#hero-foreman{width:260px;aspect-ratio:1;flex:none;border-radius:20px;overflow:hidden;background:#eeecea}"
+            "#hero-foreman{width:260px;aspect-ratio:1;min-height:0;flex:none}"
             "#hero-foreman img{display:block;width:100%;height:100%}"
             "@media (max-width:700px){.hero{flex-direction:column;text-align:center}#hero-foreman{width:min(100%,200px)}}"
         )
