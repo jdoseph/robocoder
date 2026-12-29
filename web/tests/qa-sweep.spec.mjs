@@ -3,15 +3,17 @@ import { test, expect } from "@playwright/test";
 // QA sweep 2026-12-15 (lane qasweep). Other strict-xfail repros (test.fail) belong here; the fixer deletes the marker.
 test.describe("workbench at phone width", () => {
   test.use({ viewport: { width: 390, height: 844 } });
-  test("workbench #/leaderboard has no page-level horizontal overflow (the Agents table sits in its own scroll box)", async ({ page }) => {
+  test("workbench #/leaderboard has no page-level horizontal overflow (the Agents and By task tables sit in their own scroll boxes)", async ({ page }) => {
     await page.goto(`/web/index.html?data=${encodeURIComponent("/results/archive/public-dev-2026-12-13/index.json")}#/leaderboard`);
     await expect(page.locator("#agents tbody tr").first()).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
-    const box = page.locator("#agents").locator("xpath=ancestor::*[contains(@class,'scroller')][1]");
-    await expect(box).toHaveCount(1);
-    const m = await box.evaluate((e) => ({ ox: getComputedStyle(e).overflowX, sw: e.scrollWidth, cw: e.clientWidth }));
-    expect(m.ox).toBe("auto");
-    expect(m.sw).toBeGreaterThan(m.cw); // the table really scrolls inside its box (#102)
+    for (const id of ["#agents", "#bytask"]) {
+      const box = page.locator(id).locator("xpath=ancestor::*[contains(@class,'scroller')][1]");
+      await expect(box, id).toHaveCount(1);
+      const m = await box.evaluate((e) => ({ ox: getComputedStyle(e).overflowX, sw: e.scrollWidth, cw: e.clientWidth }));
+      expect(m.ox, id).toBe("auto");
+      expect(m.sw, id).toBeGreaterThan(m.cw); // the table really scrolls inside its box (#102)
+    }
   });
   test("the header names the run list button and the Runs tab differently (#102)", async ({ page }) => {
     await page.goto(`/web/index.html?data=${encodeURIComponent("/web/fixtures/workbench.json")}#/`);

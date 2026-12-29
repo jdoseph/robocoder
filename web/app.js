@@ -841,7 +841,7 @@ async function main() {
     const covers = open && phone.matches;
     for (const n of [...document.getElementById("top").children, ...app.children]) n.inert = covers && n !== drawerToggle && n !== list;
     if (!covers) return;
-    scrollTo(0, 0); // keeps the Runs button, which closes the drawer, above it
+    scrollTo(0, 0); // keeps the Run list button, which closes the drawer, above it
     if (!list.contains(document.activeElement)) drawerToggle.focus();
   };
   const drawerOpen = () => Boolean(document.getElementById("runlist")?.classList.contains("open"));
@@ -888,7 +888,7 @@ async function main() {
     if (!phone.matches || !drawerOpen()) return;
     if (e.key === "Escape") { setDrawer(false); drawerToggle.focus(); }
     else if (e.key === "ArrowLeft" || e.key === "ArrowRight") e.stopPropagation(); // they switch attempts on the page behind
-    else if (e.key === "Tab") { // Tab goes round the Runs button and the drawer
+    else if (e.key === "Tab") { // Tab goes round the Run list button and the drawer
       const last = document.querySelector("#runlist a.all");
       const [from, to] = e.shiftKey ? [drawerToggle, last] : [last, drawerToggle];
       if (document.activeElement === from) { e.preventDefault(); to.focus(); }
