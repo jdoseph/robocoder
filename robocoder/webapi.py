@@ -26,7 +26,7 @@ import mujoco
 import mujoco.gl_context
 
 from robocoder import menagerie_catalog as catalog
-from robocoder import sandbox, submissions
+from robocoder import openrouter, sandbox, submissions
 from robocoder.agents.base import BUILTIN_AGENT_NAMES
 from robocoder.agents.generic import AgentConfig, AgentConfigError, agents_dir, parse_config
 from robocoder.agents.complete import complete_text
@@ -458,7 +458,7 @@ def session_capabilities(*, allow_non_loopback: bool, use_env_keys: bool) -> dic
 
 
 def session_payload(server: Any) -> dict[str, Any]:
-    """Payload for `GET /api/session`: csrf, tasks, task_names, providers, models, active_run_id, isolation_mode, env_keys, capabilities."""
+    """Payload for `GET /api/session`: csrf, tasks, task_names, providers, models, active_run_id, isolation_mode, openrouter (connected or not), env_keys, capabilities."""
     allow_non_loopback = bool(getattr(server, "allow_non_loopback", False) or getattr(server, "ip_literals_ok", False))
     use_env_keys = bool(getattr(server, "use_env_keys", False)) and not allow_non_loopback
     root = getattr(server, "root", None)
@@ -471,6 +471,7 @@ def session_payload(server: Any) -> dict[str, Any]:
         "models": models_payload(),
         "active_run_id": None if allow_non_loopback else server.manager.active_id(),  # ids are capabilities
         "isolation_mode": str(sandbox.isolation_mode()),
+        "openrouter": {"available": not allow_non_loopback, "connected": not allow_non_loopback and bool(openrouter.load_key())},
         "env_keys": provider_env_keys(use_env_keys=use_env_keys, allow_non_loopback=allow_non_loopback),
         "capabilities": session_capabilities(allow_non_loopback=allow_non_loopback, use_env_keys=use_env_keys),
     }

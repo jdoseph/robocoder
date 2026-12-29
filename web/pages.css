@@ -755,6 +755,70 @@ h1[tabindex="-1"]:not(.kbd-focus):focus {
 }
 
 /* New run (#/new). The base form styles are in style.css. */
+.conn-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border: 1.5px solid var(--control-border);
+  border-radius: 12px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.conn-card[data-state="ready"] {
+  border-color: var(--pass);
+}
+
+.conn-title,
+.conn-note {
+  margin: 0;
+  color: var(--ink);
+}
+
+.conn-title {
+  font-weight: 700;
+}
+
+.conn-card[data-state="ready"] > .conn-title::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--pass);
+}
+
+.conn-note {
+  font-size: 14px;
+}
+
+.conn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 4px;
+}
+
+.conn-note[hidden],
+.conn-actions[hidden],
+.conn-card .err[hidden] {
+  display: none;
+}
+
+.linkbtn {
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  font: 500 15px var(--font);
+  color: var(--ink);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 #nr-advanced > summary {
   min-height: 44px;
   align-content: center;

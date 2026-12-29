@@ -16,7 +16,7 @@ def reply(code: str, in_tok: int = 10, out_tok: int = 20) -> tuple[int, bytes]:
 
 class FakeTransport:
     """codes: controller per call (last repeats). gate: if set, each call waits for it (lets tests cancel mid-run).
-    mode 'echo_error': HTTP 401 whose body echoes the key header, as a misbehaving provider might."""
+    mode 'echo_error' / 'echo_auth': HTTP 401 whose body echoes the x-api-key / Authorization header, as a misbehaving provider might."""
 
     def __init__(self, codes=(REF,), gate: threading.Event | None = None, mode: str = "ok") -> None:
         self.codes, self.gate, self.mode = list(codes), gate, mode
@@ -33,6 +33,8 @@ class FakeTransport:
             self.gate.wait(30)
         if self.mode == "echo_error":
             return 401, json.dumps({"error": f"bad key {headers.get('x-api-key')}"}).encode()
+        if self.mode == "echo_auth":
+            return 401, json.dumps({"error": f"bad key {headers.get('Authorization')}"}).encode()
         if self.mode == "raise":
             raise RuntimeError(f"boom with {headers.get('x-api-key')}")
         return reply(self.codes[i])

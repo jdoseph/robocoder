@@ -3,11 +3,13 @@
 // Basic: task, provider, model, attempts, key. Advanced (W4b): the CLI agents, trials and more tasks, all with working defaults.
 import { NO_ANSWER, noAnswerPage, sessionInfo, startLive, withSession } from "../workbench.js";
 import { PROVIDERS, taskLabel } from "./session.js";
+import { openrouterCard, openrouterModels } from "./openrouter.js";
 import { errorSummary } from "./ui.js";
 
 const CLI_AGENTS = { claude: "Claude Code (claude)", agy: "Antigravity CLI (agy)" };
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/; // MODEL_RE, MAX_ATTEMPTS and MAX_TRIALS in robocoder/runs.py
 const MAX = 8;
+const KEPT = "robocoder-new-run"; // sessionStorage: the task and attempts while the browser is at OpenRouter. Never a key.
 const LOCAL_ONLY = "This run needs the local server on this computer. This server was started with --allow-non-loopback, so it takes only one task, "
   + "one trial and a provider with your own API key. Start robocoder serve on this computer without that option, or set Advanced back to those choices.";
 
@@ -55,17 +57,39 @@ function show(ctx, params, stale, sess) {
     trials: el("input", { id: "nr-trials", name: "trials", type: "number", min: "1", max: String(MAX), value: "1" }),
   };
   const more = (tasks.length > 1 ? tasks : []).map((t) => el("input", { type: "checkbox", name: "more", value: t }));
-  const keyHint = hintText(""), otherHint = hintText("");
+  const keyHint = hintText(""), otherHint = hintText(""), modelHint = hintText("");
   const otherField = field(f.other, "Model id", otherHint);
   let who = "", example = ""; // whose ids they are and a real one, for the hint and the errors of that field
-  const fillModels = () => {
-    const list = sess.models?.[f.agent.value || f.provider.value], models = Array.isArray(list) ? list : [];
-    f.model.replaceChildren(...models.map((m, i) => opt(m.id, i === 0, i === 0 ? `${m.label} (default)` : m.label)), opt("", !models.length, "Another model"));
+  let catalog; // OpenRouter's own list: undefined until asked for, null when there is none
+  const viaOpenrouter = () => !f.agent.value && f.provider.value === "openrouter";
+  const fillModels = (keep = "") => {
+    const list = sess.models?.[f.agent.value || f.provider.value], short = Array.isArray(list) ? list : [];
+    const groups = viaOpenrouter() && catalog?.live ? catalog.groups : null;
+    const models = groups ? groups.flatMap((g) => g.models) : short;
+    const first = (models.find((m) => m.id === short[0]?.id) ?? models[0])?.id;
+    const on = models.some((m) => m.id === keep) ? keep : first;
+    const option = (m) => opt(m.id, m.id === on, m.id === first ? `${m.label} (default)` : m.label);
+    f.model.replaceChildren(...(groups ? groups.map((g) => el("optgroup", { label: g.maker }, ...g.models.map(option))) : models.map(option)), opt("", !models.length, "Another model"));
     f.other.value = "";
+    modelHint.textContent = !viaOpenrouter() || catalog === undefined ? "" : groups ? `${models.length} models from OpenRouter.`
+      : "OpenRouter's full list could not be loaded, so this is a short one. Another model takes any id.";
+    modelHint.hidden = !modelHint.textContent;
+    if (viaOpenrouter() && catalog === undefined && sess.openrouter) loadCatalog();
     const real = models.find((m) => m.id !== "default");
     example = real ? `, for example ${real.id}` : "";
     who = CLI_AGENTS[f.agent.value]?.replace(/ \(.*/, "") || PROVIDERS[f.provider.value] || "the provider";
     otherHint.textContent = `As ${who} writes it${example}.`;
+  };
+  let asked = false;
+  const loadCatalog = async () => {
+    if (asked) return;
+    asked = true;
+    catalog = await openrouterModels();
+    if (stale() || !viaOpenrouter()) return;
+    const typed = f.model.value === "" && f.other.value; // a model id being typed is left alone
+    fillModels(f.model.value);
+    if (typed) { f.model.value = ""; f.other.value = typed; }
+    sync();
   };
   // "" when the CLI agent is to use its own default
   const modelId = () => (f.model.value === "" ? f.other.value.trim() : f.model.value === "default" ? "" : f.model.value);
@@ -73,7 +97,8 @@ function show(ctx, params, stale, sess) {
   const chosen = () => [f.task.value, ...more.filter((c) => c.checked && c.value !== f.task.value).map((c) => c.value)];
   // Providers the server has a key for (robocoder serve --use-env-keys): booleans only, the key itself never comes here.
   let envKeys = sess.env_keys;
-  const serverKey = (provider = f.provider.value) => envKeys?.[provider] === true;
+  const account = (provider = f.provider.value) => provider === "openrouter" && Boolean(connection?.connected);
+  const serverKey = (provider = f.provider.value) => account(provider) || envKeys?.[provider] === true;
   const inRange = (input) => Number.isInteger(input.valueAsNumber) && input.valueAsNumber >= 1 && input.valueAsNumber <= MAX;
 
   const sync = () => {
@@ -81,9 +106,10 @@ function show(ctx, params, stale, sess) {
     f.provider.disabled = f.key.disabled = Boolean(cli);
     otherField.hidden = f.model.value !== "";
     f.key.required = !cli && !serverKey(); // announced only: check() reports what is missing
-    f.agent.options[0].textContent = `The provider above, with ${serverKey() && !f.key.value ? "the server's key" : "your API key"}`;
+    connection?.update({ chosen: viaOpenrouter() });
+    f.agent.options[0].textContent = `The provider above, with ${f.key.value || !serverKey() ? "your API key" : account() ? "your OpenRouter account" : "the server's key"}`;
     keyHint.textContent = cli ? `Not needed: ${cli} uses its own login on this computer.`
-      : (serverKey() ? "Optional: without a key here, the run uses the server's key. A key you enter is kept" : "Kept") + " in this tab only and sent only in a request header. Never saved or shown again.";
+      : (serverKey() ? `Optional: without a key here, the run uses ${account() ? "your OpenRouter account" : "the server's key"}. A key you enter is kept` : "Kept") + " in this tab only and sent only in a request header. Never saved or shown again.";
     for (const c of more) c.parentElement.hidden = c.value === f.task.value; // the main task always runs
     const n = chosen().length, trials = inRange(f.trials) ? f.trials.valueAsNumber : 1;
     plan.textContent = n * trials === 1 ? "" : `${n} ${n === 1 ? "task" : "tasks"}, ${trials} ${trials === 1 ? "trial" : "trials"} each: ${n * trials} runs`
@@ -117,6 +143,21 @@ function show(ctx, params, stale, sess) {
   };
 
   let csrf = sess.csrf;
+  // POST {} to one of the server's own addresses. Asks once more with the new token if the server was restarted.
+  const post = async (path) => {
+    const ask = () => fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: "{}" }).catch(() => { throw new Error(NO_ANSWER); });
+    let res = await ask();
+    if (res.status === 403) {
+      const now = await sessionInfo();
+      if (now && now.csrf !== csrf) {
+        csrf = now.csrf;
+        res = await ask();
+      }
+    }
+    const j = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(res.status < 500 || !j?.error || j.error === "server error" ? `The server refused this (${res.status}). Reload the page, then try again.` : j.error);
+    return j ?? {};
+  };
   const send = async (body, key) => {
     try {
       return await startLive(csrf, body, key);
@@ -127,6 +168,7 @@ function show(ctx, params, stale, sess) {
       if (now.csrf !== csrf) { // the server was restarted since the page was opened: the refusal was about the old token
         csrf = now.csrf;
         envKeys = now.env_keys;
+        connection?.update({ connected: now.openrouter?.connected === true, chosen: viaOpenrouter() });
         sync();
         if (!body.agent && !key && !serverKey(body.provider)) throw new Error(`The server was restarted and has no key for ${body.provider} now. Enter your API key, then try again.`);
         try { return await startLive(csrf, body, key); } catch (again) { if (again.status !== 403) throw again; ex = again; }
@@ -139,10 +181,26 @@ function show(ctx, params, stale, sess) {
     field(f.agent, "Agent", hintText("claude and agy must be installed and logged in on this computer. The Model list above follows this choice.")),
     field(f.trials, "Trials per task", hintText(`How often each task is run from the start, from 1 to ${MAX}.`)),
     more.length ? el("fieldset", {}, el("legend", {}, "Also run these tasks"), ...more.map((c) => el("label", {}, c, taskLabel(c.value)))) : null);
+  const outcome = params.get("openrouter");
+  const connection = sess.openrouter && providers.includes("openrouter") ? openrouterCard({
+    el, info: sess.openrouter, outcome, post,
+    leave: () => { try { sessionStorage.setItem(KEPT, JSON.stringify({ task: f.task.value, attempts: f.attempts.value })); } catch { /* the form starts empty */ } },
+    use: () => { f.provider.value = "openrouter"; f.provider.dispatchEvent(new Event("input", { bubbles: true })); f.model.focus(); },
+    changed: () => sync(),
+  }) : null;
+  if (outcome !== null) {
+    history.replaceState(history.state, "", location.href.replace(/&openrouter=[^&]*/, "")); // said once, not again after a reload
+    try {
+      const kept = JSON.parse(sessionStorage.getItem(KEPT));
+      if (tasks.includes(kept?.task)) f.task.value = kept.task;
+      if (/^[1-8]$/.test(kept?.attempts)) f.attempts.value = kept.attempts;
+      sessionStorage.removeItem(KEPT);
+    } catch { /* the form starts empty */ }
+  } else if (!agent && connection?.connected && !serverKey()) f.provider.value = "openrouter"; // the one that can run without a key
   const submit = el("button", { type: "submit", class: "btn primary", id: "nr-start" }, "Start run");
   const title = head(el, "New run");
   const form = el("form", { id: "newrun-form", novalidate: "" }, title,
-    field(f.task, "Task"), field(f.provider, "Provider"), field(f.model, "Model"), otherField,
+    field(f.task, "Task"), connection?.node, field(f.provider, "Provider"), field(f.model, "Model", modelHint), otherField,
     field(f.attempts, "Attempts", hintText(`How often the model may try to solve the task, from 1 to ${MAX}.`)),
     field(f.key, "API key", keyHint), advanced, plan, err, submit);
   let shown = [];

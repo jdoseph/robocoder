@@ -17,6 +17,12 @@ def _no_provider_keys_of_the_host(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_stored_key_of_the_host(tmp_path_factory, monkeypatch):
+    """`Connect OpenRouter` keeps a key in the user's config directory: tests neither use nor change it."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))
+
+
+@pytest.fixture(autouse=True)
 def _episode_wall_limit_is_not_a_host_speed_test(monkeypatch):
     """The 30 s per-episode wall limit is a production safety net, not something reference-controller tests
     should measure: on a loaded box (parallel lanes, CI shards) a correct controller can take several times

@@ -16,6 +16,9 @@ drafter is called with the request's X-Api-Key or, with use_env_keys, the server
 POST /api/spec/approve saves a checked spec in results/custom_specs, so that it can be run (loopback servers only).
 POST /api/spec/preview checks such a spec and draws it; GET /api/spec/preview/<token>/<file> serves the three pictures.
 A draft or preview whose client closes the connection is stopped, and its result is dropped.
+POST /api/openrouter/connect starts OpenRouter's OAuth PKCE flow, GET /api/openrouter/callback ends it and stores the key on
+this computer, POST /api/openrouter/disconnect deletes it (loopback servers only; robocoder/openrouter.py). An openrouter run
+without a key in the header uses that key. GET /api/openrouter/models is OpenRouter's public models list.
 GET /api/menagerie lists the MuJoCo Menagerie robots and which are downloaded; POST /api/menagerie/<robot_id>/fetch
 downloads one into the user's cache (loopback servers only). No other request starts a download.
 POST /api/tasks/rename and /api/tasks/delete give such a saved task a display name, or delete it (loopback servers only).
@@ -96,6 +99,7 @@ class _Server(ThreadingHTTPServer):
         self.allow_non_loopback = False
         self.use_env_keys = False
         self.manager = None
+        self.openrouter = None
         self.interrupted = False
         self.set_hosts(hosts)
 
@@ -140,6 +144,7 @@ def make_server(root: Path | None = None, host: str = "127.0.0.1", port: int = 0
                 transport=None, render: bool = True, use_env_keys: bool = False) -> _Server:
     """transport is a test seam (a Python argument on purpose: there is no CLI flag or env var for it)."""
     from robocoder import webapi  # noqa: F401  loads MuJoCo here: an exit while a handler thread imports it segfaults (#125)
+    from robocoder.openrouter import MODELS_URL, MODELS_TIMEOUT_S, OpenRouter
     from robocoder.runs import RunManager
     root = Path(root if root is not None else REPO_ROOT).resolve()
     if host not in LOOPBACK and not allow_non_loopback:
@@ -160,6 +165,8 @@ def make_server(root: Path | None = None, host: str = "127.0.0.1", port: int = 0
         server.ip_literals_ok = True
     server.set_hosts(hosts)
     server.manager = RunManager(root, transport=transport, render=render)
+    # a server with a fake transport does not reach the internet for the models list either
+    server.openrouter = OpenRouter(transport, fetch=transport and (lambda: transport(MODELS_URL, {}, b"", MODELS_TIMEOUT_S)[1]))
     return server
 
 
@@ -287,6 +294,9 @@ class _Handler(BaseHTTPRequestHandler):
         hosts = self.headers.get_all("Host") or []
         return len(hosts) == 1 and self.server.host_ok(hosts[0])
 
+    def _non_loopback(self) -> bool:
+        return bool(self.server.allow_non_loopback or self.server.ip_literals_ok)
+
     def _origin_ok(self, required: bool) -> bool:
         origins = self.headers.get_all("Origin") or []
         if not origins:
@@ -335,6 +345,22 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._json(200, menagerie_payload())
                 except Exception:
                     return self._fail(500)
+            if path == "/api/openrouter/models":
+                from robocoder.openrouter import static_models
+                try:  # visitors of a non-loopback server do not make it download anything
+                    return self._json(200, static_models() if self._non_loopback() else self.server.openrouter.models())
+                except Exception:
+                    return self._fail(500)
+            if path == "/api/openrouter/callback":
+                if self._non_loopback():
+                    return self._fail(403)
+                if self.command != "GET":
+                    return self._fail(405)  # a HEAD request must not use up the state
+                try:
+                    target = self.server.openrouter.finish(self.path.partition("?")[2].partition("#")[0])
+                except Exception:
+                    return self._fail(500)  # fixed text: the exception may carry the code
+                return self._send(302, "text/plain", b"", {"Location": target})
             if path == "/api/agents":
                 from robocoder.webapi import agents_payload
                 try:
@@ -415,6 +441,7 @@ class _Handler(BaseHTTPRequestHandler):
         fetch = FETCH_RE.fullmatch(path)
         if path not in ("/api/runs", "/api/spec/check", "/api/spec/draft", "/api/spec/approve", "/api/spec/preview",
                         "/api/tasks/rename", "/api/tasks/delete",
+                        "/api/openrouter/connect", "/api/openrouter/disconnect",
                         "/api/export/lerobot", VERDICTS_PATH) and not cancel and not fetch:
             return self._fail(404)
         if "?" in self.path:
@@ -461,6 +488,8 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception:
                 return self._fail(500)
             return self._json(status, reply)
+        if path in ("/api/openrouter/connect", "/api/openrouter/disconnect"):
+            return self._openrouter(path.endswith("/connect"), payload)
         if path == "/api/spec/check":
             from robocoder import webapi
             with webapi.NATIVE_WORK:
@@ -512,6 +541,9 @@ class _Handler(BaseHTTPRequestHandler):
         if (self.server.allow_non_loopback or self.server.ip_literals_ok) and (self.server.use_env_keys or not is_try_out(payload)):
             return self._fail(403)  # /api/session gives anyone who can reach the port the CSRF token
         keys = self.headers.get_all("X-Api-Key") or []
+        if not keys and payload.get("provider") == "openrouter" and "agent" not in payload and not self._non_loopback():
+            from robocoder.openrouter import load_key
+            keys = [k for k in [load_key()] if k]
         env_key = self.server.use_env_keys and not keys and "agent" not in payload
         if len(keys) > 1 or not (keys or env_key or "agent" in payload):  # agents take no key
             return self._fail(400)
@@ -533,6 +565,20 @@ class _Handler(BaseHTTPRequestHandler):
         if run is None or len(tokens) != 1 or not self.server.manager.cancel(run, tokens[0]):
             return self._fail(404 if run is None else 403)
         self._send(204, "text/plain", b"")
+
+    def _openrouter(self, connect: bool, payload: dict) -> None:
+        if self._non_loopback():
+            return self._fail(403)  # the key would be this computer's, for anyone who can reach the port
+        if payload:
+            return self._fail(400)
+        from robocoder.openrouter import delete_key
+        if connect:
+            return self._json(200, {"auth_url": self.server.openrouter.start(self.headers["Origin"], self.server.server_address[1])})
+        try:
+            delete_key()
+        except OSError:  # fixed text: the real one has a path
+            return self._json(500, {"error": "The saved OpenRouter key could not be deleted from this computer."})
+        self._json(200, {"connected": False})
 
     def _publish_verdicts(self, body: bytes) -> None:
         from robocoder import webapi

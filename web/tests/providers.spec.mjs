@@ -34,6 +34,7 @@ for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 844 });
     const sent = [];
     await page.route("**/api/runs", (r) => { sent.push([r.request().postDataJSON(), r.request().headers()["x-api-key"]]); return r.fulfill({ status: 400, json: { error: "test" } }); }); // no run is started
+    await page.route("**/api/openrouter/models", (r) => r.fulfill({ status: 500, json: {} })); // the server would ask openrouter.ai
     await page.goto(`${origin}/web/index.html#/new`);
     const provider = page.getByLabel("Provider", { exact: true }), model = page.getByLabel("Model", { exact: true });
     const names = Object.values(PROVIDERS).map(([name]) => name);
