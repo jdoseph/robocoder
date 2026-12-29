@@ -7,7 +7,7 @@ from robocoder import cli, menagerie
 from robocoder import menagerie_catalog as catalog
 from robocoder import spec as spec_module
 from robocoder.agents.http_llm import HttpLlmAgent
-from robocoder.specdraft import KEY_ENV, DraftError, build_system_prompt, draft, pick_provider, save_spec
+from robocoder.specdraft import DRAFT_TIMEOUT_S, KEY_ENV, DraftError, build_system_prompt, draft, pick_provider, save_spec
 from tests.test_spec_menagerie import robot_xml
 
 GOOD = {"rig": "arm_reach", "goal": "reach", "target": [0.5, 0.0, 0.3], "tolerance": 0.03, "time_limit": 5.0}
@@ -382,7 +382,7 @@ def test_cli_drafts_a_menagerie_spec_with_an_agent_cli(robots, monkeypatch, tmp_
     monkeypatch.setattr(complete_module, "complete_text", fake)
     argv = ["walk", "--rig", GO2["rig"], "--drafter", "claude", "--model", "m1", "--yes", "--out", "go2.json"]
     assert run(argv, monkeypatch, tmp_path) == 0
-    assert seen == [("claude", "m1", 60.0)] * 2
+    assert seen == [("claude", "m1", DRAFT_TIMEOUT_S)] * 2
     assert "drafted by: llm" in capsys.readouterr().out
     assert cli.main(["spec", "check", "go2.json"]) == 0
     assert "Unitree Go2" in capsys.readouterr().out

@@ -195,7 +195,7 @@ def _draft_completer(args: argparse.Namespace):
     """(system, user) -> reply for `spec draft`, or None for the keyword drafter. Raises DraftError."""
     from robocoder.agents import complete, make_agent
     from robocoder.agents.http_llm import HttpLlmAgent
-    from robocoder.specdraft import DEFAULT_MODELS, DRAFT_MAX_TOKENS, KEY_ENV, DraftError, pick_provider
+    from robocoder.specdraft import DEFAULT_MODELS, DRAFT_MAX_TOKENS, DRAFT_TIMEOUT_S, KEY_ENV, DraftError, pick_provider
 
     name = args.drafter
     if args.offline or name == "keywords":
@@ -216,7 +216,7 @@ def _draft_completer(args: argparse.Namespace):
             agent = make_agent(name, args.model or "default")
         except KeyError as exc:
             raise DraftError(exc.args[0]) from None
-    return lambda system, user: complete.complete_text(agent, system, user, timeout=60.0)
+    return lambda system, user: complete.complete_text(agent, system, user, timeout=DRAFT_TIMEOUT_S)
 
 
 def cmd_spec_draft(args: argparse.Namespace) -> int:

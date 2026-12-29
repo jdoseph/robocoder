@@ -91,7 +91,7 @@ The LLM **never** writes MJCF XML or Python `check()` code. It outputs one JSON 
   - Offline fallback: `draft_with_keywords()` maps goal keywords (`hover`, `stand`, `walk`/`move`, `grasp`/`lift`, `reach`, `push`, explicit `(x, y, z)`, tolerance, time) for all 5 Menagerie robots—used for keyless try-out and deterministic tests.
 
 ### Bounded validate / repair loop
-1. Cap user goal at `1,000` chars; `MAX_REPAIRS = 2` (at most **3** model calls total, `60 s` timeout per call).
+1. Cap user goal at `1,000` chars; `MAX_REPAIRS = 2` (at most **3** model calls total, `180 s` timeout per call).
 2. On each reply: `_extract_json` -> `CustomTaskSpec.from_json` -> manifest license check -> `compile_task` -> MuJoCo load + finite initial-state check (`np.all(np.isfinite(qpos))` and `qvel`) -> `validate_gate` (do-nothing rollout).
 3. On `SpecError`, append **only** the deterministic, redacted error message (capped at 300 chars) to the next repair prompt; a reply for another rig than the requested one is a `SpecError` too.
 4. After 3 failed attempts, raise `DraftError` with the final structured reason; nothing is registered or saved.

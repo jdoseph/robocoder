@@ -62,10 +62,7 @@ def complete_text(agent: object, system: str, user: str, timeout: float = 60.0) 
     if isinstance(agent, HttpLlmAgent):
         agent = copy.copy(agent)  # same key and transport; only this call gets the timeout
         agent._timeout = timeout
-        reply = redact(agent.complete(system, user), agent.secrets)
-        if not reply.strip():
-            raise RuntimeError(f"{agent.name} gave no text reply")
-        return reply
+        return redact(agent.complete(system, user), agent.secrets)
     if isinstance(agent, ClaudeAgent):
         # --allowedTools "" only pre-approves nothing; --tools "" and --strict-mcp-config are what remove the tools.
         # The user text goes through stdin: as an argument, text starting with "-" would be read as a flag.

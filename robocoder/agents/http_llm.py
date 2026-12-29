@@ -192,16 +192,24 @@ class HttpLlmAgent:
         return status, raw
 
     def complete(self, system: str, user: str) -> str:
-        """One plain text completion (no files). Raises RuntimeError with the key redacted on any failure."""
+        """One plain text completion (no files). Raises RuntimeError with the key redacted on any failure, an empty or cut reply included."""
         try:
             url, headers, body = self._request(user, system)
             status, raw = self._send(url, headers, body)
             text = raw.decode("utf-8", errors="replace")
             if status != 200:
                 raise RuntimeError(f"HTTP {status}: {redact(text, self.secrets)[:300]}")  # redact first: a cut key matches nothing
-            return self._parse(json.loads(text))[0]
+            data = json.loads(text)
+            reply = self._parse(data)[0]
+            stop, other, thought = self._stop(data)
         except Exception as exc:
             raise RuntimeError(redact(f"{type(exc).__name__}: {exc}", self.secrets)) from None
+        if not reply.strip():
+            why = why_no_controller(reply, stop, self._max_tokens, other, thought)
+            raise RuntimeError(redact(f"{self.name} gave no text reply: {why}", self.secrets))
+        if (stop or "").lower() in LIMIT_STOPS:
+            raise RuntimeError(f"{self.name} gave no complete reply: it was cut at the {self._max_tokens}-token limit (stop reason: {stop})")
+        return reply
 
     def write_controller(self, workdir: Path, prompt: str) -> AgentCallResult:
         log_path = workdir / "agent.log"

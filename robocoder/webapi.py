@@ -51,7 +51,7 @@ from robocoder.menagerie import ROOT_ENV, MenagerieError, MenagerieStore
 from robocoder.redact import redact, redact_bytes, redact_obj
 from robocoder.runs import MODEL_RE
 from robocoder.spec import GATE_SEEDS, MENAGERIE_PREFIX, CustomTaskSpec, SpecError, _menagerie_robot, render_english, spec_hash, validate_gate
-from robocoder.specdraft import DEFAULT_MODELS, DRAFT_MAX_TOKENS, KEY_ENV, DraftError, draft
+from robocoder.specdraft import DEFAULT_MODELS, DRAFT_MAX_TOKENS, DRAFT_TIMEOUT_S, KEY_ENV, DraftError, draft
 from robocoder.specpreview import PREVIEWS, PreviewError, Stopped, render_preview
 from robocoder.submissions import merge_verdicts, parse_verdicts_index, verdicts_index_text
 from robocoder.tasks import TASKS, ladder
@@ -842,7 +842,7 @@ def spec_draft_response(payload: dict[str, Any], keys: list[str], transport: Tra
             NATIVE_WORK.pause()
             _SPEC_CHECK_LOCK.release()  # held by the `with` below for the gate; do not hold it while the model answers
             try:
-                reply = complete_text(agent, system, user, timeout=60.0)
+                reply = complete_text(agent, system, user, timeout=DRAFT_TIMEOUT_S)
                 refuse_key(reply, "model's reply")
                 return reply
             finally:
