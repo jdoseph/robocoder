@@ -64,6 +64,13 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       expect(errs).toEqual([]);
     });
 
+    test("a job with room for one attempt says attempt, not attempts (#102)", async ({ page }) => {
+      await fakeApi(page, [job("a", { status: "queued", position: 1, max_attempts: 1 }), job("b", { max_attempts: 1, summary: { solved: true, attempts_used: 1, stopped_reason: "solved" } })]);
+      await page.goto(PAGE);
+      await expect(items(page).nth(0).locator(".job-sub")).toHaveText(/, up to 1 attempt$/);
+      await expect(items(page).nth(1).locator(".job-sub")).toHaveText(/, 1 of 1 attempt$/);
+    });
+
     test("a finished job of several trials says how many were solved when only some were", async ({ page }) => {
       const errs = watch(page, null);
       const row = (solved, trial) => ({ task: "cartpole_balance", trial, solved, attempts_used: 1, stopped_reason: solved ? null : "max_attempts" });

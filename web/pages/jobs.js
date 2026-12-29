@@ -50,7 +50,7 @@ function row(job) {
   const trials = Number.isInteger(job.trials) && job.trials > 0 ? job.trials : 1;
   const runs = tasks.length * trials, max = runs * job.max_attempts; // max_attempts is per trial, attempts_used is over all of them
   const size = runs === 1 ? "" : `${count(tasks.length, "task")}, ${count(trials, "trial")}${tasks.length > 1 ? " each" : ""}, `;
-  const attempts = size + (isDone(job) && Number.isInteger(used) ? `${used} of ${max} attempts` : `up to ${max} attempts`);
+  const attempts = size + (isDone(job) && Number.isInteger(used) ? `${used} of ${count(max, "attempt")}` : `up to ${count(max, "attempt")}`);
   return el("li", {}, el("a", { href: `#/job/${job.run_id}` },
     el("span", { class: "job-task" }, tasksName(tasks)), " ",
     el("span", { class: "job-status", "data-look": look(job) }, statusText(job)), " ",

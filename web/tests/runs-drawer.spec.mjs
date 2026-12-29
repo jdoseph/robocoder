@@ -1,14 +1,14 @@
 import { test, expect } from "@playwright/test";
 
 const url = (hash) => `/web/index.html?data=${encodeURIComponent("/web/fixtures/workbench.json")}#${hash}`;
-// The Runs button is in the static page; it works once the first render is done, which ends by focusing the heading.
+// The Run list button is in the static page; it works once the first render is done, which ends by focusing the heading.
 const load = async (page, hash) => {
   await page.goto(url(hash));
   await expect(page.locator("#runcard h1")).toBeFocused();
 };
 const inertCount = (page) => page.locator("[inert]").count();
 
-// What is painted on top at each point of a grid over the viewport: "drawer", "bar" (the header row with the Runs button) or the stray element.
+// What is painted on top at each point of a grid over the viewport: "drawer", "bar" (the header row with the Run list button) or the stray element.
 // inert elements are skipped by elementFromPoint though they are still painted, so inert is lifted while probing.
 const strays = (page) => page.evaluate(() => {
   const inert = [...document.querySelectorAll("[inert]")];

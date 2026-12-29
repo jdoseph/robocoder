@@ -13,4 +13,17 @@ test.describe("workbench at phone width", () => {
     expect(m.ox).toBe("auto");
     expect(m.sw).toBeGreaterThan(m.cw); // the table really scrolls inside its box (#102)
   });
+  test("the header names the run list button and the Runs tab differently (#102)", async ({ page }) => {
+    await page.goto(`/web/index.html?data=${encodeURIComponent("/web/fixtures/workbench.json")}#/`);
+    const top = page.locator("#top");
+    await expect(top.getByRole("button", { name: "Run list", exact: true })).toBeVisible();
+    await expect(top.getByText("Runs", { exact: true })).toHaveCount(1);
+    await expect(top.getByRole("link", { name: "Runs", exact: true })).toBeVisible();
+  });
+  for (const [data, run, words] of [["cost-per-success", "costed-1", "1 attempt"], ["index", "fixture-claude-cartpole", "2 attempts"]]) {
+    test(`the run view of ${run} reads "${words}" (#102)`, async ({ page }) => {
+      await page.goto(`/web/index.html?data=${encodeURIComponent(`/web/fixtures/${data}.json`)}#/details/run/${run}`);
+      await expect(page.locator("#app p.muted.num").first()).toContainText(`· ${words} ·`);
+    });
+  }
 });

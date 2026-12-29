@@ -42,7 +42,7 @@ test("keyboard: Tab goes from Runs to Jobs, Enter opens it and focus moves to th
 });
 
 for (const width of [390, 320]) {
-  test(`${width}px: the nav is one row inside the page, under the Runs button`, async ({ page }) => {
+  test(`${width}px: the nav is one row inside the page, under the Run list button`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
     await page.goto(at("#/jobs"));
     await expect(current(page)).toHaveText(["Jobs"]);
