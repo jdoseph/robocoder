@@ -170,6 +170,55 @@ def test_ctrl_c_on_robocoder_serve_during_a_spec_check():
     assert "serve POST /api/spec/check 200" in err  # the exit waited for the check
 
 
+def test_ctrl_c_while_a_request_is_handed_to_its_thread_does_not_close_its_connection():
+    """#136: KeyboardInterrupt inside process_request() makes socketserver shut down the socket that the new thread replies on."""
+    code = """
+import signal, threading, time
+from robocoder import cli, serve, webapi
+real_gate, real_process, simulating = webapi.validate_gate, serve._Server.process_request, threading.Event()
+
+def gate(spec):
+    simulating.set()
+    while not webapi.NATIVE_WORK._closed:  # the reply is written after the main thread has left the server loop
+        time.sleep(0.01)
+    return real_gate(spec)
+
+def process_request(self, request, address):
+    real_process(self, request, address)
+    if checking.is_set():
+        assert simulating.wait(60)
+        signal.raise_signal(signal.SIGINT)
+
+checking, real_json = threading.Event(), serve._Handler._json
+
+def reply(self, status, payload):
+    if self.path == "/api/session":
+        checking.set()  # the next connection is the spec check
+    return real_json(self, status, payload)
+
+webapi.validate_gate, serve._Server.process_request, serve._Handler._json = gate, process_request, reply
+raise SystemExit(cli.main(["serve", "--port", "0"]))
+"""
+    p = subprocess.Popen([sys.executable, "-c", code], cwd=REPO, text=True,
+                         env={**os.environ, "PYTHONPATH": str(REPO)}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        base = re.search(r"http://[^/]+", p.stdout.readline())[0]
+        csrf = json.load(urllib.request.urlopen(base + "/api/session"))["csrf"]
+        request = urllib.request.Request(base + "/api/spec/check", data=json.dumps({"spec": ARM_GOOD}).encode(), headers={
+            "Content-Type": "application/json", "Origin": base, "X-CSRF-Token": csrf})
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                reply = json.load(response)
+        except OSError as exc:
+            reply = exc
+        _, err = p.communicate(timeout=60)
+    finally:
+        p.kill()
+    assert "Traceback" not in err, err
+    assert p.returncode == 0 and "serve POST /api/spec/check 200" in err
+    assert isinstance(reply, dict) and reply["valid"] is True, reply
+
+
 def test_the_wait_is_bounded_and_new_work_is_refused():
     work = webapi.NativeWork()
     work.check()

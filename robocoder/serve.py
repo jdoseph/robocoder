@@ -24,6 +24,7 @@ POST /api/submissions/verdicts merges a checked verdicts index into results/verd
 from __future__ import annotations
 
 import errno
+import functools
 import hmac
 import ipaddress
 import json
@@ -33,9 +34,11 @@ import select
 import socket
 import secrets
 import shutil
+import signal
 import stat
 import sys
 import tempfile
+import threading
 from email import errors as _eerr
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -92,11 +95,21 @@ class _Server(ThreadingHTTPServer):
         self.allow_non_loopback = False
         self.use_env_keys = False
         self.manager = None
+        self.interrupted = False
         self.set_hosts(hosts)
 
     def set_hosts(self, hosts: set[str]) -> None:
         self.allowed_hosts = hosts
         self.allowed_origins = {f"http://{h}" for h in hosts}
+
+    def interrupt(self, signum, frame) -> None:
+        """SIGINT handler: stop the loop between two requests. KeyboardInterrupt inside process_request() would make socketserver
+        shut down a connection that its handler thread is about to reply on (#136)."""
+        self.interrupted = True
+
+    def service_actions(self) -> None:  # serve_forever() calls it after every request, and at least every 0.5 s
+        if self.interrupted:
+            raise KeyboardInterrupt
 
     def host_ok(self, value: str) -> bool:
         """Exact allowlist. With allow_non_loopback any IP-literal Host on our port is also fine: IP literals cannot be
@@ -153,6 +166,17 @@ def _clean(text: str) -> str:
     return "".join(c if c.isprintable() else "?" for c in text)[:200]
 
 
+def _client_may_leave(write):
+    """For the methods that write a reply: a connection that the client closed meanwhile ends the request, without a traceback."""
+    @functools.wraps(write)
+    def reply(self, *args, **kwargs):
+        try:
+            write(self, *args, **kwargs)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+    return reply
+
+
 class _Handler(BaseHTTPRequestHandler):
     server_version = "robocoder"
     sys_version = ""
@@ -205,11 +229,14 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
 
-    def _json(self, status: int, payload: dict) -> None:
-        body = json.dumps(payload).encode()
-        self._headers(status, "application/json", len(body))
+    @_client_may_leave
+    def _send(self, status: int, ctype: str, body: bytes, extra: dict | None = None) -> None:
+        self._headers(status, ctype, len(body), extra)
         if self.command != "HEAD":
             self.wfile.write(body)
+
+    def _json(self, status: int, payload: dict) -> None:
+        self._send(status, "application/json", json.dumps(payload).encode())
 
     def send_error(self, code, message=None, explain=None):
         self.close_connection = True
@@ -334,10 +361,7 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._fail(500)
                 if data is None:
                     return self._fail(404)
-                self._headers(200, TYPES[Path(m.group(2)).suffix], len(data))
-                if self.command != "HEAD":
-                    self.wfile.write(data)
-                return
+                return self._send(200, TYPES[Path(m.group(2)).suffix], data)
             return self._fail(404)
         if self.command != "POST":
             return self._fail(405)
@@ -473,7 +497,7 @@ class _Handler(BaseHTTPRequestHandler):
         tokens = self.headers.get_all("X-Cancel-Token") or []
         if run is None or len(tokens) != 1 or not self.server.manager.cancel(run, tokens[0]):
             return self._fail(404 if run is None else 403)
-        self._headers(204, "text/plain", 0)
+        self._send(204, "text/plain", b"")
 
     def _publish_verdicts(self, body: bytes) -> None:
         from robocoder import webapi
@@ -504,6 +528,7 @@ class _Handler(BaseHTTPRequestHandler):
             except OSError:
                 self.close_connection = True  # client went away
 
+    @_client_may_leave
     def _events(self, run) -> None:
         """Server-sent events; Last-Event-ID replays what the bounded buffer still holds. Closes after run_finished."""
         raw = self.headers.get("Last-Event-ID", "")
@@ -564,7 +589,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _static(self, raw_url: str) -> None:
         if raw_url.split("?", 1)[0] == "/":
-            self._headers(302, "text/plain", 0, {"Location": "/web/index.html"})
+            self._send(302, "text/plain", b"", {"Location": "/web/index.html"})
             return
         try:
             target = self._resolve(raw_url)
@@ -580,6 +605,7 @@ class _Handler(BaseHTTPRequestHandler):
             ctype = "text/plain; charset=utf-8"  # only web/ may run script on our origin
         self._file(fh, size, ctype)
 
+    @_client_may_leave
     def _file(self, fh, size: int, ctype: str) -> None:
         """Send and close `fh`. One byte range is honoured, since a browser cannot seek in a video without it; any other Range gets it all."""
         m = re.fullmatch(r"bytes=([0-9]{1,15})-([0-9]{0,15})", self.headers.get("Range", ""))
@@ -614,11 +640,15 @@ def serve(host: str = "127.0.0.1", port: int = 8000, allow_non_loopback: bool = 
     if host not in LOOPBACK:
         print(f"WARNING: bound to {host}; anyone who can reach it can read results and start runs with your key", file=sys.stderr)
     shown = "[::1]" if host == "::1" else "127.0.0.1" if host in ("localhost", "0.0.0.0") else host
+    if threading.current_thread() is threading.main_thread() and signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+        signal.signal(signal.SIGINT, server.interrupt)  # left alone: a SIGINT that is ignored, as in a background job
     print(f"robocoder serve: http://{shown}:{actual}/web/index.html (Ctrl-C to stop)", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        if signal.getsignal(signal.SIGINT) == server.interrupt:
+            signal.signal(signal.SIGINT, signal.default_int_handler)
         server.server_close()
     return 0
