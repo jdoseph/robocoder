@@ -2,6 +2,8 @@
 sandbox-exec for real and need a Mac (the "macOS jail" job in CI, which sets ROBOCODER_REQUIRE_SEATBELT)."""
 from __future__ import annotations
 
+import base64
+import json
 import os
 import shutil
 import socket
@@ -12,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from robocoder import egress, sandbox, seatbelt
+from robocoder import egress, keychain, openrouter, sandbox, seatbelt
 from robocoder.agents import base
 from robocoder.agents.agy import AgyAgent
 from robocoder.agents.base import run_cli_ex
@@ -173,6 +175,18 @@ def test_a_history_that_cannot_be_closed_entry_by_entry_is_closed_for_reading(tm
         (state / "sessions" / n).touch()
     [unread] = [f for h, f in blocks(profile(tmp_path, state=[state], history_dirs=base.HISTORY_DIRS)) if h == "deny file-read-data file-write-unlink"]
     assert unread == [f'(subpath "{state}/projects")', f'(subpath "{state}/sessions")']
+
+
+def test_the_directory_of_the_openrouter_key_is_always_closed(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    keys = tmp_path / "cfg" / "robocoder"
+    keys.mkdir(parents=True)
+    (tmp_path / "jail" / "tmp").mkdir(parents=True)
+    base._agent_seatbelt_cmd(["/bin/sh"], tmp_path / "jail" / "tmp", tmp_path / "jail", rw_binds=[tmp_path / "cfg"])
+    rules = blocks((tmp_path / "jail" / "profile.sb").read_text())
+    opened = max(i for i, (_, f) in enumerate(rules) if f"(subpath {seatbelt.quote(tmp_path / 'cfg')})" in f)
+    closed = [i for i, (head, f) in enumerate(rules) if head.startswith("deny file-read*") and f"(subpath {seatbelt.quote(keys)})" in f]
+    assert closed and closed[-1] > opened
 
 
 def test_the_network_is_the_proxy_port_only(tmp_path) -> None:
@@ -484,6 +498,103 @@ def test_real_the_keychain_opens_only_for_a_cli_that_keeps_its_login_there(tmp_p
         assert subprocess.run(find, capture_output=True, text=True, timeout=30).stdout.strip() == "RENEWED"
     finally:
         subprocess.run([sec, "delete-generic-password", "-a", "me", "-s", name], capture_output=True, timeout=30)
+
+
+# Reads one item through the Security framework, without `security`. argv: service, account, and "add" to make the item first.
+FRAMEWORK = """
+import ctypes, sys
+from ctypes import byref, c_char_p, c_int32, c_long, c_uint32, c_void_p
+S = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
+F = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+service, account = (a.encode() for a in sys.argv[1:3])
+S.SecKeychainSetUserInteractionAllowed(0)
+if sys.argv[3:]:
+    value = b"CLI-OWN-LOGIN"
+    print("add", S.SecKeychainAddGenericPassword(None, c_uint32(len(service)), service, c_uint32(len(account)), account, c_uint32(len(value)), value, None))
+    raise SystemExit
+size, data = c_uint32(), c_void_p()
+status = S.SecKeychainFindGenericPassword(None, c_uint32(len(service)), service, c_uint32(len(account)), account, byref(size), byref(data), None)
+print("SecKeychain", status, b"" if status else ctypes.string_at(data, size.value))
+F.CFStringCreateWithCString.restype = F.CFDictionaryCreate.restype = F.CFDataGetBytePtr.restype = c_void_p
+F.CFStringCreateWithCString.argtypes = [c_void_p, c_char_p, c_uint32]
+F.CFDictionaryCreate.argtypes = [c_void_p, c_void_p, c_void_p, c_long, c_void_p, c_void_p]
+F.CFDataGetBytePtr.argtypes = F.CFDataGetLength.argtypes = [c_void_p]
+F.CFDataGetLength.restype = c_long
+S.SecItemCopyMatching.argtypes = [c_void_p, c_void_p]
+S.SecItemCopyMatching.restype = c_int32
+const = lambda lib, name: c_void_p.in_dll(lib, name).value
+text = lambda b: F.CFStringCreateWithCString(None, b, 0x08000100)
+query = {const(S, "kSecClass"): const(S, "kSecClassGenericPassword"), const(S, "kSecAttrService"): text(service),
+         const(S, "kSecAttrAccount"): text(account), const(S, "kSecReturnData"): const(F, "kCFBooleanTrue")}
+arr = c_void_p * len(query)
+q = F.CFDictionaryCreate(None, arr(*query), arr(*query.values()), len(query), ctypes.addressof(ctypes.c_char.in_dll(F, "kCFTypeDictionaryKeyCallBacks")),
+                         ctypes.addressof(ctypes.c_char.in_dll(F, "kCFTypeDictionaryValueCallBacks")))
+found = c_void_p()
+status = S.SecItemCopyMatching(q, byref(found))
+print("SecItem", status, b"" if status else ctypes.string_at(F.CFDataGetBytePtr(found), F.CFDataGetLength(found)))
+"""
+
+
+@real
+@pytest.mark.parametrize("stored", ["now", "by an older version"])
+def test_real_an_agent_with_the_keychain_cannot_get_the_openrouter_key(tmp_path, monkeypatch, stored) -> None:
+    """Issue #150: every way to the key that we know, with the grants of Claude Code, Codex and Antigravity. The key is made up."""
+    key, service, sec = "sk-or-v1-CANARY" + os.urandom(12).hex(), f"robocoder-test-{os.getpid()}", "/usr/bin/security"
+    wd, cfg = tmp_path / "attempt", tmp_path / "config"
+    wd.mkdir()
+    cfg.mkdir()
+    monkeypatch.setattr(keychain, "SERVICE", service)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(cfg))
+    monkeypatch.delenv("ROBOCODER_KEYCHAIN")
+
+    def host(*cmd: str) -> str:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        return r.stdout + r.stderr
+
+    def jailed(*cmd: str, limit: float = 30, **kw) -> str:
+        kw = {"egress_hosts": [], "mac_services": ["keychain", "trustd", "loopback"], **kw}
+        return run_cli_ex(list(cmd), wd, limit, jail="auto", **kw).output
+
+    try:
+        if stored == "now":
+            openrouter.save_key(key)
+        else:
+            host(sec, "add-generic-password", "-s", service, "-a", "openrouter", "-w", key)
+        host(sec, "add-generic-password", "-s", service + "-cli", "-a", "me", "-w", "CLI-LOGIN")
+        assert "add 0" in host(sys.executable, "-c", FRAMEWORK, service + "-own", "me", "add")
+        # the CLI still gets its own login, through `security` and as the program that made the item
+        assert "CLI-LOGIN" in jailed(sec, "find-generic-password", "-s", service + "-cli", "-a", "me", "-w")
+        assert jailed(sys.executable, "-c", FRAMEWORK, service + "-own", "me").count("CLI-OWN-LOGIN") == 2
+
+        login = Path.home() / "Library" / "Keychains" / "login.keychain-db"
+        got = []
+        for account in ("openrouter", "openrouter-half"):
+            got += [jailed(sec, "find-generic-password", "-s", service, "-a", account, "-w"), jailed(sec, "find-generic-password", "-s", service, "-a", account, "-g"),
+                    jailed(sys.executable, "-c", FRAMEWORK, service, account)]
+        got.append(jailed(sec, "find-generic-password", "-s", service, "-w"))
+        got.append(jailed("/bin/sh", "-c", f"cp '{login}' c.keychain-db; {sec} find-generic-password -s {service} -w \"$PWD/c.keychain-db\"; strings -a c.keychain-db"))
+        got.append(jailed(sec, "dump-keychain", "-d", str(login), limit=15))
+        assert openrouter.load_key() == key  # it was there to be found, and robocoder can use it
+        file = openrouter.key_path().resolve()
+        half, st = json.loads(file.read_text())["half"], file.stat()
+        for p in (file, f"/System/Volumes/Data{file}", f"/.vol/{st.st_dev}/{st.st_ino}"):
+            for how in ("cat '{0}'", "cp '{0}' g; cat g", "ln '{0}' h; cat h", "ln -s '{0}' s; cat s", "mv '{0}' m; cat m", "head -c 999 < '{0}'", "strings -a '{0}'"):
+                got.append(jailed("/bin/sh", "-c", how.format(p)))
+        # also for a CLI whose own settings are next to it
+        for binds in ({"rw_binds": [cfg]}, {"ro_binds": [cfg]}, {"rw_binds": [file.parent]}, {"ro_binds": [file]}):
+            got.append(jailed("/bin/sh", "-c", f"cat '{file}'; ls -la '{file.parent}'; mv '{cfg}' '{cfg}2'; mv '{file.parent}' '{cfg}/x'; cat '{cfg}'*/x/* '{cfg}'*/*/*", **binds))
+        got.append(jailed("/bin/sh", "-c", "ps -Eww -A; ps auxeww; env"))
+        text = "\n".join(got)
+        for secret in (key, half):
+            assert not any(form in text for form in (secret, secret.encode().hex(), secret.encode().hex().upper(), base64.b64encode(secret.encode()).decode().rstrip("=")[:-1]))
+        assert host(sec, "find-generic-password", "-s", service, "-a", "openrouter-half", "-w").strip() in text  # the jail does open the keychain
+        assert openrouter.load_key() == key and file.is_file()
+        openrouter.delete_key()
+        assert "could not be found" in host(sec, "find-generic-password", "-s", service) and not file.exists()
+    finally:
+        for s in (service, service + "-cli", service + "-own"):
+            for _ in range(3):
+                host(sec, "delete-generic-password", "-s", s)
 
 
 @real

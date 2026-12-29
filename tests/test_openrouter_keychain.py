@@ -1,8 +1,11 @@
-"""The OpenRouter key in the OS keychain: saving, moving an older key file, Disconnect, and the audit that the key never gets out.
+"""The OpenRouter key in two halves, one in the OS keychain and one in a private file: saving, moving what older versions kept,
+Disconnect, and the audit that the key never gets out. What a real macOS jail can read of it is tested in test_seatbelt.py.
 
 No real keychain is used: Linux gets a stand-in for the `keyring` package, macOS a stand-in for the `security` program."""
 from __future__ import annotations
 
+import base64
+import fcntl
 import json
 import os
 import subprocess
@@ -14,6 +17,7 @@ import types
 import pytest
 
 from robocoder import keychain, openrouter
+from robocoder.agents import base
 from tests.fake_llm import FakeTransport
 from tests.test_openrouter_connect import KEY, RUN, Exchange, callback, config, connect, connected, mk  # noqa: F401
 from tests.test_serve import post, req
@@ -50,10 +54,25 @@ json.dump(items, open(store, "w"))
 
 
 class Chain:
-    """What a test sees of a stand-in keychain."""
+    """What a test sees of a stand-in keychain: `items()` is {"service/account": value}. read() and put() are the item of older
+    versions, which holds the whole key."""
 
-    def __init__(self, kept_in, read, put, lock):
-        self.kept_in, self.read, self.put, self.lock = kept_in, read, put, lock
+    def __init__(self, kept_in, items, put, lock):
+        self.kept_in, self.items, self.put, self.lock = kept_in, items, put, lock
+
+    def read(self):
+        return self.items().get("robocoder/openrouter")
+
+
+def assert_split(chain, config, key):  # noqa: F811
+    """The key is stored, and neither the keychain nor the file alone has it."""
+    assert openrouter.load_key() == key and openrouter.kept_in() == chain.kept_in
+    half = json.loads(config.read_text())
+    assert list(half) == ["half"] and os.stat(config).st_mode & 0o777 == 0o600
+    assert list(chain.items()) == ["robocoder/openrouter-half"]
+    for part in (half["half"], *chain.items().values()):
+        raw = base64.b64decode(part, validate=True)
+        assert len(raw) == len(key) and key not in part and key.encode() not in raw
 
 
 def linux(monkeypatch) -> Chain:
@@ -90,7 +109,7 @@ def linux(monkeypatch) -> Chain:
     for name, module in (("secretstorage", storage), ("keyring", package), ("keyring.backends", backends), ("keyring.backends.SecretService", service)):
         monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.setattr(keychain, "PLATFORM", "linux")
-    return Chain("secret_service", lambda: items.get(("robocoder", "openrouter")),
+    return Chain("secret_service", lambda: {"/".join(k): v for k, v in items.items()},
                  lambda key: items.__setitem__(("robocoder", "openrouter"), key), lambda on=True: state.update(locked=on))
 
 
@@ -103,7 +122,7 @@ def macos(monkeypatch, tmp_path) -> Chain:
     monkeypatch.setattr(keychain, "PLATFORM", "darwin")
     monkeypatch.setattr(keychain, "SECURITY", str(tool))
     store = here / "store.json"
-    return Chain("macos_keychain", lambda: (json.loads(store.read_text()) if store.exists() else {}).get("robocoder/openrouter"),
+    return Chain("macos_keychain", lambda: json.loads(store.read_text()) if store.exists() else {},
                  lambda key: store.write_text(json.dumps({"robocoder/openrouter": key})),
                  lambda on=True: (here / "locked").touch() if on else (here / "locked").unlink())
 
@@ -120,12 +139,12 @@ def write_file(path, key=OLD):
     path.chmod(0o600)
 
 
-def test_connect_saves_to_the_keychain_only_and_the_key_never_gets_out(mk, chain, config, tmp_path, capfd):  # noqa: F811
+def test_connect_splits_the_key_and_the_key_never_gets_out(mk, chain, config, tmp_path, capfd):  # noqa: F811
     srv = mk()
     _, q = connect(srv)
     status, headers, body = callback(srv, f"code=a&state={q['state']}")
     assert (status, body) == (302, b"") and headers["location"].endswith("openrouter=connected")
-    assert chain.read() == KEY and not config.exists()
+    assert_split(chain, config, KEY)
     assert connected(srv) == {"available": True, "connected": True, "kept_in": chain.kept_in}
     for path in ("/api/session", "/api/agents", "/api/health"):
         assert KEY.encode() not in req(srv, "GET", path)[2]
@@ -133,11 +152,12 @@ def test_connect_saves_to_the_keychain_only_and_the_key_never_gets_out(mk, chain
     assert KEY not in out.out + out.err + str(headers)
     argv = tmp_path / "mac" / "argv"
     if argv.exists():  # any program of this computer can read a command line
-        assert KEY not in argv.read_text() and KEY.encode().hex() not in argv.read_text()
+        said = argv.read_text()
+        assert not any(v in said or v.encode().hex() in said for v in (KEY, *chain.items().values()))
 
 
-def test_a_run_uses_the_key_of_the_keychain(mk, chain, config):  # noqa: F811
-    chain.put(KEY)
+def test_a_run_uses_the_stored_key(mk, chain, config):  # noqa: F811
+    openrouter.save_key(KEY)
     llm = FakeTransport()
     srv = mk(Exchange(llm=llm))
     status, d = start_run(srv, body=RUN, key=None)
@@ -146,21 +166,106 @@ def test_a_run_uses_the_key_of_the_keychain(mk, chain, config):  # noqa: F811
     assert llm.seen_headers[0]["Authorization"] == f"Bearer {KEY}"
 
 
-def test_a_server_start_moves_an_older_key_file_to_the_keychain(mk, chain, config):  # noqa: F811
+def test_a_server_start_splits_an_older_key_file(mk, chain, config):  # noqa: F811
     chain.put(KEY)  # the file is newer: it was written while there was no keychain
     write_file(config)
     srv = mk()
     srv.key_move.join(20)
     assert connected(srv) == {"available": True, "connected": True, "kept_in": chain.kept_in}
-    assert chain.read() == OLD and not config.exists() and openrouter.load_key() == OLD
+    assert_split(chain, config, OLD)
+
+
+def test_a_server_start_splits_a_key_that_is_whole_in_the_keychain(mk, chain, config):  # noqa: F811
+    chain.put(OLD)
+    srv = mk()
+    srv.key_move.join(20)
+    assert connected(srv) == {"available": True, "connected": True, "kept_in": chain.kept_in}
+    assert_split(chain, config, OLD)
+
+
+def test_a_whole_key_left_beside_the_halves_is_deleted(chain, config):  # noqa: F811
+    """An earlier move stopped before its last step."""
+    openrouter.save_key(KEY)
+    chain.put(OLD)
+    openrouter.move_file()
+    assert_split(chain, config, KEY)
+
+
+def test_halves_that_do_not_fit_are_no_key(chain, config):  # noqa: F811
+    openrouter.save_key(KEY)
+    first = config.read_text()
+    openrouter.save_key(KEY)
+    assert config.read_text() != first  # a new random half every time
+    config.write_text(first)
+    assert openrouter.load_key() == ""
+    for text in ('{"half": 1}', '{"half": "%"}', '{"half": "AAAA"}', '{"half": ""}', "[]"):
+        config.write_text(text)
+        assert openrouter.load_key() == ""
+
+
+def test_two_programs_do_not_move_the_key_at_the_same_time(chain, config):  # noqa: F811
+    chain.put(KEY)
+    config.parent.mkdir(parents=True)
+    fd = os.open(config.parent, os.O_RDONLY)
+    fcntl.flock(fd, fcntl.LOCK_EX)  # as another robocoder does
+    move = threading.Thread(target=openrouter.move_file)
+    move.start()
+    move.join(1)
+    assert move.is_alive() and chain.read() == KEY and not config.exists()
+    os.close(fd)
+    move.join(20)
+    assert_split(chain, config, KEY)
+
+
+# ---- before an agent starts in a jail that can reach the keychain
+
+def agent(monkeypatch, tmp_path, chain, jail=None):  # noqa: F811
+    """Runs a CLI that prints the keychain, in a jail that lets it."""
+    jail = jail or ("seatbelt" if chain.kept_in == "macos_keychain" else "bwrap")
+    seen = []
+
+    def spawn(*a, **kw):
+        seen.append(dict(chain.items()))
+        return ["/bin/echo", *chain.items().values()]
+    monkeypatch.setattr(base, "resolve_jail_mode", lambda mode: jail)
+    monkeypatch.setattr(base, "_agent_seatbelt_cmd", spawn)
+    monkeypatch.setattr(base, "_agent_bwrap_cmd", spawn)
+    return base.run_cli_ex(["x"], tmp_path, 20, egress_hosts=None, mac_services=["keychain"]), seen
+
+
+def test_an_agent_never_starts_beside_a_whole_key(chain, config, monkeypatch, tmp_path):  # noqa: F811
+    """`robocoder run` after an update, with no server start in between."""
+    chain.put(KEY)
+    run, seen = agent(monkeypatch, tmp_path, chain)
+    assert run.ok and seen and KEY not in run.output and KEY not in str(seen)
+    assert_split(chain, config, KEY)
+
+
+def test_an_agent_is_refused_while_the_whole_key_cannot_be_moved(chain, config, monkeypatch, tmp_path):  # noqa: F811
+    from robocoder.agents.claude import ClaudeAgent
+    from robocoder.explain import explain_agent_error
+
+    chain.put(KEY)
+    chain.lock()
+    run, seen = agent(monkeypatch, tmp_path, chain)
+    assert not run.ok and not seen and "keychain" in run.output and "Disconnect" in run.output and KEY not in run.output
+    cause = explain_agent_error(ClaudeAgent(), "agent_failed", run.failure, run.output)
+    assert cause["stage"] == "before_model" and "OpenRouter key" in cause["headline"] and "Disconnect" in cause["fix"]
 
 
 def test_the_file_stays_until_the_keychain_gives_the_key_back(chain, config, monkeypatch):  # noqa: F811
     write_file(config)
-    monkeypatch.setattr(keychain.find().__class__, "set", lambda self, key: None)  # says yes, keeps nothing
+    monkeypatch.setattr(keychain.find().__class__, "set", lambda self, *a: None)  # says yes, keeps nothing
     openrouter.move_file()
     assert (openrouter.load_key(), openrouter.kept_in()) == (OLD, "file")
     assert json.loads(config.read_text())["key"] == OLD
+
+
+def test_the_file_stays_whole_until_then_and_an_old_item_too(chain, config, monkeypatch):  # noqa: F811
+    chain.put(OLD)
+    monkeypatch.setattr(openrouter, "_write_file", lambda data: (_ for _ in ()).throw(OSError("disk full")))
+    openrouter.move_file()
+    assert chain.read() == OLD and openrouter.load_key() == OLD
 
 
 def test_a_locked_keychain_keeps_the_file_in_use(mk, chain, config):  # noqa: F811
@@ -172,11 +277,11 @@ def test_a_locked_keychain_keeps_the_file_in_use(mk, chain, config):  # noqa: F8
 
 
 def test_the_page_never_reads_the_key_and_does_not_wait_for_an_unlock(mk, chain, config, monkeypatch):  # noqa: F811
-    chain.put(KEY)
+    openrouter.save_key(KEY)
     srv = mk()
     srv.key_move.join(20)
     asked = threading.Event()
-    monkeypatch.setattr(keychain.find().__class__, "get", lambda self: (asked.set(), time.sleep(5)))  # the system shows its unlock dialog
+    monkeypatch.setattr(keychain.find().__class__, "get", lambda self, *a: (asked.set(), time.sleep(5)))  # the system shows its unlock dialog
     run = threading.Thread(target=openrouter.load_key)
     run.start()
     assert asked.wait(5)
@@ -199,19 +304,22 @@ def test_a_new_key_replaces_the_old_ones(chain, config):  # noqa: F811
     chain.put(OLD)
     write_file(config)
     openrouter.save_key(KEY)
-    assert chain.read() == KEY and not config.exists()
+    assert_split(chain, config, KEY)
 
 
-def test_disconnect_removes_both(mk, chain, config):  # noqa: F811
+def test_disconnect_removes_every_copy(mk, chain, config):  # noqa: F811
     srv = mk()
     srv.key_move.join(20)
     for _ in range(2):  # again: already gone is fine
         assert post(srv, path="/api/openrouter/disconnect")[0] == 200
-        assert chain.read() is None and not config.exists() and connected(srv)["connected"] is False
-        chain.put(KEY)
-        write_file(config)
+        assert chain.items() == {} and not config.exists() and connected(srv)["connected"] is False
+        openrouter.save_key(KEY)
+        chain.put(OLD)
     assert post(srv, path="/api/openrouter/disconnect")[0] == 200
-    assert chain.read() is None and not config.exists()
+    assert chain.items() == {} and not config.exists()
+    write_file(config)
+    assert post(srv, path="/api/openrouter/disconnect")[0] == 200
+    assert chain.items() == {} and not config.exists()
 
 
 def test_disconnect_says_when_the_keychain_refuses_and_still_deletes_the_file(mk, chain, config):  # noqa: F811
@@ -251,7 +359,7 @@ def test_without_a_keychain_the_private_file_is_used(monkeypatch, tmp_path, conf
     else:
         monkeypatch.setattr(keychain, "PLATFORM", "win32")
     openrouter.save_key(KEY)
-    assert (openrouter.load_key(), openrouter.kept_in()) == (KEY, "file") and fake.read() is None
+    assert (openrouter.load_key(), openrouter.kept_in()) == (KEY, "file") and fake.items() == {}
     assert os.stat(config).st_mode & 0o777 == 0o600
 
 
@@ -260,7 +368,7 @@ def test_a_key_too_long_for_the_macos_tool_is_refused_not_cut(monkeypatch, tmp_p
     chain = macos(monkeypatch, tmp_path)
     with pytest.raises(OSError):
         openrouter.save_key("k" * 3000)  # `security -i` reads lines of 4096 characters
-    assert chain.read() is None and not config.exists()
+    assert chain.items() == {} and not config.exists()
 
 
 def test_a_macos_tool_that_hangs_is_an_error_without_the_key(monkeypatch, tmp_path, config):  # noqa: F811

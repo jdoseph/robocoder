@@ -64,7 +64,7 @@ for (const width of [1440, 390]) {
   });
 }
 
-for (const [keptIn, text] of [["macos_keychain", "The key is kept in your macOS Keychain."], ["secret_service", "The key is kept in your system keyring."],
+for (const [keptIn, text] of [["macos_keychain", "The key is kept in two halves: one in your macOS Keychain, one in a file only you can read. One half alone is useless."], ["secret_service", "The key is kept in two halves: one in your system keyring, one in a file only you can read. One half alone is useless."],
   ["file", "The key is kept in a file in your config folder that only you can read."], ["<b>x</b>", "The key is kept on this computer only."]]) {
   test(`the card says where the key is kept: ${keptIn}`, async ({ page }) => {
     await open(page, { connected: true, keptIn });

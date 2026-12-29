@@ -222,3 +222,22 @@ def test_agy_help_starts_inside_agent_jail(tmp_path: Path) -> None:
     ok, _, out = run_cli(["agy", "--help"], tmp_path, timeout=30.0, jail="bwrap", ro_binds=ro_binds, rw_binds=rw_binds)
     assert ok, out
     assert "Usage of agy" in out
+
+
+@pytest.mark.parametrize("bound", ["cfg", "cfg/robocoder", "cfg/robocoder/openrouter.json", "link"])
+@pytest.mark.parametrize("kind", ["ro_binds", "rw_binds"])
+def test_the_openrouter_key_file_stays_closed_when_a_cli_gets_the_directories_above(tmp_path: Path, monkeypatch, bound: str, kind: str) -> None:
+    """Issue #150: the file is one half of the key; the other half can be in reach through the keyring."""
+    key_dir, wd = tmp_path / "cfg" / "robocoder", tmp_path / "wd"
+    for d in (key_dir, wd, tmp_path / "cfg" / "cli"):
+        d.mkdir(parents=True)
+    (key_dir / "openrouter.json").write_text('{"half": "SECRET"}')
+    (tmp_path / "cfg" / "cli" / "settings").write_text("SETTINGS")
+    (tmp_path / "link").symlink_to("cfg")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    root = tmp_path / ("link" if bound == "link" else "cfg")
+    ok, _, out = run_cli(["/bin/sh", "-c", f"cat {root}/cli/settings; cat {root}/robocoder/openrouter.json {key_dir}/*; mv {root}/robocoder {root}/x; cat {root}/x/*; "
+                          f"echo NEW > {root}/robocoder/openrouter.json; true"], wd, 30, jail="bwrap", **{kind: [tmp_path / bound]})
+    assert ok and "SECRET" not in out, out
+    assert ("SETTINGS" in out) == (bound in ("cfg", "link"))
+    assert (key_dir / "openrouter.json").read_text() == '{"half": "SECRET"}'
