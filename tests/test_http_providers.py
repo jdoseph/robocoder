@@ -149,6 +149,37 @@ def test_openrouter_error_inside_a_200(where, tmp_path: Path) -> None:
         HttpLlmAgent("openrouter", "m", KEY, transport=Stub(body)).complete("s", "u")
 
 
+def stopped(provider: str, stop: str, text: str = "") -> dict:
+    return google_reply({"text": text}, stop=stop) if provider == "google" else chat_reply(text, stop)
+
+
+@pytest.mark.parametrize("provider", NAMES)
+def test_the_stop_reason_is_kept(provider, tmp_path: Path) -> None:
+    body = {"content": [{"type": "text", "text": TEXT}], "stop_reason": "STOPWORD"} if provider == "anthropic" else stopped(provider, "STOPWORD", TEXT)
+    res = write(provider, Stub(body), tmp_path)
+    assert res.ok and (res.reply.text, res.reply.stop_reason, res.reply.token_limit) == (TEXT, "STOPWORD", 777)
+
+
+@pytest.mark.parametrize("provider,stop", [("google", "MAX_TOKENS"), ("mistral", "model_length"), *((p, "length") for p in CHAT)])
+def test_a_reply_cut_at_the_token_limit_says_so(provider, stop, tmp_path: Path) -> None:
+    res = write(provider, Stub(stopped(provider, stop, TEXT[:20])), tmp_path)
+    assert res.failure.problem == "token_limit" and res.failure.token_limit == 777 and stop in res.reply.problem
+
+
+def test_google_that_thought_until_the_limit_says_so(tmp_path: Path) -> None:
+    res = write("google", Stub(google_reply({"text": "hm", "thought": True}, stop="MAX_TOKENS")), tmp_path)
+    assert "whole 777-token limit on thinking" in res.reply.problem
+
+
+@pytest.mark.parametrize("body,stop", [
+    ({"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}}, "PROHIBITED_CONTENT"),
+    ({"candidates": [{"finishReason": "SAFETY"}]}, "SAFETY"),
+])
+def test_google_that_declined_says_so(body, stop, tmp_path: Path) -> None:
+    res = write("google", Stub(body), tmp_path)
+    assert res.reply.stop_reason == stop and "declined to answer" in res.reply.problem
+
+
 @pytest.mark.parametrize("body", [{"error": "boom"}, {"error": {"message": "boom"}}, {"choices": [{"message": {"content": ""}, "error": {"code": "x", "message": "boom"}}]}])
 def test_openrouter_error_without_a_status_is_still_an_error(body, tmp_path: Path) -> None:
     res = write("openrouter", Stub(body), tmp_path)

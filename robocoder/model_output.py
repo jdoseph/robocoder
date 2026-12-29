@@ -5,13 +5,12 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-from robocoder.agents.base import LIMIT_STOPS, AgentCallResult, result_documents, split_agent_log
+from robocoder.agents.base import LIMIT_STOPS, REFUSED_STOPS, AgentCallResult, result_documents, split_agent_log
 from robocoder.redact import redact, redact_obj
 
 VERSION = 1
 MAX_CHARS = 100_000  # of the reply and of the code, each
 
-_REFUSED = ("refusal", "content_filter")
 _FINISHED = ("end_turn", "stop", "stop_sequence", "success", "completed")
 
 
@@ -24,7 +23,7 @@ def stop_text(reason: str | None, token_limit: int | None = None, failed: bool =
     key = reason.lower()
     if key in LIMIT_STOPS:
         return f"The model reached its {token_limit}-token limit before it finished." if token_limit else "The model reached its token limit before it finished."
-    if key in _REFUSED:
+    if key in REFUSED_STOPS:
         return "The model declined to answer."
     if key in _FINISHED:
         return "The model finished its reply."

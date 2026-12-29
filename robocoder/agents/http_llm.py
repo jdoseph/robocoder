@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import quote, urlsplit
 
-from robocoder.agents.base import LIMIT_STOPS, AgentCallResult, AgentFailure, ModelReply
+from robocoder.agents.base import LIMIT_STOPS, REFUSED_STOPS, AgentCallResult, AgentFailure, ModelReply
 from robocoder.redact import redact
 
 # provider -> URL; for google the model id and the method name go behind it
@@ -66,9 +66,9 @@ def extract_controller(reply: str) -> str | None:
 
 def why_no_controller(reply: str, stop: str | None, limit: int, other: list[str], thought: bool) -> str:
     """Why a reply holds no controller.py. `other`: the types of its blocks that are not text; `thought`: it spent tokens on thinking."""
-    empty, cut = not reply.strip(), stop in LIMIT_STOPS
+    empty, cut = not reply.strip(), (stop or "").lower() in LIMIT_STOPS
     is_open = "```" in _FENCE.sub("", reply)
-    if stop in ("refusal", "content_filter"):
+    if (stop or "").lower() in REFUSED_STOPS:
         why = "the model declined to answer"
     elif cut and empty:
         why = f"the model used its whole {limit}-token limit on thinking and wrote no text" if thought else f"the reply hit the {limit}-token limit before it wrote any text"
@@ -167,6 +167,9 @@ class HttpLlmAgent:
             types = [str(b.get("type")) for b in data.get("content") or [] if isinstance(b, dict)]
             other = list(dict.fromkeys(t for t in types if t != "text"))
             thought = any("thinking" in t for t in other)
+        elif self.provider == "google":
+            stop = (data.get("candidates") or [{}])[0].get("finishReason") or (data.get("promptFeedback") or {}).get("blockReason")
+            other, thought = [], bool((data.get("usageMetadata") or {}).get("thoughtsTokenCount"))
         else:
             choice = (data.get("choices") or [{}])[0]
             stop, other = choice.get("finish_reason"), ["tool_calls"] if (choice.get("message") or {}).get("tool_calls") else []
@@ -238,7 +241,7 @@ class HttpLlmAgent:
                      output_tokens=tout if isinstance(tout, int) and not isinstance(tout, bool) else None,
                      reported_model=redact(served, self.secrets) if isinstance(served, str) else None)
         code = extract_controller(reply)
-        cut = stop in LIMIT_STOPS
+        cut = (stop or "").lower() in LIMIT_STOPS
         if code is None or (cut and "def control" not in code):  # cut short: a block before the cut is not the controller
             why = why_no_controller(reply, stop, self._max_tokens, other, thought)
             shown = f"; reply was:\n{redact(reply, self.secrets)[:2000]}" if reply.strip() else ""

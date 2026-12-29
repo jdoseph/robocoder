@@ -38,7 +38,9 @@ _SYSTEM_TOP_DIRS = ("/usr", "/bin", "/lib", "/lib64", "/lib32", "/sbin")
 STDERR_MARK = "\n--- stderr ---"
 ROBOCODER_MARK = "--- robocoder:"
 TIMEOUT_MARK = "\n--- timed out"
-LIMIT_STOPS = ("max_tokens", "length", "model_context_window_exceeded")  # stop reasons of a reply cut at its token limit
+# Stop reasons of the providers, in lower case: a reply cut at its token limit, and a refusal.
+LIMIT_STOPS = ("max_tokens", "length", "model_length", "model_context_window_exceeded")
+REFUSED_STOPS = ("refusal", "content_filter", "safety", "prohibited_content", "blocklist", "recitation", "spii")
 BUILTIN_AGENT_NAMES = ("claude", "agy", "scripted")
 
 
