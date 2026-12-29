@@ -272,6 +272,7 @@ test("every view with the run list shows the same 3D foreman at the same place a
     await expect(page.locator("#runlist > #home-foreman:first-child canvas"), hash).toBeVisible();
     await expect(page.locator("#run-foreman"), hash).toBeHidden();
     boxes.push(await page.locator("#home-foreman canvas").boundingBox());
+    expect(await page.evaluate(() => [document.documentElement.scrollHeight - innerHeight, document.documentElement.scrollWidth - innerWidth]), hash).toEqual([0, 0]); // he fits: the page does not scroll
   }
   expect(boxes[0]).toMatchObject({ width: 200, height: 200 });
   for (const [i, box] of boxes.entries()) expect(box, RUN_VIEWS[i]).toEqual(boxes[0]);
