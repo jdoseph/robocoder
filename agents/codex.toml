@@ -26,6 +26,9 @@ env = ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_HOME"]
 ro_binds = [".nvm", ".npm-global", ".local/share/pnpm"]
 # Home-relative auth/config state; Codex writes sessions and refreshes tokens there. Verify for your install.
 rw_binds = [".codex"]
+# On macOS Codex would start sandbox-exec for every command, which cannot start inside the sandbox-exec jail of robocoder.
+# There the jail is what limits it: Codex documents this mode for runs that are already isolated.
+mac_swap = ["workspace-write", "danger-full-access"]
 
 [egress]
 # Hosts the jail lets the CLI reach (https). Not yet checked against a real run: a blocked host is named in the attempt's error.

@@ -222,6 +222,24 @@ def test_toml_agents_can_ask_for_services_by_name() -> None:
         parse_config(data)
 
 
+def test_codex_leaves_its_own_sandbox_to_ours_on_a_mac(monkeypatch) -> None:
+    from robocoder.agents import generic
+    codex = generic.GenericAgent(generic.load_all()[0]["codex"])
+    for mode, want in (("seatbelt", "danger-full-access"), ("bwrap", "workspace-write"), ("none", "workspace-write")):
+        monkeypatch.setattr(generic, "resolve_jail_mode", lambda jail, mode=mode: mode)
+        cmd, _ = codex.build_command(Path("/w"), "p")
+        assert cmd[cmd.index("--sandbox") + 1] == want
+
+
+def test_mac_swap_is_a_pair_of_command_elements() -> None:
+    data = {"name": "x", "description": "d", "docs_url": "https://example.org", "command": ["x", "{prompt}", "a"], "prompt_via": "arg", "jail": {"mac_swap": ["a", "b"]}}
+    assert parse_config(data).mac_swap == ("a", "b")
+    for bad in (["a"], ["a", "b", "c"], ["not-there", "b"]):
+        data["jail"]["mac_swap"] = bad
+        with pytest.raises(AgentConfigError, match="mac_swap"):
+            parse_config(data)
+
+
 # ---- a real Mac
 
 

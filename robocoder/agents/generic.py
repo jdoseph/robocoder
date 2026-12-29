@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from robocoder.egress import hosts_for
+from robocoder.sandbox import resolve_jail_mode
 from robocoder.seatbelt import SERVICES
 from robocoder.agents.base import BUILTIN_AGENT_NAMES, STDERR_MARK, AgentCallResult, run_cli_ex
 from robocoder.agents.claude import parse_result as parse_claude_result
@@ -27,7 +28,7 @@ _TOP_KEYS = {
     "name", "description", "docs_url", "binary", "command", "prompt_via", "model_args",
     "default_model", "timeout", "env", "jail", "egress", "rate_limit", "output",
 }
-_JAIL_KEYS = {"ro_binds", "rw_binds", "mac_services"}
+_JAIL_KEYS = {"ro_binds", "rw_binds", "mac_services", "mac_swap"}
 _EGRESS_KEYS = {"hosts"}
 _RATE_KEYS = {"patterns", "exit_codes"}
 _OUTPUT_KEYS = {"usage_format", "model_regex", "model_json_path"}
@@ -65,6 +66,7 @@ class AgentConfig:
     ro_binds: tuple[str, ...] = ()
     rw_binds: tuple[str, ...] = ()
     mac_services: tuple[str, ...] = ()
+    mac_swap: tuple[str, ...] = ()
     egress_hosts: tuple[str, ...] = ()
     limit_patterns: tuple[str, ...] = ()
     limit_exit_codes: tuple[int, ...] = ()
@@ -261,6 +263,9 @@ def parse_config(data: dict[str, Any], source: Path | None = None) -> AgentConfi
     mac_services = _str_list(jail, "mac_services", "[jail]")
     if unknown := [m for m in mac_services if m not in SERVICES]:
         raise AgentConfigError(f"[jail] mac_services entry {unknown[0]!r} must be one of {', '.join(SERVICES)}")
+    mac_swap = _str_list(jail, "mac_swap", "[jail]")
+    if mac_swap and (len(mac_swap) != 2 or mac_swap[0] not in data.get("command", ())):
+        raise AgentConfigError("[jail] mac_swap must be an element of 'command' and what replaces it in the macOS jail")
 
     egress_hosts = _str_list(_sub(data, "egress", _EGRESS_KEYS), "hosts", "[egress]")
     for h in egress_hosts:
@@ -287,7 +292,7 @@ def parse_config(data: dict[str, Any], source: Path | None = None) -> AgentConfi
     return AgentConfig(
         name=name, description=description, docs_url=docs_url, binary=binary, command=command,
         prompt_via=prompt_via, model_args=model_args, default_model=default_model, timeout=float(timeout),
-        env=env, ro_binds=binds["ro_binds"], rw_binds=binds["rw_binds"], mac_services=tuple(mac_services), egress_hosts=tuple(egress_hosts), limit_patterns=patterns,
+        env=env, ro_binds=binds["ro_binds"], rw_binds=binds["rw_binds"], mac_services=tuple(mac_services), mac_swap=mac_swap, egress_hosts=tuple(egress_hosts), limit_patterns=patterns,
         limit_exit_codes=tuple(codes), usage_format=usage_format, model_regex=model_regex,
         model_json_path=model_json_path, source=source,
     )
@@ -501,7 +506,10 @@ class GenericAgent:
         model_args = [self._sub(a, {"model": self.explicit_model, "workdir": str(workdir)}) for a in cfg.model_args] if (self.explicit_model and cfg.model_args) else []
         cmd: list[str] = []
         placed = False
+        swap = cfg.mac_swap if cfg.mac_swap and resolve_jail_mode(self.jail) == "seatbelt" else ()
         for element in cfg.command:
+            if swap and element == swap[0]:
+                element = swap[1]
             if element == MODEL_ARGS_MARKER:
                 cmd += model_args
                 placed = True

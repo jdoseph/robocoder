@@ -21,7 +21,7 @@ command = ["myagent", "--prompt", "{prompt}", "--yes", "{model_args}"]
 # timeout = 600
 # env = ["MYAGENT_API_KEY"] # variable NAMES only; never values
 #
-# [jail]                    # paths relative to $HOME for the CLI's auth/config state
+# [jail]                    # paths relative to $HOME for the CLI's auth/config state; mac_services: docs/ARCHITECTURE.md "macOS jail"
 # ro_binds = []
 # rw_binds = [".myagent"]
 #
