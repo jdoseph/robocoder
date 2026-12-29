@@ -1,4 +1,6 @@
 /* The "Model output" dialog (pages/model-output.js) and the button that opens it from the failure box. */
+.result-head { display:flex; align-items:center; justify-content:space-between; gap:8px 12px }
+.result-head .btn { flex:none; padding:0 12px }
 .callout .btn-output { margin-top:8px }
 .model-output { width:min(860px, calc(100vw - 24px)); max-height:calc(100dvh - 24px); padding:0; border:0; border-radius:14px; background:var(--surface); color:var(--ink-2); overflow:hidden }
 .model-output[open] { display:flex; flex-direction:column }

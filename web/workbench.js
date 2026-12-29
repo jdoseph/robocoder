@@ -528,7 +528,7 @@ function runScreen(ctx, id, params) {
   } else {
     const k = seeds.length, p = seeds.filter((s) => s.passed).length;
     const heading = at.state === "pass" ? (k ? `Attempt ${at.attempt} passed all ${k} seeds` : `Attempt ${at.attempt} passed`) : k ? `Attempt ${at.attempt} passed ${p} of ${k} seeds` : `Attempt ${at.attempt} failed`;
-    result.append(el("h2", {}, heading));
+    result.append(el("div", { class: "result-head" }, el("h2", {}, heading), outputButton(el, outputOf(cur, at), "btn-output", "Model output")));
     if (typeof at.explanation === "string" && at.explanation.trim()) result.append(el("p", { id: "explanation" }, at.explanation));
     const sum = diffStats(at);
     if (sum) result.append(el("p", { class: "mono summary" }, sum));
@@ -544,7 +544,7 @@ function runScreen(ctx, id, params) {
         ? `Passed ${Math.round(at.heldout_pass_rate * at.heldout_total)} of ${at.heldout_total} held-out seeds` : "Passed held-out seeds"));
     }
   }
-  if (cur.jobs && at) result.querySelector("h2").after(el("p", { class: "muted" }, upper(cur.jobs[at.job].name)));
+  if (cur.jobs && at) result.firstChild.after(el("p", { class: "muted" }, upper(cur.jobs[at.job].name)));
   if (cur.status === "error" && cur.saved) {
     const errs = cur.saved.agent_errors || [];
     const e = errs[errs.length - 1];
@@ -637,7 +637,6 @@ function runScreen(ctx, id, params) {
     b.addEventListener("click", () => open(codeP, b, () => codeP.body.replaceChildren(at.diff_from_previous ? ctx.diffView(at.diff_from_previous) : el("pre", {}, at.controller_code))));
     actions.append(b);
   }
-  if (at && (at.state === "pass" || at.state === "fail")) actions.append(outputButton(el, outputOf(cur, at), "btn-output", "Model output") ?? "");
   const fbUrl = at && typeof at.feedback === "string" && FEEDBACK_RE.test(at.feedback) && baseUrl ? sameOriginUrl(at.feedback, baseUrl) : null;
   if (fbUrl) {
     const b = el("button", { type: "button", class: "btn", id: "btn-feedback" }, "Read feedback");

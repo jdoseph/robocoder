@@ -145,3 +145,11 @@ test("a saved failed agent call links to its model output from the details", asy
   await expect(dialog.locator(".mo-code")).toContainText("nothing came");
   await expect(dialog).toContainText("5 tokens in, 6 tokens out");
 });
+
+test("on a phone the button shares a row with the heading of the attempt, so it does not push the video down", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openSaved(page, saved());
+  const [h, b] = [await page.locator("#result h2").boundingBox(), await page.locator("#btn-output").boundingBox()];
+  expect(b.y < h.y + h.height && h.y < b.y + b.height && b.x >= h.x + h.width).toBe(true);
+  await noSideScroll(page);
+});
