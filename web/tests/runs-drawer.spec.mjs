@@ -157,3 +157,40 @@ for (const width of [390, 768]) {
     });
   }
 }
+
+// #145: these pages have no run list, so a button for it would do nothing.
+for (const width of [1199, 701, 390, 320]) {
+  test(`${width}px: the Run list button is only on pages with a run list`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const toggle = page.locator("#drawer-toggle");
+    await load(page, "/");
+    await expect(toggle).toBeVisible();
+    for (const hash of ["/leaderboard", "/jobs", "/tasks", "/new", "/tasks/new", "/run/no-such-run"]) {
+      await page.evaluate((h) => { location.hash = h; }, hash);
+      await expect(page.locator("#runlist"), hash).toHaveCount(0);
+      await expect(page.locator("#app h1"), hash).toBeFocused();
+      await expect(toggle, hash).toBeHidden();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth), hash).toBeLessThanOrEqual(width);
+    }
+    await page.locator("#nav-runs").click();
+    await expect(page.locator("#runcard h1")).toBeFocused();
+    await toggle.click();
+    await expect(page.locator("#runlist")).toBeVisible();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  });
+}
+
+test("390px: leaving for a page without a run list while the Run list button has the focus moves it to the heading", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await load(page, "/");
+  await page.evaluate(() => { location.hash = "/leaderboard"; });
+  await expect(page.locator("#lb h1")).toBeFocused();
+  await page.goBack();
+  await expect(page.locator("#runcard h1")).toBeFocused();
+  await page.locator("#drawer-toggle").click();
+  await expect(page.locator("#drawer-toggle")).toBeFocused();
+  await page.goForward();
+  await expect(page.locator("#lb h1")).toBeFocused();
+  await expect(page.locator("#drawer-toggle")).toBeHidden();
+  expect(await inertCount(page)).toBe(0);
+});

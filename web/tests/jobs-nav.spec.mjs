@@ -42,11 +42,11 @@ test("keyboard: Tab goes from Runs to Jobs, Enter opens it and focus moves to th
 });
 
 for (const width of [390, 320]) {
-  test(`${width}px: the nav is one row inside the page, under the Run list button`, async ({ page }) => {
+  test(`${width}px: the nav is one row inside the page, under the brand; no Run list button (#145)`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
     await page.goto(at("#/jobs"));
     await expect(current(page)).toHaveText(["Jobs"]);
-    await expect(page.locator("#drawer-toggle")).toBeVisible();
+    await expect(page.locator("#drawer-toggle")).toBeHidden();
     const links = await nav(page).locator("a").evaluateAll((as) => as.map((a) => a.getBoundingClientRect().toJSON()));
     expect(links).toHaveLength(4);
     expect(new Set(links.map((b) => b.top)).size).toBe(1);
@@ -54,8 +54,8 @@ for (const width of [390, 320]) {
       expect(b.left).toBeGreaterThanOrEqual(i ? links[i - 1].right : 0);
       expect(b.right).toBeLessThanOrEqual(width);
     }
-    const toggle = await page.locator("#drawer-toggle").boundingBox();
-    expect(links[0].top).toBeGreaterThanOrEqual(toggle.y + toggle.height);
+    const brand = await page.locator(".brand").boundingBox();
+    expect(links[0].top).toBeGreaterThanOrEqual(brand.y + brand.height);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await page.locator("#nav-jobs").click();
     await expect(page).toHaveURL(/#\/jobs$/);

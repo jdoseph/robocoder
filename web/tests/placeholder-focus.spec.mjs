@@ -124,9 +124,9 @@ for (const staticServer of [true, false]) {
       expect(await ring(h1), "click on the heading itself").toBe("none");
       await page.locator(".brand").focus();
       await page.keyboard.press("Tab");
-      const button = page.locator("#drawer-toggle");
-      await expect(button).toBeFocused();
-      expect(await ring(button), "button after Tab").toBe("3px");
+      const next = page.locator("#nav-runs");
+      await expect(next).toBeFocused();
+      expect(await ring(next), "header link after Tab").toBe("3px");
       // Back to the mouse: the ring goes away again.
       await page.locator("#nav-tasks").click();
       await expect(h1).toHaveText("Tasks");

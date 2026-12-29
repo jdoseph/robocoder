@@ -231,7 +231,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 @media (max-width: 1199px) {
   #shell { height:auto; min-height:100vh }
   #app { flex-wrap:wrap; align-content:flex-start }
-  #drawer-toggle { display:inline-flex }
+  body:has(#runlist) #drawer-toggle { display:inline-flex } /* other pages have no list to open (#145) */
   #runlist { display:none; position:fixed; z-index:10; left:12px; top:64px; bottom:12px; width:280px; background:var(--bg); box-shadow:0 8px 24px rgba(28,29,26,.18); border-radius:14px; padding:8px }
   #runlist.open { display:flex }
   #runcard { width:380px }
