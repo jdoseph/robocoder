@@ -95,7 +95,7 @@ def test_openai_length_and_reasoning(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("fence", ["```python controller.py\n%s```", "```python:controller.py\n%s```", '```py title="controller.py"\n%s```',
-                                   "```controller.py\n%s```", "```python3\r\n%s```", "~~~python\n%s~~~"])
+                                   "```controller.py\n%s```", "```python3\r\n%s```"])
 def test_fence_label_variants(fence: str) -> None:
     code = "def controls(obs, t):\n    return [0.0]\n"
     assert extract_controller(fence % BAD) == BAD
@@ -105,6 +105,22 @@ def test_fence_label_variants(fence: str) -> None:
 
 def test_inline_backticks_do_not_open_a_block() -> None:
     assert extract_controller("Use ```x``` and\nthen ```y```.") is None
+
+
+@pytest.mark.parametrize("prose", ["Explanation: ```x``` is ok.\n\n", "```x``` is ok, says the note.\n", "Title\n~~~~~\n\n"])
+def test_backticks_in_prose_do_not_swallow_the_real_block(prose: str) -> None:
+    assert extract_controller(f"{prose}```python\n{BAD}```\n") == BAD
+
+
+def test_a_helper_file_is_not_taken_for_the_controller() -> None:
+    assert extract_controller("```python\nx = 1\n```\n```utils.py\ny = 2\n```") == "x = 1\n"
+
+
+@pytest.mark.parametrize("raw", [b'{"choices": {"a": 1}}', b"[" * 100_000, b'{"choices": [{"message": {"content": ["x"]}}]}',
+                                 b'{"choices": [{"message": {"content": "\\ud800"}}]}'])
+def test_a_malformed_answer_is_an_agent_error_not_a_crash(tmp_path: Path, raw: bytes) -> None:
+    res, [ev] = http(tmp_path, lambda *a: (200, raw), "openai")
+    assert res.agent_errors[0].cause["kind"] == "bad_reply" and stored(tmp_path, ev)["failure"]
 
 
 def test_a_good_attempt_keeps_reply_and_code_and_the_result_row_does_not_change(tmp_path: Path) -> None:

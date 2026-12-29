@@ -29,7 +29,8 @@ SYSTEM = (
     "You write a robot controller as a single Python file. Reply with the complete controller.py in one fenced "
     "```python code block and nothing the harness needs outside it."
 )
-_FENCE = re.compile(r"(```|~~~)[ \t]*([^\n`]*)\n(.*?)\1", re.DOTALL)  # the label can go on: ```python title="controller.py"
+# A label can go on (```python title="controller.py"), but only at the start of a line: in prose, "```x``` is ok" opens no block.
+_FENCE = re.compile(r"```([ \t]*[A-Za-z0-9_+-]*[ \t]*\r?|(?<=^```)[^\n`]*)\n(.*?)```", re.DOTALL | re.MULTILINE)
 _LABEL_END = re.compile(r"[\s:,{]")
 MAX_TOKENS = 16000  # the model's thinking counts too: at 8192, claude-haiku-5-5 could think until the limit and write nothing
 TIMEOUT_S = 300.0  # time to write that many tokens
@@ -44,12 +45,12 @@ def check_url(url: str) -> None:
 
 def extract_controller(reply: str) -> str | None:
     """Code of the last fenced block that defines control(); else of the last python/untagged block; None without a closed fence."""
-    blocks = [(_LABEL_END.split(label.strip().lower())[0], body) for _, label, body in _FENCE.findall(reply)]
+    blocks = [(_LABEL_END.split(label.strip().lower())[0], body) for label, body in _FENCE.findall(reply)]
     for _, body in reversed(blocks):
         if "def control" in body:
             return body
     for lang, body in reversed(blocks):
-        if lang in ("", "python", "python3", "py") or lang.endswith(".py"):
+        if lang in ("", "python", "python3", "py") or lang.endswith("controller.py"):
             return body
     return None
 
@@ -57,7 +58,7 @@ def extract_controller(reply: str) -> str | None:
 def why_no_controller(reply: str, stop: str | None, limit: int, other: list[str], thought: bool) -> str:
     """Why a reply holds no controller.py. `other`: the types of its blocks that are not text; `thought`: it spent tokens on thinking."""
     empty, cut = not reply.strip(), stop in LIMIT_STOPS
-    is_open = any(mark in _FENCE.sub("", reply) for mark in ("```", "~~~"))
+    is_open = "```" in _FENCE.sub("", reply)
     if stop in ("refusal", "content_filter"):
         why = "the model declined to answer"
     elif cut and empty:
@@ -192,7 +193,8 @@ class HttpLlmAgent:
             data = json.loads(text)
             reply, tin, tout = self._parse(data)
             stop, other, thought = self._stop(data)
-        except (ValueError, AttributeError, IndexError, TypeError) as exc:
+            reply = reply.encode("utf-8", errors="replace").decode()  # a lone surrogate is valid JSON but cannot be written to a file
+        except (ValueError, AttributeError, LookupError, TypeError, RecursionError) as exc:
             return finish(False, f"http_llm: unparseable response ({type(exc).__name__}): {redact(text, self.secrets)[:500]}",
                           failure=AgentFailure("bad_reply"), reply=ModelReply(text, problem="the provider's answer could not be read"))
         usage = dict(input_tokens=tin if isinstance(tin, int) and not isinstance(tin, bool) else None,
