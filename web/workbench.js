@@ -28,9 +28,9 @@ const isActive = (r) => r.status === "queued" || r.status === "running";
 const notify = () => [...live.listeners].forEach((f) => f());
 
 // The browser gives no click to a link that was replaced between press and release, so a redraw waits for the release (#149).
-let press = null; // {over: a promise, release} while a button or finger is down
-addEventListener("pointerdown", () => {
-  if (press) return;
+let press = null; // {over: a promise, release} while the pointer is down on a link or button
+addEventListener("pointerdown", (e) => {
+  if (press || !e.target.closest?.("a, button")) return;
   let release;
   const over = new Promise((ok) => { release = ok; });
   press = { over, release };

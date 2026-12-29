@@ -180,13 +180,20 @@ test("a run pressed while the live run updates still opens, and the update shows
   await page.goBack();
   await expect(h2).toHaveText(/^Attempt 1 (?!is running)/);
   for (const [n, letGo] of [[2, () => page.mouse.up()], [3, () => page.evaluate(() => window.dispatchEvent(new Event("blur")))]]) { // blur: released in another window
-    await page.locator("#runcard h1").hover();
+    const before = await h2.textContent();
+    await page.locator("#home-foreman + ul a").first().hover();
     await page.mouse.down();
     await send("attempt_started", { attempt: n });
+    expect(await h2.textContent()).toBe(before);
     await letGo();
     await expect(h2).toHaveText(`Attempt ${n} is running`);
     await page.mouse.up();
   }
+  await page.locator("#runcard h1").hover(); // not a link or button: nothing to wait for
+  await page.mouse.down();
+  await send("attempt_started", { attempt: 4 });
+  await expect(h2).toHaveText("Attempt 4 is running");
+  await page.mouse.up();
 });
 
 // #145: these pages have no run list, so a button for it would do nothing.

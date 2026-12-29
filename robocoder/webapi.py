@@ -463,7 +463,7 @@ def session_payload(server: Any) -> dict[str, Any]:
     use_env_keys = bool(getattr(server, "use_env_keys", False)) and not allow_non_loopback
     root = getattr(server, "root", None)
     custom = _registered_custom_tasks(root) if root is not None else []
-    kept_in = None if allow_non_loopback else openrouter.stored()[1]  # where the key is, never the key
+    kept_in = None if allow_non_loopback else openrouter.kept_in()  # where the key is, never the key
     return {
         "csrf": server.csrf,
         "tasks": sorted(TASKS) + [row["id"] for row in custom],

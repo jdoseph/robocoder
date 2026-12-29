@@ -7,6 +7,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 import types
 
 import pytest
@@ -25,7 +27,7 @@ here = {here!r}
 store, args = os.path.join(here, "store.json"), sys.argv[1:]
 with open(os.path.join(here, "argv"), "a") as log:
     log.write(json.dumps(args) + "\\n")
-if os.path.exists(os.path.join(here, "locked")):
+if os.path.exists(os.path.join(here, "locked")) and not (args[0] == "find-generic-password" and args[-1] != "-w"):
     sys.exit("security: User interaction is not allowed. " + sys.stdin.read())
 items = json.load(open(store)) if os.path.exists(store) else {{}}
 if args == ["-i"]:
@@ -39,8 +41,8 @@ elif item not in items:
     sys.exit(44)
 elif args[0] == "delete-generic-password":
     del items[item]
-elif args[0] == "find-generic-password" and args[-1] == "-w":
-    print(items[item])
+elif args[0] == "find-generic-password":
+    print(items[item] if args[-1] == "-w" else "attributes only")
 else:
     sys.exit(2)
 json.dump(items, open(store, "w"))
@@ -82,7 +84,10 @@ def linux(monkeypatch) -> Chain:
     backends.SecretService = service
     package = types.ModuleType("keyring")
     package.backends = backends
-    for name, module in (("keyring", package), ("keyring.backends", backends), ("keyring.backends.SecretService", service)):
+    storage = types.ModuleType("secretstorage")  # what keyring uses; its search also gives locked items and asks for nothing
+    storage.dbus_init = lambda: open(os.devnull)
+    storage.search_items = lambda bus, query: iter([1] if (query["service"], query["username"]) in items else [])
+    for name, module in (("secretstorage", storage), ("keyring", package), ("keyring.backends", backends), ("keyring.backends.SecretService", service)):
         monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.setattr(keychain, "PLATFORM", "linux")
     return Chain("secret_service", lambda: items.get(("robocoder", "openrouter")),
@@ -106,7 +111,6 @@ def macos(monkeypatch, tmp_path) -> Chain:
 @pytest.fixture(params=["linux", "macos"])
 def chain(request, monkeypatch, tmp_path, config):  # noqa: F811
     monkeypatch.delenv("ROBOCODER_KEYCHAIN")
-    monkeypatch.setattr(openrouter, "_move_failed", False)
     return linux(monkeypatch) if request.param == "linux" else macos(monkeypatch, tmp_path)
 
 
@@ -142,28 +146,44 @@ def test_a_run_uses_the_key_of_the_keychain(mk, chain, config):  # noqa: F811
     assert llm.seen_headers[0]["Authorization"] == f"Bearer {KEY}"
 
 
-def test_an_older_key_file_moves_to_the_keychain(mk, chain, config):  # noqa: F811
+def test_a_server_start_moves_an_older_key_file_to_the_keychain(mk, chain, config):  # noqa: F811
     chain.put(KEY)  # the file is newer: it was written while there was no keychain
     write_file(config)
-    assert connected(mk()) == {"available": True, "connected": True, "kept_in": chain.kept_in}
+    srv = mk()
+    srv.key_move.join(20)
+    assert connected(srv) == {"available": True, "connected": True, "kept_in": chain.kept_in}
     assert chain.read() == OLD and not config.exists() and openrouter.load_key() == OLD
 
 
 def test_the_file_stays_until_the_keychain_gives_the_key_back(chain, config, monkeypatch):  # noqa: F811
     write_file(config)
     monkeypatch.setattr(keychain.find().__class__, "set", lambda self, key: None)  # says yes, keeps nothing
-    assert openrouter.stored() == (OLD, "file")
+    openrouter.move_file()
+    assert (openrouter.load_key(), openrouter.kept_in()) == (OLD, "file")
     assert json.loads(config.read_text())["key"] == OLD
 
 
-def test_a_locked_keychain_keeps_the_file_in_use_and_is_asked_once(chain, config, monkeypatch):  # noqa: F811
+def test_a_locked_keychain_keeps_the_file_in_use(mk, chain, config):  # noqa: F811
     write_file(config)
     chain.lock()
-    tries = []
-    real = openrouter._to_keychain
-    monkeypatch.setattr(openrouter, "_to_keychain", lambda *a: (tries.append(1), real(*a)))
-    assert [openrouter.stored() for _ in range(3)] == [(OLD, "file")] * 3  # it may ask the user to unlock, so not on every page
-    assert len(tries) == 1 and config.exists()
+    srv = mk()
+    srv.key_move.join(20)
+    assert connected(srv)["kept_in"] == "file" and openrouter.load_key() == OLD and config.exists()
+
+
+def test_the_page_never_reads_the_key_and_does_not_wait_for_an_unlock(mk, chain, config, monkeypatch):  # noqa: F811
+    chain.put(KEY)
+    srv = mk()
+    srv.key_move.join(20)
+    asked = threading.Event()
+    monkeypatch.setattr(keychain.find().__class__, "get", lambda self: (asked.set(), time.sleep(5)))  # the system shows its unlock dialog
+    run = threading.Thread(target=openrouter.load_key)
+    run.start()
+    assert asked.wait(5)
+    began = time.monotonic()
+    assert connected(srv) == {"available": True, "connected": True, "kept_in": chain.kept_in}
+    assert time.monotonic() - began < 3
+    run.join()
 
 
 def test_a_locked_keychain_does_not_get_a_plain_file_instead(mk, chain, config, capfd):  # noqa: F811
@@ -184,6 +204,7 @@ def test_a_new_key_replaces_the_old_ones(chain, config):  # noqa: F811
 
 def test_disconnect_removes_both(mk, chain, config):  # noqa: F811
     srv = mk()
+    srv.key_move.join(20)
     for _ in range(2):  # again: already gone is fine
         assert post(srv, path="/api/openrouter/disconnect")[0] == 200
         assert chain.read() is None and not config.exists() and connected(srv)["connected"] is False
@@ -195,6 +216,7 @@ def test_disconnect_removes_both(mk, chain, config):  # noqa: F811
 
 def test_disconnect_says_when_the_keychain_refuses_and_still_deletes_the_file(mk, chain, config):  # noqa: F811
     srv = mk()
+    srv.key_move.join(20)
     chain.put(KEY)
     write_file(config)
     chain.lock()
@@ -207,6 +229,7 @@ def test_a_non_loopback_server_does_not_touch_the_keychain(mk, chain, config, mo
     chain.put(KEY)
     monkeypatch.setattr(keychain, "find", lambda: pytest.fail("asked the keychain"))
     srv = mk(allow_non_loopback=True)
+    assert srv.key_move is None
     assert connected(srv) == {"available": False, "connected": False, "kept_in": None}
     assert start_run(srv, body=RUN, key=None)[0] == 400
 
@@ -228,7 +251,7 @@ def test_without_a_keychain_the_private_file_is_used(monkeypatch, tmp_path, conf
     else:
         monkeypatch.setattr(keychain, "PLATFORM", "win32")
     openrouter.save_key(KEY)
-    assert openrouter.stored() == (KEY, "file") and fake.read() is None
+    assert (openrouter.load_key(), openrouter.kept_in()) == (KEY, "file") and fake.read() is None
     assert os.stat(config).st_mode & 0o777 == 0o600
 
 

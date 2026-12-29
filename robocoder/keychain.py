@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from contextlib import closing
 
 PLATFORM = sys.platform
 SECURITY = "/usr/bin/security"
@@ -37,6 +38,10 @@ class MacKeychain:
             raise KeychainError("the macOS Keychain could not be read")
         return None if status else out.removesuffix("\n")
 
+    def has(self) -> bool:
+        """Without -w only the attributes are read, which needs no unlocking."""
+        return self._run("find-generic-password", "-s", SERVICE, "-a", ACCOUNT)[0] == 0
+
     def set(self, key: str) -> None:
         line = f"add-generic-password -U -s {SERVICE} -a {ACCOUNT} -X {key.encode().hex()}\n"
         if len(line) > MAX_LINE:
@@ -63,6 +68,15 @@ class SecretService:
 
     def get(self) -> str | None:
         return self._call("get_password")
+
+    def has(self) -> bool:
+        """keyring itself can only read the key, which unlocks the keyring; this search does not."""
+        try:
+            import secretstorage  # keyring needs it here
+            with closing(secretstorage.dbus_init()) as bus:
+                return any(True for _ in secretstorage.search_items(bus, {"service": SERVICE, "username": ACCOUNT}))
+        except Exception:
+            raise KeychainError("the system keyring did not answer") from None
 
     def set(self, key: str) -> None:
         self._call("set_password", key)

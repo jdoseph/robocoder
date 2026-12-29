@@ -103,6 +103,7 @@ class _Server(ThreadingHTTPServer):
         self.use_env_keys = False
         self.manager = None
         self.openrouter = None
+        self.key_move = None
         self.cli_agents = None
         self.interrupted = False
         self.set_hosts(hosts)
@@ -149,7 +150,7 @@ def make_server(root: Path | None = None, host: str = "127.0.0.1", port: int = 0
     """transport is a test seam (a Python argument on purpose: there is no CLI flag or env var for it)."""
     from robocoder import webapi  # noqa: F401  loads MuJoCo here: an exit while a handler thread imports it segfaults (#125)
     from robocoder.cliagents import Detector
-    from robocoder.openrouter import MODELS_URL, MODELS_TIMEOUT_S, OpenRouter
+    from robocoder.openrouter import MODELS_URL, MODELS_TIMEOUT_S, OpenRouter, move_file
     from robocoder.runs import RunManager
     root = Path(root if root is not None else REPO_ROOT).resolve()
     if host not in LOOPBACK and not allow_non_loopback:
@@ -173,6 +174,9 @@ def make_server(root: Path | None = None, host: str = "127.0.0.1", port: int = 0
     server.cli_agents = Detector()
     # a server with a fake transport does not reach the internet for the models list either
     server.openrouter = OpenRouter(transport, fetch=transport and (lambda: transport(MODELS_URL, {}, b"", MODELS_TIMEOUT_S)[1]))
+    if not server.allow_non_loopback and not server.ip_literals_ok:  # in the background: the system may ask to unlock the keychain
+        server.key_move = threading.Thread(target=move_file, daemon=True)
+        server.key_move.start()
     return server
 
 

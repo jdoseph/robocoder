@@ -46,8 +46,7 @@ MAKERS = {"anthropic": "Anthropic (Claude)", "openai": "OpenAI (GPT)", "google":
 
 # ---- the key: in the keychain, or in a file
 
-_lock = threading.RLock()  # the page and a run can ask at the same time
-_move_failed = False  # a keychain that refused an older key file is not asked again: it may show the user a prompt each time
+_lock = threading.Lock()  # one change of the stored key at a time
 
 
 def key_path() -> Path:
@@ -60,40 +59,47 @@ def _key_ok(key: object) -> bool:
 
 
 def load_key() -> str:
-    """The stored key, or ""."""
-    return stored()[0]
+    """The stored key, or "". The system may ask the user to unlock the keychain first."""
+    key = _read_file()  # first: a file next to a keychain is newer, or could not be moved
+    if key:
+        return key
+    chain = keychain.find()
+    try:
+        key = chain.get() if chain else None
+    except keychain.KeychainError:
+        key = None
+    return key if _key_ok(key) else ""
 
 
-def stored() -> tuple[str, str | None]:
-    """The key and where it is kept: "macos_keychain", "secret_service" or "file"; or ("", None).
+def kept_in() -> str | None:
+    """Where a key is: "macos_keychain", "secret_service", "file" or None. For every page load: it reads no key from a
+    keychain, so the user is not asked to unlock it, and it does not wait for a run that asks."""
+    if _read_file():
+        return "file"
+    chain = keychain.find()
+    try:
+        return chain.kept_in if chain and chain.has() else None
+    except keychain.KeychainError:
+        return None
 
-    A key file next to a keychain is from before the keychain, or from a time without it: it is moved there."""
-    global _move_failed
+
+def move_file() -> None:
+    """A key file from before the keychain, or from a time without it, goes to the keychain. If that fails, the file stays in use."""
     with _lock:
         key, chain = _read_file(), keychain.find()
-        if key and chain and not _move_failed:
+        if key and chain:
             try:
                 _to_keychain(chain, key)
-                return key, chain.kept_in
             except OSError:
-                _move_failed = True
-        if key:
-            return key, "file"
-        try:
-            key = chain.get() if chain else None
-        except keychain.KeychainError:
-            key = None
-        return (key, chain.kept_in) if _key_ok(key) else ("", None)
+                pass  # the card says "in a file"; the next server start tries again
 
 
 def save_key(key: str) -> None:
     """Raises OSError if the key cannot be saved. A keychain that refuses does not get a plain file instead."""
-    global _move_failed
     with _lock:
         chain = keychain.find()
         if chain:
             _to_keychain(chain, key)
-            _move_failed = False
         else:
             _write_file(key)
 
