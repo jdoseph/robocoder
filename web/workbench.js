@@ -394,8 +394,8 @@ function liveBlock(el, r) {
   return { node: el("div", { id: "live" }, dot, el("div", { class: "txt", role: "status" }, strong, step), stop), update };
 }
 
-// Home (#/) only: the 3D foreman above the runs list, in the state of the run shown. One node for the whole session, so a
-// re-render neither reloads the model nor opens another WebGL context.
+// The 3D foreman above the runs list, on every view that has the list (docs/FRONTEND.md, "Where foreman stands"), in the state
+// of the run shown. One node for the whole session, so a re-render or a change of run neither reloads the model nor opens another WebGL context.
 let home = null; // {host, foreman}
 function homeForeman(el, cur) {
   if (!home) {
@@ -406,9 +406,8 @@ function homeForeman(el, cur) {
   return home.host;
 }
 
-// The robot of a task, in place of a missing clip. The host is kept, so a live run's updates do not restart it. On home the
-// 3D foreman already has a WebGL context, so the robot stays a picture there. During a live run too: without
-// a GPU, loading the scene would hold up the status.
+// The robot of a task, in place of a missing clip. The host is kept, so a live run's updates do not restart it. It stays a
+// picture on home, and during a live run: without a GPU, loading the scene would hold up the status.
 let robot = null; // {name, host}
 function taskRobot(el, task, moving) {
   const name = taskScene(task);
@@ -470,9 +469,8 @@ function runScreen(ctx, id, params) {
   const rows = (vs) => vs.map((v) => el("li", {}, el("a", { href: runHref(v.id), ...(v.id === cur.id ? { "aria-current": "true" } : {}) },
     mark(v), el("span", { class: labelClass("task", taskLabel(v.task)) }, taskLabel(v.task)), el("span", { class: "sub" }, `${label(v)}, ${stateText(v)}`))));
   const ul = el("ul", {}, ...rows(items));
-  const list = el("nav", { id: "runlist", "aria-label": "Runs" }, ul,
+  const list = el("nav", { id: "runlist", "aria-label": "Runs" }, homeForeman(el, cur), ul,
     el("a", { class: "all", href: "#/leaderboard" }, "All runs"));
-  if (id == null) list.prepend(homeForeman(el, cur));
 
   // selected attempt
   const attemptNos = cur.attempts.map((a) => a.key);

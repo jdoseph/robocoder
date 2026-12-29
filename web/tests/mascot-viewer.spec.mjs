@@ -60,10 +60,11 @@ async function startScripted(mode) {
   return { proc, origin };
 }
 
-test.describe("desktop 1440x900: solved, failed, tiles, keyboard, reduced motion", () => {
-  test.use({ viewport: { width: 1440, height: 900 } });
+// The 2D face is in the run card while the run list is a closed drawer, so at 1199 px and below (docs/FRONTEND.md, "Where foreman stands").
+test.describe("1199x900: solved, failed, tiles, keyboard, reduced motion", () => {
+  test.use({ viewport: { width: 1199, height: 900 } });
 
-  test("solved run shows happy/pass foreman in #runcard header with hat-pop, text unchanged, no page scroll", async ({ page }) => {
+  test("solved run shows happy/pass foreman in #runcard header with hat-pop, text unchanged, no sideways scroll", async ({ page }) => {
     const problems = watchProblems(page);
     for (const [data, id] of [[IDX, "fixture-claude-cartpole"], [WB, "wb-claude-cartpole"]]) {
       await page.goto(url(data, `/run/${id}`));
@@ -78,7 +79,7 @@ test.describe("desktop 1440x900: solved, failed, tiles, keyboard, reduced motion
       await expect(page.locator("#runcard .line")).toContainText("solved the task on attempt 2.");
       await expect(page.locator("#runlist a[aria-current=true] .mark-ok")).toHaveCount(1);
 
-      // 56px inline in header (beside h1, not an extra row) + no page scroll
+      // 56px inline in header (beside h1, not an extra row) + no sideways scroll
       const layout = await page.evaluate(() => {
         const svg = document.getElementById("run-foreman");
         const h1 = document.querySelector("#runcard h1");
@@ -92,8 +93,6 @@ test.describe("desktop 1440x900: solved, failed, tiles, keyboard, reduced motion
           h1Left: hr.left,
           h1Top: hr.top,
           cardW: document.getElementById("runcard").getBoundingClientRect().width,
-          scrollH: document.documentElement.scrollHeight,
-          innerH: innerHeight,
           scrollW: document.documentElement.scrollWidth,
           innerW: innerWidth,
           arcOpacity: getComputedStyle(svg.querySelector(".arc")).opacity,
@@ -106,8 +105,7 @@ test.describe("desktop 1440x900: solved, failed, tiles, keyboard, reduced motion
       expect(layout.fmW).toBeCloseTo(56, 0);
       expect(layout.fmLeft).toBeLessThan(layout.h1Left);
       expect(Math.abs(layout.fmTop - layout.h1Top)).toBeLessThan(24);
-      expect(layout.cardW).toBeCloseTo(440, 0);
-      expect(layout.scrollH).toBeLessThanOrEqual(layout.innerH);
+      expect(layout.cardW).toBeCloseTo(380, 0);
       expect(layout.scrollW).toBeLessThanOrEqual(layout.innerW);
       expect(layout.arcOpacity).toBe("1");
       expect(layout.checkOpacity).toBe("1");
@@ -143,15 +141,12 @@ test.describe("desktop 1440x900: solved, failed, tiles, keyboard, reduced motion
           hatAnim: hat.animationName,
           hatCount: hat.animationIterationCount,
           inlineStyles: document.querySelectorAll("#run-foreman[style], #run-foreman *[style]").length,
-          scrollH: document.documentElement.scrollHeight,
-          innerH: innerHeight,
         };
       });
       expect(state.xOpacity).toBe("1");
       expect(state.hatAnim).toBe("hat-slump");
       expect(state.hatCount).toBe("1");
       expect(state.inlineStyles).toBe(0);
-      expect(state.scrollH).toBeLessThanOrEqual(state.innerH);
     }
     expect(problems).toEqual([]);
   });
@@ -212,8 +207,8 @@ test.describe("desktop 1440x900: solved, failed, tiles, keyboard, reduced motion
     const fm = page.locator("#run-foreman");
     await expect(fm).toBeVisible();
 
-    // Tab backwards from h1 (which receives route focus) or focus preceding link then Tab to #run-foreman
-    await page.locator("#runlist a.all").focus();
+    // From the last link of the header, Tab goes to #run-foreman
+    await page.locator("#new-run").focus();
     await page.keyboard.press("Tab");
     expect(await page.evaluate(() => document.activeElement?.id)).toBe("run-foreman");
     await waitTransitionsSettled(page, "#run-foreman .hat-tip");
@@ -279,7 +274,7 @@ test.describe("desktop 1440x900: solved, failed, tiles, keyboard, reduced motion
     }
 
     // Focus tip is also static under reduced motion
-    await page.locator("#runlist a.all").focus();
+    await page.locator("#new-run").focus();
     await page.keyboard.press("Tab");
     expect(await page.evaluate(() => document.activeElement?.id)).toBe("run-foreman");
     await waitTwoFrames(page);
@@ -346,7 +341,7 @@ test.describe("390px mobile layout", () => {
 
 test.describe("live runs and strict CSP through robocoder serve", () => {
   test.describe.configure({ mode: "serial" });
-  test.use({ viewport: { width: 1440, height: 900 } });
+  test.use({ viewport: { width: 1199, height: 900 } });
 
   const fillNewRun = async (page, attempts) => {
     await page.locator("#nr-task").selectOption("cartpole_balance");

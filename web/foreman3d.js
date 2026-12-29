@@ -108,6 +108,7 @@ function studio(THREE, renderer) {
 // The renderer and the lit, empty scene; web/scenes3d.js uses the same one, so everything on the site looks alike.
 export function studioScene(THREE, canvas, context) {
   const renderer = new THREE.WebGLRenderer({ canvas, context, alpha: true, antialias: true });
+  renderer.setClearColor(0x000000, 0); // the page shows through around the model
   renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;

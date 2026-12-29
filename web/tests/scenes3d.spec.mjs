@@ -1,7 +1,7 @@
 // Animated Blender scenes (docs/MASCOT.md, "Scenes"): the robot of a task where an attempt has no clip, and foreman with his clipboard on Tasks.
 import { test, expect } from "@playwright/test";
 
-test.use({ launchOptions: { args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] }, viewport: { width: 1280, height: 860 } });
+test.use({ launchOptions: { args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] }, viewport: { width: 1199, height: 860 } }); // the run list and its 3D foreman are in a closed drawer, so a scene is alone
 test.describe.configure({ timeout: 90_000 });
 
 const url = (hash) => `/web/index.html?data=${encodeURIComponent("/web/fixtures/workbench.json")}${hash}`;
@@ -212,6 +212,7 @@ test("Tasks shows one foreman: the 2D one gives way to the one with the clipboar
 });
 
 test("home keeps the robot a picture beside the 3D foreman; a task without a model keeps its text", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
   await count(page);
   let task = "cartpole_balance";
   await page.route("**/one-run.json", async (r) => {
@@ -234,6 +235,17 @@ test("home keeps the robot a picture beside the 3D foreman; a task without a mod
     await expect(page.locator(`${ROBOT} img`)).toHaveAttribute("src", `scenes/${scene}.png`);
     await is3d(page, ROBOT);
   }
+});
+
+test("a wide run page plays the robot beside the 3D foreman, one WebGL context each", async ({ page }) => {
+  const seen = watch(page);
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await count(page);
+  await page.goto(url("#/run/wb-agy-cartpole"));
+  await is3d(page, "#home-foreman");
+  await is3d(page, ROBOT);
+  expect(await page.evaluate(() => window.contexts.size)).toBe(2);
+  expect(seen.errors).toEqual([]);
 });
 
 async function openInsert(page) {

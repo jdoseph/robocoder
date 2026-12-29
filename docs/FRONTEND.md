@@ -178,9 +178,20 @@ Owner request of 2026-12-20: every CLI flow must be reachable from the web app. 
 
 Built: the shared component (`web/mascot.js`, `web/mascot.css`, `web/mascot/` PNG assets, linked from `web/index.html`) and the run viewer (`#run-foreman` in the `#runcard` header, set by `runState()` from the whole run, not the selected attempt). The foreman head is the favicon of the web app and the docs page, and the brand mark in the web app header (`web/index.html`). The other views, including empty, loading, error and "Page not found" (any unknown hash route), have one foreman each, except the details tables: see "Where foreman is" in [MASCOT.md](MASCOT.md). The site mascot is "foreman", a white capsule robot with an amber-eyed face screen and a terracotta hard hat. It shows run state next to the existing text: running (focused, amber ring), passed (happy, green check), failed (confused, red x), empty (sleepy). It is an inline SVG driven by `data-expr` and `data-chest` attributes, animated with CSS transforms and opacity only, with all motion off under `prefers-reduced-motion: reduce`. CSS lives in linked `web/mascot.css` (strict CSP, no inline styles). Spec: [MASCOT.md](MASCOT.md).
 
+### Where foreman stands
+
+One rule: **a view with the run list has the 3D foreman at the top of that list; every other view has one smaller foreman of its own. Never two at once.**
+
+- **Runs (`#/`, `#/run/<id>`, `#/run/live`), 1200 px and wider:** `#home-foreman` is the first item of `#runlist`, 200 x 200 px, in the same place whatever the route or the state of the run. He shows the state of the run on screen. `runScreen()` in `workbench.js` puts him there without looking at the route. It is one node for the whole session, so another run or page does not load him again.
+- **Runs below 1200 px:** the run list is a drawer, and he is in it, at its top. While the drawer is closed, the 2D face `#run-foreman` in the run card stands in for him (56 px, 40 px at 700 px and below), and nothing 3D is downloaded.
+- **Views without the run list** (Jobs, Leaderboard, Tasks, New run, no runs yet, unknown run, errors): one foreman in the page itself, listed under "Where foreman is" in [MASCOT.md](MASCOT.md). On Tasks he is part of the 3D scene.
+- **No box:** `#home-foreman` has no background, border or shadow, and the canvas is transparent (`alpha: true`, clear alpha 0), so he stands on the page colour with only the soft shadow under his wheel. His still pictures (`web/mascot/foreman-default.png`, `chest-*.png`), shown while loading, under reduced motion and without WebGL, are transparent too. Retake them with `web/tests/support/foreman_posters.mjs` after a change to the model or the light.
+
+Specs: `tests/foreman3d.spec.mjs` (same box on every run view, transparent wrapper, canvas and pictures), `tests/mascot-site.spec.mjs` (one foreman per view).
+
 ### 3D foreman
 
-`web/foreman3d.js` draws `web/mascot/foreman.glb` with three.js in the docs hero and on the workbench home. It plays the clips baked into the model with `THREE.AnimationMixer`; the model comes from `scripts/foreman_blender.py` (Blender, only to rebuild it). Behaviour and fallbacks: [MASCOT.md](MASCOT.md), "3D on the site".
+`web/foreman3d.js` draws `web/mascot/foreman.glb` with three.js in the docs hero and above the run list of the workbench. It plays the clips baked into the model with `THREE.AnimationMixer`; the model comes from `scripts/foreman_blender.py` (Blender, only to rebuild it). Behaviour and fallbacks: [MASCOT.md](MASCOT.md), "3D on the site".
 
 **three.js 0.185.1 is vendored** in `web/vendor/three/`, not loaded from a CDN:
 
@@ -199,8 +210,8 @@ Nothing is downloaded until the foreman scrolls into view, and three.js only if 
 
 ### 3D scenes
 
-`web/scenes3d.js` plays Blender-built models on two views: foreman with a clipboard on `#/tasks`, and the robot of the task in `#no-clip` on run pages. It uses the vendored three.js and the renderer, lights and shadow of `web/foreman3d.js`, with one canvas and one WebGL context for all scenes. The nine models (`web/scenes/*.glb`, 623 KB together without the posters) and their PNG posters come from `scripts/scenes_blender.py` and `scripts/scene_posters.mjs`. Which scene shows where, loading and fallbacks: [MASCOT.md](MASCOT.md), "Scenes".
+`web/scenes3d.js` plays Blender-built models on two views: foreman with a clipboard on `#/tasks`, and the robot of the task in `#no-clip` on run pages. It uses the vendored three.js and the renderer, lights and shadow of `web/foreman3d.js`, with one canvas and one WebGL context for all scenes. A run page 1200 px or wider has a second context, for the 3D foreman; on home the task robot stays a picture. The nine models (`web/scenes/*.glb`, 623 KB together without the posters) and their PNG posters come from `scripts/scenes_blender.py` and `scripts/scene_posters.mjs`. Which scene shows where, loading and fallbacks: [MASCOT.md](MASCOT.md), "Scenes".
 
 ### The docs page
 
-The docs page loads `../web/`, so serve the repo root with a static host (`python -m http.server`). Opened as a `file://` page it keeps the PNG. `robocoder serve` sends `docs/*.html` as plain text (only `web/` may run script on its origin), so there the 3D foreman is on the workbench home only.
+The docs page loads `../web/`, so serve the repo root with a static host (`python -m http.server`). Opened as a `file://` page it keeps the PNG. `robocoder serve` sends `docs/*.html` as plain text (only `web/` may run script on its origin), so there the 3D foreman is in the workbench only.

@@ -1,7 +1,7 @@
 // The acrobot, cart-pole swing-up and gantry pick-and-place models (docs/MASCOT.md, "Scenes") on the run page of an attempt without a clip.
 import { test, expect } from "@playwright/test";
 
-test.use({ launchOptions: { args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] }, viewport: { width: 1280, height: 860 } });
+test.use({ launchOptions: { args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] }, viewport: { width: 1199, height: 860 } }); // without the 3D foreman, who loads files of his own
 test.describe.configure({ timeout: 90_000 });
 
 const ROBOT = "#no-clip .scene3d";

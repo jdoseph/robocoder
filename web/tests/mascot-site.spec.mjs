@@ -51,7 +51,7 @@ const visibleForemans = (page) => page.evaluate(() => [...document.querySelector
   .filter((n) => n.checkVisibility({ visibilityProperty: true })).map((n) => n.id || n.parentElement.id || n.tagName));
 
 // A new picture must be saved at 2x the size it is shown at. The big pictures from the kit are the only exceptions.
-const KIT = /^(foreman-default|chest-\w+|pose-(front|three-quarter))\.png$/;
+const KIT = /^pose-(front|three-quarter)\.png$/;
 test("mascot pictures stay small", () => {
   const dir = resolve(import.meta.dirname, "..", "mascot");
   const pictures = readdirSync(dir).filter((f) => !f.endsWith(".glb"));
@@ -142,21 +142,23 @@ test("the keyboard never stops on foreman, and the heading still takes focus", a
   }
 });
 
-test("home and run pages keep their one foreman: above the runs list on #/, in the run card elsewhere", async ({ page }) => {
+test("home and run pages have one foreman in one place: above the runs list, or in the run card while the list is a closed drawer", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" }); // PNG instead of WebGL
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto(url("#/"));
-  await expect(page.locator("#runlist > #home-foreman:first-child img")).toBeVisible();
-  expect(await visibleForemans(page)).toEqual(["home-foreman"]);
-  await page.goto(url("#/run/wb-claude-arm"));
-  await expect(page.locator("#runcard h1")).toHaveText("arm_reach");
-  expect(await visibleForemans(page)).toEqual(["run-foreman"]);
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(url("#/"));
-  await expect(page.locator("#app h1")).toBeFocused();
-  expect(await visibleForemans(page)).toEqual(["run-foreman"]);
-  await page.locator("#drawer-toggle").click();
-  expect(await visibleForemans(page)).toEqual(["home-foreman"]);
+  for (const hash of ["#/", "#/run/wb-claude-arm"]) {
+    await page.setViewportSize({ width: 1200, height: 900 }); // the narrowest page with the list beside the card
+    await page.goto("about:blank");
+    await page.goto(url(hash));
+    await expect(page.locator("#runlist > #home-foreman:first-child img")).toBeVisible();
+    expect(await visibleForemans(page), hash).toEqual(["home-foreman"]);
+    for (const width of [1199, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      expect(await visibleForemans(page), hash).toEqual(["run-foreman"]);
+      await page.locator("#drawer-toggle").click();
+      expect(await visibleForemans(page), hash).toEqual(["home-foreman"]);
+      await page.locator("#drawer-toggle").click();
+    }
+  }
 });
 
 test("loading: a focused foreman beside Loading… until the data is in", async ({ page }) => {
