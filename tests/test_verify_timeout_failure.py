@@ -14,10 +14,11 @@ from robocoder.sandbox import ControllerProcess
 from robocoder.tasks import get_task
 from robocoder.taskversion import task_hash
 from robocoder.types import RunResult
-from robocoder.verify import verify_result
-from tests.test_verify_relaxed import ROW, ROWS, tamper
+from robocoder.verify import HASHES, verify_result
+from tests.test_verify_relaxed import ROW, ROWS, slow_host, tamper  # noqa: F401  (slow_host is a fixture)
 
 PLAN = 'if "cmd" not in _state:'
+ROUNDING = "not bit-exact on this host"  # the note of #143
 
 
 @pytest.fixture
@@ -65,14 +66,22 @@ def about(lines, where):
     return [x for x in lines if where in x]
 
 
-def test_real_row_whose_stored_watchdog_failures_meet_the_deadline_verifies_with_a_note(row, fast_host):
-    rep = verify_result(*row)
+def test_real_row_whose_stored_watchdog_failures_meet_the_deadline_verifies_with_a_note(row, fast_host, tmp_path):
+    run, res = row
+    rep = verify_result(run, res)
     assert rep.status == "VERIFIED", rep.problems
     assert rep.seeds_replayed == 9
     for seed in (0, 1):
-        [note] = about(rep.notes, f"attempt 2 seed {seed}")
+        [note] = [n for n in about(rep.notes, f"attempt 2 seed {seed}") if ROUNDING not in n]
         assert "stored as safety_watchdog at step 0" in note and "taken from the record" in note
-    assert not about(rep.notes, "attempt 2 seed 2")
+    # Seed 2 is a stored pass that passes here too. It gets a note only on a CPU that rounds differently (#143), and only that one.
+    ctrl = tmp_path / "controller.py"
+    ctrl.write_text(run.attempts[1].controller_code)
+    s = ep.run_episode(get_task(run.task), ctrl, 2, False, tmp_path / "seed_2")
+    bundle = json.loads(gzip.decompress((res / run.chain["attempts"][1]["replay_file"]).read_bytes()))
+    exact = all(bundle["seeds"]["2"][key] == getattr(s, key) for key in HASHES)
+    notes = about(rep.notes, "attempt 2 seed 2")
+    assert len(notes) == (0 if exact else 1) and all(ROUNDING in n for n in notes), notes
 
 
 def test_controller_that_answers_at_once_cannot_be_behind_a_watchdog_failure(row, fast_host):
@@ -99,7 +108,7 @@ def test_every_outcome_field_of_the_record_must_be_what_a_missed_deadline_gives(
     assert rep.status == "MISMATCH" and about(rep.problems, "attempt 2 seed 0"), rep.problems
 
 
-def test_forged_score_is_mismatch_also_when_the_rerun_misses_the_deadline(row, monkeypatch):
+def test_forged_score_is_mismatch_also_when_the_rerun_misses_the_deadline(row, slow_host, monkeypatch):
     run, res = row
     real = ep.task_safety_config
     monkeypatch.setattr(ep, "task_safety_config", lambda t: replace(real(t), watchdog_s=0.2))  # a slower host

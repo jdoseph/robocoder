@@ -33,6 +33,20 @@ def row(tmp_path, monkeypatch):
     return run, tmp_path / "r"
 
 
+@pytest.fixture
+def slow_host(monkeypatch):
+    """A host too slow for the 0.2 s watchdog of `row`, but fast enough for the relaxed limit, whatever the speed of this one (#146).
+    Ten times 0.2 s is not enough on a slow CI runner, where the first call can take more than 2 s of CPU."""
+    class Patient(ControllerProcess):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if self.wall_scale >= 10:  # a run with relaxed limits
+                assert self.step_timeout == pytest.approx(10 * 0.2)  # what verify asked for
+                self.step_timeout = self.step_wall_backstop = 60.0
+
+    monkeypatch.setattr(ep, "ControllerProcess", Patient)
+
+
 def tamper(run, res, old, new):
     """Replace code in the attempt 2 controller of the row and its bundle and recompute every hash, as a forger would."""
     code = run.attempts[1].controller_code
@@ -53,7 +67,7 @@ def tamper(run, res, old, new):
     return out
 
 
-def test_real_row_that_trips_the_watchdog_on_the_rerun_verifies(row):
+def test_real_row_that_trips_the_watchdog_on_the_rerun_verifies(row, slow_host):
     rep = verify_result(*row)
     assert rep.status == "VERIFIED", rep.problems
     assert rep.seeds_replayed == 9
@@ -62,7 +76,7 @@ def test_real_row_that_trips_the_watchdog_on_the_rerun_verifies(row):
     assert not any("attempt 2 seed 0" in n or "attempt 2 seed 1" in n for n in notes)  # stored failures get no second chance
 
 
-def test_tampered_controller_that_passes_only_with_the_relaxed_limit_is_mismatch(row):
+def test_tampered_controller_that_passes_only_with_the_relaxed_limit_is_mismatch(row, slow_host):
     run, res = row
     rep = verify_result(tamper(run, res, "MAX_STEP = 0.04 ", "MAX_STEP = 0.039 "), res)
     assert rep.status == "MISMATCH"
@@ -71,7 +85,7 @@ def test_tampered_controller_that_passes_only_with_the_relaxed_limit_is_mismatch
     assert "trajectory_sha256" in said[0] and "action_log_sha256" in said[0]
 
 
-def test_known_limit_a_slow_controller_with_true_hashes_is_accepted_with_a_note(row):
+def test_known_limit_a_slow_controller_with_true_hashes_is_accepted_with_a_note(row, slow_host):
     """The documented trade-off: extra work that changes no action keeps both hashes, so only the note tells."""
     run, res = row
     rep = verify_result(tamper(run, res, 'if "cmd" not in _state:', 'if "cmd" not in _state:\n        sum(range(3_000_000))'), res)
