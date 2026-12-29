@@ -1,6 +1,6 @@
 # so101_drawer
 
-The same simulated SO-101 arm as in the other `so101_*` tasks (MuJoCo Menagerie `robotstudio_so101`, six STS3215 position servos, standing at the origin, x forward, y left, z up, metres) stands on a flat table (the floor, z = 0). A brown cabinet with one drawer is fixed to the table. A red 2.5 cm cube (20 g) lies on the table on the other side. Pull the drawer open by its blue handle, pick up the cube, put it in the drawer, push the drawer shut and let go of everything. The model and meshes are shared with `so101_reach`, unmodified.
+The same simulated SO-101 arm as in the other `so101_*` tasks (MuJoCo Menagerie `robotstudio_so101`, six STS3215 position servos, standing at the origin, x forward, y left, z up, metres) stands on a flat table (the floor, z = 0). A brown cabinet with one drawer is fixed to the table. A red 2.5 cm cube (20 g) lies on the table on the other side. Pull the drawer open by its blue handle, pick up the cube, put it in the drawer, push the drawer shut and let go of everything. The model and meshes are shared with `so101_reach`, unmodified; only the solver may take up to 100 iterations instead of 10.
 
 It is harder than the stacking tasks: four different jobs must work one after the other, and an error in one ruins the next. The handle is held by friction and must be pulled along the line the drawer moves on, which is turned by a random angle. The cabinet has a roof, so the cube only gets in through an open drawer. The jaws must open between the drawer's walls without pushing them.
 
@@ -13,7 +13,7 @@ Identical to the other `so101_*` tasks: order `shoulder_pan, shoulder_lift, elbo
 | `q`, `q_rad`, `qd`, `state` | as in `so101_reach` | joint positions (normalized / rad), joint velocities (rad/s), LeRobot-style dict |
 | `ee` | m | `[x, y, z]` of the `gripperframe` site, between the jaw tips, in the base frame |
 | `cube`, `cube_quat`, `cube_vel` | m, `w x y z`, m/s | centre (z = 0.0125 on the table), orientation, linear velocity |
-| `cabinet`, `cabinet_quat` | m, `w x y z` | point on the table under the middle of the cabinet, orientation (a yaw only); the drawer opens along the cabinet's +x |
+| `cabinet`, `cabinet_quat` | m, `w x y z` | the cabinet's reference point on the table (the middle of the shut drawer), orientation (a yaw only); the drawer opens along the cabinet's +x |
 | `drawer_open`, `drawer_vel` | m, m/s | how far the drawer is out (0 = shut, stops at 0.07) and its speed along +x |
 | `handle` | m | centre of the handle; it moves with the drawer |
 | `cube_contacts`, `drawer_contacts`, `cabinet_contacts` | count | `[fixed jaw/gripper body, moving jaw, any other robot part]` contact points touching that object (the handle belongs to the drawer) |
@@ -36,7 +36,7 @@ The arm starts near mid-range (each joint within +-5% of its range), gripper hal
 
 ## Success (all must hold)
 Within t = 30 s there is a 0.5 s interval in which, continuously:
-- the cube lies flat in the drawer: `|cube[2] - 0.0165| < 0.0025` m and its centre is less than 0.02 m from the drawer's middle along x and along y,
+- the cube lies flat in the drawer: any of its faces up, tilt cosine above 0.98, `|cube[2] - 0.0165| < 0.0025` m and its centre is less than 0.02 m from the drawer's middle along x and along y,
 - the drawer is shut: `|drawer_open| < 0.004` m,
 - cube and drawer move slower than 0.02 m/s,
 - no part of the robot touches the cube, the drawer or the cabinet (released),

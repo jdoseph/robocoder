@@ -282,9 +282,9 @@ def _at(x: float, y: float = 0.0, z: float = 0.0165) -> tuple[float, float, floa
     return (CABINET[0] + math.cos(YAW) * x - math.sin(YAW) * y, CABINET[1] + math.sin(YAW) * x + math.cos(YAW) * y, z)
 
 
-def _s(t: float, cube=AWAY, ee=(0.1, 0.0, 0.15), opening=0.0, c=OFF, cd=OFF, cc=OFF, v=0.0, dv=0.0) -> Sample:
+def _s(t: float, cube=AWAY, quat=FLAT, ee=(0.1, 0.0, 0.15), opening=0.0, c=OFF, cd=OFF, cc=OFF, v=0.0, dv=0.0) -> Sample:
     return Sample(t, {
-        "ee": list(ee), "cube": list(cube), "cube_quat": list(FLAT), "cube_vel": [v, 0.0, 0.0], "cube_contacts": list(c),
+        "ee": list(ee), "cube": list(cube), "cube_quat": list(quat), "cube_vel": [v, 0.0, 0.0], "cube_contacts": list(c),
         "cabinet": list(CABINET), "cabinet_quat": [math.cos(YAW / 2), 0.0, 0.0, math.sin(YAW / 2)], "cabinet_contacts": list(cc),
         "drawer_open": opening, "drawer_vel": dv, "drawer_contacts": list(cd), "handle": list(_at(0.052 + opening, 0.0, 0.02)),
     })
@@ -318,6 +318,9 @@ def test_check_passes_only_a_cube_shut_in_the_drawer_and_released() -> None:
         {"cube": _at(0.0, 0.0, 0.0505)},  # on top of the cabinet
         {"cube": _at(0.0, 0.0, 0.0125)},  # on the table, below the floor of the drawer
         {"cube": _at(0.0, 0.0, 0.024)},  # leaning on a wall of the drawer
+        {"cube": _at(0.0, 0.0, 0.0179), "quat": (math.cos(math.pi / 8), math.sin(math.pi / 8), 0.0, 0.0)},  # jammed on an edge under the roof
+        {"quat": (math.cos(0.15), 0.0, math.sin(0.15), 0.0)},  # tilted by 0.3 rad
+        {"quat": (float("nan"),) * 4},
         {"cube": _at(0.0, 0.0565)},  # beside the cabinet
         {"cube": _at(-0.05)},  # behind it
         {"cube": AWAY},
@@ -327,6 +330,11 @@ def test_check_passes_only_a_cube_shut_in_the_drawer_and_released() -> None:
         {"opening": float("nan")},
     ):
         assert reason([START, OPENED, LIFT] + _hold(t0=late, **bad)) in ("timeout", "not_closed"), bad
+
+
+@pytest.mark.parametrize("quat", [(0.5, 0.5, 0.5, 0.5), (0.0, 1.0, 0.0, 0.0), (math.sqrt(0.5), 0.0, math.sqrt(0.5), 0.0), (0.9, 0.0, 0.0, math.sqrt(0.19))])
+def test_the_cube_may_lie_on_any_face(quat) -> None:
+    assert get_task(NAME).check([START, OPENED, LIFT] + _hold(quat=quat)).status == "passed"
 
 
 def test_a_lift_counts_only_in_a_two_jaw_grasp_away_from_the_drawer() -> None:
@@ -364,7 +372,7 @@ def test_progress_is_honest_when_the_work_is_undone_or_faked() -> None:
     assert progress([START, OPENED, LIFT, _s(3.0)]) < 0.05  # drawer shut again, cube back on the table
     assert progress([START, OPENED, *_hold()]) < 0.45  # in the drawer, but never lifted
     assert progress([START, OPENED, LIFT, _s(4.0, cube=_at(0.0, 0.0, 0.0505))]) < 0.15  # left on the roof
-    for key in ("ee", "cube", "cube_vel", "cabinet", "cabinet_quat", "drawer_open", "drawer_vel"):
+    for key in ("ee", "cube", "cube_quat", "cube_vel", "cabinet", "cabinet_quat", "drawer_open", "drawer_vel"):
         for value in (math.nan, math.inf):
             last = _hold(1)[0]
             old = last.obs[key]

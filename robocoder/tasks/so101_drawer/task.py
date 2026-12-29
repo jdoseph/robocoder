@@ -20,6 +20,7 @@ CUBE_HALF = 0.0125
 DRAWER_Z = 0.0165  # centre of a cube lying flat on the floor of the drawer (12.5 mm on the table)
 DRAWER_Z_TOL = 0.0025
 DRAWER_XY = 0.02  # cube centre to drawer centre along each side; the walls stop a flat cube at 1.95 cm along, 1.85 cm across
+FLAT_MIN = 0.98  # cosine between vertical and the nearest face direction of the cube (about 11 deg)
 CLOSED_TOL = 0.004  # m
 SPEED_TOL = 0.02  # m/s, cube and drawer
 LIFT_Z = 0.045  # cube centre: its bottom is then above the walls of the drawer
@@ -105,10 +106,16 @@ def drawer_distance(sample: Sample) -> float:
     return float(np.hypot(*cube_in_drawer_frame(sample)[:2]))
 
 
+def is_flat(sample: Sample) -> bool:
+    """One of the six faces is up: any of them, turned any way."""
+    w, x, y, z = sample.obs["cube_quat"]
+    return max(abs(2 * (x * z - w * y)), abs(2 * (y * z + w * x)), abs(1 - 2 * (x * x + y * y))) > FLAT_MIN
+
+
 def in_drawer(sample: Sample) -> bool:
     """The cube lies flat on the floor of the drawer, between its walls."""
     x, y, z = cube_in_drawer_frame(sample)
-    return abs(x) < DRAWER_XY and abs(y) < DRAWER_XY and abs(z - DRAWER_Z) < DRAWER_Z_TOL
+    return is_flat(sample) and abs(x) < DRAWER_XY and abs(y) < DRAWER_XY and abs(z - DRAWER_Z) < DRAWER_Z_TOL
 
 
 def is_closed(sample: Sample) -> bool:
@@ -177,7 +184,7 @@ def check(history: Sequence[Sample]) -> Verdict:
         "failed",
         "timeout",
         f"cube not at rest in the shut drawer at the end: {x:.3f} m along and {y:.3f} m across from the drawer's centre (needs < {DRAWER_XY}), "
-        f"z={z:.4f} m (needs {DRAWER_Z}), drawer {metrics['drawer_open']:.3f} m open, {HOLD_TIME} s hold",
+        f"z={z:.4f} m (needs {DRAWER_Z}), {'flat' if is_flat(last) else 'tilted'}, drawer {metrics['drawer_open']:.3f} m open, {HOLD_TIME} s hold",
         metrics,
     )
 
@@ -186,7 +193,7 @@ def progress(history: Sequence[Sample]) -> float:
     """Partial credit in [0, 0.99] from the final state, in seven equal stages: open, approach, grasp, lift, carry, close, release and hold."""
     if not history:
         return 0.0
-    keys = ("ee", "cube", "cube_vel", "cabinet", "cabinet_quat", "drawer_open", "drawer_vel")
+    keys = ("ee", "cube", "cube_quat", "cube_vel", "cabinet", "cabinet_quat", "drawer_open", "drawer_vel")
     if not all(np.all(np.isfinite(s.obs[k])) for s in (history[0], history[-1]) for k in keys):
         return 0.0
     value = _stages(history) / 7.0
