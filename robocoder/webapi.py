@@ -51,7 +51,7 @@ from robocoder.menagerie import ROOT_ENV, MenagerieError, MenagerieStore
 from robocoder.redact import redact, redact_bytes, redact_obj
 from robocoder.runs import MODEL_RE
 from robocoder.spec import GATE_SEEDS, MENAGERIE_PREFIX, CustomTaskSpec, SpecError, _menagerie_robot, render_english, spec_hash, validate_gate
-from robocoder.specdraft import DEFAULT_MODELS, KEY_ENV, DraftError, draft
+from robocoder.specdraft import DEFAULT_MODELS, DRAFT_MAX_TOKENS, KEY_ENV, DraftError, draft
 from robocoder.specpreview import PREVIEWS, PreviewError, Stopped, render_preview
 from robocoder.submissions import merge_verdicts, parse_verdicts_index, verdicts_index_text
 from robocoder.tasks import TASKS, ladder
@@ -133,6 +133,12 @@ _BUILTIN_AGENT_META: dict[str, tuple[str, str | None]] = {
 _HTTP_PROVIDER_DESC: dict[str, str] = {
     "anthropic": "Anthropic HTTP LLM (zero-tool)",
     "openai": "OpenAI HTTP LLM (zero-tool)",
+    "google": "Google Gemini HTTP LLM (zero-tool)",
+    "xai": "xAI (Grok) HTTP LLM (zero-tool)",
+    "mistral": "Mistral HTTP LLM (zero-tool)",
+    "deepseek": "DeepSeek HTTP LLM (zero-tool)",
+    "groq": "Groq HTTP LLM (zero-tool)",
+    "openrouter": "OpenRouter HTTP LLM (zero-tool)",
 }
 
 
@@ -805,11 +811,11 @@ def spec_draft_response(payload: dict[str, Any], keys: list[str], transport: Tra
     if rig is not None and not isinstance(rig, str):
         return 400, {"error": "rig must be a string"}
     if drafter not in (None, "keywords", *DEFAULT_MODELS):
-        return 400, {"error": "drafter must be keywords, anthropic or openai"}
+        return 400, {"error": f"drafter must be one of keywords, {', '.join(DEFAULT_MODELS)}"}
     if model is not None and not (isinstance(model, str) and MODEL_RE.fullmatch(model)):
         return 400, {"error": "bad model"}
     if drafter is None and keys:  # never guess which provider gets the key
-        return 400, {"error": "name the drafter the api key is for: anthropic or openai"}
+        return 400, {"error": f"name the drafter the api key is for: one of {', '.join(DEFAULT_MODELS)}"}
     completer = None
     if drafter in DEFAULT_MODELS:
         if use_env_keys and not keys:
@@ -827,7 +833,7 @@ def spec_draft_response(payload: dict[str, Any], keys: list[str], transport: Tra
 
         try:
             agent = HttpLlmAgent(drafter, model or DEFAULT_MODELS[drafter], keys[0] if len(keys) == 1 else "",
-                                 transport=send, max_tokens=1500)
+                                 transport=send, max_tokens=DRAFT_MAX_TOKENS)
         except ValueError:
             return 400, {"error": "missing or malformed api key"}
 

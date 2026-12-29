@@ -174,6 +174,12 @@ def count_changed_lines(diff: str) -> int:
 _PROVIDERS = {  # http agent name -> (name, API host, key variable, where the model ids are, status page)
     "http-anthropic": ("Anthropic", "api.anthropic.com", "ANTHROPIC_API_KEY", "a full id such as claude-haiku-5-5 or claude-sonnet-5-6", "status.anthropic.com"),
     "http-openai": ("OpenAI", "api.openai.com", "OPENAI_API_KEY", "an id from platform.openai.com/docs/models", "status.openai.com"),
+    "http-google": ("Google Gemini", "generativelanguage.googleapis.com", "GEMINI_API_KEY", "an id such as gemini-4-neon from aistudio.google.com/docs/models", "aistudio.google.com/status"),
+    "http-xai": ("xAI", "api.grok.com", "XAI_API_KEY", "an id such as grok-4.7 from docs.grok.com/developers/models", "status.x.ai"),
+    "http-mistral": ("Mistral", "api.mistral.ai", "MISTRAL_API_KEY", "an id such as mistral-large-4-0 from docs.mistral.ai/getting-started/models", "status.mistral.ai"),
+    "http-deepseek": ("DeepSeek", "api.deepseek.com", "DEEPSEEK_API_KEY", "an id such as deepseek-flash from api-docs.deepseek.com", "status.deepseek.com"),
+    "http-groq": ("Groq", "api.groq.com", "GROQ_API_KEY", "an id such as openai/gpt-oss-120b from console.groq.com/docs/models", "groqstatus.com"),
+    "http-openrouter": ("OpenRouter", "openrouter.ai", "OPENROUTER_API_KEY", "an id with its maker, such as anthropic/claude-sonnet-5.6, from openrouter.ai/models", "status.openrouter.ai"),
 }
 _BUILTIN_KEYS = {"claude": ("ANTHROPIC_API_KEY",), "agy": ("GEMINI_API_KEY",)}
 _CAUSE_SHORT = {
@@ -194,7 +200,7 @@ _CAUSE_TEXT: tuple[tuple[str, re.Pattern[str]], ...] = tuple((kind, re.compile(r
                 r"|network is unreachable|connection (?:refused|reset|error|timed out)|unable to connect|failed to connect|fetch failed|not in agent egress allowlist"),
     ("outage", r"overloaded|internal server error|service unavailable|bad gateway|(?:error|status|http|code)\W{0,3}5\d\d\b"),
 ))
-_HTTP_KINDS = {401: "auth", 403: "auth", 404: "model", 408: "outage", 429: "usage_limit"}
+_HTTP_KINDS = {401: "auth", 402: "credit", 403: "auth", 404: "model", 408: "outage", 429: "usage_limit"}
 _TEXT_HOST = re.compile(r"(?:ENOTFOUND|EAI_AGAIN|resolve host:?) +([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
 
 
@@ -206,7 +212,7 @@ def _cause_kind(reason: str, failure: Any, text: str) -> str:
         return {"not_found": "cli_missing", "proxy_set": "network"}.get(problem, problem)
     found = next((kind for kind, rx in _CAUSE_TEXT if rx.search(text)), "unknown")
     if status is not None:
-        return "credit" if found == "credit" else "outage" if status >= 500 else _HTTP_KINDS.get(status, "unknown")
+        return "credit" if found == "credit" else "outage" if status >= 500 else _HTTP_KINDS.get(status, found)
     return "usage_limit" if reason == "agent_limit" and found != "credit" else found
 
 

@@ -195,7 +195,7 @@ def _draft_completer(args: argparse.Namespace):
     """(system, user) -> reply for `spec draft`, or None for the keyword drafter. Raises DraftError."""
     from robocoder.agents import complete, make_agent
     from robocoder.agents.http_llm import HttpLlmAgent
-    from robocoder.specdraft import DEFAULT_MODELS, KEY_ENV, DraftError, pick_provider
+    from robocoder.specdraft import DEFAULT_MODELS, DRAFT_MAX_TOKENS, KEY_ENV, DraftError, pick_provider
 
     name = args.drafter
     if args.offline or name == "keywords":
@@ -208,7 +208,7 @@ def _draft_completer(args: argparse.Namespace):
             raise DraftError(f"--drafter {name} needs {dict(KEY_ENV)[name]} in the environment")
         provider, key = picked
         try:
-            agent = HttpLlmAgent(provider, args.model or DEFAULT_MODELS[provider], key, max_tokens=1500)
+            agent = HttpLlmAgent(provider, args.model or DEFAULT_MODELS[provider], key, max_tokens=DRAFT_MAX_TOKENS)
         except ValueError:
             raise DraftError("the API key in the environment is not usable (bad characters)") from None
     else:
@@ -1038,13 +1038,15 @@ def main(argv: list[str] | None = None) -> int:
     p_spec_check.add_argument("spec", help="path to a spec JSON file")
     p_spec_check.set_defaults(func=cmd_spec_check)
 
+    from robocoder.specdraft import KEY_ENV
+
     p_draft = spec_sub.add_parser("draft", help="turn a plain-English goal into a validated spec JSON; shows the check in English and asks before saving (exit 0 saved, 1 not saved, 2 failed)")
     p_draft.add_argument("goal", help="what the robot should do, in plain English")
     p_draft.add_argument("--out", default=None, help="file to create (default spec_<hash12>.json; never overwritten)")
     p_draft.add_argument("--yes", action="store_true", help="confirm saving without prompting")
     p_draft.add_argument("--rig", default=None, help="arm_reach, block_push or menagerie:<robot> (downloaded if not cached); default: arm_reach or block_push, chosen from the goal")
     who = p_draft.add_mutually_exclusive_group()
-    who.add_argument("--drafter", default=None, help="claude, agy, anthropic, openai (the last two need their API key in the environment) or keywords (no LLM); default: the first API key found, else keywords")
+    who.add_argument("--drafter", default=None, help=f"claude, agy, keywords (no LLM), or a provider whose API key is in the environment: {', '.join(p for p, _ in KEY_ENV)}; default: the first API key found, else keywords")
     who.add_argument("--offline", action="store_true", help="never call an LLM; same as --drafter keywords (a Menagerie --rig is still downloaded if not cached)")
     p_draft.add_argument("--model", default=None, help="model id for the LLM path")
     p_draft.set_defaults(func=cmd_spec_draft)
@@ -1071,7 +1073,7 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--port", type=int, default=8000, help="port (0 picks a free one)")
     p_serve.add_argument("--allow-non-loopback", action="store_true", help="DANGEROUS: bind a non-loopback address")
     p_serve.add_argument("--use-env-keys", action="store_true",
-                         help="runs and model drafts (anthropic or openai drafter) without a key use ANTHROPIC_API_KEY or OPENAI_API_KEY of this process; not with --allow-non-loopback")
+                         help=f"runs and model drafts without a key use the provider's key in the environment of this process ({', '.join(v for _, v in KEY_ENV)}); not with --allow-non-loopback")
     p_serve.set_defaults(func=cmd_serve)
 
     p_ref = sub.add_parser("reference", help="run every reference controller")

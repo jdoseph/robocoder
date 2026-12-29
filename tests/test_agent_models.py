@@ -40,6 +40,15 @@ def test_models_that_the_provider_shut_down_are_not_offered():
     assert not {m for m, _ in MODELS["openai"]} & {"gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-5-pro"}
 
 
+def test_retired_ids_of_the_other_providers_are_not_offered():
+    # read 2026-12-28: aistudio.google.com/docs/models, docs.mistral.ai/getting-started/models/models_overview,
+    # api-docs.deepseek.com, console.groq.com/docs/deprecations
+    gone = {"google": {"gemini-4-argon", "gemini-2.5-pro", "gemini-2.5-flash"}, "deepseek": {"deepseek-v4-flash", "deepseek-chat", "deepseek-reasoner"},
+            "mistral": {"mistral-medium-latest", "mistral-large-2512", "codestral-latest"}, "groq": {"llama-3.3-70b-versatile", "llama-3.1-8b-instant"}}
+    for provider, ids in gone.items():
+        assert not {m for m, _ in MODELS[provider]} & ids
+
+
 @pytest.mark.parametrize("allow_non_loopback", [False, True])
 def test_session_sends_the_lists(tmp_path, allow_non_loopback):
     server = make_server(root=tmp_path, port=0, allow_non_loopback=allow_non_loopback)

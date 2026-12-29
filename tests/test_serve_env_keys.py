@@ -8,6 +8,7 @@ import pytest
 
 from robocoder import cli
 from robocoder import serve as serve_mod
+from robocoder.agents.http_llm import ENDPOINTS
 from tests.fake_llm import BAD, REF, FakeTransport
 from tests.test_serve import post, req
 from tests.test_serve_runs import BODY, sse, start_run, wait_done
@@ -49,7 +50,7 @@ def test_the_flag_turns_env_keys_on(cli_serve):
     t = FakeTransport()
     srv = cli_serve("--use-env-keys", transport=t)
     data = json.loads(req(srv, "GET", "/api/session")[2])
-    assert data["env_keys"] == {"anthropic": True, "openai": True} and data["capabilities"]["use_env_keys"] is True
+    assert data["env_keys"] == {p: p in ("anthropic", "openai") for p in ENDPOINTS} and data["capabilities"]["use_env_keys"] is True
     status, d = start_run(srv, key=None)
     assert status == 202 and wait_done(srv, d["run_id"])["summary"]["solved"] is True
     assert {h["x-api-key"] for h in t.seen_headers} == {KEY}
@@ -59,7 +60,7 @@ def test_without_the_flag_the_env_is_not_used(cli_serve):
     t = FakeTransport()
     srv = cli_serve(transport=t)
     data = json.loads(req(srv, "GET", "/api/session")[2])
-    assert data["env_keys"] == {"anthropic": False, "openai": False} and data["capabilities"]["use_env_keys"] is False
+    assert data["env_keys"] == dict.fromkeys(ENDPOINTS, False) and data["capabilities"]["use_env_keys"] is False
     assert start_run(srv, key=None) == (400, {"error": "bad request"})
     assert t.calls == 0
 

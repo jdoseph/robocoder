@@ -21,6 +21,25 @@ def test_redact_explicit_and_generic() -> None:
     assert redact("nothing here", [""]) == "nothing here"
 
 
+@pytest.mark.parametrize("key", [  # made up: right prefix and alphabet, no real key
+    "xai-" + "Fake0123456789" * 6,
+    "gsk_" + "Fake0123456789" * 4,
+    "AIza" + "Fake-0123_456789" * 2 + "abc",
+    "AQ." + "Fake-0123_456789" * 3,
+    "sk-or-v1-" + "fa4e0123456789ab" * 4,
+    "sk-" + "fa4e0123456789ab" * 2,
+])
+def test_key_shapes_of_each_provider(key: str) -> None:
+    for text in (f"Bearer {key} end", f'{{"k":"{key}"}}', f"key={key}"):
+        out = redact(text)
+        assert key[8:] not in out and REDACTED in out
+
+
+@pytest.mark.parametrize("text", ["xai-grok", "gsk_test", "AIza", "FAQ.how_do_I_run_this_program_twice", "AQ. Then", "from xai_sdk import x"])
+def test_ordinary_text_is_no_key(text: str) -> None:
+    assert redact(text) == text
+
+
 def test_scrub_tree_text_only(tmp_path: Path) -> None:
     (tmp_path / "a.log").write_text(f"key={CANARY}")
     (tmp_path / "b.bin").write_bytes(b"\xff\xfe" + CANARY.encode())

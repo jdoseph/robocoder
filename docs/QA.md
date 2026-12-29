@@ -56,6 +56,13 @@ Old against new under the same load: 1 or 2 cores of the box with 1 to 3 busy lo
 - [#134](https://github.com/jdoseph/robocoder/issues/134): Tab pressed while a page was loading lost its focus to the page heading. `web/tests/focus-move.spec.mjs` holds a request, presses the keys and then lets the page finish: the focus stays where the user moved it, and goes to the heading when the user did not move it.
 - 2026-12-26 errfocus: [#135](https://github.com/jdoseph/robocoder/issues/135) the heading of the page-error view had focus without a visible ring when a keyboard user was on a link or button. Reproduced first and fixed test-first; `web/tests/session-error.spec.mjs` checks the computed outline for keyboard, mouse and page load.
 
+## More model providers 2026-12-28 (lane providers1228)
+
+- `tests/test_http_providers.py` (stub transport, no network): for each HTTP provider the exact URL, key header, body, reply text, token counts and reported model; 401, 402, 404, 429 and 5xx, and a 400 by its text, name the provider and the next step; an OpenRouter error inside a 200; a Gemini model id cannot change the URL; the key stays out of logs and errors. The first test fails if a provider is missing from `ENDPOINTS`, `ALLOWED_HOSTS`, `KEY_ENV` or the error texts.
+- `tests/test_redaction.py`: the key shapes of each provider, and ordinary text that is no key. Mistral keys have no prefix, so only the exact match finds them.
+- `web/tests/providers.spec.mjs` (real server, 1280 and 390 px): `#/new` lists all providers with their models and sends the choice; another provider empties the key field; `#/tasks/new` offers each provider.
+- Not tested: a call to a real provider. There were no keys; URLs, headers and model ids come from the providers' documentation, read on 2026-12-28 (sources in `robocoder/agents/models.py`).
+
 ## Model lists and New run form 2026-12-28 (lane modelpick)
 
 - `tests/test_agent_models.py`: every provider and CLI agent that takes a model has a list, the run API accepts each id in it, the first is the default and task drafts use the same one, ids that OpenAI shut down are not offered, and `GET /api/session` sends the lists. No test asks a provider whether an id exists.

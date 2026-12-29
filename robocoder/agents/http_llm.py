@@ -12,17 +12,26 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from robocoder.agents.base import LIMIT_STOPS, AgentCallResult, AgentFailure, ModelReply
 from robocoder.redact import redact
 
-# provider -> (url, auth style)
+# provider -> URL; for google the model id and the method name go behind it
 ENDPOINTS = {
     "anthropic": "https://api.anthropic.com/v1/messages",
     "openai": "https://api.openai.com/v1/chat/completions",
+    "google": "https://generativelanguage.googleapis.com/v1beta/models/",
+    "xai": "https://api.grok.com/v1/chat/completions",
+    "mistral": "https://api.mistral.ai/v1/chat/completions",
+    "deepseek": "https://api.deepseek.com/chat/completions",
+    "groq": "https://api.groq.com/openai/v1/chat/completions",
+    "openrouter": "https://openrouter.ai/api/v1/chat/completions",
 }
-ALLOWED_HOSTS = ("api.anthropic.com", "api.openai.com")
+ALLOWED_HOSTS = ("api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com", "api.grok.com", "api.mistral.ai",
+                 "api.deepseek.com", "api.groq.com", "openrouter.ai")
+# Chat Completions providers whose token limit is still "max_tokens"; the others deprecated it for "max_completion_tokens".
+_MAX_TOKENS = ("mistral", "deepseek", "openrouter")  # openrouter documents both, but not every model there takes the new one
 Transport = Callable[[str, dict, bytes, float], "tuple[int, bytes]"]
 
 SYSTEM = (
@@ -122,9 +131,14 @@ class HttpLlmAgent:
             headers = {"x-api-key": self._api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
             body = {"model": self.model, "max_tokens": self._max_tokens, "system": system,
                     "messages": [{"role": "user", "content": user}]}
+        elif self.provider == "google":  # its own API: the OpenAI-compatible one documents no token limit
+            url += quote(self.model, safe="") + ":generateContent"
+            headers = {"x-goog-api-key": self._api_key, "content-type": "application/json"}
+            body = {"systemInstruction": {"parts": [{"text": system}]}, "contents": [{"role": "user", "parts": [{"text": user}]}],
+                    "generationConfig": {"maxOutputTokens": self._max_tokens}}
         else:
             headers = {"Authorization": f"Bearer {self._api_key}", "content-type": "application/json"}
-            body = {"model": self.model, "max_completion_tokens": self._max_tokens,
+            body = {"model": self.model, "max_tokens" if self.provider in _MAX_TOKENS else "max_completion_tokens": self._max_tokens,
                     "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
         return url, headers, json.dumps(body).encode()
 
@@ -133,7 +147,15 @@ class HttpLlmAgent:
         if self.provider == "anthropic":
             text = "".join(b.get("text", "") for b in data.get("content") or [] if isinstance(b, dict) and b.get("type") == "text")
             return text, usage.get("input_tokens"), usage.get("output_tokens")
+        if self.provider == "google":
+            usage = data.get("usageMetadata") or {}
+            parts = ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+            text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+            counts = [n for n in (usage.get("candidatesTokenCount"), usage.get("thoughtsTokenCount")) if type(n) is int]
+            return text, usage.get("promptTokenCount"), sum(counts) if counts else None  # thinking is billed as output
         text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        if isinstance(text, list):  # mistral: chunks, the thinking of a reasoning model among them
+            text = "".join(c.get("text", "") for c in text if c.get("type") == "text")
         return text, usage.get("prompt_tokens"), usage.get("completion_tokens")
 
     def _stop(self, data: dict) -> tuple[str | None, list[str], bool]:
@@ -150,12 +172,24 @@ class HttpLlmAgent:
             thought = bool(isinstance(details, dict) and details.get("reasoning_tokens"))
         return stop if isinstance(stop, str) else None, other, thought
 
+    def _send(self, url: str, headers: dict, body: bytes) -> tuple[int, bytes]:
+        check_url(url)
+        status, raw = self._transport(url, headers, body, self._timeout)
+        if status == 200 and self.provider == "openrouter":  # an error after the model started comes as a 200 with the real code inside
+            try:
+                data = json.loads(raw)
+                code = (data.get("error") or (data.get("choices") or [{}])[0].get("error") or {}).get("code")
+            except (ValueError, AttributeError, IndexError, TypeError, KeyError):
+                return status, raw  # the caller says that it is unreadable
+            if isinstance(code, int) and 400 <= code <= 599:
+                return code, raw
+        return status, raw
+
     def complete(self, system: str, user: str) -> str:
         """One plain text completion (no files). Raises RuntimeError with the key redacted on any failure."""
         try:
             url, headers, body = self._request(user, system)
-            check_url(url)
-            status, raw = self._transport(url, headers, body, self._timeout)
+            status, raw = self._send(url, headers, body)
             text = raw.decode("utf-8", errors="replace")
             if status != 200:
                 raise RuntimeError(f"HTTP {status}: {redact(text, self.secrets)[:300]}")  # redact first: a cut key matches nothing
@@ -181,8 +215,7 @@ class HttpLlmAgent:
                 f"=== current controller.py ===\n```python\n{read('controller.py')}```\n")
         try:
             url, headers, body = self._request(user)
-            check_url(url)
-            status, raw = self._transport(url, headers, body, self._timeout)
+            status, raw = self._send(url, headers, body)
         except Exception as exc:
             problem = "timeout" if _is_timeout(exc) else "network" if isinstance(exc, (OSError, http.client.HTTPException)) else None
             return finish(False, f"http_llm: request failed: {type(exc).__name__}: {exc}", failure=AgentFailure(problem, limit_s=self._timeout))
@@ -194,12 +227,13 @@ class HttpLlmAgent:
             reply, tin, tout = self._parse(data)
             stop, other, thought = self._stop(data)
             reply = reply.encode("utf-8", errors="replace").decode()  # a lone surrogate is valid JSON but cannot be written to a file
+            served = data.get("modelVersion" if self.provider == "google" else "model")
         except (ValueError, AttributeError, LookupError, TypeError, RecursionError) as exc:
             return finish(False, f"http_llm: unparseable response ({type(exc).__name__}): {redact(text, self.secrets)[:500]}",
                           failure=AgentFailure("bad_reply"), reply=ModelReply(text, problem="the provider's answer could not be read"))
         usage = dict(input_tokens=tin if isinstance(tin, int) and not isinstance(tin, bool) else None,
                      output_tokens=tout if isinstance(tout, int) and not isinstance(tout, bool) else None,
-                     reported_model=redact(data["model"], self.secrets) if isinstance(data.get("model"), str) else None)
+                     reported_model=redact(served, self.secrets) if isinstance(served, str) else None)
         code = extract_controller(reply)
         cut = stop in LIMIT_STOPS
         if code is None or (cut and "def control" not in code):  # cut short: a block before the cut is not the controller

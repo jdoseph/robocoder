@@ -13,5 +13,5 @@ def test_help_says_that_use_env_keys_covers_runs_and_model_drafts(monkeypatch, c
     assert done.value.code == 0
     line, = [x for x in capsys.readouterr().out.splitlines() if x.lstrip().startswith("--use-env-keys")]
     assert line.split(None, 1)[1] == (
-        "runs and model drafts (anthropic or openai drafter) without a key use ANTHROPIC_API_KEY or OPENAI_API_KEY "
-        "of this process; not with --allow-non-loopback")
+        "runs and model drafts without a key use the provider's key in the environment of this process (ANTHROPIC_API_KEY, OPENAI_API_KEY, "
+        "GEMINI_API_KEY, XAI_API_KEY, MISTRAL_API_KEY, DEEPSEEK_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY); not with --allow-non-loopback")

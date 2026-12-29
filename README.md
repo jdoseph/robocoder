@@ -39,7 +39,7 @@ sudo apt-get install bubblewrap libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libo
 4. **Try the demo.** Press **Try a demo**, then **Try a demo** again on the next page. It needs no account or API key. The demo controller does nothing, so it fails the task. That is expected: it shows you what a run looks like.
 
 5. **Run your first task with an agent.** Press **New run** and choose `cartpole_balance`, the easiest task. Then choose who writes the code:
-   - An Anthropic or OpenAI model: pick the provider, then choose a model and enter your API key.
+   - A model of Anthropic, OpenAI, Google Gemini, xAI (Grok), Mistral, DeepSeek, Groq or OpenRouter: pick the provider, then choose a model and enter your API key.
    - Claude Code or Antigravity: open **Advanced** and pick the agent. It must be installed and logged in on this computer. This needs bubblewrap, so it works on Linux only.
 
    Press **Start run**. This uses your API credit or your plan's quota.

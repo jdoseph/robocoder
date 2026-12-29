@@ -89,7 +89,8 @@ def test_complete_http_error_never_shows_part_of_the_key(pad) -> None:
 
 
 def test_allowlist_and_no_base_url() -> None:
-    assert set(ALLOWED_HOSTS) == {"api.anthropic.com", "api.openai.com"}
+    assert set(ALLOWED_HOSTS) == {"api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com", "api.grok.com",
+                                  "api.mistral.ai", "api.deepseek.com", "api.groq.com", "openrouter.ai"}
     with pytest.raises(ValueError):
         HttpLlmAgent("evil", "m", KEY)
     with pytest.raises(TypeError):

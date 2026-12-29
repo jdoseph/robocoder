@@ -7,7 +7,7 @@ from robocoder import cli, menagerie
 from robocoder import menagerie_catalog as catalog
 from robocoder import spec as spec_module
 from robocoder.agents.http_llm import HttpLlmAgent
-from robocoder.specdraft import DraftError, build_system_prompt, draft, pick_provider, save_spec
+from robocoder.specdraft import KEY_ENV, DraftError, build_system_prompt, draft, pick_provider, save_spec
 from tests.test_spec_menagerie import robot_xml
 
 GOOD = {"rig": "arm_reach", "goal": "reach", "target": [0.5, 0.0, 0.3], "tolerance": 0.03, "time_limit": 5.0}
@@ -15,7 +15,7 @@ GOOD = {"rig": "arm_reach", "goal": "reach", "target": [0.5, 0.0, 0.3], "toleran
 
 def run(argv, monkeypatch, tmp_path, tty=False, answer=None):
     monkeypatch.chdir(tmp_path)
-    for v in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+    for _, v in KEY_ENV:
         monkeypatch.delenv(v, raising=False)
     monkeypatch.setattr("sys.stdin.isatty", lambda: tty)
     if answer is not None:
@@ -189,7 +189,6 @@ def test_save_write_failure_leaves_no_file(tmp_path, monkeypatch):
 def test_cli_bad_key_chars_exit_2_no_traceback(monkeypatch, tmp_path, capsys):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ab cd")
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     assert cli.main(["spec", "draft", "--yes", "reach the target"]) == 2
     assert "draft failed" in capsys.readouterr().err
 
@@ -197,7 +196,7 @@ def test_cli_bad_key_chars_exit_2_no_traceback(monkeypatch, tmp_path, capsys):
 @pytest.mark.parametrize("stop", [EOFError, KeyboardInterrupt])  # Ctrl-D, Ctrl-C
 def test_cli_ctrl_d_or_ctrl_c_at_prompt_is_not_saved(monkeypatch, tmp_path, capsys, stop):
     monkeypatch.chdir(tmp_path)
-    for v in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+    for _, v in KEY_ENV:
         monkeypatch.delenv(v, raising=False)
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
     def leave(*_):
@@ -390,7 +389,7 @@ def test_cli_drafts_a_menagerie_spec_with_an_agent_cli(robots, monkeypatch, tmp_
 
 
 @pytest.mark.parametrize("drafter, msg", [
-    ("nope", "unknown agent"), ("scripted", "cannot draft text"), ("openai", "OPENAI_API_KEY"),
+    ("nope", "unknown agent"), ("scripted", "cannot draft text"), ("openai", "OPENAI_API_KEY"), ("groq", "GROQ_API_KEY"),
 ])
 def test_cli_unusable_drafter_exits_2(monkeypatch, tmp_path, capsys, drafter, msg):
     assert run(["reach", "--drafter", drafter, "--yes"], monkeypatch, tmp_path) == 2

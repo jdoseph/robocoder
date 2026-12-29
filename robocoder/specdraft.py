@@ -22,7 +22,9 @@ from robocoder.spec import CustomTaskSpec, SpecError, render_english, spec_hash,
 MAX_GOAL_CHARS = 1000
 MAX_REPAIRS = 2
 MAX_ERROR_CHARS = 300
-KEY_ENV = (("anthropic", "ANTHROPIC_API_KEY"), ("openai", "OPENAI_API_KEY"))
+KEY_ENV = (("anthropic", "ANTHROPIC_API_KEY"), ("openai", "OPENAI_API_KEY"), ("google", "GEMINI_API_KEY"), ("xai", "XAI_API_KEY"),
+           ("mistral", "MISTRAL_API_KEY"), ("deepseek", "DEEPSEEK_API_KEY"), ("groq", "GROQ_API_KEY"), ("openrouter", "OPENROUTER_API_KEY"))
+DRAFT_MAX_TOKENS = 8192  # a spec needs few, but the thinking of a model counts too and cannot be turned off in all of them
 DEFAULT_MODELS = {provider: default_model(provider) for provider, _ in KEY_ENV}
 
 SYSTEM = """You translate a robot task goal into ONE JSON object and reply with only that object (no prose).

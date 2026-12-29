@@ -12,7 +12,7 @@ from robocoder import cli, menagerie
 from robocoder import webapi as webapi_mod
 from robocoder.serve import make_server
 from robocoder.spec import CustomTaskSpec, render_english, spec_hash
-from robocoder.specdraft import DEFAULT_MODELS, draft
+from robocoder.specdraft import DEFAULT_MODELS, KEY_ENV, draft
 from tests.test_serve import BIG, post, req
 from tests.test_spec_draft import GO2, robots  # noqa: F401 (fixture)
 
@@ -403,7 +403,7 @@ def files(root):
 
 def test_spec_draft_is_offline_by_default_and_writes_nothing(srv, root, monkeypatch):
     monkeypatch.chdir(root)
-    for var in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+    for _, var in KEY_ENV:
         monkeypatch.setenv(var, KEY)  # the CLI would use these; without a named drafter the server must not, even with use_env_keys
     srv.use_env_keys = True
     provider = Provider(srv)
@@ -463,13 +463,13 @@ def test_spec_draft_model_is_passed_on(srv):
     ({"goal": "  "}, None, "empty goal"),
     ({"goal": "x" * 1001}, None, "goal too long (1001 > 1000 characters)"),
     ({"goal": "reach", "rig": 1}, None, "rig must be a string"),
-    ({"goal": "reach", "drafter": ["openai"]}, None, "drafter must be keywords, anthropic or openai"),
-    ({"goal": "reach", "drafter": "claude"}, KEY, "drafter must be keywords, anthropic or openai"),
-    ({"goal": "reach", "drafter": "agy"}, None, "drafter must be keywords, anthropic or openai"),
+    ({"goal": "reach", "drafter": ["openai"]}, None, "drafter must be one of keywords, anthropic, openai, google, xai, mistral, deepseek, groq, openrouter"),
+    ({"goal": "reach", "drafter": "claude"}, KEY, "drafter must be one of keywords, anthropic, openai, google, xai, mistral, deepseek, groq, openrouter"),
+    ({"goal": "reach", "drafter": "agy"}, None, "drafter must be one of keywords, anthropic, openai, google, xai, mistral, deepseek, groq, openrouter"),
     ({"goal": "reach", "drafter": "openai"}, None, "missing or malformed api key"),
     ({"goal": "reach", "drafter": "openai"}, "", "missing or malformed api key"),
     ({"goal": "reach", "drafter": "openai"}, "has space", "missing or malformed api key"),
-    ({"goal": "reach"}, KEY, "name the drafter the api key is for: anthropic or openai"),
+    ({"goal": "reach"}, KEY, "name the drafter the api key is for: one of anthropic, openai, google, xai, mistral, deepseek, groq, openrouter"),
     ({"goal": "reach", "drafter": "openai", "model": "../x y"}, KEY, "bad model"),
     ({"goal": "reach", "drafter": "openai", "model": 3}, KEY, "bad model"),
 ])

@@ -19,6 +19,9 @@ export async function sessionInfo() {
   return j;
 }
 
+// The names of the HTTP providers (ENDPOINTS in robocoder/agents/http_llm.py).
+export const PROVIDERS = { anthropic: "Anthropic", openai: "OpenAI", google: "Google Gemini", xai: "xAI (Grok)", mistral: "Mistral", deepseek: "DeepSeek", groq: "Groq", openrouter: "OpenRouter" };
+
 // ---- names of saved custom tasks, for display only: links, requests and saved runs keep the id
 const CUSTOM_ID = /^custom_[0-9a-f]{12}$/; // NAME_RE in robocoder/customtasks.py
 const isCustom = (id) => typeof id === "string" && CUSTOM_ID.test(id);

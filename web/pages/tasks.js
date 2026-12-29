@@ -1,6 +1,7 @@
 // Tasks list (#/tasks) and task builder (#/tasks/new), docs/WEB_FIRST.md W7c.
 import { show as showScene } from "../scenes3d.js";
 import { NO_ANSWER, noAnswerPage, sessionInfo, withSession } from "../workbench.js";
+import { PROVIDERS } from "./session.js";
 import { el, errorSummary } from "./ui.js";
 
 const text = (...kids) => el("p", { class: "wf-placeholder-body" }, ...kids);
@@ -323,10 +324,10 @@ function showBuilder(ctx, stale, sess) {
     return el("div", { class: "wf-field" }, el("label", { for: id }, label), control, hint && el("p", { class: "muted", id: `${id}-hint` }, hint));
   };
   const option = (value, label) => el("option", { value }, label);
-  const llms = ["anthropic", "openai"].filter((p) => Array.isArray(sess.providers) && sess.providers.includes(p));
+  const llms = Object.keys(PROVIDERS).filter((p) => Array.isArray(sess.providers) && sess.providers.includes(p));
   const goal = el("textarea", { maxlength: "1000", rows: "3" });
   const robots = robotCards(sess, stale);
-  const drafter = el("select", {}, option("", "Keywords (no API key)"), ...llms.map((p) => option(p, `${p} model`)));
+  const drafter = el("select", {}, option("", "Keywords (no API key)"), ...llms.map((p) => option(p, `${PROVIDERS[p]} model`)));
   const key = el("input", { type: "password", autocomplete: "off" });
   const model = el("input", { type: "text", autocomplete: "off", spellcheck: "false" });
   const keyField = field("task-key", "API key", key, " ");

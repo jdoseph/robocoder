@@ -324,21 +324,21 @@ def test_session_env_keys_booleans_when_enabled(root, monkeypatch, capsys):
         assert st == 200
         data = json.loads(body)
         assert data["capabilities"]["use_env_keys"] is True
-        assert data["env_keys"] == {"anthropic": True, "openai": False}
+        assert data["env_keys"] == {p: p == "anthropic" for p in ENDPOINTS}
         assert all(type(v) is bool for v in data["env_keys"].values())
         assert ant_canary not in body.decode("utf-8")
 
         # Whitespace or non-printable/invalid keys report False
         monkeypatch.setenv("OPENAI_API_KEY", "   ")
-        assert json.loads(req(server, "GET", "/api/session")[2])["env_keys"] == {"anthropic": True, "openai": False}
+        assert json.loads(req(server, "GET", "/api/session")[2])["env_keys"] == {p: p == "anthropic" for p in ENDPOINTS}
         monkeypatch.setenv("OPENAI_API_KEY", "has space")
-        assert json.loads(req(server, "GET", "/api/session")[2])["env_keys"] == {"anthropic": True, "openai": False}
+        assert json.loads(req(server, "GET", "/api/session")[2])["env_keys"] == {p: p == "anthropic" for p in ENDPOINTS}
 
         # Valid key reports True without leaking the value
         monkeypatch.setenv("OPENAI_API_KEY", oai_canary)
         _, _, body2 = req(server, "GET", "/api/session")
         data2 = json.loads(body2)
-        assert data2["env_keys"] == {"anthropic": True, "openai": True}
+        assert data2["env_keys"] == {p: p in ("anthropic", "openai") for p in ENDPOINTS}
         assert all(type(v) is bool for v in data2["env_keys"].values())
         assert ant_canary not in body2.decode("utf-8") and oai_canary not in body2.decode("utf-8")
     finally:

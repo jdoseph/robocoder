@@ -2,10 +2,9 @@
 // The models offered per provider and CLI agent come from the server (robocoder/agents/models.py).
 // Basic: task, provider, model, attempts, key. Advanced (W4b): the CLI agents, trials and more tasks, all with working defaults.
 import { NO_ANSWER, noAnswerPage, sessionInfo, startLive, withSession } from "../workbench.js";
-import { taskLabel } from "./session.js";
+import { PROVIDERS, taskLabel } from "./session.js";
 import { errorSummary } from "./ui.js";
 
-const PROVIDERS = { anthropic: "Anthropic", openai: "OpenAI" };
 const CLI_AGENTS = { claude: "Claude Code (claude)", agy: "Antigravity CLI (agy)" };
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/; // MODEL_RE, MAX_ATTEMPTS and MAX_TRIALS in robocoder/runs.py
 const MAX = 8;
@@ -155,6 +154,7 @@ function show(ctx, params, stale, sess) {
   };
   form.addEventListener("input", (e) => {
     if (e.target === f.provider || e.target === f.agent) fillModels();
+    if (e.target === f.provider) f.key.value = ""; // it belongs to the other provider
     sync();
     if (![f.provider, f.agent, f.model].includes(e.target)) return;
     const now = check(), left = shown.filter((i) => now.some((n) => n.fieldId === i.fieldId)); // the others were about the old choice
