@@ -32,6 +32,7 @@ for (const width of [1280, 390]) for (const c of CASES) {
     await page.addInitScript(() => { window.copied = []; Object.defineProperty(navigator, "clipboard", { value: { writeText: async (t) => { window.copied.push(t); } } }); });
     const { proc, origin } = await start(c.mode);
     try {
+      await page.route("**/api/cli-agents", (r) => r.fulfill({ status: 500, json: {} })); // the cards let only an installed agy start; the list does not look
       await page.goto(viewer(origin, "#/new?agent=agy"));
       await page.getByRole("button", { name: "Start run" }).click();
       const button = page.locator("#btn-output");
