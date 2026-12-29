@@ -108,7 +108,7 @@ for (const staticServer of [true, false]) {
       await expect(h1).toHaveText("Tasks");
       await expect(h1).toBeFocused();
       expect(await ring(h1), "after a click").toBe("none");
-      // Keyboard: Tab rings the links and the button, Enter rings the next heading.
+      // Keyboard: Tab rings the links, Enter rings the next heading.
       await page.keyboard.press("Tab");
       const link = page.locator("#app a.btn.primary");
       await expect(link).toBeFocused();
