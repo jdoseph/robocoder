@@ -180,7 +180,7 @@ _CAUSE_SHORT = {
     "auth": "the agent couldn't authenticate", "model": "the model name is not known", "usage_limit": "a usage limit was reached",
     "credit": "the account is out of credit", "network": "the agent couldn't reach the network", "timeout": "the agent ran out of time",
     "cli_missing": "the agent isn't installed", "no_jail": "bubblewrap is not installed", "outage": "the provider has an outage",
-    "bad_reply": "the agent returned no usable controller", "unknown": "the agent call failed",
+    "bad_reply": "the agent returned no usable controller", "token_limit": "the model reached its token limit", "unknown": "the agent call failed",
 }
 # Error text of a CLI, or of an HTTP status that does not settle the cause; the first match wins.
 _CAUSE_TEXT: tuple[tuple[str, re.Pattern[str]], ...] = tuple((kind, re.compile(rx, re.IGNORECASE)) for kind, rx in (
@@ -270,6 +270,9 @@ def explain_agent_error(agent: Any, reason: str, failure: Any = None, text: str 
     elif kind == "bad_reply":
         headline = "The agent answered, but left no usable controller.py."
         fix = "Start the run again. If it keeps happening, use a more capable model."
+    elif kind == "token_limit":
+        headline = f"The model reached its {getattr(failure, 'token_limit', None) or 'output'}-token limit before it finished controller.py."
+        fix = "Thinking counts toward this limit. Start the run again. If it keeps happening, use another model."
     code = getattr(failure, "exit_code", None)
     facts = [f"exit code {code}" if code is not None else "", f"hosts blocked: {', '.join(blocked)}" if blocked else "", text]
     return {"kind": kind, "headline": headline, "fix": fix, "short": _CAUSE_SHORT[kind],

@@ -89,7 +89,7 @@ def test_http_network_and_timeout_name_host_and_limit(tmp_path: Path) -> None:
     assert c["kind"] == "network" and "api.anthropic.com" in c["headline"] and "Name or service not known" in c["detail"]
     for i, exc in enumerate((TimeoutError("The read operation timed out"), urllib.error.URLError(TimeoutError("timed out")))):
         c = http_cause(raising(exc), tmp_path / f"t{i}")
-        assert c["kind"] == "timeout" and "120 s" in c["headline"]
+        assert c["kind"] == "timeout" and "300 s" in c["headline"]
 
 
 def test_http_reply_without_a_controller(tmp_path: Path) -> None:

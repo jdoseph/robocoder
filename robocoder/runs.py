@@ -8,7 +8,9 @@ network, on the same queue and solve() path. `"agent": "claude"` or `"agy"` star
 API key, and the `robocoder run` defaults (jail auto, which refuses to start without bwrap, and the egress allowlist);
 neither can be changed by a request. A body may name several `tasks` and `trials`: one job runs them all in order. Events are buffered (bounded) so an SSE client can resume with
 Last-Event-ID. Each graded attempt is drawn: its attempt_finished event has `clip`, the number of an MP4 that
-GET /api/runs/<id>/clips/<n> sends (an animated GIF, with `clip_gif`, when ffmpeg made none), or `no_clip`, the reason in plain words. Runs write to .robocoder/playground_runs/<run_id>/ only, never to results/index.json.
+GET /api/runs/<id>/clips/<n> sends (an animated GIF, with `clip_gif`, when ffmpeg made none), or `no_clip`, the reason in plain words.
+Every attempt_finished event has `output`, the number of the model output (robocoder/model_output.py) that
+GET /api/runs/<id>/outputs/<n> sends. Runs write to .robocoder/playground_runs/<run_id>/ only, never to results/index.json.
 
 Cleanup: a new manager deletes run dirs left by an earlier process, unless another live server holds the flock on
 playground_runs/. After that expiry is lazy: there is no timer, so a finished run stays listed and on disk past
@@ -57,7 +59,7 @@ EVENT_FIELDS: dict[str, tuple[str, ...]] = {
     "agent_done": ("attempt", "ok", "seconds", "input_tokens", "output_tokens", "cost_usd"),
     "eval_progress": ("attempt", "seed", "passed", "score", "index", "total"),
     "eval_done": ("attempt", "passed", "seconds", "seeds"),
-    "attempt_finished": ("attempt", "passed", "score", "error", "message", "cause", "clip", "clip_gif", "clip_seed", "clip_seed_passed", "no_clip"),
+    "attempt_finished": ("attempt", "passed", "score", "error", "message", "cause", "clip", "clip_gif", "clip_seed", "clip_seed_passed", "no_clip", "output"),
     "cancelled": ("attempts_used",),
     "trial_finished": ("solved", "attempts_used", "stopped_reason"),
     "run_finished": ("solved", "attempts_used", "stopped_reason"),
@@ -154,6 +156,7 @@ class Run:
         self.finished_at: float | None = None
         self.thread: threading.Thread | None = None
         self.clips: list[Path] = []  # clip n of the events is clips[n - 1]
+        self.outputs: list[Path] = []  # model output n of the events is outputs[n - 1]
         self.in_agent_call = False  # solve() is waiting for the model, not simulating
 
     def push(self, event: dict) -> None:
@@ -457,6 +460,9 @@ class RunManager:
                 solve_id = str(ev.get("run_id", ""))
             if ev.get("type") == "attempt_finished" and self.render and not ev.get("error"):  # an error: nothing was graded
                 ev = {**ev, **run.clip_fields(out_dir, solve_id, ev["attempt"])}
+            if ev.get("type") == "attempt_finished" and ev.get("model_output"):
+                run.outputs.append(out_dir / ev["model_output"])
+                ev = {**ev, "output": len(run.outputs)}
             if ev.get("type") in ("attempt_started", "agent_done"):  # solve() sends these right around the model call
                 run.in_agent_call = ev["type"] == "attempt_started"
             kind = renamed.get(ev.get("type", ""), ev.get("type", ""))

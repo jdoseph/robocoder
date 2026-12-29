@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
 
-from robocoder.agents.base import AgentCallResult, AgentFailure
+from robocoder.agents.base import LIMIT_STOPS, AgentCallResult, AgentFailure, ModelReply
 from robocoder.redact import redact
 
 # provider -> (url, auth style)
@@ -29,7 +29,10 @@ SYSTEM = (
     "You write a robot controller as a single Python file. Reply with the complete controller.py in one fenced "
     "```python code block and nothing the harness needs outside it."
 )
-_FENCE = re.compile(r"```[ \t]*([A-Za-z0-9_+-]*)[ \t]*\r?\n(.*?)```", re.DOTALL)
+_FENCE = re.compile(r"(```|~~~)[ \t]*([^\n`]*)\n(.*?)\1", re.DOTALL)  # the label can go on: ```python title="controller.py"
+_LABEL_END = re.compile(r"[\s:,{]")
+MAX_TOKENS = 16000  # the model's thinking counts too: at 8192, claude-haiku-5-5 could think until the limit and write nothing
+TIMEOUT_S = 300.0  # time to write that many tokens
 
 
 def check_url(url: str) -> None:
@@ -41,14 +44,33 @@ def check_url(url: str) -> None:
 
 def extract_controller(reply: str) -> str | None:
     """Code of the last fenced block that defines control(); else of the last python/untagged block; None without a closed fence."""
-    blocks = [(lang.lower(), body) for lang, body in _FENCE.findall(reply)]
+    blocks = [(_LABEL_END.split(label.strip().lower())[0], body) for _, label, body in _FENCE.findall(reply)]
     for _, body in reversed(blocks):
         if "def control" in body:
             return body
     for lang, body in reversed(blocks):
-        if lang in ("", "python", "py"):
+        if lang in ("", "python", "python3", "py") or lang.endswith(".py"):
             return body
     return None
+
+
+def why_no_controller(reply: str, stop: str | None, limit: int, other: list[str], thought: bool) -> str:
+    """Why a reply holds no controller.py. `other`: the types of its blocks that are not text; `thought`: it spent tokens on thinking."""
+    empty, cut = not reply.strip(), stop in LIMIT_STOPS
+    is_open = any(mark in _FENCE.sub("", reply) for mark in ("```", "~~~"))
+    if stop in ("refusal", "content_filter"):
+        why = "the model declined to answer"
+    elif cut and empty:
+        why = f"the model used its whole {limit}-token limit on thinking and wrote no text" if thought else f"the reply hit the {limit}-token limit before it wrote any text"
+    elif cut:
+        why = f"the reply hit the {limit}-token limit before " + ("the code block closed" if is_open else "it wrote the code")
+    elif empty:
+        why = f"the reply had no text, only {', '.join(other)}" if other else "the reply was empty"
+    elif is_open:
+        why = "the reply opened a code block but never closed it"
+    else:
+        why = "none of the code blocks in the reply is Python" if _FENCE.search(reply) else "the reply had no fenced code block"
+    return why + (f" (stop reason: {stop})" if stop else "")
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -76,7 +98,7 @@ class HttpLlmAgent:
     jail = "none"  # no subprocess is started
 
     def __init__(self, provider: str, model: str, api_key: str, transport: Transport | None = None,
-                 timeout: float = 120.0, max_tokens: int = 8192) -> None:
+                 timeout: float = TIMEOUT_S, max_tokens: int = MAX_TOKENS) -> None:
         if provider not in ENDPOINTS:
             raise ValueError(f"unknown provider {provider!r}; allowed: {', '.join(ENDPOINTS)}")
         if not api_key or any(c.isspace() or ord(c) < 33 or ord(c) > 126 for c in api_key):
@@ -112,6 +134,20 @@ class HttpLlmAgent:
             return text, usage.get("input_tokens"), usage.get("output_tokens")
         text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
         return text, usage.get("prompt_tokens"), usage.get("completion_tokens")
+
+    def _stop(self, data: dict) -> tuple[str | None, list[str], bool]:
+        """(stop reason, types of the blocks that are not text, the model spent tokens on thinking)"""
+        if self.provider == "anthropic":
+            stop = data.get("stop_reason")
+            types = [str(b.get("type")) for b in data.get("content") or [] if isinstance(b, dict)]
+            other = list(dict.fromkeys(t for t in types if t != "text"))
+            thought = any("thinking" in t for t in other)
+        else:
+            choice = (data.get("choices") or [{}])[0]
+            stop, other = choice.get("finish_reason"), ["tool_calls"] if (choice.get("message") or {}).get("tool_calls") else []
+            details = (data.get("usage") or {}).get("completion_tokens_details")
+            thought = bool(isinstance(details, dict) and details.get("reasoning_tokens"))
+        return stop if isinstance(stop, str) else None, other, thought
 
     def complete(self, system: str, user: str) -> str:
         """One plain text completion (no files). Raises RuntimeError with the key redacted on any failure."""
@@ -155,15 +191,20 @@ class HttpLlmAgent:
         try:
             data = json.loads(text)
             reply, tin, tout = self._parse(data)
+            stop, other, thought = self._stop(data)
         except (ValueError, AttributeError, IndexError, TypeError) as exc:
             return finish(False, f"http_llm: unparseable response ({type(exc).__name__}): {redact(text, self.secrets)[:500]}",
-                          failure=AgentFailure("bad_reply"))
+                          failure=AgentFailure("bad_reply"), reply=ModelReply(text, problem="the provider's answer could not be read"))
         usage = dict(input_tokens=tin if isinstance(tin, int) and not isinstance(tin, bool) else None,
                      output_tokens=tout if isinstance(tout, int) and not isinstance(tout, bool) else None,
                      reported_model=redact(data["model"], self.secrets) if isinstance(data.get("model"), str) else None)
         code = extract_controller(reply)
-        if code is None:
-            return finish(False, f"http_llm: reply had no closed fenced code block with controller.py; reply was:\n{redact(reply, self.secrets)[:2000]}",
-                          failure=AgentFailure("bad_reply"), **usage)
+        cut = stop in LIMIT_STOPS
+        if code is None or (cut and "def control" not in code):  # cut short: a block before the cut is not the controller
+            why = why_no_controller(reply, stop, self._max_tokens, other, thought)
+            shown = f"; reply was:\n{redact(reply, self.secrets)[:2000]}" if reply.strip() else ""
+            return finish(False, f"http_llm: no controller.py: {why}{shown}",
+                          failure=AgentFailure("token_limit", token_limit=self._max_tokens) if cut else AgentFailure("bad_reply"),
+                          reply=ModelReply(reply, stop, self._max_tokens, why), **usage)
         (workdir / "controller.py").write_text(redact(code, self.secrets), encoding="utf-8")
-        return finish(True, f"http_llm: wrote controller.py ({len(code)} chars)\n{reply}", **usage)
+        return finish(True, f"http_llm: wrote controller.py ({len(code)} chars)\n{reply}", reply=ModelReply(reply, stop, self._max_tokens), **usage)

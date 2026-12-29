@@ -1,0 +1,15 @@
+/* The "Model output" dialog (pages/model-output.js) and the button that opens it from the failure box. */
+.callout .btn-output { margin-top:8px }
+.model-output { width:min(860px, calc(100vw - 24px)); max-height:calc(100dvh - 24px); padding:0; border:0; border-radius:14px; background:var(--surface); color:var(--ink-2); overflow:hidden }
+.model-output[open] { display:flex; flex-direction:column }
+.model-output::backdrop { background:rgba(28, 29, 26, .45) }
+.model-output header { display:flex; align-items:center; justify-content:space-between; gap:12px }
+.model-output .mo-head { flex:none; padding:16px 20px 12px }
+.model-output h2, .model-output h3 { margin:0; color:var(--ink); font:700 18px/1.3 var(--font) }
+.model-output h3 { font-size:15px }
+.model-output .mo-body { flex:1; min-height:0; overflow:auto; padding:0 20px 8px; display:flex; flex-direction:column; gap:16px }
+.model-output p { margin:0; overflow-wrap:anywhere }
+.model-output .mo-stop { color:var(--ink); font-size:17px; font-weight:500 }
+.model-output section { flex:none; display:grid; grid-template-columns:minmax(0, 1fr); gap:8px }
+.model-output pre { margin:0; padding:12px; border-radius:8px; background:var(--bg); color:var(--ink); font-size:14px; line-height:1.45; white-space:pre-wrap; overflow-wrap:anywhere; max-height:36vh; overflow:auto }
+.model-output .mo-said { flex:none; min-height:36px; padding:4px 20px 12px }

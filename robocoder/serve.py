@@ -9,7 +9,7 @@ and status only. Runs: POST /api/runs (key only in the X-Api-Key header or, with
 environment; one run at a time, up to 5 wait; the scripted demo and the CLI agents take no key; when non-loopback is
 allowed, everything but one HTTP-LLM run of one task with a key in the header is refused with 403),
 GET /api/runs (job list, loopback servers only), GET /api/runs/<id> (snapshot), GET /api/runs/<id>/events (SSE with Last-Event-ID),
-GET /api/runs/<id>/clips/<n> (the MP4 or GIF of an attempt), POST /api/runs/<id>/cancel (X-Cancel-Token); see robocoder/runs.py.
+GET /api/runs/<id>/clips/<n> (the MP4 or GIF of an attempt), GET /api/runs/<id>/outputs/<n> (what the model answered in it), POST /api/runs/<id>/cancel (X-Cancel-Token); see robocoder/runs.py.
 POST /api/spec/check validates a custom task spec sent in the body (robocoder/webapi.py).
 POST /api/spec/draft drafts such a spec from a plain-English goal; a named model
 drafter is called with the request's X-Api-Key or, with use_env_keys, the server's key for it.
@@ -377,6 +377,16 @@ class _Handler(BaseHTTPRequestHandler):
                 except OSError:
                     return self._fail(500)
                 return self._file(fh, os.fstat(fh.fileno()).st_size, TYPES[clip.suffix])
+            m = re.fullmatch(r"/api/runs/([0-9a-f]{48})/outputs/([1-9][0-9]{0,3})", path)
+            if m:
+                run = self.server.manager.get(m.group(1))
+                try:
+                    output = json.loads((run.outputs if run else [])[int(m.group(2)) - 1].read_text(encoding="utf-8"))
+                except (IndexError, FileNotFoundError):  # the second: the run expired just now
+                    return self._fail(404)
+                except (OSError, ValueError):
+                    return self._fail(500)
+                return self._json(200, output)  # redacted when it was saved
             m = PREVIEW_RE.fullmatch(path)
             if m:
                 from robocoder.webapi import PREVIEWS

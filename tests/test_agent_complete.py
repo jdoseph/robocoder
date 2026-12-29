@@ -12,7 +12,7 @@ import robocoder.agents.complete as complete
 from robocoder import egress
 from robocoder.agents import load_all, make_agent
 from robocoder.agents.complete import complete_text
-from robocoder.agents.http_llm import HttpLlmAgent
+from robocoder.agents.http_llm import TIMEOUT_S, HttpLlmAgent
 from robocoder.sandbox import bwrap_available
 from robocoder.specdraft import DraftError
 
@@ -162,7 +162,7 @@ def test_http_agent_delegates_with_the_timeout() -> None:
     assert complete_text(agent, "SYS", "USER", timeout=7.0) == "hello [REDACTED]"
     assert seen["body"]["system"] == "SYS" and seen["body"]["messages"][0]["content"] == "USER"
     assert seen["timeout"] == 7.0
-    assert agent._timeout == 120.0  # the caller's agent is not changed
+    assert agent._timeout == TIMEOUT_S  # the caller's agent is not changed
 
 
 @pytest.mark.parametrize("fail", ["status", "raise"])

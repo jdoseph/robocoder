@@ -1,7 +1,8 @@
 """Test-only: `robocoder serve` with a scripted LLM transport, so Playwright can drive POST /api/runs, SSE and Stop.
 
 Usage: python scripted_serve.py <mode>   (mode: solve = bad controller then the reference one; slow = never solves;
-badkey, badmodel = the provider refuses every call the way api.anthropic.com does)
+badkey, badmodel = the provider refuses every call the way api.anthropic.com does;
+thinking = the model thinks until the token limit and writes no text; html = a long reply with HTML in it)
 Prints the served URL on one line. Each fake provider call takes DELAY seconds.
 """
 import json
@@ -31,8 +32,18 @@ def refuse(url, headers, body, timeout):
     return status, json.dumps({"type": "error", "error": {"type": kind, "message": message}}).encode()
 
 
+def answer(url, headers, body, timeout):
+    asked = json.loads(body)
+    text = '<img src=x onerror="window.pwned=1">\n' + "Why it should work.\n" * 60 + f"```python\n{BAD}```"
+    content, stop = (([{"type": "thinking", "thinking": "", "signature": "x"}], "max_tokens") if mode == "thinking"
+                     else ([{"type": "text", "text": text}], "end_turn"))
+    used = asked["max_tokens"] if mode == "thinking" else 340
+    return 200, json.dumps({"model": asked["model"], "content": content, "stop_reason": stop,
+                            "usage": {"input_tokens": 1200, "output_tokens": used}}).encode()
+
+
 mode = sys.argv[1] if len(sys.argv) > 1 else "solve"
-transport = refuse if mode in ("badkey", "badmodel") else Slow(codes=(BAD, REF) if mode == "solve" else (BAD,))
+transport = refuse if mode in ("badkey", "badmodel") else answer if mode in ("thinking", "html") else Slow(codes=(BAD, REF) if mode == "solve" else (BAD,))
 server = make_server(root=REPO, port=0, transport=transport)
 print(f"http://127.0.0.1:{server.server_address[1]}", flush=True)
 try:

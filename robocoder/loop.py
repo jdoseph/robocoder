@@ -36,6 +36,7 @@ from robocoder.heldout import (
     hide_salt_env,
     resolve_heldout_config,
 )
+from robocoder.model_output import build_model_output
 from robocoder.redact import redact, redact_obj, scrub_tree
 from robocoder.chain import build_chain, result_digest, write_bundle
 from robocoder.provenance import collect_provenance
@@ -372,6 +373,17 @@ def solve(
             log.exception("cancel check failed; continuing")
             return False
 
+    def keep_output(name: str, n: int, call: Any, log_text: str, code: str | None = None, failure: str | None = None) -> dict[str, str]:
+        """Saves what the model answered for people to read; the event field that names the file, or {} when it could not be saved."""
+        rel = f"model_output/{name}.json"
+        try:
+            data = build_model_output(agent, call, log_text, n, code, failure, [*log_secrets, *leak_secrets])
+            atomic_write_text(out_dir / rel, json.dumps(data, indent=2))
+        except Exception:  # never the reason that a run ends
+            log.exception("could not save the model output of attempt %d", n)
+            return {}
+        return {"model_output": rel}
+
     emit("run_started", run_id=run_id, task=task.name, agent=agent.name, model=agent.model, max_attempts=max_attempts)
     with tempfile.TemporaryDirectory(prefix="robocoder_attempts_") as scratch_name:
         scratch = Path(scratch_name)
@@ -444,18 +456,19 @@ def solve(
                 ))
                 error_audits.append(leak)
                 _copy_workdir(workdir, out_dir / f"agent_error_{len(agent_errors)}")
+                kept = keep_output(f"agent_error_{len(agent_errors)}", n, call, log_text, failure=message)
                 if reason == "agent_limit":
                     stopped_reason = "agent_limit"
-                    emit("attempt_finished", attempt=n, passed=False, error=reason, message=message, cause=cause)
+                    emit("attempt_finished", attempt=n, passed=False, error=reason, message=message, cause=cause, **kept)
                     break
                 consecutive_errors += 1
                 if consecutive_errors >= max_consecutive_agent_errors:
                     stopped_reason = "agent_error"
-                    emit("attempt_finished", attempt=n, passed=False, error=reason, message=message, cause=cause)
+                    emit("attempt_finished", attempt=n, passed=False, error=reason, message=message, cause=cause, **kept)
                     break
                 retry_note = message + "\n\n"
                 drop_next = drop_note(_rel_paths(dropped, workdir, secrets))
-                emit("attempt_finished", attempt=n, passed=False, error=reason, message=message, cause=cause)
+                emit("attempt_finished", attempt=n, passed=False, error=reason, message=message, cause=cause, **kept)
                 continue
 
             consecutive_errors = 0
@@ -588,6 +601,7 @@ def solve(
                     log.exception("could not write the replay bundle for attempt %d; the result gets no hash chain", n)
                     chain_ok = False  # a partial chain would look complete
             _copy_workdir(workdir, out_dir / f"attempt_{n}")
+            kept = keep_output(f"attempt_{n}", n, call, log_text, code=new_code)
             last_code = new_code
             code, prev_eval = new_code, eval_dir
             prev_explanation, prev_summary = explanation, attempt_summary(report.seeds, expl_score)
@@ -602,7 +616,7 @@ def solve(
                 best = best_memo(memos)
                 code, report, prev_eval, eval_note = best.code, best.report, best.eval_dir, eval_notes[best.attempt]
                 fork_note_text = fork_note(best, memos[-1])
-            emit("attempt_finished", attempt=n, passed=attempts[-1].passed, score=attempts[-1].score, message=redact(message, secrets))
+            emit("attempt_finished", attempt=n, passed=attempts[-1].passed, score=attempts[-1].score, message=redact(message, secrets), **kept)
             if attempts[-1].passed:
                 break
 

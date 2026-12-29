@@ -6,6 +6,7 @@ import { foreman, runState, setState as setForeman } from "./mascot.js";
 import { mount as mountForeman3d } from "./foreman3d.js";
 import { show as showScene, taskScene } from "./scenes3d.js";
 import { NO_ANSWER, sessionInfo, taskLabel } from "./pages/session.js";
+import { openModelOutput } from "./pages/model-output.js";
 
 export { NO_ANSWER, sessionInfo };
 const ADAPTERS = { claude: "Claude Code", agy: "Antigravity CLI", generic: "Generic command", http_llm: "HTTP LLM", scripted: "Scripted baseline" };
@@ -50,8 +51,15 @@ export const tasksName = (tasks) => (tasks.length > 1 ? `${taskLabel(tasks[0])} 
 const causeOf = (e) => (["headline", "fix", "short", "detail"].every((k) => typeof e?.cause?.[k] === "string") ? e.cause : null);
 const early = (cause) => (cause ? `stopped early: ${cause.short}` : "stopped early");
 let errorOpen = null; // the attempt whose error details are open: a live run draws its page again on every event
-function errorText(el, key, { headline, fix, detail }) {
-  const details = el("details", {}, el("summary", {}, "Details"), el("pre", {}, detail));
+// source: as in openModelOutput, or null. Two buttons can open it: one under the result, one in the details of a failure.
+function outputButton(el, source, id, text) {
+  if (!source) return null;
+  const b = el("button", { type: "button", class: "btn btn-output", id }, text);
+  b.addEventListener("click", () => openModelOutput(source, b, `#${id}`));
+  return b;
+}
+function errorText(el, key, { headline, fix, detail }, source) {
+  const details = el("details", {}, el("summary", {}, "Details"), el("pre", {}, detail), outputButton(el, source, "btn-output-details", "Show the model output") ?? "");
   details.open = errorOpen === key;
   details.addEventListener("toggle", () => { if (details.isConnected) errorOpen = details.open ? key : errorOpen === key ? null : errorOpen; });
   return [el("strong", {}, headline), el("p", { class: "fix" }, fix), details];
@@ -69,7 +77,8 @@ function onLiveEvent(r, type, d) {
   else if (type === "eval_done" && cur()) cur().seeds = Array.isArray(d.seeds) ? d.seeds.filter((s) => s && typeof s === "object").map((s) => ({ seed: s.seed, passed: s.passed === true, failure_reason: s.failure_reason ?? null, message: String(s.message ?? "") })) : null;
   else if (type === "attempt_finished" && cur()) {
     Object.assign(cur(), { state: d.passed ? "pass" : "fail", passed: Boolean(d.passed), score: d.score, error: d.error ?? null, cause: causeOf(d), message: String(d.message ?? ""),
-      clip: Number.isInteger(d.clip) ? `/api/runs/${r.id}/clips/${d.clip}` : null, clip_seed: d.clip_seed, clip_seed_passed: d.clip_seed_passed, clip_gif: d.clip_gif === true, no_clip: d.no_clip });
+      clip: Number.isInteger(d.clip) ? `/api/runs/${r.id}/clips/${d.clip}` : null, clip_seed: d.clip_seed, clip_seed_passed: d.clip_seed_passed, clip_gif: d.clip_gif === true, no_clip: d.no_clip,
+      output: Number.isInteger(d.output) ? `/api/runs/${r.id}/outputs/${d.output}` : null });
     r.phase = "between";
   } else if (type === "cancelled") r.status = "cancelled";
   else if (type === "run_finished") {
@@ -331,6 +340,13 @@ function diffStats(at) {
   return code ? `First controller: ${code.split("\n").length - (code.endsWith("\n") ? 1 : 0)} lines in controller.py` : null;
 }
 
+// What the model answered in an attempt or a failed call. A run of this server has a file of it; a saved run keeps the counts and the code only.
+function outputOf(cur, at) {
+  if (cur.live) return at.output ? { attempt: at.attempt, url: at.output } : null;
+  const { agent, model, reported_model } = cur.saved;
+  return { attempt: at.attempt, data: { unsaved: true, agent, model, reported_model, input_tokens: at.input_tokens, output_tokens: at.output_tokens, code: at.controller_code, failure: at.message } };
+}
+
 // ---- Run screen
 // Foreman reads a second attempt as a retry, so with several trials he gets the attempts of the current one only.
 const foremanState = (v) => runState(v.jobs ? { ...v, attempts: v.attempts.filter((a) => a.job === v.live.job) } : v);
@@ -520,7 +536,7 @@ function runScreen(ctx, id, params) {
       const head = fail.seed != null ? `Seed ${fail.seed} failed${fail.t != null ? ` at ${fail.t} s` : ""}` : seeds.some((s) => !s.passed) ? "A seed failed" : "Held-out seeds failed";
       if (at.error) {
         const c = at.cause ?? { headline: "The agent call failed.", fix: "Open the details for the exact error.", detail: at.message };
-        result.append(el("div", { class: "callout", role: "alert" }, ...errorText(el, `${cur.id} ${at.key}`, { ...c, detail: [c.detail, `code: ${at.error}`].filter(Boolean).join("\n") })));
+        result.append(el("div", { class: "callout", role: "alert" }, ...errorText(el, `${cur.id} ${at.key}`, { ...c, detail: [c.detail, `code: ${at.error}`].filter(Boolean).join("\n") }, outputOf(cur, at))));
       }
       else result.append(el("div", { class: "callout" }, el("strong", {}, head), el("code", {}, fail.rest || (at.failure_reasons || []).join(", ") || "No details were recorded.")));
     } else if (at.heldout_passed === true) {
@@ -534,8 +550,8 @@ function runScreen(ctx, id, params) {
     const e = errs[errs.length - 1];
     const why = ctx.REASON_LABELS[cur.saved.stopped_reason] || cur.saved.stopped_reason;
     const c = lastCause(cur);
-    result.append(el("div", { class: "callout", id: "agent-error" }, ...(c ? errorText(el, cur.id, { ...c, detail: `${c.detail}\ncode: ${e.reason}` })
-      : [el("strong", {}, `The agent stopped: ${why}. This is not a controller failure.`), el("code", {}, e ? e.message : "No error text was recorded.")]),
+    result.append(el("div", { class: "callout", id: "agent-error" }, ...(c ? errorText(el, cur.id, { ...c, detail: `${c.detail}\ncode: ${e.reason}` }, outputOf(cur, e))
+      : [el("strong", {}, `The agent stopped: ${why}. This is not a controller failure.`), el("code", {}, e ? e.message : "No error text was recorded."), e ? outputButton(el, outputOf(cur, e), "btn-output-details", "Show the model output") : ""]),
       el("p", {}, el("a", { class: "btn", href: newHref(cur.agent, cur.task) }, "Resume run"))));
   }
 
@@ -621,6 +637,7 @@ function runScreen(ctx, id, params) {
     b.addEventListener("click", () => open(codeP, b, () => codeP.body.replaceChildren(at.diff_from_previous ? ctx.diffView(at.diff_from_previous) : el("pre", {}, at.controller_code))));
     actions.append(b);
   }
+  if (at && (at.state === "pass" || at.state === "fail")) actions.append(outputButton(el, outputOf(cur, at), "btn-output", "Model output") ?? "");
   const fbUrl = at && typeof at.feedback === "string" && FEEDBACK_RE.test(at.feedback) && baseUrl ? sameOriginUrl(at.feedback, baseUrl) : null;
   if (fbUrl) {
     const b = el("button", { type: "button", class: "btn", id: "btn-feedback" }, "Read feedback");

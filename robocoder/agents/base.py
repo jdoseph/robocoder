@@ -38,17 +38,19 @@ _SYSTEM_TOP_DIRS = ("/usr", "/bin", "/lib", "/lib64", "/lib32", "/sbin")
 STDERR_MARK = "\n--- stderr ---"
 ROBOCODER_MARK = "--- robocoder:"
 TIMEOUT_MARK = "\n--- timed out"
+LIMIT_STOPS = ("max_tokens", "length", "model_context_window_exceeded")  # stop reasons of a reply cut at its token limit
 BUILTIN_AGENT_NAMES = ("claude", "agy", "scripted")
 
 
 @dataclass(frozen=True)
 class AgentFailure:
     """Facts about a failed agent call that its log text alone does not say for sure; robocoder.explain words them."""
-    problem: str | None = None  # timeout | not_found | no_jail | proxy_set | network | bad_reply; None: see the codes and the log
+    problem: str | None = None  # timeout | not_found | no_jail | proxy_set | network | bad_reply | token_limit; None: see the codes and the log
     exit_code: int | None = None
     http_status: int | None = None
     limit_s: float | None = None  # the time limit of the call
     blocked_hosts: tuple[str, ...] = ()  # host:port the egress allowlist refused during the call
+    token_limit: int | None = None  # the output limit of the call, with problem "token_limit"
 
 
 @dataclass(frozen=True)
@@ -61,6 +63,15 @@ class CliRun:
 
 
 @dataclass(frozen=True)
+class ModelReply:
+    """The answer of a provider, for an agent that calls one itself. A CLI agent leaves its answer in agent.log."""
+    text: str
+    stop_reason: str | None = None  # the provider's own word
+    token_limit: int | None = None
+    problem: str | None = None  # why no controller.py could be taken from it
+
+
+@dataclass(frozen=True)
 class AgentCallResult:
     ok: bool
     seconds: float
@@ -70,6 +81,7 @@ class AgentCallResult:
     cost_usd: float | None = None
     reported_model: str | None = None  # model name the CLI itself reported, if any
     failure: AgentFailure | None = None
+    reply: ModelReply | None = None  # kept for people (robocoder/model_output.py), never graded
 
 
 class Agent(Protocol):
