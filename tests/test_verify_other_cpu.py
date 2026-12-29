@@ -122,6 +122,21 @@ def test_host_stall_in_the_guided_rerun_is_run_again(tmp_path, monkeypatch, stal
     assert rep.status == status, rep.problems
 
 
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), 1e300], ids=str)
+@pytest.mark.parametrize("keep", ["full", "sampled"])
+@pytest.mark.parametrize("at", [0, -1])
+def test_stored_value_that_is_no_number_is_not_close(tmp_path, monkeypatch, at, keep, value):
+    """max() skips a NaN that does not come first. encode_bundle refuses NaN, but a forger's own writer does not."""
+    def change(b):
+        b["seeds"]["1"]["replay"]["obs"][40][at] = value
+        rehash(b, 1)
+        truncate(b, 1, keep)
+    monkeypatch.setattr(C, "encode_bundle", lambda b: gzip.compress(json.dumps(b).encode()))
+    run, res = real(FAILED_SEED, tmp_path)
+    rep = verify_result(reseal(run, res, 1, change), res)
+    assert rep.status == "MISMATCH" and any("more than rounding explains" in p for p in rep.problems), rep.problems
+
+
 def test_bundle_that_keeps_only_hashes_needs_bit_equality(tmp_path):
     run, res = real(FAILED_SEED, tmp_path)
     rep = verify_result(reseal(run, res, 1, edit_trajectory("obs", 40, 1e-9, keep="hashes_only")), res)

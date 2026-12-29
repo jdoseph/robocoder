@@ -142,7 +142,8 @@ class _Record:
         mine, worst = load_json(self.out / REPLAY_NAME), 0.0
         for what, ks, got, want in (("observation", idx, [mine["obs"][k] for k in idx], obs), ("action", range(steps), mine["actions"], acts)):
             for k, g, w in zip(ks, got, want, strict=True):
-                off = max((abs(a - b) / (1 + abs(b)) for a, b in zip(g, w, strict=True)), default=0.0)
+                offs = [abs(a - b) / (1 + abs(b)) for a, b in zip(g, w, strict=True)]
+                off = next((x for x in offs if math.isnan(x)), max(offs, default=0.0))  # max alone may skip a NaN
                 if not off <= CLOSE_TOL:
                     return f"the recorded {what} at step {k} is {off:.2g} away from the re-run, more than rounding explains ({CLOSE_TOL:g})"
                 worst = max(worst, off)
