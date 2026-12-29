@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from robocoder.egress import hosts_for
+from robocoder.seatbelt import SERVICES
 from robocoder.agents.base import BUILTIN_AGENT_NAMES, STDERR_MARK, AgentCallResult, run_cli_ex
 from robocoder.agents.claude import parse_result as parse_claude_result
 
@@ -26,7 +27,7 @@ _TOP_KEYS = {
     "name", "description", "docs_url", "binary", "command", "prompt_via", "model_args",
     "default_model", "timeout", "env", "jail", "egress", "rate_limit", "output",
 }
-_JAIL_KEYS = {"ro_binds", "rw_binds"}
+_JAIL_KEYS = {"ro_binds", "rw_binds", "mac_services"}
 _EGRESS_KEYS = {"hosts"}
 _RATE_KEYS = {"patterns", "exit_codes"}
 _OUTPUT_KEYS = {"usage_format", "model_regex", "model_json_path"}
@@ -63,6 +64,7 @@ class AgentConfig:
     env: tuple[str, ...] = ()
     ro_binds: tuple[str, ...] = ()
     rw_binds: tuple[str, ...] = ()
+    mac_services: tuple[str, ...] = ()
     egress_hosts: tuple[str, ...] = ()
     limit_patterns: tuple[str, ...] = ()
     limit_exit_codes: tuple[int, ...] = ()
@@ -256,6 +258,9 @@ def parse_config(data: dict[str, Any], source: Path | None = None) -> AgentConfi
                     "that would expose all of $HOME)"
                 )
         binds[key] = paths
+    mac_services = _str_list(jail, "mac_services", "[jail]")
+    if unknown := [m for m in mac_services if m not in SERVICES]:
+        raise AgentConfigError(f"[jail] mac_services entry {unknown[0]!r} must be one of {', '.join(SERVICES)}")
 
     egress_hosts = _str_list(_sub(data, "egress", _EGRESS_KEYS), "hosts", "[egress]")
     for h in egress_hosts:
@@ -282,7 +287,7 @@ def parse_config(data: dict[str, Any], source: Path | None = None) -> AgentConfi
     return AgentConfig(
         name=name, description=description, docs_url=docs_url, binary=binary, command=command,
         prompt_via=prompt_via, model_args=model_args, default_model=default_model, timeout=float(timeout),
-        env=env, ro_binds=binds["ro_binds"], rw_binds=binds["rw_binds"], egress_hosts=tuple(egress_hosts), limit_patterns=patterns,
+        env=env, ro_binds=binds["ro_binds"], rw_binds=binds["rw_binds"], mac_services=tuple(mac_services), egress_hosts=tuple(egress_hosts), limit_patterns=patterns,
         limit_exit_codes=tuple(codes), usage_format=usage_format, model_regex=model_regex,
         model_json_path=model_json_path, source=source,
     )
@@ -470,7 +475,7 @@ def parse_model(text: str, model_json_path: str = "", model_regex: str = "") -> 
 
 
 class GenericAgent:
-    """Runs the CLI described by an AgentConfig in the attempt workdir, inside the same bwrap jail as claude/agy."""
+    """Runs the CLI described by an AgentConfig in the attempt workdir, inside the same jail as claude/agy."""
 
     def __init__(self, config: AgentConfig, model: str = "default", timeout: float | None = None, jail: str = "auto", egress: str = "allowlist") -> None:
         self.config = config
@@ -516,7 +521,7 @@ class GenericAgent:
         run = run_cli_ex(
             cmd, workdir, self.timeout, jail=self.jail,
             ro_binds=tuple(home / p for p in cfg.ro_binds), rw_binds=tuple(home / p for p in cfg.rw_binds),
-            stdin_text=stdin_text, env_allow=cfg.env, egress_hosts=hosts_for(self),
+            stdin_text=stdin_text, env_allow=cfg.env, egress_hosts=hosts_for(self), mac_services=cfg.mac_services,
         )
         out = run.output
         if run.returncode is not None and run.returncode in cfg.limit_exit_codes:

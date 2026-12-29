@@ -5,7 +5,7 @@ then 429). The API key lives only on the HttpLlmAgent instance until its run com
 written to disk by this module, never logged, and every event/snapshot/error that leaves the manager goes through
 redact_obj. A body with `"agent": "scripted"` is the keyless demo: the zero-action baseline, with no provider, model or
 network, on the same queue and solve() path. `"agent": "claude"` or another of CLI_AGENTS starts that CLI with the host's own login, no
-API key, and the `robocoder run` defaults (jail auto, which refuses to start without bwrap, and the egress allowlist);
+API key, and the `robocoder run` defaults (jail auto, which refuses to start without bwrap or, on macOS, sandbox-exec, and the egress allowlist);
 neither can be changed by a request. A body may name several `tasks` and `trials`: one job runs them all in order. Events are buffered (bounded) so an SSE client can resume with
 Last-Event-ID. Each graded attempt is drawn: its attempt_finished event has `clip`, the number of an MP4 that
 GET /api/runs/<id>/clips/<n> sends (an animated GIF, with `clip_gif`, when ffmpeg made none), or `no_clip`, the reason in plain words.

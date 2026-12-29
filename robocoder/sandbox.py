@@ -15,12 +15,14 @@ from functools import cache
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from robocoder.seatbelt import SANDBOX_EXEC
+
 HOST_SCRIPT = Path(__file__).with_name("controller_host.py")
 STDERR_TAIL_LINES = 40
 START_TIMEOUT = 15.0
 ABORT_POLL_S = 0.02  # how often a waiting _receive re-checks the abort (e-stop) callback
 MAX_REPLY_BYTES = 1 << 20
-JAIL_MODES = ("auto", "bwrap", "none")
+JAIL_MODES = ("auto", "bwrap", "seatbelt", "none")
 
 _ROOT_USR_ENTRIES = ("/bin", "/lib", "/lib64", "/lib32", "/sbin")
 _CONTROLLER_ETC = (
@@ -49,16 +51,53 @@ def unshare_available() -> bool:
         return False
 
 
+@cache
+def seatbelt_available() -> bool:
+    """Whether sandbox-exec of macOS can start a sandbox here. It cannot inside another sandbox."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        cmd = [SANDBOX_EXEC, "-p", "(version 1)(allow default)", "/usr/bin/true"]
+        return subprocess.run(cmd, capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def resolve_jail_mode(mode: str = "auto") -> str:
     if mode not in JAIL_MODES:
         raise ValueError(f"unknown jail mode {mode!r}; expected one of {', '.join(JAIL_MODES)}")
     if mode == "none":
         return "none"
-    if bwrap_available():
+    if mode != "seatbelt" and bwrap_available():
         return "bwrap"
     if mode == "bwrap":
         raise RuntimeError("bwrap jail requested but bubblewrap is not available")
+    if seatbelt_available():
+        return "seatbelt"
+    if mode == "seatbelt":
+        raise RuntimeError("seatbelt jail requested but sandbox-exec (macOS) is not available")
     return "none"
+
+
+def agent_jail_status() -> dict[str, Any]:
+    """Whether an agent CLI can be isolated here, for people: {ready, name, problem, fix}. It names no path of this computer."""
+    mode = resolve_jail_mode("auto")
+    if mode != "none":
+        return {"ready": True, "name": "macOS sandbox" if mode == "seatbelt" else mode.replace("bwrap", "bubblewrap"), "problem": "", "fix": ""}
+    if sys.platform == "darwin":
+        name, problem = "macOS sandbox", "the macOS sandbox (sandbox-exec) did not start"
+        fix = ("robocoder may itself be running in a sandbox, for example in a terminal inside Claude Code or Codex. "
+               "Start robocoder serve from the Terminal app.")
+    elif not sys.platform.startswith("linux"):
+        name, problem = "", "robocoder has no sandbox for this system"
+        fix = "Use Linux or macOS, or choose a provider and enter an API key: those runs start no agent program."
+    elif shutil.which("bwrap"):
+        name, problem = "bubblewrap", "bubblewrap is installed, but this system does not let it start"
+        fix = "Ubuntu 24.04 and later block it by default. The setup guide shows how to allow it. Then restart robocoder."
+    else:
+        name, problem = "bubblewrap", "bubblewrap, which isolates it, is not installed"
+        fix = "Install bubblewrap (on Debian or Ubuntu: sudo apt install bubblewrap), then restart robocoder."
+    return {"ready": False, "name": name, "problem": problem, "fix": fix}
 
 
 def isolation_mode() -> str:

@@ -1089,10 +1089,10 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--model", default="default")
     p_run.add_argument("--timeout", type=float, default=None, help="seconds per agent call (default: 600, or the agent TOML timeout)")
     p_run.add_argument("--no-attempt-memory", action="store_true", help="ablation: start every attempt from the latest controller and write no LESSONS.md (default: fork from the best attempt + lessons)")
-    p_run.add_argument("--jail", default="auto", choices=["auto", "bwrap", "none"])
+    p_run.add_argument("--jail", default="auto", choices=["auto", "bwrap", "seatbelt", "none"])
     p_run.add_argument("--egress", default="allowlist", choices=["allowlist", "off"],
                        help="agent CLI network policy: allowlist (default) limits it to the agent's model API hosts "
-                            "(enforced under the bwrap jail, advisory via HTTPS_PROXY otherwise); off leaves the network open")
+                            "(enforced under the bwrap and seatbelt jails, advisory via HTTPS_PROXY otherwise); off leaves the network open")
     p_run.add_argument("--heldout-round", default=None, help="held-out seed round identifier (overrides ROBOCODER_HELDOUT_ROUND)")
     p_run.add_argument("--trials", type=_positive_int, default=1, help="number of trials per (agent, task)")
     p_run.add_argument("--workers", type=_positive_int, default=1, help="run up to N (agent, task, trial) jobs in parallel worker processes (default 1: serial)")

@@ -8,7 +8,7 @@ AI coding agents write the code that drives a robot. robocoder runs that code in
 
 ## Quickstart
 
-You need git, Python 3.12 or newer, and a browser. No GPU is needed. On Debian or Ubuntu, also install the graphics libraries and [bubblewrap](https://github.com/containers/bubblewrap), which isolates the agents and their code:
+You need git, Python 3.12 or newer, and a browser. No GPU is needed. On macOS nothing else is needed. On Debian or Ubuntu, also install the graphics libraries and [bubblewrap](https://github.com/containers/bubblewrap), which isolates the agents and their code:
 
 ```bash
 sudo apt-get install bubblewrap libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libopengl0
@@ -41,7 +41,7 @@ sudo apt-get install bubblewrap libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libo
 5. **Run your first task with an agent.** Press **New run** and choose `cartpole_balance`, the easiest task. Then choose who writes the code:
    - A model of Anthropic, OpenAI, Google Gemini, xAI (Grok), Mistral, DeepSeek, Groq or OpenRouter: pick the provider, then choose a model and enter your API key.
    - OpenRouter without copying a key: press **Connect OpenRouter** and sign in there. The key is saved in your macOS Keychain. On Linux it is saved in your system keyring, if you ran `.venv/bin/pip install keyring` and a keyring such as GNOME Keyring is running. Otherwise it goes to `~/.config/robocoder/openrouter.json`, a file only you can read. The card says which one is used, and **Disconnect** deletes the key.
-   - Claude Code, Codex, Antigravity, Gemini CLI, Cursor or Aider: the page shows which ones are ready on this computer. Pick one. If it is not signed in or not installed, its card says what to do. This needs bubblewrap, so it works on Linux only.
+   - Claude Code, Codex, Antigravity, Gemini CLI, Cursor or Aider: the page shows which ones are ready on this computer. Pick one. If it is not signed in or not installed, its card says what to do. It runs in a [sandbox](#agent-sandbox) on Linux and macOS, and the page shows whether the sandbox is ready.
 
    Press **Start run**. This uses your API credit or your plan's quota.
 
@@ -53,9 +53,20 @@ sudo apt-get install bubblewrap libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libo
 
 **If the install fails:** check `python3 --version`. A conda `base` environment often has an older Python. Run `conda deactivate`, install Python 3.12 (`brew install python@3.12` on macOS), delete `.venv` and repeat step 2.
 
-**If Claude Code or another coding agent does not start:** bubblewrap is missing or blocked. Ubuntu 24.04 can block it. `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` allows it until the next restart, but turns off a protection for the whole computer. A run with an API key works without bubblewrap.
+**If Claude Code or another coding agent does not start:** see [Agent sandbox](#agent-sandbox).
 
 **If task previews have no pictures:** robocoder draws them with `MUJOCO_GL=egl` on Linux and `MUJOCO_GL=cgl` on macOS. On macOS, try `MUJOCO_GL=glfw`.
+
+## Agent sandbox
+
+Claude Code, Antigravity and the other command line agents run in a sandbox. They can write only to the folder of the attempt and to their own settings, and they can reach only their own provider. Without a sandbox robocoder refuses to start them. A run with an API key starts no agent program, so it does not need this sandbox.
+
+- **macOS:** robocoder uses `sandbox-exec`, which is part of macOS. There is nothing to install. If it does not start, robocoder is probably running inside another sandbox, for example in a terminal inside Claude Code or Codex. Start `robocoder serve` from the Terminal app. Claude Code and Antigravity keep their login in your macOS keychain, so they can open your login keychain. The code that an agent writes is not sandboxed this way on macOS yet: it runs in a separate process with an audit hook only.
+- **Linux:** install bubblewrap, for example with `sudo apt install bubblewrap`, and restart robocoder. Ubuntu 24.04 and later can block it. `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` allows it until the next restart, but turns off a protection for the whole computer.
+- **The agent command was not found:** install the agent, log in, check that it runs in a terminal, then restart robocoder.
+- **A proxy is set:** unset `HTTPS_PROXY` and the other proxy variables before you start robocoder. The sandbox needs its own proxy.
+
+[What the sandbox enforces](docs/ARCHITECTURE.md#macos-jail) lists the limits.
 
 ## Add a task
 

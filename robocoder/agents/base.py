@@ -7,14 +7,17 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, Sequence
 
-from robocoder import egress
-from robocoder.sandbox import _PKG_ROOT, _mask_pkg_under, python_bwrap_args, resolve_jail_mode, system_bwrap_args
+from robocoder import egress, seatbelt
+from robocoder.sandbox import (
+    _PKG_ROOT, _mask_pkg_under, _symlink_hops, agent_jail_status, python_bwrap_args, resolve_jail_mode, system_bwrap_args,
+)
 
 _AGENT_ETC = (
     "/etc/ld.so.cache",
@@ -309,6 +312,45 @@ def _agent_bwrap_cmd(
     return args
 
 
+def _agent_seatbelt_cmd(
+    cmd: list[str],
+    workdir: Path,
+    jail_dir: Path,
+    ro_binds: Sequence[Path] = (),
+    rw_binds: Sequence[Path] = (),
+    proxy_port: int | None = None,
+    services: Sequence[str] = (),
+) -> list[str]:
+    """The sandbox-exec command line of the macOS jail, with the policy of _agent_bwrap_cmd. Writes the profile to `jail_dir`,
+    which the agent cannot open; its private temp directory is `jail_dir`/tmp."""
+    canon = seatbelt.canonical
+    workdir, home, exe = canon(workdir), canon(Path.home()), _resolve_command(cmd[0], workdir).absolute()
+    real = canon(exe)
+    venvs: list[Path] = []
+    read = [real]
+    interp = _shebang_interpreter(real)
+    candidates = [exe, *([interp] if interp is not None and interp.exists() else [])]
+    for c in candidates:
+        if (c.parent.parent / "pyvenv.cfg").is_file():
+            venvs.append(canon(c.parent.parent))
+            read.append(canon(Path(sys.base_prefix)))
+        app = c.resolve().parts[:3]
+        if app[1:2] == ("Applications",) and app[-1].endswith(".app"):
+            read.append(canon(Path(*app)))
+    read += [canon(r) for r in _roots_for(exe, real, home)] + [canon(c) for c in candidates]
+    read += [canon(p) for p in ro_binds if p.exists()]
+    links = [link for p in (*candidates, *ro_binds, *rw_binds) if p.exists() for link, _ in _symlink_hops(p.absolute())]
+    profile = seatbelt.agent_profile(
+        workdir=workdir, tmp=canon(jail_dir / "tmp"), home=home, read=list(dict.fromkeys(read)), links=list(dict.fromkeys(links)),
+        state=[canon(p) for p in rw_binds if p.exists()], history_dirs=HISTORY_DIRS, history_files=HISTORY_FILES,
+        hidden=[canon(_REPO_ROOT)] if (_REPO_ROOT / "pyproject.toml").is_file() else [], venvs=venvs, package=[canon(_PKG_ROOT)],
+        proxy_port=proxy_port, services=services, busy_ports=seatbelt.listening_ports() if "loopback" in services else None,
+    )
+    path = jail_dir / "profile.sb"
+    path.write_text(profile, encoding="utf-8", errors="surrogateescape")
+    return [seatbelt.SANDBOX_EXEC, "-f", str(path), str(exe), *cmd[1:]]
+
+
 # Environment a CLI agent inherits: exact names or trailing-* prefixes. Everything else (GH_TOKEN, cloud keys, ...) is dropped.
 # Each agent adds its own credentials through run_cli_ex(env_allow=...); NEVER_PASS_ENV is dropped even if an agent asks for it.
 BASE_ENV_ALLOW: tuple[str, ...] = (
@@ -362,20 +404,24 @@ def run_cli_ex(
     stdin_text: str | None = None,
     env_allow: Sequence[str] = (),
     egress_hosts: Sequence[str] | None = None,
+    mac_services: Sequence[str] = (),
 ) -> CliRun:
-    """Like run_cli, but also returns the exit code. stdin_text, if given, is written to the agent's stdin."""
+    """Like run_cli, but also returns the exit code. stdin_text, if given, is written to the agent's stdin. `mac_services` is what
+    the CLI needs from macOS beyond files (seatbelt.SERVICES); it has no effect elsewhere."""
     start = time.monotonic()
     workdir = Path(workdir).resolve()
     effective_jail = resolve_jail_mode(jail)
     if jail == "auto" and effective_jail == "none":
         # fail closed: an unjailed agent can `find /` and read every reference controller and task source
-        return CliRun(False, 0.0, "refusing to run the agent CLI without a filesystem jail: bubblewrap (bwrap) is not available "
-                                  "and --jail auto will not silently fall back. Install bubblewrap, or pass --jail none to accept "
-                                  "that the agent can read the whole filesystem (such runs are not isolated).",
+        status = agent_jail_status()
+        return CliRun(False, 0.0, f"refusing to run the agent CLI without a filesystem jail: {status['problem']}, and --jail auto will not "
+                                  f"silently fall back. {status['fix']}\n"
+                                  "Last resort: --jail none runs the agent without isolation, so it can read the whole disk.",
                       failure=AgentFailure("no_jail"))
     env = filtered_env(env_allow, workdir)
     proxy: egress.EgressProxy | None = None
     sock_dir: str | None = None
+    jail_dir: str | None = None
     out_f = tempfile.TemporaryFile()
     err_f = tempfile.TemporaryFile()
     in_f = None
@@ -401,7 +447,15 @@ def run_cli_ex(
             in_f.flush()
             in_f.seek(0)
         try:
-            spawn_cmd = _agent_bwrap_cmd(cmd, workdir, ro_binds=ro_binds, rw_binds=rw_binds, egress_sock_dir=sock_dir) if effective_jail == "bwrap" else cmd
+            spawn_cmd = cmd
+            if effective_jail == "bwrap":
+                spawn_cmd = _agent_bwrap_cmd(cmd, workdir, ro_binds=ro_binds, rw_binds=rw_binds, egress_sock_dir=sock_dir)
+            elif effective_jail == "seatbelt":
+                jail_dir = tempfile.mkdtemp(prefix="robocoder-jail-", dir="/tmp")  # short: a unix socket path has at most 104 bytes
+                env["TMPDIR"] = env["CLAUDE_CODE_TMPDIR"] = os.path.realpath(os.path.join(jail_dir, "tmp"))
+                os.mkdir(env["TMPDIR"])
+                spawn_cmd = _agent_seatbelt_cmd(cmd, workdir, Path(jail_dir), ro_binds=ro_binds, rw_binds=rw_binds,
+                                                proxy_port=proxy.tcp_port if proxy is not None else None, services=mac_services)
             proc = subprocess.Popen(
                 spawn_cmd,
                 cwd=workdir,
@@ -452,6 +506,8 @@ def run_cli_ex(
             proxy.close()
         if sock_dir is not None:
             shutil.rmtree(sock_dir, ignore_errors=True)
+        if jail_dir is not None:
+            shutil.rmtree(jail_dir, ignore_errors=True)
 
 
 def run_cli(

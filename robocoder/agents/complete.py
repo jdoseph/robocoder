@@ -1,8 +1,8 @@
 """One text completion from an existing agent adapter, with no tools (TASKGEN TG5).
 
 The user text is untrusted, and the CLIs have their login state mounted, so nothing here runs in coding mode: the CLI is
-asked for text only, in an empty temporary workdir, under the agent's own `jail` and `egress` settings (by default bwrap,
-refused when missing, and the adapter's host allowlist)."""
+asked for text only, in an empty temporary workdir, under the agent's own `jail` and `egress` settings (by default bwrap, or
+sandbox-exec on macOS, refused when missing, and the adapter's host allowlist)."""
 from __future__ import annotations
 
 import copy
@@ -12,9 +12,9 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-from robocoder.agents.agy import AGY_ENV_ALLOW, AgyAgent, agy_binds
+from robocoder.agents.agy import AGY_ENV_ALLOW, AGY_MAC_SERVICES, AgyAgent, agy_binds
 from robocoder.agents.base import _env_allowed, agent_failure_summary, result_documents, run_cli_ex, split_agent_log
-from robocoder.agents.claude import CLAUDE_ENV_ALLOW, ClaudeAgent, claude_binds
+from robocoder.agents.claude import CLAUDE_ENV_ALLOW, CLAUDE_MAC_SERVICES, ClaudeAgent, claude_binds
 from robocoder.agents.http_llm import HttpLlmAgent
 from robocoder.egress import hosts_for
 from robocoder.redact import redact
@@ -41,7 +41,8 @@ def _run(agent: ClaudeAgent | AgyAgent, cmd: list[str], stdin_text: str | None, 
                if len(v) >= MIN_SECRET_CHARS and not _SETTING_NAME.search(k) and _env_allowed(k, env_allow)]
     with tempfile.TemporaryDirectory(prefix="robocoder-complete-") as workdir:
         run = run_cli_ex(cmd, Path(workdir), timeout, jail=agent.jail, ro_binds=binds[0], rw_binds=binds[1],
-                         stdin_text=stdin_text, env_allow=env_allow, egress_hosts=hosts_for(agent))
+                         stdin_text=stdin_text, env_allow=env_allow, egress_hosts=hosts_for(agent),
+                         mac_services=CLAUDE_MAC_SERVICES if isinstance(agent, ClaudeAgent) else AGY_MAC_SERVICES)
     log = redact(run.output, secrets)
     if run.ok:
         for doc in reversed(result_documents(split_agent_log(log)[0]) or []):

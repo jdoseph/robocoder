@@ -3,7 +3,8 @@
 Under `--jail bwrap` the agent CLI runs in a network namespace with no interfaces. The only way out is the relay
 below: a loopback TCP listener inside the jail that forwards bytes to a unix socket (bind-mounted from the host)
 served by `EgressProxy`, which only tunnels CONNECT requests to allowlisted `host[:port]` entries (default port 443).
-Without bwrap the proxy listens on host loopback and is only advertised through HTTPS_PROXY (advisory: a CLI that
+Under `--jail seatbelt` (macOS) the proxy listens on host loopback and the profile lets the agent connect to that port only.
+Without a jail the proxy listens on host loopback and is only advertised through HTTPS_PROXY (advisory: a CLI that
 ignores the variable is not blocked); provenance records which of the two applied. Stdlib only: this file is also run
 inside the jail as the relay (`python egress.py RELAY_SOCKET -- cmd ...`).
 """
@@ -217,14 +218,17 @@ def hosts_for(agent: Any) -> tuple[str, ...] | None:
     return DEFAULT_HOSTS.get(name, ())
 
 
+ENFORCEMENT = {"bwrap": "netns", "seatbelt": "seatbelt"}  # jails that leave the proxy as the only way out
+
+
 def policy_record(agent: Any, effective_jail: str) -> dict[str, Any]:
-    """What provenance stores: mode, enforcement ('netns' under bwrap, else advisory 'env-only') and the hosts."""
+    """What provenance stores: mode, enforcement ('netns' under bwrap, 'seatbelt' on macOS, else advisory 'env-only') and the hosts."""
     if getattr(agent, "name", "") == "scripted":
         return {"mode": "none", "reason": "scripted agent makes no network calls"}
     if getattr(agent, "egress", "allowlist") == "off":
         return {"mode": "off", "reason": "--egress off"}
     hosts = hosts_for(agent) or ()
-    rec: dict[str, Any] = {"mode": "allowlist", "enforcement": "netns" if effective_jail == "bwrap" else "env-only", "hosts": sorted(hosts)}
+    rec: dict[str, Any] = {"mode": "allowlist", "enforcement": ENFORCEMENT.get(effective_jail, "env-only"), "hosts": sorted(hosts)}
     if not hosts:
         rec["reason"] = "agent declares no egress hosts: all network access denied (add [egress] hosts or use --egress off)"
     return rec

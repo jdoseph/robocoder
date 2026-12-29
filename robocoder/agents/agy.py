@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
 from robocoder.egress import hosts_for
+from robocoder.sandbox import resolve_jail_mode
 from robocoder.agents.base import (
     LIMIT_WINDOW_CHARS, NON_JSON_SCAN_CHARS, AgentCallResult, model_from_output, result_documents, run_cli_ex, split_agent_log,
 )
@@ -57,12 +59,18 @@ def agy_limit_text(log: str) -> str:
 def agy_binds() -> tuple[tuple[Path, ...], tuple[Path, ...]]:
     home = Path.home()
     ro = (home / ".gemini" / "config", home / ".config" / "antigravity")
+    if sys.platform == "darwin":
+        ro += (home / "Library" / "Application Support" / "antigravity",)
     rw = (home / ".gemini" / "antigravity-cli",)
     return ro, rw
 
 
 # Extra environment agy may read (auth code, Gemini/Google keys).
 AGY_ENV_ALLOW: tuple[str, ...] = ("AGY_*", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI")
+
+
+# Its login is in the keychain, Go checks certificates through trustd, and it starts a language server on a random local port.
+AGY_MAC_SERVICES = ("keychain", "trustd", "loopback")
 
 
 @dataclass
@@ -80,13 +88,15 @@ class AgyAgent:
     # Headless agy auto-denies every unapproved tool call and ends the turn unedited;
     # --sandbox restricts its terminal so auto-approval stays inside the attempt workdir.
     def write_controller(self, workdir: Path, prompt: str) -> AgentCallResult:
-        cmd = ["agy", "-p", prompt, "--mode", "accept-edits", "--add-dir", str(workdir), "--sandbox", "--dangerously-skip-permissions",
+        # On macOS that would be a second sandbox-exec, which cannot start inside our jail; there the jail is what contains the terminal.
+        own = [] if resolve_jail_mode(self.jail) == "seatbelt" else ["--sandbox"]
+        cmd = ["agy", "-p", prompt, "--mode", "accept-edits", "--add-dir", str(workdir), *own, "--dangerously-skip-permissions",
                "--output-format", "json"]
         if self.model != "default":
             cmd += ["--model", self.model]
         ro_binds, rw_binds = agy_binds()
         run = run_cli_ex(cmd, workdir, self.timeout, jail=self.jail, ro_binds=ro_binds, rw_binds=rw_binds,
-                         egress_hosts=hosts_for(self), env_allow=AGY_ENV_ALLOW)
+                         egress_hosts=hosts_for(self), env_allow=AGY_ENV_ALLOW, mac_services=AGY_MAC_SERVICES)
         log_path = workdir / "agent.log"
         log_path.write_text(run.output)
         return AgentCallResult(run.ok, run.seconds, log_path, *parse_agy_result(run.output), reported_model=model_from_output(run.output),

@@ -83,6 +83,41 @@ jobs:
       - name: Grader audit (robocoder audit)
         run: .venv/bin/robocoder audit
 
+  macos-jail:
+    name: macOS jail (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.lock
+
+      - name: Install robocoder and pytest
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -r requirements.lock
+          .venv/bin/pip install -e . --no-deps
+          .venv/bin/pip install -c requirements.lock pytest
+
+      - name: Install Claude Code (for the test that it starts in the jail; without it that test is skipped)
+        continue-on-error: true
+        run: npm install -g @anthropic-ai/claude-code
+
+      - name: Run the jail tests with the real sandbox-exec
+        env:
+          ROBOCODER_REQUIRE_SEATBELT: "1"
+        run: |
+          sw_vers
+          .venv/bin/pytest -q -rs tests/test_seatbelt.py
+
   web:
     name: Web Playwright tests
     runs-on: ubuntu-latest

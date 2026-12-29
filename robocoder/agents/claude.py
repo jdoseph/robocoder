@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
@@ -53,6 +54,8 @@ def claude_limit_text(log: str) -> str:
 def claude_binds() -> tuple[tuple[Path, ...], tuple[Path, ...]]:
     home = Path.home()
     ro = (home / ".local" / "share" / "claude",)
+    if sys.platform == "darwin":
+        ro += (Path("/Library/Application Support/ClaudeCode"),)  # settings managed by an organization
     rw = (home / ".claude", home / ".claude.json", home / ".config" / "claude")
     return ro, rw
 
@@ -63,6 +66,9 @@ CLAUDE_ENV_ALLOW: tuple[str, ...] = (
     "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
     "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR",
 )
+
+
+CLAUDE_MAC_SERVICES = ("keychain",)  # on a Mac the login is in the keychain, not in ~/.claude
 
 
 @dataclass
@@ -89,7 +95,7 @@ class ClaudeAgent:
             cmd += ["--model", self.model]
         ro_binds, rw_binds = claude_binds()
         run = run_cli_ex(cmd, workdir, self.timeout, jail=self.jail, ro_binds=ro_binds, rw_binds=rw_binds,
-                         egress_hosts=hosts_for(self), env_allow=CLAUDE_ENV_ALLOW)
+                         egress_hosts=hosts_for(self), env_allow=CLAUDE_ENV_ALLOW, mac_services=CLAUDE_MAC_SERVICES)
         log_path = workdir / "agent.log"
         log_path.write_text(run.output)
         return AgentCallResult(run.ok, run.seconds, log_path, *parse_result(run.output), reported_model=model_from_output(run.output),
