@@ -26,6 +26,7 @@ from __future__ import annotations
 import errno
 import functools
 import hmac
+import io
 import ipaddress
 import json
 import os
@@ -166,6 +167,26 @@ def _clean(text: str) -> str:
     return "".join(c if c.isprintable() else "?" for c in text)[:200]
 
 
+class _RequestReader(io.RawIOBase):
+    """The client's side of the socket. A reset connection reads as a closed one, which the handler already copes with."""
+
+    def __init__(self, raw: io.RawIOBase):
+        self._raw = raw
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int | None:
+        try:
+            return self._raw.readinto(buffer)
+        except ConnectionResetError:
+            return 0
+
+    def close(self) -> None:
+        self._raw.close()
+        super().close()
+
+
 def _client_may_leave(write):
     """For the methods that write a reply: a connection that the client closed meanwhile ends the request, without a traceback."""
     @functools.wraps(write)
@@ -186,6 +207,10 @@ class _Handler(BaseHTTPRequestHandler):
     path = ""  # defaults so log_request works when parse_request rejects a line before assigning them
     command = "-"
     KNOWN = ("GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS")
+
+    def setup(self) -> None:
+        super().setup()
+        self.rfile = io.BufferedReader(_RequestReader(self.rfile.detach()))
 
     def parse_request(self) -> bool:
         ok = super().parse_request()

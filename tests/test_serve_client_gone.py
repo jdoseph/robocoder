@@ -5,6 +5,7 @@ import errno
 import json
 import socket
 import struct
+import sys
 import threading
 
 import pytest
@@ -75,6 +76,35 @@ def test_a_client_that_went_away_from_a_run_or_a_picture(srv, request_log, monke
     monkeypatch.setattr(srv.manager, "cancel", lambda run, token: True)
     monkeypatch.setattr(webapi.PREVIEWS, "read", lambda token, name: b"png")
     assert request_log(method, path.format(id="ab" * 24), b"{}" if method == "POST" else b"") == [status]
+
+
+@pytest.mark.parametrize("sent", [b"", b"GET /web/ind", b"GET / HTTP/1.1\r\nHost: x", b"body"])
+def test_a_client_that_went_away_while_it_sent_its_request(srv, monkeypatch, sent):  # noqa: F811
+    port, token = srv.server_address[1], session(srv)
+    if sent == b"body":
+        sent = (f"POST /api/spec/check HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n"
+                f"Content-Type: application/json\r\nX-CSRF-Token: {token}\r\nContent-Length: 99\r\n\r\n{{").encode()
+    errors, reading, done = [], threading.Event(), threading.Event()
+    real_handle, real_thread = serve._Handler.handle, serve._Server.process_request_thread
+
+    def handle(self):
+        reading.set()
+        real_handle(self)
+
+    def thread(self, *args):
+        real_thread(self, *args)
+        done.set()
+
+    monkeypatch.setattr(serve._Handler, "handle", handle)
+    monkeypatch.setattr(serve._Server, "process_request_thread", thread)
+    monkeypatch.setattr(serve._Server, "handle_error", lambda self, *a: errors.append(sys.exc_info()[1]))
+    with socket.create_connection(("127.0.0.1", port)) as s:
+        s.sendall(sent)
+        assert reading.wait(30)
+        assert not done.wait(0.1)  # it waits for the rest of the request
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    assert done.wait(30)
+    assert errors == []
 
 
 @pytest.mark.parametrize("where, error", [
