@@ -1,0 +1,67 @@
+<mujoco model="so101_drawer">
+  <!-- Reuses the vendored Menagerie robotstudio_so101 model and meshes from ../so101_reach (not duplicated). -->
+  <include file="../so101_reach/so101.xml"/>
+  <!-- so101.xml stops the solver after 10 iterations. That is too few for a jaw snapping shut on the drawer: the cube inside was
+       thrown out without anything touching it. -->
+  <option iterations="100" ls_iterations="50"/>
+  <compiler meshdir="../so101_reach/assets"/>
+
+  <visual>
+    <headlight diffuse="0.6 0.6 0.6" ambient="0.4 0.4 0.4" specular="0 0 0"/>
+    <rgba haze="0.15 0.25 0.35 1"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0" width="512" height="3072"/>
+    <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="0.2 0.3 0.4" rgb2="0.1 0.2 0.3"
+      markrgb="0.8 0.8 0.8" width="300" height="300"/>
+    <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5" reflectance="0.2"/>
+  </asset>
+
+  <default>
+    <default class="cube">
+      <geom type="box" size="0.0125 0.0125 0.0125" friction="1.2 0.01 0.001" condim="4" solref="0.005 1" priority="1"/>
+    </default>
+    <default class="wood">
+      <geom type="box" friction="0.4 0.005 0.0001" condim="4" solref="0.005 1" solimp="0.99 0.999 0.0005" priority="2" rgba="0.55 0.36 0.2 1"/>
+      <default class="drawer">
+        <geom rgba="0.85 0.68 0.42 1"/>
+      </default>
+    </default>
+  </default>
+
+  <worldbody>
+    <light pos="0 0 3.5" dir="0 0 -1" directional="true"/>
+    <geom name="floor" size="0 0 0.05" pos="0 0 0" type="plane" material="groundplane" friction="1 0.005 0.0001"/>
+    <camera name="main" pos="0.42 -0.62 0.42" xyaxes="0.942 0.334 -0.000 -0.154 0.433 0.888" fovy="45"/>
+    <body name="cube" pos="0.2 -0.12 0.0125">
+      <freejoint name="cube_free"/>
+      <geom name="cube" class="cube" mass="0.02" rgba="0.9 0.2 0.1 1"/>
+    </body>
+    <!-- A cabinet fixed to the table (a mocap body, so reset() can place it and nothing can push it): two sides, a back and
+         a roof 3 mm above the cube. The drawer slides out along the cabinet's +x. -->
+    <body name="cabinet" mocap="true" pos="0.3 0.08 0">
+      <geom name="side_p" class="wood" pos="-0.005 0.040 0.019" size="0.037 0.004 0.019"/>
+      <geom name="side_n" class="wood" pos="-0.005 -0.040 0.019" size="0.037 0.004 0.019"/>
+      <geom name="back" class="wood" pos="-0.040 0 0.019" size="0.002 0.036 0.019"/>
+      <geom name="roof" class="wood" pos="-0.005 0 0.035" size="0.037 0.036 0.003"/>
+      <body name="drawer">
+        <!-- frictionloss: the drawer stays where it is left. The joint stops it shut and 7 cm open. -->
+        <joint name="drawer" type="slide" axis="1 0 0" range="0 0.07" limited="true" damping="2" frictionloss="0.3"/>
+        <geom name="bottom" class="drawer" pos="0 0 0.0025" size="0.036 0.035 0.0015" mass="0.03"/>
+        <geom name="wall_p" class="drawer" pos="0 0.033 0.014" size="0.036 0.002 0.010" mass="0.01"/>
+        <geom name="wall_n" class="drawer" pos="0 -0.033 0.014" size="0.036 0.002 0.010" mass="0.01"/>
+        <geom name="wall_back" class="drawer" pos="-0.034 0 0.014" size="0.002 0.031 0.010" mass="0.01"/>
+        <geom name="front" class="drawer" pos="0.037 0 0.0195" size="0.005 0.044 0.0185" mass="0.02"/>
+        <!-- The handle: an upright fin, 1 cm thick, 2 cm long, to pinch from both sides. -->
+        <geom name="handle" class="drawer" pos="0.052 0 0.020" size="0.010 0.005 0.016" mass="0.01" friction="0.8 0.005 0.0001" rgba="0.15 0.45 0.9 1"/>
+        <site name="handle" pos="0.052 0 0.020" size="0.002" group="3"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <contact>
+    <exclude body1="cabinet" body2="drawer"/>
+    <exclude body1="world" body2="drawer"/>
+  </contact>
+</mujoco>

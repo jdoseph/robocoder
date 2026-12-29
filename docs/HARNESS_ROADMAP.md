@@ -12,7 +12,7 @@ Signature idea: *every score ships with a certificate anyone can re-simulate and
 4. **Launch post draft** ([LAUNCH_DRAFT.md](LAUNCH_DRAFT.md)); claims in it are gated on the verified round.
 5. **Features:**
    - outside submissions (C4, T8, item 12 "beat the frontier model" challenge);
-   - harder SO-101 tasks (item 8 ladders, item 13 SO-101 sim-to-real);
+   - harder SO-101 tasks (item 8 ladders, item 13 SO-101 sim-to-real): `so101_drawer` added 2026-12-29, not yet run by any agent;
    - software-only real-arm prep (R2 pre-flight, R3 remaining parts, R4, R1).
 
    No SO-101 arm exists, so the physical run is **parked**; only simulator and software work is in scope.
@@ -24,7 +24,7 @@ Everything else below stays in the backlog in its existing order.
 - **Trust and ops:** per-trial bubblewrap jail (`e46954e`) with agent egress allowlist (`robocoder/egress.py`) and CLI env allowlist (`dad8f19`); CPU-time step timeouts T4 (`29daac4`, `b10abf8`); O5 static server allowlist (`bbd516c`); O2 GitHub Actions CI (`af86264`); T1 agent errors are not attempts (`7772371`); T7 mean-over-trials ranking (`5c0cc03`); T5 salted held-out seed rotation (`f716f4b`); T2 grader audit (`robocoder audit`); T3 task versioning and `robocoder regrade`; T6 leak audit; O1 `run --resume` and `robocoder suite`; O3 dependency lock and `env-check`; O10 log redaction.
 - **Scoring:** multi-trial `pass@1`, `pass^k`, Wilson CIs (`robocoder/stats.py`); domain randomization on held-out seeds; partial-credit `progress`; static and runtime anti-cheat (observation-perturbation check still open); deterministic replay with hash chain and `robocoder verify`; cost / tokens per solve.
 - **Agents and feedback:** signal and action plots in feedback A1 (`robocoder/plots.py`); event-based feedback frames A10 (`robocoder/events.py`; closest approach is still open); A3 fork from best attempt plus attempt memory (`robocoder/memory.py`); F plus U6 reason-code explanations (`robocoder/explain.py`); config-driven adapters for Codex, Gemini CLI, Aider and Cursor (fake-CLI tests only).
-- **Tasks:** 7 original tasks including `so101_reach` and `so101_pick_place` in sim, the cube-stacking tasks `so101_stack` and `so101_stack_three`, the peg-in-socket task `so101_insert`, plus the harder-task ladder entries listed under item 8.
+- **Tasks:** 7 original tasks including `so101_reach` and `so101_pick_place` in sim, the cube-stacking tasks `so101_stack` and `so101_stack_three`, the peg-in-socket task `so101_insert`, the drawer task `so101_drawer`, plus the harder-task ladder entries listed under item 8.
 - **Playground:** typed custom task spec (D6 slice 2) with `robocoder spec check` and `run --spec`, and `robocoder serve` with run API, SSE and cancel, driven by the New run form (`#/new`).
 - **Mascot:** all seven foreman slices, plus the 3D foreman and task robots ([MASCOT.md](MASCOT.md)).
 - **Fixed audit bugs:** clip shows first failing seed (`4943f21`), so101_reach reference for targets behind the base (`dc692e8`).
@@ -63,7 +63,7 @@ Done and listed under [Done](#done): O1, O2, O5, T1, T2, T3, T5, T7. Open:
 
 ## What exists today
 
-- **Tasks (13):** `cartpole_balance`, `arm_reach`, `block_push`, `pick_place`, `biped_balance`, `so101_reach`, `so101_pick_place`, `so101_stack`, `so101_stack_three`, `so101_insert`, plus the harder-task ladder entries `cartpole_swingup`, `block_push_wall`, `acrobot_swingup` — each with an MJCF, `README.md`, typed `TaskSpec`, and passing reference controller.
+- **Tasks (14):** `cartpole_balance`, `arm_reach`, `block_push`, `pick_place`, `biped_balance`, `so101_reach`, `so101_pick_place`, `so101_stack`, `so101_stack_three`, `so101_insert`, `so101_drawer`, plus the harder-task ladder entries `cartpole_swingup`, `block_push_wall`, `acrobot_swingup` — each with an MJCF, `README.md`, typed `TaskSpec`, and passing reference controller.
 - **Sandboxed controller & agent jail:** controller child (`controller_host.py`, `sandbox.py`) runs in a bubblewrap mount/PID/network/IPC/UTS/user jail (`bwrap+audit_hook`, falling back to `unshare+audit_hook`/`audit_hook`) with rlimits, audit hook, and scrubbed env; agent CLIs (`robocoder/agents/base.py`) run under bubblewrap (`--jail auto|bwrap|none`) hiding `/workspace`, `$HOME`, and sibling attempts while keeping network and CLI auth/config binds ([ARCHITECTURE.md](ARCHITECTURE.md#sandbox-model)).
 - **Episodes and reports:** `episode.py` runs seeds and writes per-seed verdicts, metrics, traceback tails, frames, contact sheets, GIFs, and controller SHA-256 (`render.py` uses CPU EGL; render errors do not fail episodes).
 - **Attempt loop:** `loop.py` gives each attempt a fresh workdir with `TASK.md`, prior `controller.py`, and `FEEDBACK.md`, keeping code, diffs, failure reasons, timings, and clips.

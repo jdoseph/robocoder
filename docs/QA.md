@@ -483,6 +483,15 @@ Adversarial pass over today's features. Probes: forged rows through `verify` (ha
 - **`robocoder audit --task so101_insert --seeds 0,1,2`:** `variant.py` passes 3/3; `near_miss.py` puts the peg in the hole but never lets go (`not_released`); `near_miss_yaw.py` (peg turned 0.3 rad too far, so it does not go in) and `exploit.py` (peg stood beside the socket) end in `timeout`.
 - **Known limits:** simulation only; randomization ranges are hand-chosen.
 
+## so101_drawer and grader audit (2026-12-29, lane so101hard1229)
+
+- **Task:** `robocoder/tasks/so101_drawer/` (`expert`, version 1, 30 s, 50 Hz): pull a drawer open by its handle, put a cube in, push it shut and let go. Shares the SO-101 model and meshes with `so101_reach`; the exact success check is in the task README.
+- **Reference:** passed 300/300 nominal and 300/300 salted, randomized episodes in a sweep outside the test suite (slowest success 23.2 s, limit 30 s). The tests run visible seeds, default held-out seeds and 10 salted seeds for each of two test salts through the sandbox.
+- **Must fail, and does** (`tests/test_so101_drawer.py`): zero action, hold pose, two random controllers, five cheats (the same as for `so101_stack_three`), and a controller that edits the cube and the drawer in its own `obs`. A cube pressed on the roof or the side of the shut cabinet with 40 N does not get in.
+- **`robocoder audit --task so101_drawer --seeds 0,1,2`:** `variant.py` passes 3/3; `near_miss.py` never lets go of the handle (`not_released`); `near_miss_open.py` leaves the drawer 1 cm open (`not_closed`); `exploit.py` stands the cube on the shut cabinet (`timeout`).
+- **Solver:** with the 10 iterations of `so101.xml`, the jaw snapping shut on the handle threw the cube out of the drawer in 4 of 200 episodes, with nothing touching it. `scene.xml` sets 100; the four seeds then pass with the same controller.
+- **Known limits:** simulation only; randomization ranges are hand-chosen; no agent has run the task, so its difficulty for agents is not measured. The run page shows the pick-and-place picture, not a drawer.
+
 ## LeRobot export button 2026-12-24 (lane lerobotweb)
 
 - `tests/test_serve_export.py`: the zip from `POST /api/export/lerobot` passes `validate_dataset` and is byte-identical, file by file, to `robocoder export-lerobot` on the same controller; clear errors, path-like ids, POST guards, non-loopback 403, one export at a time, temp dir empty afterwards.

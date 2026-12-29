@@ -224,7 +224,7 @@ def test_do_nothing_and_random_controllers_fail(tmp_path: Path, name: str, sourc
     for s in rep.seeds:
         assert not s.passed and s.metrics["lifted"] == 0.0, s
         assert s.score is not None and s.score < 0.2, s
-        assert s.failure_reason == "timeout" or name == "random_full", s
+        assert s.failure_reason == "timeout" or name in ("random_full", "hold"), s  # holding the measured pose sags onto the cabinet
 
 
 @pytest.mark.parametrize("name,source", [

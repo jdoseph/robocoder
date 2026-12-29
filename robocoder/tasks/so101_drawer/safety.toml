@@ -1,0 +1,20 @@
+# Opt-in safety envelope for this task (see docs/ARCHITECTURE.md). Position control: the action is a normalized joint
+# target in LeRobot's convention (arm joints -100..100 over the calibrated range, gripper 0..100). SIM ONLY: these are
+# datasheet-derived numbers applied to a simulated arm, not a validated hardware safety case.
+control = "position"
+mode = "clamp"
+# Joint target bounds = the MJCF joint ranges, which are exactly -100..100 (gripper 0..100) after normalization.
+q_min = [-100.0, -100.0, -100.0, -100.0, -100.0, 0.0]
+q_max = [100.0, 100.0, 100.0, 100.0, 100.0, 100.0]
+# Same idea as LeRobot's max_relative_target: |target - measured| per 20 ms step, in normalized units. 15 units is
+# about 0.29 rad (~15 deg) on the widest joints, i.e. a step the servo needs ~60 ms to execute at full speed.
+# The reference moves at most 2 units/step.
+max_relative_target = 15.0
+# Feetech STS3215 no-load speed: 0.222 s per 60 deg at 7.4 V = 4.71 rad/s. Hard limit on the MEASURED joint speed
+# (obs["qd"], rad/s) is 5.0, a ~6% margin: the real servo cannot exceed ~4.7, so anything faster is a simulation or
+# controller fault.
+qd_max = 5.0
+# Torque: the STS3215 stall torque (~2.9 N*m at 7.4 V, ~30 kg*cm) is enforced by the model itself
+# (so101.xml forcerange="-2.94 2.94" on every actuator).
+watchdog_s = 0.5          # controller must reply within this
+consecutive_clamp_trip = 50  # 1 s of back-to-back clamping is a stuck controller, not a transient

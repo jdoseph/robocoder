@@ -73,7 +73,7 @@ Be exact about this in the post, because it is where the claim can be over-read.
 
 ### How it works, briefly
 
-1. Pick a task. There are 13, from `cartpole_balance` (easy) to `acrobot_swingup` (expert).
+1. Pick a task. There are 14, from `cartpole_balance` (easy) to `acrobot_swingup` (expert).
 2. A coding agent gets the brief and writes `controller.py`.
 3. The controller runs in a bubblewrap jail with no network and no view of the simulator state, and static and runtime anti-cheat checks run on it.
 4. The agent gets a report: pass or fail per seed, a one-line failure reason, metrics, and rendered frames.

@@ -102,7 +102,7 @@ Small animated models built in Blender, shown by `web/scenes3d.js`. `show(host, 
 | `inspect` | `#/tasks` | foreman reads his clipboard, looks up, follows the cart with head and eyes, nods, reads on |
 | `cartpole` | `#no-clip` of `cartpole_balance` | the cart moves along its rail and the pole leans into every move |
 | `reach` | `#no-clip` of `arm_reach`, `so101_reach` | the arm springs after a target that hops between four places |
-| `pick_place` | `#no-clip` of `so101_pick_place`, `so101_stack`, `so101_stack_three` | the arm carries a cube to the other side and back |
+| `pick_place` | `#no-clip` of `so101_pick_place`, `so101_stack`, `so101_stack_three`, `so101_drawer` | the arm carries a cube to the other side and back |
 | `insert` | `#no-clip` of `so101_insert` | the arm lifts a square peg, turns it over a fixed socket until it fits, drops it in and lets go; then it takes the peg back the same way (12 s loop) |
 | `biped` | `#no-clip` of `biped_balance` | a ram pushes the biped from the left, he leans and steps forward; one from the right, he steps back |
 | `push` | `#no-clip` of `block_push` | a pusher under a gantry slides a block onto the goal, goes round it and pushes it back |
