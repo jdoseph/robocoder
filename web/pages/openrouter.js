@@ -9,7 +9,8 @@ const OUTCOMES = { // what the callback says, as one word in the address
   not_saved: ["alert", "OpenRouter answered, but the key could not be saved on this computer. Unlock your keychain, or without one check that your config folder can be written, then try again."],
 };
 
-const KEPT_IN = { macos_keychain: "in your macOS Keychain", secret_service: "in your system keyring", file: "in a file in your config folder that only you can read" };
+const halves = (chain) => `in two halves: one in ${chain}, one in a file only you can read. One half alone is useless`;
+const KEPT_IN = { macos_keychain: halves("your macOS Keychain"), secret_service: halves("your system keyring"), file: "in a file in your config folder that only you can read" };
 
 // post(path): POST {} with the CSRF token, gives the reply or throws a text for the page. changed(): the card changed the state or the provider.
 export function openrouterCard({ el, info, outcome, post, leave, use, changed }) {

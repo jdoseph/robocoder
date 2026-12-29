@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 import stat
+import threading
 from pathlib import Path
 
 import pytest
@@ -241,3 +242,26 @@ def test_the_openrouter_key_file_stays_closed_when_a_cli_gets_the_directories_ab
     assert ok and "SECRET" not in out, out
     assert ("SETTINGS" in out) == (bound in ("cfg", "link"))
     assert (key_dir / "openrouter.json").read_text() == '{"half": "SECRET"}'
+
+
+def test_a_key_file_made_during_a_call_is_closed_too(tmp_path: Path, monkeypatch) -> None:
+    """The user connects OpenRouter while a CLI runs that has the directory above."""
+    cfg, wd = tmp_path / "cfg", tmp_path / "wd"
+    cfg.mkdir()
+    wd.mkdir()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(cfg))
+    done = threading.Event()
+
+    def connect() -> None:
+        while not (wd / "started").exists() and not done.wait(0.05):
+            pass
+        (cfg / "robocoder").mkdir(exist_ok=True)
+        (cfg / "robocoder" / "openrouter.json").write_text("SECRET")
+        (wd / "go").touch()
+    user = threading.Thread(target=connect)
+    user.start()
+    ok, _, out = run_cli(["/bin/sh", "-c", f"touch started; for i in $(seq 100); do [ -e go ] && break; sleep 0.1; done; ls go; cat {cfg}/robocoder/*; true"],
+                         wd, 30, jail="bwrap", rw_binds=[cfg])
+    done.set()
+    user.join()
+    assert ok and "go" in out and "SECRET" not in out, out

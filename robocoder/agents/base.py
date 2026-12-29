@@ -50,7 +50,7 @@ BUILTIN_AGENT_NAMES = ("claude", "agy", "scripted")
 @dataclass(frozen=True)
 class AgentFailure:
     """Facts about a failed agent call that its log text alone does not say for sure; robocoder.explain words them."""
-    problem: str | None = None  # timeout | not_found | no_jail | proxy_set | network | bad_reply | token_limit; None: see the codes and the log
+    problem: str | None = None  # timeout | not_found | no_jail | whole_key | proxy_set | network | bad_reply | token_limit; None: see the codes and the log
     exit_code: int | None = None
     http_status: int | None = None
     limit_s: float | None = None  # the time limit of the call
@@ -225,6 +225,13 @@ def _history_masks(rw_binds: Sequence[Path]) -> list[str]:
     return args
 
 
+def _key_dir() -> Path:
+    """Where one half of the OpenRouter key is, or all of it. Closed in every jail, also when a tree above it is open: the other
+    half is in the keychain, which some CLIs can read."""
+    from robocoder.openrouter import key_path
+    return key_path().parent
+
+
 def _agent_bwrap_cmd(
     cmd: list[str],
     workdir: Path,
@@ -278,6 +285,8 @@ def _agent_bwrap_cmd(
         *py_args,
     ]
 
+    keys = _key_dir().resolve()
+    ro_binds, rw_binds = ([p for p in binds if not _is_within(p.resolve(), keys)] for binds in (ro_binds, rw_binds))
     seen_dests: set[str] = set()
     for p in ro_binds:
         if p.exists():
@@ -302,6 +311,10 @@ def _agent_bwrap_cmd(
                 seen_dests.add(dest)
                 args += ["--bind", dest, dest]
     args += _history_masks(rw_binds)
+    for dest in seen_dests:
+        if _is_within(keys, real := Path(dest).resolve()):
+            keys.mkdir(mode=0o700, parents=True, exist_ok=True)  # or a key that is stored during the call could be read
+            args += ["--tmpfs", str(Path(dest) / keys.relative_to(real)), "--remount-ro", str(Path(dest) / keys.relative_to(real))]
 
     if egress_sock_dir is not None:
         # no network interfaces in the jail; the only way out is the relay -> unix socket -> host allowlist proxy
@@ -343,7 +356,7 @@ def _agent_seatbelt_cmd(
     profile = seatbelt.agent_profile(
         workdir=workdir, tmp=canon(jail_dir / "tmp"), home=home, read=list(dict.fromkeys(read)), links=list(dict.fromkeys(links)),
         state=[canon(p) for p in rw_binds if p.exists()], history_dirs=HISTORY_DIRS, history_files=HISTORY_FILES,
-        hidden=[canon(_REPO_ROOT)] if (_REPO_ROOT / "pyproject.toml").is_file() else [], venvs=venvs, package=[canon(_PKG_ROOT)],
+        hidden=[canon(_key_dir()), *([canon(_REPO_ROOT)] if (_REPO_ROOT / "pyproject.toml").is_file() else [])], venvs=venvs, package=[canon(_PKG_ROOT)],
         proxy_port=proxy_port, services=services, busy_ports=seatbelt.listening_ports() if "loopback" in services else None,
     )
     path = jail_dir / "profile.sb"
@@ -418,6 +431,14 @@ def run_cli_ex(
                                   f"silently fall back. {status['fix']}\n"
                                   "Last resort: --jail none runs the agent without isolation, so it can read the whole disk.",
                       failure=AgentFailure("no_jail"))
+    # A D-Bus session bus can listen on an abstract socket, which is in reach when the jail shares the network of the host.
+    if ("keychain" in mac_services if effective_jail == "seatbelt" else effective_jail == "bwrap" and egress_hosts is None):
+        from robocoder.openrouter import whole_key_in_keychain
+        if whole_key_in_keychain():
+            return CliRun(False, time.monotonic() - start,
+                          "refusing to run the agent CLI: an older version of robocoder left your whole OpenRouter key in the keychain, where the "
+                          "agent could read it, and it could not be moved. Unlock the keychain and try again, or press Disconnect on the New run page.",
+                          failure=AgentFailure("whole_key"))
     env = filtered_env(env_allow, workdir)
     proxy: egress.EgressProxy | None = None
     sock_dir: str | None = None

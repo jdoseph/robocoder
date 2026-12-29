@@ -161,7 +161,7 @@ def agent_profile(
     """The profile of one agent call. All paths must be canonical().
 
     `read`: read-only (the CLI's install and settings); `links`: links on the way to them; `state`: read and write; `hidden`: closed
-    although a tree above may be open (the robocoder checkout), except `venvs` in it; `package`: closed everywhere. `proxy_port`: the
+    although a tree above may be open (the robocoder checkout, the directory of the OpenRouter key), except `venvs` in it; `package`: closed everywhere. `proxy_port`: the
     only address the agent can connect to; None is an open network. `services`: "keychain" (the login keychain), "trustd" (certificate
     checks of macOS), "loopback" (listen on this Mac and connect to its own ports, not to the `busy_ports` that others listen on)."""
     if unknown := set(services) - set(SERVICES):

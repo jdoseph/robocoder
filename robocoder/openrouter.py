@@ -2,13 +2,15 @@
 
 The flow is https://openrouter.ai/docs/guides/overview/auth/oauth (read 2026-12-29): the browser goes to AUTH_URL with a
 callback on this server, OpenRouter sends it back with a code, and the server exchanges that code for a key at KEYS_URL.
-The browser never gets the code verifier or the key. The verifier is in memory only. The key is in the OS keychain
-(robocoder/keychain.py) or, on a computer without one, in a file of the user's config directory, mode 0600. It is read again
-for every run, and is not in results/, in a log or in a reply.
+The browser never gets the code verifier or the key. The verifier is in memory only. The key is stored in two halves, a random
+one in the OS keychain (robocoder/keychain.py) and the key XOR that one in a file of the user's config directory, mode 0600. On a
+computer without a keychain the file has the whole key. It is read again for every run, and is not in results/, in a log or in a reply.
+Why two halves: a jailed coding CLI can read the keychain in which its own login is, but no jail lets it read the file (issue #150).
 Models: https://openrouter.ai/docs/api/api-reference/models/get-models. That request has no key in it."""
 from __future__ import annotations
 
 import base64
+import fcntl
 import hashlib
 import json
 import os
@@ -18,8 +20,9 @@ import tempfile
 import threading
 import time
 import urllib.request
+from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from urllib.parse import parse_qs, urlencode
 
 from robocoder import keychain
@@ -44,9 +47,26 @@ MAX_MODELS_BYTES = 8_000_000
 MAKERS = {"anthropic": "Anthropic (Claude)", "openai": "OpenAI (GPT)", "google": "Google (Gemini)", "x-ai": "xAI (Grok)", "deepseek": "DeepSeek"}
 
 
-# ---- the key: in the keychain, or in a file
+# ---- the key: in two halves, or in a file
 
 _lock = threading.Lock()  # one change of the stored key at a time
+Chain = keychain.MacKeychain | keychain.SecretService
+
+
+@contextmanager
+def _locked() -> Iterator[None]:
+    """One user of the halves at a time, also among several robocoder programs: new halves are written one after the other."""
+    with _lock:
+        fd = -1
+        try:
+            with suppress(OSError):  # what needs the directory fails by itself later
+                key_path().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                fd = os.open(key_path().parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            if fd >= 0:
+                os.close(fd)
 
 
 def key_path() -> Path:
@@ -60,92 +80,136 @@ def _key_ok(key: object) -> bool:
 
 def load_key() -> str:
     """The stored key, or "". The system may ask the user to unlock the keychain first."""
-    key = _read_file()  # first: a file next to a keychain is newer, or could not be moved
-    if key:
-        return key
-    chain = keychain.find()
-    try:
-        key = chain.get() if chain else None
-    except keychain.KeychainError:
-        key = None
-    return key if _key_ok(key) else ""
+    with _locked():
+        key, half = _read_file()
+        if key:  # a whole key in the file is newer than the keychain, or could not be moved
+            return key
+        chain = keychain.find()
+        try:
+            key = (_joined(chain, half) or chain.get(keychain.WHOLE)) if chain else None
+        except keychain.KeychainError:
+            key = None
+        return key if _key_ok(key) else ""
 
 
 def kept_in() -> str | None:
-    """Where a key is: "macos_keychain", "secret_service", "file" or None. For every page load: it reads no key from a
-    keychain, so the user is not asked to unlock it, and it does not wait for a run that asks."""
-    if _read_file():
+    """Where a key is: "macos_keychain" or "secret_service" (with the other half in the file), "file" or None. For every page
+    load: it reads nothing from a keychain, so the user is not asked to unlock it, and it does not wait for a run that asks."""
+    key, half = _read_file()
+    if key:
         return "file"
     chain = keychain.find()
     try:
-        return chain.kept_in if chain and chain.has() else None
+        return chain.kept_in if chain and chain.has(keychain.HALF if half else keychain.WHOLE) else None
     except keychain.KeychainError:
         return None
 
 
 def move_file() -> None:
-    """A key file from before the keychain, or from a time without it, goes to the keychain. If that fails, the file stays in use."""
-    with _lock:
-        key, chain = _read_file(), keychain.find()
-        if key and chain:
-            try:
-                _to_keychain(chain, key)
-            except OSError:
-                pass  # the card says "in a file"; the next server start tries again
+    """Splits a key that an older version, or a time without a keychain, left whole in the file or the keychain. If that fails, it
+    stays in use where it is."""
+    with _locked():
+        chain = keychain.find()
+        if not chain:
+            return
+        with suppress(OSError):  # the next server start or CLI agent tries again
+            (key, half), old = _read_file(), chain.has(keychain.WHOLE)
+            if not key and old and not _joined(chain, half):
+                key = chain.get(keychain.WHOLE) or ""
+            if _key_ok(key):
+                _split(chain, key)
+            if old:
+                chain.delete(keychain.WHOLE)
+
+
+def whole_key_in_keychain() -> bool:
+    """Whether a CLI agent that can reach the keychain would find the whole key there. Moves it first, if it can."""
+    chain = keychain.find()
+    try:
+        if not chain or not chain.has(keychain.WHOLE):
+            return False
+        move_file()
+        return chain.has(keychain.WHOLE)
+    except keychain.KeychainError:
+        return True
 
 
 def save_key(key: str) -> None:
     """Raises OSError if the key cannot be saved. A keychain that refuses does not get a plain file instead."""
-    with _lock:
+    with _locked():
         chain = keychain.find()
         if chain:
-            _to_keychain(chain, key)
+            _split(chain, key)
+            with suppress(keychain.KeychainError):  # the new key is saved; whole_key_in_keychain() tries again
+                chain.delete(keychain.WHOLE)
         else:
-            _write_file(key)
+            _write_file({"key": key})
 
 
 def delete_key() -> None:
-    with _lock:
-        try:
-            _delete_file()
-        finally:  # both, also when one of them fails
-            chain = keychain.find()
-            if chain:
-                chain.delete()
+    with _locked():
+        chain = keychain.find()
+        steps: list[Callable[[], None]] = [_delete_file]
+        if chain:
+            steps += [lambda: chain.delete(keychain.WHOLE), lambda: chain.delete(keychain.HALF)]
+        failed = None
+        for step in steps:  # all of them, also when one fails
+            try:
+                step()
+            except OSError as exc:
+                failed = exc
+        if failed:
+            raise failed
 
 
-def _to_keychain(chain: keychain.MacKeychain | keychain.SecretService, key: str) -> None:
-    chain.set(key)
-    if chain.get() != key:  # the exit status of `security -i` alone does not prove it
+def _split(chain: Chain, key: str) -> None:
+    """A one-time pad: each half alone is random and says nothing about the key but its length."""
+    pad = secrets.token_bytes(len(key))
+    text = base64.b64encode(pad).decode()
+    chain.set(keychain.HALF, text)
+    if chain.get(keychain.HALF) != text:  # the exit status of `security -i` alone does not prove it
         raise keychain.KeychainError("the keychain did not keep the key")
-    _delete_file()
+    _write_file({"half": base64.b64encode(bytes(a ^ b for a, b in zip(pad, key.encode("ascii"), strict=True))).decode()})
 
 
-def _read_file() -> str:
-    """The key in the file, or "". A symlink, or a file that is not ours or that others can read, does not count."""
-    try:
-        fd = os.open(key_path(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    except OSError:
+def _joined(chain: Chain, half: str) -> str:
+    """The key from the half in the file and the one in the keychain, or "" if they do not fit."""
+    other = chain.get(keychain.HALF) if half else None
+    if not other:
         return ""
-    with os.fdopen(fd, "rb") as fh:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077:
-            return ""
-        try:
-            data = json.loads(fh.read(2 * MAX_KEY_LEN))
-        except (OSError, ValueError, RecursionError):
-            return ""
-    key = data.get("key") if isinstance(data, dict) else None
+    try:
+        a, b = (base64.b64decode(x, validate=True) for x in (half, other))
+        key = bytes(x ^ y for x, y in zip(a, b, strict=True)).decode("ascii")
+    except ValueError:
+        return ""
     return key if _key_ok(key) else ""
 
 
-def _write_file(key: str) -> None:
+def _read_file() -> tuple[str, str]:
+    """(whole key, half) of the file; one of them or both are "". A symlink, or a file that is not ours or that others can read, does not count."""
+    try:
+        fd = os.open(key_path(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return "", ""
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077:
+            return "", ""
+        try:
+            data = json.loads(fh.read(2 * MAX_KEY_LEN))
+        except (OSError, ValueError, RecursionError):
+            return "", ""
+    key, half = (data.get("key"), data.get("half")) if isinstance(data, dict) else (None, None)
+    return key if _key_ok(key) else "", half if isinstance(half, str) else ""
+
+
+def _write_file(data: dict[str, str]) -> None:
     path = key_path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".openrouter-")  # mode 0600 from the start
     try:
         with os.fdopen(fd, "w", encoding="ascii") as fh:
-            json.dump({"key": key}, fh)
+            json.dump(data, fh)
         os.replace(tmp, path)
     except BaseException:
         os.unlink(tmp)

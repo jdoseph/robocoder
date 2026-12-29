@@ -202,7 +202,7 @@ _CAUSE_TEXT: tuple[tuple[str, re.Pattern[str]], ...] = tuple((kind, re.compile(r
                 r"|network is unreachable|connection (?:refused|reset|error|timed out)|unable to connect|failed to connect|fetch failed|not in agent egress allowlist"),
     ("outage", r"overloaded|internal server error|service unavailable|bad gateway|(?:error|status|http|code)\W{0,3}5\d\d\b"),
 ))
-BEFORE_MODEL = ("no_jail", "not_found", "proxy_set")  # values of AgentFailure.problem
+BEFORE_MODEL = ("no_jail", "whole_key", "not_found", "proxy_set")  # values of AgentFailure.problem
 _HTTP_KINDS = {401: "auth", 402: "credit", 403: "auth", 404: "model", 408: "outage", 429: "usage_limit"}
 _TEXT_HOST = re.compile(r"(?:ENOTFOUND|EAI_AGAIN|resolve host:?) +([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
 
@@ -212,7 +212,7 @@ def _cause_kind(reason: str, failure: Any, text: str) -> str:
     if reason == "controller_unreadable":
         return "bad_reply"
     if problem:
-        return {"not_found": "cli_missing", "proxy_set": "network"}.get(problem, problem)
+        return {"not_found": "cli_missing", "proxy_set": "network", "whole_key": "no_jail"}.get(problem, problem)
     found = next((kind for kind, rx in _CAUSE_TEXT if rx.search(text)), "unknown")
     if status is not None:
         return "credit" if found == "credit" else "outage" if status >= 500 else _HTTP_KINDS.get(status, found)
@@ -271,6 +271,9 @@ def explain_agent_error(agent: Any, reason: str, failure: Any = None, text: str 
         docs = getattr(cfg, "docs_url", "")
         headline = f"The {cli} command was not found or could not be started on this computer."
         fix = f"Install {cli}{f' ({docs})' if docs else ''}, log in, and check that {cli} runs in a terminal. Then restart robocoder."
+    elif problem == "whole_key":
+        headline = "The agent was not started because it could read your OpenRouter key in the keychain."
+        fix = "Unlock your keychain and start the run again: robocoder then moves the key. Or press Disconnect on the New run page."
     elif kind == "no_jail":
         status = agent_jail_status()
         headline = f"The agent was not started because {status['problem'] or 'no sandbox could be started'}."

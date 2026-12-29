@@ -122,8 +122,8 @@ def macos(monkeypatch, tmp_path) -> Chain:
     monkeypatch.setattr(keychain, "PLATFORM", "darwin")
     monkeypatch.setattr(keychain, "SECURITY", str(tool))
     store = here / "store.json"
-    return Chain("macos_keychain", lambda: json.loads(store.read_text()) if store.exists() else {},
-                 lambda key: store.write_text(json.dumps({"robocoder/openrouter": key})),
+    items = lambda: json.loads(store.read_text()) if store.exists() else {}  # noqa: E731
+    return Chain("macos_keychain", items, lambda key: store.write_text(json.dumps({**items(), "robocoder/openrouter": key})),
                  lambda on=True: (here / "locked").touch() if on else (here / "locked").unlink())
 
 
@@ -281,7 +281,7 @@ def test_the_page_never_reads_the_key_and_does_not_wait_for_an_unlock(mk, chain,
     srv = mk()
     srv.key_move.join(20)
     asked = threading.Event()
-    monkeypatch.setattr(keychain.find().__class__, "get", lambda self, *a: (asked.set(), time.sleep(5)))  # the system shows its unlock dialog
+    monkeypatch.setattr(keychain.find().__class__, "get", lambda self, *a: asked.set() or time.sleep(5))  # the system shows its unlock dialog
     run = threading.Thread(target=openrouter.load_key)
     run.start()
     assert asked.wait(5)
