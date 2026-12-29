@@ -374,6 +374,11 @@ def test_session_non_loopback_disables_privileged_capabilities_and_refuses_env_k
         server.server_close()
 
 
+def test_session_says_whether_an_agent_cli_can_be_isolated(srv, monkeypatch):
+    monkeypatch.setattr(sandbox_mod, "bwrap_available", lambda: True)
+    assert json.loads(req(srv, "GET", "/api/session")[2])["sandbox"] == {"ready": True, "name": "bubblewrap", "problem": "", "fix": ""}
+
+
 @pytest.mark.parametrize(
     "bwrap_ok,iso_str",
     [

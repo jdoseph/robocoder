@@ -8,10 +8,10 @@ const TERMINAL = row("gemini", "Gemini CLI", "signed_out", "installed, not signe
 const MISSING = row("agy", "Antigravity CLI", "not_installed", "not installed", { install_command: "curl -fsSL https://antigravity.google/cli/install.sh | bash" });
 const MODELS = { anthropic: [{ id: "ant-one", label: "Ant One" }], claude: [{ id: "default", label: "Set in Claude Code" }], codex: [{ id: "default", label: "Set in Codex" }] };
 
-async function open(page, agents, { hash = "#/new", bwrap = true, status = 200 } = {}) {
+async function open(page, agents, { hash = "#/new", sandbox = { ready: true, name: "macOS sandbox", problem: "", fix: "" }, status = 200 } = {}) {
   const api = { agents, sent: [], posts: [], errs: [], login: () => {} };
   page.on("pageerror", (e) => api.errs.push(String(e)));
-  await page.route("**/api/session", (r) => r.fulfill({ json: { csrf: "c", tasks: ["arm_reach"], providers: ["anthropic"], models: MODELS, capabilities: { cli_agents: true, bwrap } } }));
+  await page.route("**/api/session", (r) => r.fulfill({ json: { csrf: "c", tasks: ["arm_reach"], providers: ["anthropic"], models: MODELS, capabilities: { cli_agents: true, bwrap: false }, sandbox } }));
   await page.route("**/api/cli-agents", (r) => r.fulfill({ status, json: { agents: api.agents } }));
   await page.route("**/api/cli-agents/**", (r) => {
     const q = r.request();
@@ -111,10 +111,27 @@ test("the address picks a ready CLI, and not one that cannot run", async ({ page
   await expect(page.locator("#nr-key")).toBeEnabled();
 });
 
-test("without bubblewrap the form says that CLI runs need it", async ({ page }) => {
-  await open(page, [READY], { bwrap: false });
-  await expect(who(page)).toContainText("bubblewrap");
+test("the cards say whether the sandbox is ready, on a Mac without a word about bubblewrap", async ({ page }) => {
+  await open(page, [READY]);
+  await expect(who(page).locator("#nr-sandbox")).toHaveText("Sandbox: ready (macOS sandbox)");
+  await expect(who(page)).not.toContainText("bubblewrap");
+  await radio(page, /^Claude Code/).check();
+  await radio(page, /API provider/).check();
+  await expect(who(page).locator("#nr-sandbox")).toBeVisible(); // it is about every card
 });
+
+for (const width of [1440, 390]) {
+  test(`without a sandbox the cards say so and how to fix it, at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, [READY], { sandbox: { ready: false, name: "bubblewrap", problem: "bubblewrap, which isolates it, is not installed",
+      fix: "Install bubblewrap (on Debian or Ubuntu: sudo apt install bubblewrap), then restart robocoder." } });
+    await expect(who(page).locator("#nr-sandbox")).toContainText("Sandbox: not available");
+    await expect(who(page).locator("#nr-sandbox")).toContainText("sudo apt install bubblewrap");
+    await expect(who(page).getByRole("link", { name: "Open the setup guide" })).toBeVisible();
+    await noSideScroll(page);
+    if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/cards-${width}.png`, fullPage: true });
+  });
+}
 
 test("an answer that fails leaves the Agent list in Advanced", async ({ page }) => {
   await open(page, [], { status: 500 });

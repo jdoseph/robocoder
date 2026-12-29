@@ -991,6 +991,24 @@ h1[tabindex="-1"]:not(.kbd-focus):focus {
   border-color: var(--fail);
 }
 
+#nr-sandbox[hidden] {
+  display: none;
+}
+
+#nr-sandbox p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+#nr-sandbox.callout strong {
+  display: inline;
+}
+
+#nr-sandbox.callout p + p {
+  margin-top: 8px;
+  color: var(--ink);
+}
+
 #nr-start[aria-disabled="true"] {
   opacity: 0.6;
 }

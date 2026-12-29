@@ -6,6 +6,7 @@ import { NO_ANSWER, noAnswerPage, sessionInfo, startLive, withSession } from "..
 import { PROVIDERS, taskLabel } from "./session.js";
 import { cliCards, cliRows } from "./cliagents.js";
 import { openrouterCard, openrouterModels } from "./openrouter.js";
+import { sandboxStatus } from "./sandbox.js";
 import { errorSummary } from "./ui.js";
 
 const CLI_AGENTS = { claude: "Claude Code (claude)", agy: "Antigravity CLI (agy)", codex: "Codex (codex)", gemini: "Gemini CLI (gemini)", cursor: "Cursor CLI (cursor)", aider: "Aider (aider)" };
@@ -96,6 +97,7 @@ function show(ctx, params, stale, sess) {
   // "" when the CLI agent is to use its own default
   const modelId = () => (f.model.value === "" ? f.other.value.trim() : f.model.value === "default" ? "" : f.model.value);
   const plan = el("p", { class: "hint", id: "nr-plan", role: "status" });
+  const sandbox = el("div", { id: "nr-sandbox", role: "status", ...(sess.sandbox?.ready === false ? { class: "callout" } : { class: "hint" }) });
   const chosen = () => [f.task.value, ...more.filter((c) => c.checked && c.value !== f.task.value).map((c) => c.value)];
   // Providers the server has a key for (robocoder serve --use-env-keys): booleans only, the key itself never comes here.
   let envKeys = sess.env_keys;
@@ -108,6 +110,9 @@ function show(ctx, params, stale, sess) {
     const cli = f.agent.value;
     f.provider.disabled = f.key.disabled = Boolean(cli);
     for (const n of [connection?.node, f.provider.parentElement, f.key.parentElement]) if (n) n.hidden = Boolean(cli && cards); // with the cards it is clear why
+    if (!cli && !cards) sandbox.replaceChildren(); // a model called with a key starts no program on this computer
+    else if (!sandbox.hasChildNodes()) sandbox.replaceChildren(...sandboxStatus(sess.sandbox));
+    sandbox.hidden = !sandbox.hasChildNodes();
     otherField.hidden = f.model.value !== "";
     f.key.required = !cli && !serverKey(); // announced only: check() reports what is missing
     connection?.update({ chosen: viaOpenrouter() });
@@ -208,7 +213,7 @@ function show(ctx, params, stale, sess) {
   const form = el("form", { id: "newrun-form", novalidate: "" }, title,
     field(f.task, "Task"), connection?.node, field(f.provider, "Provider"), field(f.model, "Model", modelHint), otherField,
     field(f.attempts, "Attempts", hintText(`How often the model may try to solve the task, from 1 to ${MAX}.`)),
-    field(f.key, "API key", keyHint), advanced, plan, err, submit);
+    field(f.key, "API key", keyHint), advanced, sandbox, plan, err, submit);
   let shown = [];
   const showProblems = (items) => {
     shown = items;
@@ -263,7 +268,8 @@ function show(ctx, params, stale, sess) {
       f.agent.value = id;
       f.agent.dispatchEvent(new Event("input", { bubbles: true }));
     };
-    cards = cliCards({ el, rows, chosen: f.agent.value, bwrap: sess.capabilities.bwrap === true, post, pick, gone: stale });
+    sandbox.removeAttribute("role"); // the cards have their own status line
+    cards = cliCards({ el, rows, chosen: f.agent.value, sandbox, post, pick, gone: stale });
     f.task.parentElement.after(cards);
     agentField.hidden = true;
     if (CLI_AGENTS[agent] && !err.textContent && !shown.length) advanced.open = false; // it was open only to show the Agent list

@@ -13,8 +13,8 @@ export async function cliRows() {
   } catch { return null; }
 }
 
-// chosen: the agent's id, "" for the provider. pick(id): the user chose another one. gone(): the page was left.
-export function cliCards({ el, rows, chosen, bwrap, post, pick, gone }) {
+// sandbox: the element that says whether they can be isolated. chosen: the agent's id, "" for the provider. pick(id): the user chose another one. gone(): the page was left.
+export function cliCards({ el, rows, chosen, sandbox, post, pick, gone }) {
   let busy = false, polling = false;
   const status = el("p", { class: "conn-note", role: "status" });
   const note = (text) => { status.textContent = text; };
@@ -66,7 +66,7 @@ export function cliCards({ el, rows, chosen, bwrap, post, pick, gone }) {
       + (rows.some((r) => r.state === "not_installed") ? " If one that you just installed is missing, start robocoder serve again from a new terminal." : ""));
   });
   const node = el("fieldset", { id: "nr-who" }, el("legend", {}, "Who writes the code"), list,
-    bwrap ? null : hint("A coding agent runs only inside bubblewrap, which is missing or blocked on this computer. The README says how to fix it."),
+    sandbox,
     el("div", { class: "conn-actions" }, again), status);
 
   const set = (next) => {

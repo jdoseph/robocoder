@@ -458,7 +458,8 @@ def session_capabilities(*, allow_non_loopback: bool, use_env_keys: bool) -> dic
 
 
 def session_payload(server: Any) -> dict[str, Any]:
-    """Payload for `GET /api/session`: csrf, tasks, task_names, providers, models, active_run_id, isolation_mode, openrouter (connected or not, and where the key is kept), env_keys, capabilities."""
+    """Payload for `GET /api/session`: csrf, tasks, task_names, providers, models, active_run_id, isolation_mode, openrouter (connected or not, and where the key is kept), env_keys, capabilities,
+    sandbox (whether a CLI agent can be isolated on this computer)."""
     allow_non_loopback = bool(getattr(server, "allow_non_loopback", False) or getattr(server, "ip_literals_ok", False))
     use_env_keys = bool(getattr(server, "use_env_keys", False)) and not allow_non_loopback
     root = getattr(server, "root", None)
@@ -475,6 +476,7 @@ def session_payload(server: Any) -> dict[str, Any]:
         "openrouter": {"available": not allow_non_loopback, "connected": kept_in is not None, "kept_in": kept_in},
         "env_keys": provider_env_keys(use_env_keys=use_env_keys, allow_non_loopback=allow_non_loopback),
         "capabilities": session_capabilities(allow_non_loopback=allow_non_loopback, use_env_keys=use_env_keys),
+        "sandbox": sandbox.agent_jail_status(),
     }
 
 

@@ -86,3 +86,40 @@ test("a call that failed at the provider keeps the usual dialog", async ({ page 
   await expect(dialog.locator(".mo-reply")).toContainText("The reply was not saved with this run.");
   await expect(dialog).not.toContainText("stopped before calling");
 });
+
+// ---- the status on the form
+async function form(page, sandbox, hash = "#/new") {
+  await page.route("**/api/session", (r) => r.fulfill({ json: { csrf: "t", tasks: ["arm_reach"], providers: ["anthropic"], capabilities: { loopback: true }, models: {}, sandbox } }));
+  await page.goto(viewer("", hash));
+  await expect(page.locator("#newrun-form")).toBeVisible();
+  return page.locator("#nr-sandbox");
+}
+
+for (const width of [1280, 390]) {
+  test(`the form says before the start whether the agent's sandbox is ready, at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const line = await form(page, { ready: true, name: "macOS sandbox", problem: "", fix: "" });
+    await expect(line).toBeHidden(); // a model called with a key starts no agent program
+    await page.locator("#nr-advanced > summary").click();
+    await page.locator("#nr-agent").selectOption("agy");
+    await expect(line).toHaveText("Sandbox: ready (macOS sandbox)");
+    await page.locator("#nr-agent").selectOption("");
+    await expect(line).toBeHidden();
+  });
+
+  test(`without a sandbox the form gives the fix, at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const line = await form(page, { ready: false, name: "bubblewrap", problem: "bubblewrap, which isolates it, is not installed",
+      fix: "Install bubblewrap (on Debian or Ubuntu: sudo apt install bubblewrap), then restart robocoder." }, "#/new?agent=claude");
+    await expect(line).toContainText("Sandbox: not available");
+    await expect(line).toContainText("sudo apt install bubblewrap");
+    await expect(line).not.toContainText("--jail");
+    await expect(line.getByRole("link", { name: "Open the setup guide" })).toHaveAttribute("href", GUIDE);
+    await noSideScroll(page);
+    if (shots) await page.screenshot({ path: `${shots}/form-${width}.png`, fullPage: true });
+  });
+}
+
+test("a server that sends no sandbox status leaves the form as it was", async ({ page }) => {
+  await expect(await form(page, undefined, "#/new?agent=claude")).toBeHidden();
+});
