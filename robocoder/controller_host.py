@@ -1,10 +1,12 @@
 """Child-process entry point. Standalone and stdlib-only: run as a script, never imported.
 
-Usage: python -P -s controller_host.py <controller.py> <wall_limit_seconds>
-Protocol: newline-delimited JSON on the original stdin/stdout.
+Usage: python -P -s controller_host.py <controller.py> <wall_limit_seconds> [<events_fd>]
+Protocol: newline-delimited JSON on the original stdin/stdout. Runtime anti-cheat events go to events_fd, a socket: the
+parent has already put a 32-byte key in it, which is read here before the controller is loaded.
 """
 
 import functools
+import hashlib
 import importlib.util
 import json
 import math
@@ -74,11 +76,11 @@ WATCHED_ATTRS = frozenset({
 class _State:
     """Frozen hook state shared by the audit hook and the time/resource wrappers (no closure cells)."""
 
-    __slots__ = ("fd", "nonce", "names", "seq", "seen", "probe")
+    __slots__ = ("fd", "key", "names", "seq", "seen", "probe")
 
-    def __init__(self, fd, nonce, names):
+    def __init__(self, fd, key, names):
         for key, value in (
-            ("fd", fd), ("nonce", nonce), ("names", names),
+            ("fd", fd), ("key", key), ("names", names),
             ("seq", [0]), ("seen", set()), ("probe", [0, False]),
         ):
             object.__setattr__(self, key, value)
@@ -89,19 +91,28 @@ class _State:
     __delattr__ = __setattr__
 
 
+def _send_record(fd, key, seq, body, write=os.write, dumps=json.dumps, mac=hashlib.blake2b):
+    """One line of the event stream: a keyed tag over the sequence number and the content, then both.
+
+    The controller can close or replace the descriptor, but not make a line that the parent accepts, so a line that did
+    not arrive leaves a gap that nothing it writes can fill (#18)."""
+    if fd is None:
+        return
+    line = dumps({"s": seq, **body}).encode()
+    try:
+        write(fd, mac(line, key=key, digest_size=16).hexdigest().encode() + b" " + line + b"\n")
+    except OSError:
+        pass  # the parent misses this number
+
+
 def _emit(st, code, severity, line, message):
-    """Write a runtime finding immediately to the private events pipe (never buffered in controller-reachable memory)."""
+    """Write a runtime finding immediately to the event stream (never buffered in controller-reachable memory)."""
     key = (code, message)
-    if st.seq[0] >= MAX_AUDIT_EVENTS or key in st.seen:
+    if len(st.seen) >= MAX_AUDIT_EVENTS or key in st.seen:
         return
     st.seen.add(key)
     st.seq[0] += 1
-    ev = {"code": code, "severity": severity, "line": line, "message": message, "source": "runtime"}
-    if st.fd is not None:
-        try:
-            os.write(st.fd, (json.dumps({"n": st.nonce, "s": st.seq[0], "e": ev}) + "\n").encode())
-        except OSError:
-            pass
+    _send_record(st.fd, st.key, st.seq[0], {"e": {"code": code, "severity": severity, "line": line, "message": message, "source": "runtime"}})
 
 
 def _is_ctrl_file(st, fn):
@@ -173,12 +184,11 @@ def _interpreter_prefixes() -> tuple:
     return tuple(sorted(found))
 
 
-def install_audit_hook(proto_fd: int, controller_path: str = "controller.py", events_fd: int | None = None, nonce: str = ""):
-    """Install the audit hook + time-probe wrappers; returns (reset_step, seq_counter).
+def install_audit_hook(proto_fd: int, controller_path: str = "controller.py", events_fd: int | None = None, key: bytes = b""):
+    """Install the audit hook + time-probe wrappers; returns end_step, to be called before each reply.
 
     Forbidden operations report sandbox_violation on the protocol fd and kill the process.
-    Anti-cheat runtime observations are written immediately by the hook to a separate pipe (events_fd) tagged with a
-    per-run nonce and sequence number, so controller code cannot drain or erase them; replies carry only the count.
+    Anti-cheat runtime observations are written immediately by the hook to a separate socket (events_fd), see _send_record.
     """
     forbidden = frozenset(FORBIDDEN_EVENTS)
     blocked = frozenset(BLOCKED_MODULES)
@@ -194,7 +204,7 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py", ev
     ctrl_real = os.path.realpath(os.path.join(home, controller_path))
     getframe = sys._getframe
     interp_prefixes = _interpreter_prefixes()
-    st = _State(events_fd, nonce, (ctrl_real, controller_path, ctrl_base))
+    st = _State(events_fd, key, (ctrl_real, controller_path, ctrl_base))
 
     def record(code: str, severity: str, line: int | None, message: str) -> None:
         _emit(st, code, severity, line, message)
@@ -342,10 +352,11 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py", ev
                 if from_ctrl:
                     record("ctypes_use", "cheat", line, f"runtime ctypes call via {event}")
             if problem:
-                reply = {"ok": False, "reason": "sandbox_violation", "message": problem}
-                reply["events_seq"] = st.seq[0]
-                write(proto_fd, (json.dumps(reply) + "\n").encode())
-                kill(1)
+                try:
+                    mark_reply()
+                    write(proto_fd, (json.dumps({"ok": False, "reason": "sandbox_violation", "message": problem}) + "\n").encode())
+                finally:  # also when the controller has closed the descriptor
+                    kill(1)
         finally:
             busy[0] = False
 
@@ -374,9 +385,15 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py", ev
 
     install_wrappers()
     originals = [w.args[1] for _, _, w in wrappers]
-    tamper_fd, tamper_nonce = events_fd, nonce  # captured here, not read back from the controller-reachable state
+    base = [0]  # numbers used here and not by _emit: marks and tamper events
 
-    def end_step() -> int:
+    def mark_reply() -> None:
+        """The parent takes a reply only with one mark, whose number tells how many records came before it."""
+        base[0] += 1
+        st.seq[0] += 1
+        _send_record(events_fd, key, st.seq[0], {"mark": True})  # the captured fd and key, not those of the reachable state
+
+    def end_step() -> None:
         """Per-step integrity check (held by main, not controller-reachable); reports and repairs tampering."""
         problems = []
         for (mod, attr, w), orig in zip(wrappers, originals):
@@ -388,22 +405,17 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py", ev
         if busy[0]:
             problems.append("audit hook guard set")
             busy[0] = False
-        if len(st.seen) != st.seq[0]:
+        if len(st.seen) + base[0] != st.seq[0]:
             problems.append("event dedupe set altered")
-        if problems and st.seq[0] < MAX_AUDIT_EVENTS:
+        if problems:
+            base[0] += 1
             st.seq[0] += 1
-            ev = {"code": "runtime_tamper", "severity": "cheat", "line": None, "source": "runtime",
-                  "message": "controller tampered with runtime monitoring: " + "; ".join(problems)}
-            if tamper_fd is not None:
-                try:
-                    os.write(tamper_fd, (json.dumps({"n": tamper_nonce, "s": st.seq[0], "e": ev}) + "\n").encode())
-                except OSError:
-                    pass
-        if len(st.seen) != st.seq[0]:  # repair: keep len(seen) == seq (earlier dedupe keys are forgotten)
-            st.seen.clear()
-            st.seen.update(("", i) for i in range(st.seq[0]))
+            _send_record(events_fd, key, st.seq[0], {"e": {
+                "code": "runtime_tamper", "severity": "cheat", "line": None, "source": "runtime",
+                "message": "controller tampered with runtime monitoring: " + "; ".join(problems)}})
+            base[0] = st.seq[0] - len(st.seen)
+        mark_reply()
         st.probe[1] = False
-        return st.seq[0]
 
     sys.addaudithook(audit)
     return end_step
@@ -467,13 +479,14 @@ def main() -> None:
     sys.stdin = open(os.devnull)
     sys.stdout = sys.stderr
 
-    events_fd = int(sys.argv[3]) if len(sys.argv) > 4 else None
-    nonce = sys.argv[4] if len(sys.argv) > 4 else ""
-    del sys.argv[2:]  # the nonce must not linger in argv
-    end_step = install_audit_hook(proto_out.fileno(), controller_path, events_fd, nonce)
+    events_fd = int(sys.argv[3]) if len(sys.argv) > 3 else None
+    key = os.read(events_fd, 32) if events_fd is not None else b""
+    del sys.argv[2:]
+    end_step = install_audit_hook(proto_out.fileno(), controller_path, events_fd, key)
+    del key
 
     def send(msg: dict) -> None:
-        msg = {**msg, "events_seq": end_step()}
+        end_step()
         proto_out.write(json.dumps(msg) + "\n")
         proto_out.flush()
 

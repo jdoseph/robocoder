@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import math
 import os
@@ -7,6 +9,7 @@ import secrets
 import select
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -229,7 +232,7 @@ def python_bwrap_args(executable: Path) -> tuple[list[str], str]:
 WALL_BACKSTOP_FLOOR_S = 2.0
 STEP_TIMEOUT_S = 0.5  # CPU seconds per reply, for a task without its own watchdog_s
 
-def _controller_bwrap_cmd(cwd: Path, wall_limit: float, events_fd: int, nonce: str) -> list[str]:
+def _controller_bwrap_cmd(cwd: Path, wall_limit: float, events_fd: int) -> list[str]:
     py_args, inner_python = python_bwrap_args(Path(sys.executable))
     return [
         "bwrap",
@@ -242,7 +245,7 @@ def _controller_bwrap_cmd(cwd: Path, wall_limit: float, events_fd: int, nonce: s
         "--bind", str(cwd), "/work",
         "--chdir", "/work",
         "--",
-        inner_python, "-B", "-P", "-s", "/robocoder/controller_host.py", "controller.py", str(wall_limit), str(events_fd), nonce,
+        inner_python, "-B", "-P", "-s", "/robocoder/controller_host.py", "controller.py", str(wall_limit), str(events_fd),
     ]
 
 
@@ -331,10 +334,11 @@ class ControllerProcess:
         self._audit_events: list[dict[str, Any]] = []
         self._events_r: int | None = None
         self._events_buf = b""
-        self._events_seen = 0  # last valid event sequence number read from the private events pipe
+        self._events_seen = 0  # number of the last valid record read from the event stream
+        self._replies = self._marks = 0  # replies taken, and marks the hook wrote before a reply: always equal
         self._events_bad = False
         self._scanned: set[tuple] = set()
-        self._nonce = secrets.token_hex(16)
+        self._events_key = secrets.token_bytes(32)
 
     @property
     def audit_events(self) -> list[dict[str, Any]]:
@@ -368,7 +372,7 @@ class ControllerProcess:
                 self._audit_events.append({**f, "message": f"in {rel}: {f['message']}", "source": "static"})
 
     def _collect_events(self) -> None:
-        """Read runtime findings the child's audit hook wrote to the private events pipe (never via the protocol)."""
+        """Read runtime findings the child's audit hook wrote to the event stream (never via the protocol). See controller_host._send_record."""
         if self._events_r is None:
             return
         while True:
@@ -383,20 +387,22 @@ class ControllerProcess:
             self._events_buf += chunk
         while b"\n" in self._events_buf:
             line, _, self._events_buf = self._events_buf.partition(b"\n")
-            try:
-                rec = json.loads(line)
-                ok = rec["n"] == self._nonce and rec["s"] == self._events_seen + 1 and isinstance(rec["e"], dict)
-            except (ValueError, KeyError, TypeError):
-                ok = False
-            if not ok:
-                self._events_bad = True
+            tag, _, body = line.partition(b" ")
+            want = hashlib.blake2b(body, key=self._events_key, digest_size=16).hexdigest().encode()
+            rec = json.loads(body) if hmac.compare_digest(tag, want) else {}
+            if rec.get("s") != self._events_seen + 1:
+                self._events_bad = True  # not written by the hook, or a record before it is missing
                 continue
             self._events_seen += 1
-            self._audit_events.append(rec["e"])
+            if "e" in rec:
+                self._audit_events.append(rec["e"])
+            else:
+                self._marks += 1
 
-    def _check_event_stream(self, reply: dict[str, Any]) -> None:
+    def _check_event_stream(self) -> None:
+        self._replies += 1
         self._collect_events()
-        if self._events_bad or reply.get("events_seq") != self._events_seen:
+        if self._events_bad or self._marks != self._replies:
             if not any(e.get("code") == "runtime_events_missing" for e in self._audit_events):
                 self._audit_events.append({
                     "code": "runtime_events_missing",
@@ -412,11 +418,15 @@ class ControllerProcess:
         cwd.mkdir()
         shutil.copy(self.controller_path, cwd / "controller.py")
         self._stderr = open(self._tmp / "stderr.log", "w+b")
-        events_r, events_w = os.pipe()
-        os.set_blocking(events_r, False)
+        # A socket and not a pipe: a pipe can be opened again for reading through /proc/self/fd, and so be drained.
+        ours, theirs = socket.socketpair()
+        ours.sendall(self._events_key)
+        ours.shutdown(socket.SHUT_WR)
+        ours.setblocking(False)
+        events_r, events_w = ours.detach(), theirs.detach()
         self._events_r = events_r
         if bwrap_available():
-            cmd = _controller_bwrap_cmd(cwd, self.cpu_limit, events_w, self._nonce)
+            cmd = _controller_bwrap_cmd(cwd, self.cpu_limit, events_w)
             env = {
                 "PATH": "/venv/bin:/usr/bin:/bin",
                 "PYTHONHASHSEED": "0",
@@ -424,7 +434,7 @@ class ControllerProcess:
                 "OMP_NUM_THREADS": "1",
             }
         else:
-            cmd = [sys.executable, "-B", "-P", "-s", str(HOST_SCRIPT), "controller.py", str(self.cpu_limit), str(events_w), self._nonce]
+            cmd = [sys.executable, "-B", "-P", "-s", str(HOST_SCRIPT), "controller.py", str(self.cpu_limit), str(events_w)]
             if unshare_available():
                 cmd = ["unshare", "-rn", *cmd]
             env = {
@@ -477,7 +487,7 @@ class ControllerProcess:
             self._proc.stdin.close()
             self._proc.stdout.close()
         if self._events_r is not None:
-            self._collect_events()
+            self.audit_events  # noqa: B018 - reads what came after the last reply, and the helper modules while they exist
             os.close(self._events_r)
             self._events_r = None
         if self._stderr is not None:
@@ -593,7 +603,7 @@ class ControllerProcess:
             reply = None
         if not isinstance(reply, dict) or not isinstance(reply.get("ok"), bool):
             raise ControllerFailure("controller_exception", "controller sent a malformed reply", self._stderr_tail(), self.audit_events)
-        self._check_event_stream(reply)
+        self._check_event_stream()
         return reply
 
     def _raise_if_failed(self, reply: dict[str, Any]) -> None:

@@ -106,6 +106,7 @@ def run_episode(
     recorder = ReplayRecorder()
     static_ac = scan_file(controller_path)
     runtime_events: list[dict] = []
+    controller: ControllerProcess | None = None
     commands: list[list[float]] = []
 
     # torque_off sits in the outermost finally so every exit (pass, trip, crash, timeout, jail kill, Ctrl-C,
@@ -170,9 +171,9 @@ def run_episode(
                         if raw is not None:  # until the first delayed action arrives the actuators keep their reset command
                             backend.apply(raw)
                         backend.step()
-                    runtime_events.extend(controller.audit_events)
             except ControllerFailure as exc:
-                runtime_events.extend(exc.audit_events)
+                if controller is None:  # it did not start
+                    runtime_events.extend(exc.audit_events)
                 if envelope is not None and exc.reason == "aborted":
                     envelope.trip(ESTOP, "emergency stop while waiting for the controller")
                 elif envelope is not None and exc.reason == "step_timeout":
@@ -182,6 +183,8 @@ def run_episode(
                         envelope.trip(WATCHDOG, exc.message)
                 else:
                     failure = exc
+            if controller is not None:  # only now: the process has ended, so nothing can follow
+                runtime_events.extend(controller.audit_events)
             if envelope is not None and envelope.tripped or failure is not None:
                 backend.torque_off()  # immediately, before rendering or reporting
     finally:
