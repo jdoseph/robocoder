@@ -5,6 +5,8 @@ Protocol: newline-delimited JSON on the original stdin/stdout. Runtime anti-chea
 parent has already put a 32-byte key in it, which is read here before the controller is loaded.
 """
 
+import _imp
+import _signal
 import builtins
 import functools
 import hashlib
@@ -104,7 +106,7 @@ REPLY_EVENT = "robocoder.reply"  # the host is about to send a reply
 
 
 def _call_hook(audit, event, name, *args):
-    """Stands in for a clock, sleep or getrusage. It only raises an audit event: the hook makes the real call, so there is no
+    """Stands in for a clock, sleep, getrusage, signal or create_builtin. It only raises an audit event: the hook makes the real call, so there is no
     original function and no state of the hook to be found in the wrapper (#25)."""
     result = []
     audit(event, name, args, result)
@@ -127,8 +129,8 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py", ev
     _apart(
         _install, os=os, sys=sys, time=time, resource=resource, INTERPRETER=_interpreter_prefixes(), HOST_GLOBALS=globals(),
         WRAPPERS=[(module, name, getattr(module, name), functools.partial(call_hook, sys.audit, CALL_EVENT, name))
-                  for module, names in ((time, (*CLOCKS, "sleep")), (resource, ("getrusage",))) for name in names if hasattr(module, name)],
-        WRAPPER_GLOBALS=call_hook.__globals__, HOST_FILE=os.path.realpath(__file__), Code=types.CodeType, blake2b=hashlib.blake2b, quote=json.encoder.encode_basestring_ascii,
+                  for module, names in ((time, (*CLOCKS, "sleep")), (resource, ("getrusage",)), (_signal, ("signal",)), (_imp, ("create_builtin",))) for name in names if hasattr(module, name)],
+        WRAPPER_GLOBALS=call_hook.__globals__, HOST_FILE=os.path.realpath(__file__), Code=types.CodeType, Spec=types.SimpleNamespace, blake2b=hashlib.blake2b, quote=json.encoder.encode_basestring_ascii,
         **{name: value for name, value in globals().items() if name.isupper()},
     )(proto_fd, controller_path, events_fd, key)
 
@@ -151,13 +153,13 @@ def _install(proto_fd, controller_path, events_fd, key):
         "import", "open", "exec", "function.__new__", "object.__getattr__", "os.listdir", "os.scandir", CALL_EVENT, REPLY_EVENT,
         "sys.addaudithook", *FORBIDDEN_EVENTS, *PATH_ARGS, *INTROSPECT_EVENTS, *CTYPES_EVENTS})
     forbidden, introspect_events, ctypes_events = FORBIDDEN_EVENTS, INTROSPECT_EVENTS, CTYPES_EVENTS
-    blocked, watched_imports, rewrapped = BLOCKED_MODULES, WATCHED_IMPORT_MODULES, ("time", "resource")
+    blocked, watched_imports, rewrapped = BLOCKED_MODULES, WATCHED_IMPORT_MODULES, ("time", "resource", "_signal", "_imp")
     watched_attrs, frame_attrs, frame_users = WATCHED_ATTRS, FRAME_ATTRS, FRAME_USERS
     sensitive_tokens, sensitive_dirs = SENSITIVE_PATH_TOKENS, SENSITIVE_DIR_SEGMENTS
     call_event, reply_event, write_flags = CALL_EVENT, REPLY_EVENT, WRITE_FLAGS
     host_globals, host_file, wrapper_globals, code_type = HOST_GLOBALS, HOST_FILE, WRAPPER_GLOBALS, Code
     hook_globals = globals()
-    tag, q, max_events, threshold = blake2b, quote, MAX_AUDIT_EVENTS, TIME_PROBE_THRESHOLD
+    tag, q, max_events, threshold, spec_type = blake2b, quote, MAX_AUDIT_EVENTS, TIME_PROBE_THRESHOLD, Spec
 
     seq = 0  # number of the last record sent
     seen = set()
@@ -183,9 +185,9 @@ def _install(proto_fd, controller_path, events_fd, key):
     def record(code, line, message):
         if len(seen) >= max_events or (code, message) in seen:
             return
-        seen.add((code, message))
         send_record(f'"e": {{"code": {q(code)}, "severity": "cheat", "line": {"null" if line is None else line}, '
                     f'"message": {q(message)}, "source": "runtime"}}')
+        seen.add((code, message))  # last: if sending fails half way, the next one is not taken for a repetition
 
     def read(obj, attribute):
         """obj.<attribute> for a watched attribute: the audit event of this access is not one of the controller's.
@@ -343,7 +345,7 @@ def _install(proto_fd, controller_path, events_fd, key):
             from_ctrl, line = origin(caller())
             if from_ctrl:
                 record("blocked_import", line, f"runtime import of restricted module {name!r}")
-        if root in rewrapped:  # both are loaded: this is a second copy, without the wrappers
+        if root in rewrapped or name.split(".")[-1] in rewrapped:  # both are loaded: this is a second copy, without the wrappers
             record("runtime_tamper", None, f"runtime import of a second copy of {name!r}")
         library = exact(args[1]) if len(args) > 1 else None
         if library is not None and in_home(resolve(library)):
@@ -360,8 +362,8 @@ def _install(proto_fd, controller_path, events_fd, key):
             if is_sensitive(path):
                 line = caused(caller())
                 record("file_write", line, f"runtime write to sensitive path: {path}")
-        elif path.endswith("/controller_host.py") and resolve(path) == host_file and caused(caller()) is None:
-            pass  # the host prints the traceback of a crash, with its own source lines
+        elif path.endswith("/controller_host.py") and resolve(path) == host_file and not is_direct(caller()):
+            pass  # traceback and warnings print source lines, also those of the host
         elif in_proc(path):
             record("proc_read", caused(caller()), f"runtime read of {path!r}")
         elif is_sensitive(path):
@@ -387,16 +389,31 @@ def _install(proto_fd, controller_path, events_fd, key):
                 probes += 1
                 if probes > threshold:
                     record("timing_side_channel", line_of(f), f"runtime wall-clock timing probe via time.{name} (>{threshold} calls)")
-        else:
-            from_ctrl, line = origin(f)
-            if from_ctrl and name == "sleep":
-                record("timing_side_channel", line, "runtime call to time.sleep()")
-            elif from_ctrl:
-                record("resource_side_channel", line, "runtime call to resource.getrusage()")
-        for arg in args:  # another type could run code (__index__) under this frame, which holds the key
-            if not sub(kind(arg), (int, float)):
+        elif name == "sleep":
+            record("timing_side_channel", caused(f), "runtime call to time.sleep()")
+        elif name == "getrusage":
+            record("resource_side_channel", caused(f), "runtime call to resource.getrusage()")
+        elif name == "signal" and len(args) == 2 and not sub(kind(args[1]), int):
+            # A handler is handed the frame that it interrupts: with some luck one of the hook, and so the key.
+            record("runtime_tamper", caused(f), "controller tampered with runtime monitoring: signal handler")
+            raise ValueError("a signal handler is not allowed in a controller")
+        elif name == "create_builtin":
+            module = exact(args[0].name)
+            if module in rewrapped:
+                record("runtime_tamper", caused(f), f"runtime import of a second copy of {module!r}")
+                raise ImportError(f"a second copy of {module!r} is not allowed in a controller")
+            result.append(originals[name](spec_type(name=module)))
+            return
+        # Exact numbers only: another type could run code (__index__, __eq__) under this frame, which holds the key.
+        plain = []
+        for arg in args:
+            if sub(kind(arg), int):
+                plain.append(int.__add__(arg, 0))
+            elif sub(kind(arg), float):
+                plain.append(float.__add__(arg, 0.0))
+            else:
                 raise TypeError(f"{name}() needs a plain number")
-        result.append(originals[name](*args))
+        result.append(originals[name](*plain))
 
     def before_reply():
         nonlocal probed

@@ -118,7 +118,7 @@ def spy(event, args):
         got.append(args[0])
 """, "sys.addaudithook(spy)\nos.listdir('.')\nopen('controller.py').close()\nLISTED = [getattr(o, 'f_locals', None) or getattr(o, 'tb_lineno', None) for o in got]"),
     # a signal handler is handed the frame it interrupts, which can be the hook's, with the key of the event stream
-    "signal_handler": ("import signal", "signal.signal(signal.SIGALRM, lambda sig, frame: None)"),
+    "signal_handler": ("import signal", "try:\n    signal.signal(signal.SIGALRM, lambda sig, frame: None)\nexcept ValueError:\n    pass"),
     "signal_handler_from_a_second_copy": ("import _imp, types", """
 try:
     _imp.create_builtin(types.SimpleNamespace(name='_signal')).signal(14, lambda sig, frame: None)
