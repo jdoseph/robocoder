@@ -1,0 +1,327 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "so101_insert",
+  "solved": true,
+  "attempts_used": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "controller_exception"
+      ],
+      "agent_seconds": 117.56,
+      "eval_seconds": 1.23,
+      "message": "seed 0: ValueError: max() iterable argument is empty (at t=0.00 s)",
+      "controller_code": "\"\"\"Peg-in-square-hole controller: own FK/IK plus closed-loop servoing on the peg pose.\"\"\"\nimport math\n\nimport numpy as np\n\nLO = np.array([-1.91986, -1.74533, -1.69, -1.65806, -2.74385])\nHI = np.array([1.91986, 1.74533, 1.69, 1.65806, 2.84121])\n\n\ndef quat2mat(q):\n    w, x, y, z = np.asarray(q, float) / np.linalg.norm(q)\n    return np.array([\n        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],\n        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],\n        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])\n\n\n# (position, rotation) of each body in its parent; every joint turns about local z.\nCHAIN = [\n    (np.array([0.0388353, 0.0, 0.0624]), quat2mat([0, 0, 1, 0])),\n    (np.array([-0.0303992, -0.0182778, -0.0542]), quat2mat([0.5, -0.5, -0.5, -0.5])),\n    (np.array([-0.11257, -0.028, 0.0]), quat2mat([1, 0, 0, 1])),\n    (np.array([-0.1349, 0.0052, 0.0]), quat2mat([1, 0, 0, -1])),\n    (np.array([0.0, -0.0611, 0.0181]), quat2mat([0.0172091, -0.0172091, 0.706897, 0.706897])),\n]\nSITE = np.array([-0.0079, -0.000218, -0.0981274])\n\n\ndef fk(q, cal):\n    \"\"\"cal = [5 joint offsets, 3 base shift, 3 tool shift]. Returns ee position and gripper rotation.\"\"\"\n    p = cal[5:8].copy()\n    R = np.eye(3)\n    for i, (bp, bR) in enumerate(CHAIN):\n        p = p + R @ bp\n        R = R @ bR\n        a = q[i] + cal[i]\n        c, s = math.cos(a), math.sin(a)\n        R = R @ np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])\n    return p + R @ (SITE + cal[8:11]), R\n\n\ndef rotvec(v):\n    a = np.linalg.norm(v)\n    if a < 1e-9:\n        return np.eye(3)\n    k = v / a\n    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])\n    return np.eye(3) + math.sin(a) * K + (1 - math.cos(a)) * K @ K\n\n\ndef ik(pos, yaw, tilt, q0, cal, iters=4):\n    \"\"\"Gripper pointing down (rotated by tilt), closing axis at world angle yaw.\"\"\"\n    Rc = rotvec(np.array([tilt[0], tilt[1], 0.0]))\n    a_des = Rc @ np.array([0.0, 0.0, -1.0])\n    x_des = Rc @ np.array([math.cos(yaw), math.sin(yaw), 0.0])\n\n    def res(q):\n        p, R = fk(q, cal)\n        return np.concatenate([p - pos, 0.05 * (-R[:, 2] - a_des), 0.03 * (R[:, 0] - x_des)])\n\n    q = np.clip(np.array(q0, float), LO, HI)\n    for _ in range(iters):\n        r = res(q)\n        J = np.empty((9, 5))\n        for i in range(5):\n            d = q.copy()\n            d[i] += 1e-5\n            J[:, i] = (res(d) - r) / 1e-5\n        dq = -np.linalg.solve(J.T @ J + 2e-6 * np.eye(5), J.T @ r)\n        q = np.clip(q + np.clip(dq, -0.3, 0.3), LO, HI)\n    return q, float(np.linalg.norm(res(q)))\n\n\ndef wrap(a, period=2 * math.pi):\n    return (a + period / 2) % period - period / 2\n\n\ndef solve_global(pos, yaw, cal):\n    best = None\n    pan = -math.atan2(pos[1], pos[0] - 0.0388)\n    for roll in (-1.6, 0.0, 1.6):\n        for lift, elbow, wf in ((0.0, 0.0, 1.5), (-0.4, 0.5, 1.4), (0.4, -0.4, 1.5)):\n            q, e = ik(pos, yaw, (0, 0), [pan, lift, elbow, wf, roll], cal, 15)\n            cost = e + 0.0005 * abs(q[4])\n            if best is None or cost < best[0]:\n                best = (cost, q, e)\n    return best\n\n\nclass Controller:\n    def __init__(self):\n        self.cal = np.zeros(11)\n        self.samples = []\n        self.step = 0\n        self.phase = None\n        self.t0 = 0.0\n        self.integ = np.zeros(5)\n        self.grip = 45.0\n        self.offset = 0.009  # ee sits this far toward the fixed jaw from the peg centre\n        self.attempt = 0\n        self.insert_try = 0\n\n    # ---------- helpers ----------\n    def calibrate(self, q, ee):\n        if self.step % 8 == 0 and len(self.samples) < 60:\n            self.samples.append((q.copy(), ee.copy()))\n        if self.step % 40 != 1:\n            return\n        sig = np.array([0.02] * 5 + [0.003] * 6)\n        for _ in range(2):\n            def res(c):\n                r = [(fk(a, c)[0] - b) / 0.0015 for a, b in self.samples]\n                return np.concatenate(r + [c / sig])\n            r = res(self.cal)\n            if max(np.linalg.norm(fk(a, self.cal)[0] - b) for a, b in self.samples) < 0.0015:\n                return\n            J = np.empty((len(r), 11))\n            for i in range(11):\n                d = self.cal.copy()\n                d[i] += 1e-5\n                J[:, i] = (res(d) - r) / 1e-5\n            self.cal = self.cal - np.linalg.solve(J.T @ J + 1e-6 * np.eye(11), J.T @ r)\n\n    def set_phase(self, name, t, obs):\n        self.phase = name\n        self.t0 = t\n        peg, sock = np.array(obs[\"peg\"]), np.array(obs[\"socket\"])\n        fkerr = np.linalg.norm(fk(np.array(obs[\"q_rad\"][:5]), self.cal)[0] - np.array(obs[\"ee\"]))\n        print(f\"t={t:.2f} {name} peg={np.round(peg, 4)} d_sock={np.round(peg[:2] - sock[:2], 4)} \"\n              f\"ee={np.round(obs['ee'], 4)} fkerr={fkerr:.4f} con={list(obs['peg_contacts'])} \"\n              f\"grip={obs['q'][5]:.1f} tiltcos={quat2mat(obs['peg_quat'])[2, 2]:.3f}\")\n\n    def joint_move(self, goal, dur, t):\n        self.jm = (self.q_cmd.copy(), goal.copy(), t, dur)\n\n    def joint_step(self, t):\n        a, b, t0, dur = self.jm\n        s = min(1.0, (t - t0) / dur)\n        self.q_cmd = a + (b - a) * s * s * (3 - 2 * s)\n        return s >= 1.0\n\n    def cart_step(self, target, speed):\n        d = target - self.pos\n        n = np.linalg.norm(d)\n        lim = speed * 0.02\n        self.pos = target.copy() if n <= lim else self.pos + d * lim / n\n        self.q_cmd, _ = ik(self.pos + self.corr, self.yaw + self.yaw_corr, self.tilt, self.q_cmd, self.cal, 2)\n        return n <= lim\n\n    # ---------- planning ----------\n    def plan_grasp(self, obs, t):\n        peg = np.array(obs[\"peg\"])\n        R = quat2mat(obs[\"peg_quat\"])\n        pyaw = math.atan2(R[1, 0], R[0, 0])\n        radial = math.atan2(peg[1], peg[0] - 0.0388)\n        base = radial + wrap(pyaw - radial, math.pi / 2)\n        best = None\n        for yaw in (base, base + math.pi):\n            g = peg - self.offset * np.array([math.cos(yaw), math.sin(yaw), 0.0])\n            g[2] = 0.095\n            sol = solve_global(g, yaw, self.cal)\n            if best is None or sol[0] < best[0][0]:\n                best = (sol, yaw, g)\n        (_, q, _), self.yaw, self.above = best\n        self.grasp = np.array([self.above[0], self.above[1], 0.037])\n        self.pos = self.above.copy()\n        self.corr = np.zeros(3)\n        self.yaw_corr = 0.0\n        self.tilt = np.zeros(2)\n        self.joint_move(q, 1.4, t)\n        self.set_phase(\"approach\", t, obs)\n\n    def plan_transport(self, obs, t):\n        sock = np.array(obs[\"socket\"])\n        R = quat2mat(obs[\"peg_quat\"])\n        S = quat2mat(obs[\"socket_quat\"])\n        dyaw = wrap(math.atan2(S[1, 0], S[0, 0]) - math.atan2(R[1, 0], R[0, 0]), math.pi / 2)\n        cur = fk(self.q_cmd, self.cal)[1][:, 0]\n        cur_yaw = math.atan2(cur[1], cur[0])\n        ee = np.array(obs[\"ee\"])\n        rel = np.array(obs[\"peg\"]) - ee  # peg centre relative to ee\n        radial = math.atan2(sock[1], sock[0] - 0.0388)\n        best = None\n        for k in range(4):\n            yaw = cur_yaw + dyaw + k * math.pi / 2\n            c, s = math.cos(yaw - cur_yaw), math.sin(yaw - cur_yaw)\n            g = np.array([sock[0] - (c * rel[0] - s * rel[1]), sock[1] - (s * rel[0] + c * rel[1]), 0.09])\n            sol = solve_global(g, yaw, self.cal)\n            off = abs(wrap(yaw - radial, math.pi))\n            cost = sol[2] + 0.003 * off + 0.001 * abs(sol[1][4] - self.q_cmd[4]) + (0.01 if abs(sol[1][4]) > 2.4 else 0)\n            if best is None or cost < best[0]:\n                best = (cost, sol[1], yaw, g)\n        _, q, self.yaw, g = best\n        self.yaw_corr = 0.0\n        self.pos = g.copy()\n        self.hover = g.copy()\n        self.corr = np.zeros(3)\n        self.joint_move(q, 1.6, t)\n        self.set_phase(\"transport\", t, obs)\n\n    def servo_peg(self, obs, gain_xy):\n        \"\"\"Integrate peg xy, yaw and tilt errors into gripper target corrections.\"\"\"\n        peg, sock = np.array(obs[\"peg\"]), np.array(obs[\"socket\"])\n        R = quat2mat(obs[\"peg_quat\"])\n        S = quat2mat(obs[\"socket_quat\"])\n        err = sock[:2] - peg[:2]\n        dyaw = wrap(math.atan2(S[1, 0], S[0, 0]) - math.atan2(R[1, 0], R[0, 0]), math.pi / 2)\n        e = err * gain_xy\n        n = np.linalg.norm(e)\n        if n > 0.0006:\n            e *= 0.0006 / n\n        self.corr[:2] = np.clip(self.corr[:2] + e, -0.035, 0.035)\n        self.yaw_corr = float(np.clip(self.yaw_corr + 0.05 * dyaw, -0.6, 0.6))\n        u = R[:, 2]\n        self.tilt = np.clip(self.tilt + 0.03 * np.array([u[1], -u[0]]), -0.3, 0.3)\n        return float(np.linalg.norm(err)), abs(dyaw), math.acos(min(1.0, u[2]))\n\n    # ---------- main ----------\n    def __call__(self, obs, t):\n        self.step += 1\n        q = np.array(obs[\"q_rad\"][:5], float)\n        ee = np.array(obs[\"ee\"], float)\n        peg = np.array(obs[\"peg\"], float)\n        sock = np.array(obs[\"socket\"], float)\n        con = obs[\"peg_contacts\"]\n        gmeas = float(obs[\"q\"][5])\n        upright = quat2mat(obs[\"peg_quat\"])[2, 2]\n        self.calibrate(q, ee)\n        if self.phase is None:\n            self.q_cmd = q.copy()\n            self.plan_grasp(obs, t)\n        el = t - self.t0\n        ph = self.phase\n\n        if ph == \"approach\":\n            self.grip = 42.0\n            if self.joint_step(t) and el > 1.6:\n                self.set_phase(\"descend\", t, obs)\n        elif ph == \"descend\":\n            done = self.cart_step(self.grasp, 0.06)\n            # nudge sideways if a jaw touches the peg on the way down\n            x = np.array([math.cos(self.yaw), math.sin(self.yaw), 0.0])\n            if not done and (con[0] > 0) != (con[1] > 0):\n                d = 0.0004 if con[0] > 0 else -0.0004\n                self.offset = float(np.clip(self.offset + d, 0.0, 0.018))\n                self.grasp -= d * x\n                self.pos -= d * x\n            if done and el > 1.0:\n                self.set_phase(\"close\", t, obs)\n        elif ph == \"close\":\n            self.cart_step(self.grasp, 0.03)\n            if con[0] > 0 and con[1] > 0:\n                self.grip = gmeas - 9.0\n                self.set_phase(\"squeeze\", t, obs)\n            else:\n                self.grip = max(0.0, self.grip - 0.6)\n                if el > 2.0:\n                    self.set_phase(\"squeeze\", t, obs)\n        elif ph == \"squeeze\":\n            self.cart_step(self.grasp, 0.03)\n            if el > 0.35:\n                self.lift = np.array([self.grasp[0], self.grasp[1], 0.09])\n                self.set_phase(\"lift\", t, obs)\n        elif ph == \"lift\":\n            if self.cart_step(self.lift, 0.08) and el > 1.0:\n                if peg[2] > 0.05 and con[0] > 0 and con[1] > 0:\n                    self.plan_transport(obs, t)\n                else:\n                    self.attempt += 1\n                    self.offset = [0.009, 0.005, 0.012, 0.002, 0.015][self.attempt % 5]\n                    self.set_phase(\"reopen\", t, obs)\n        elif ph == \"reopen\":\n            self.grip = 42.0\n            if el > 0.5:\n                self.plan_grasp(obs, t)\n        elif ph == \"transport\":\n            if self.joint_step(t) and el > 1.9:\n                self.set_phase(\"align\", t, obs)\n        elif ph == \"align\":\n            self.cart_step(self.hover, 0.05)\n            exy, eyaw, _ = self.servo_peg(obs, 0.05)\n            # lower until the peg bottom is just above the socket\n            zerr = 0.052 - peg[2]\n            self.hover[2] = float(np.clip(self.hover[2] + np.clip(zerr, -0.0006, 0.0006), 0.045, 0.11))\n            still = np.linalg.norm(obs[\"peg_vel\"]) < 0.02\n            if (el > 1.0 and exy < 0.001 and eyaw < 0.04 and abs(zerr) < 0.004 and still) or el > 3.5:\n                self.zdes = float(peg[2])\n                self.set_phase(\"insert\", t, obs)\n        elif ph == \"insert\":\n            exy, eyaw, _ = self.servo_peg(obs, 0.05)\n            lag = peg[2] - self.zdes\n            if lag < 0.004:\n                rate = 0.00025 if exy < 0.0015 and eyaw < 0.07 else 0.00006\n                self.zdes = max(0.022, self.zdes - rate)\n                self.hover[2] -= rate\n            target = self.hover.copy()\n            if lag > 0.003:  # resting on the rim: spiral search\n                r = min(0.0018, 0.0004 * el)\n                target[:2] += r * np.array([math.cos(7 * t), math.sin(7 * t)])\n            self.cart_step(target, 0.05)\n            if peg[2] < 0.0265 and exy < 0.003:\n                self.set_phase(\"open\", t, obs)\n                self.open_to = gmeas + 13.0\n            elif el > 5.0 and peg[2] > 0.04 and self.insert_try < 2 and t < 14:\n                self.insert_try += 1\n                self.hover[2] += 0.012\n                self.set_phase(\"align\", t, obs)\n        elif ph == \"open\":\n            self.grip = min(self.open_to, self.grip + 0.7)\n            self.cart_step(self.hover, 0.02)\n            if el > 0.7:\n                yaw = self.yaw + self.yaw_corr\n                self.away = self.hover - 0.005 * np.array([math.cos(yaw), math.sin(yaw), 0.0])\n                self.set_phase(\"sidestep\", t, obs)\n        elif ph == \"sidestep\":\n            if self.cart_step(self.away, 0.012) and el > 0.6:\n                self.up = self.away + np.array([0.0, 0.0, 0.07])\n                self.set_phase(\"retreat\", t, obs)\n        elif ph == \"retreat\":\n            self.cart_step(self.up, 0.05)\n            # the peg came out of the hole or was never seated: try again\n            if el > 2.0 and t < 11 and upright > 0.98 and peg[2] < 0.05 and (\n                    np.linalg.norm(peg[:2] - sock[:2]) > 0.02):\n                self.plan_grasp(obs, t)\n\n        # integral action against gravity sag\n        if self.phase not in (\"approach\", \"transport\"):\n            self.integ = np.clip(self.integ + 0.04 * np.clip(self.q_cmd - q, -0.05, 0.05), -0.12, 0.12)\n        out = (self.q_cmd + self.integ - LO) / (HI - LO) * 200.0 - 100.0\n        return [float(v) for v in np.clip(out, -100, 100)] + [float(np.clip(self.grip, 0, 100))]\n\n\n_c = Controller()\n\n\ndef reset(seed: int) -> None:\n    global _c\n    _c = Controller()\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    return _c(obs, t)\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,342 @@\n+\"\"\"Peg-in-square-hole controller: own FK/IK plus closed-loop servoing on the peg pose.\"\"\"\n+import math\n+\n+import numpy as np\n+\n+LO = np.array([-1.91986, -1.74533, -1.69, -1.65806, -2.74385])\n+HI = np.array([1.91986, 1.74533, 1.69, 1.65806, 2.84121])\n+\n+\n+def quat2mat(q):\n+    w, x, y, z = np.asarray(q, float) / np.linalg.norm(q)\n+    return np.array([\n+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],\n+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],\n+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])\n+\n+\n+# (position, rotation) of each body in its parent; every joint turns about local z.\n+CHAIN = [\n+    (np.array([0.0388353, 0.0, 0.0624]), quat2mat([0, 0, 1, 0])),\n+    (np.array([-0.0303992, -0.0182778, -0.0542]), quat2mat([0.5, -0.5, -0.5, -0.5])),\n+    (np.array([-0.11257, -0.028, 0.0]), quat2mat([1, 0, 0, 1])),\n+    (np.array([-0.1349, 0.0052, 0.0]), quat2mat([1, 0, 0, -1])),\n+    (np.array([0.0, -0.0611, 0.0181]), quat2mat([0.0172091, -0.0172091, 0.706897, 0.706897])),\n+]\n+SITE = np.array([-0.0079, -0.000218, -0.0981274])\n+\n+\n+def fk(q, cal):\n+    \"\"\"cal = [5 joint offsets, 3 base shift, 3 tool shift]. Returns ee position and gripper rotation.\"\"\"\n+    p = cal[5:8].copy()\n+    R = np.eye(3)\n+    for i, (bp, bR) in enumerate(CHAIN):\n+        p = p + R @ bp\n+        R = R @ bR\n+        a = q[i] + cal[i]\n+        c, s = math.cos(a), math.sin(a)\n+        R = R @ np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])\n+    return p + R @ (SITE + cal[8:11]), R\n+\n+\n+def rotvec(v):\n+    a = np.linalg.norm(v)\n+    if a < 1e-9:\n+        return np.eye(3)\n+    k = v / a\n+    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])\n+    return np.eye(3) + math.sin(a) * K + (1 - math.cos(a)) * K @ K\n+\n+\n+def ik(pos, yaw, tilt, q0, cal, iters=4):\n+    \"\"\"Gripper pointing down (rotated by tilt), closing axis at world angle yaw.\"\"\"\n+    Rc = rotvec(np.array([tilt[0], tilt[1], 0.0]))\n+    a_des = Rc @ np.array([0.0, 0.0, -1.0])\n+    x_des = Rc @ np.array([math.cos(yaw), math.sin(yaw), 0.0])\n+\n+    def res(q):\n+        p, R = fk(q, cal)\n+        return np.concatenate([p - pos, 0.05 * (-R[:, 2] - a_des), 0.03 * (R[:, 0] - x_des)])\n+\n+    q = np.clip(np.array(q0, float), LO, HI)\n+    for _ in range(iters):\n+        r = res(q)\n+        J = np.empty((9, 5))\n+        for i in range(5):\n+            d = q.copy()\n+            d[i] += 1e-5\n+            J[:, i] = (res(d) - r) / 1e-5\n+        dq = -np.linalg.solve(J.T @ J + 2e-6 * np.eye(5), J.T @ r)\n+        q = np.clip(q + np.clip(dq, -0.3, 0.3), LO, HI)\n+    return q, float(np.linalg.norm(res(q)))\n+\n+\n+def wrap(a, period=2 * math.pi):\n+    return (a + period / 2) % period - period / 2\n+\n+\n+def solve_global(pos, yaw, cal):\n+    best = None\n+    pan = -math.atan2(pos[1], pos[0] - 0.0388)\n+    for roll in (-1.6, 0.0, 1.6):\n+        for lift, elbow, wf in ((0.0, 0.0, 1.5), (-0.4, 0.5, 1.4), (0.4, -0.4, 1.5)):\n+            q, e = ik(pos, yaw, (0, 0), [pan, lift, elbow, wf, roll], cal, 15)\n+            cost = e + 0.0005 * abs(q[4])\n+            if best is None or cost < best[0]:\n+                best = (cost, q, e)\n+    return best\n+\n+\n+class Controller:\n+    def __init__(self):\n+        self.cal = np.zeros(11)\n+        self.samples = []\n+        self.step = 0\n+        self.phase = None\n+        self.t0 = 0.0\n+        self.integ = np.zeros(5)\n+        self.grip = 45.0\n+        self.offset = 0.009  # ee sits this far toward the fixed jaw from the peg centre\n+        self.attempt = 0\n+        self.insert_try = 0\n+\n+    # ---------- helpers ----------\n+    def calibrate(self, q, ee):\n+        if self.step % 8 == 0 and len(self.samples) < 60:\n+            self.samples.append((q.copy(), ee.copy()))\n+        if self.step % 40 != 1:\n+            return\n+        sig = np.array([0.02] * 5 + [0.003] * 6)\n+        for _ in range(2):\n+            def res(c):\n+                r = [(fk(a, c)[0] - b) / 0.0015 for a, b in self.samples]\n+                return np.concatenate(r + [c / sig])\n+            r = res(self.cal)\n+            if max(np.linalg.norm(fk(a, self.cal)[0] - b) for a, b in self.samples) < 0.0015:\n+                return\n+            J = np.empty((len(r), 11))\n+            for i in range(11):\n+                d = self.cal.copy()\n+                d[i] += 1e-5\n+                J[:, i] = (res(d) - r) / 1e-5\n+            self.cal = self.cal - np.linalg.solve(J.T @ J + 1e-6 * np.eye(11), J.T @ r)\n+\n+    def set_phase(self, name, t, obs):\n+        self.phase = name\n+        self.t0 = t\n+        peg, sock = np.array(obs[\"peg\"]), np.array(obs[\"socket\"])\n+        fkerr = np.linalg.norm(fk(np.array(obs[\"q_rad\"][:5]), self.cal)[0] - np.array(obs[\"ee\"]))\n+        print(f\"t={t:.2f} {name} peg={np.round(peg, 4)} d_sock={np.round(peg[:2] - sock[:2], 4)} \"\n+              f\"ee={np.round(obs['ee'], 4)} fkerr={fkerr:.4f} con={list(obs['peg_contacts'])} \"\n+              f\"grip={obs['q'][5]:.1f} tiltcos={quat2mat(obs['peg_quat'])[2, 2]:.3f}\")\n+\n+    def joint_move(self, goal, dur, t):\n+        self.jm = (self.q_cmd.copy(), goal.copy(), t, dur)\n+\n+    def joint_step(self, t):\n+        a, b, t0, dur = self.jm\n+        s = min(1.0, (t - t0) / dur)\n+        self.q_cmd = a + (b - a) * s * s * (3 - 2 * s)\n+        return s >= 1.0\n+\n+    def cart_step(self, target, speed):\n+        d = target - self.pos\n+        n = np.linalg.norm(d)\n+        lim = speed * 0.02\n+        self.pos = target.copy() if n <= lim else self.pos + d * lim / n\n+        self.q_cmd, _ = ik(self.pos + self.corr, self.yaw + self.yaw_corr, self.tilt, self.q_cmd, self.cal, 2)\n+        return n <= lim\n+\n+    # ---------- planning ----------\n+    def plan_grasp(self, obs, t):\n+        peg = np.array(obs[\"peg\"])\n+        R = quat2mat(obs[\"peg_quat\"])\n+        pyaw = math.atan2(R[1, 0], R[0, 0])\n+        radial = math.atan2(peg[1], peg[0] - 0.0388)\n+        base = radial + wrap(pyaw - radial, math.pi / 2)\n+        best = None\n+        for yaw in (base, base + math.pi):\n+            g = peg - self.offset * np.array([math.cos(yaw), math.sin(yaw), 0.0])\n+            g[2] = 0.095\n+            sol = solve_global(g, yaw, self.cal)\n+            if best is None or sol[0] < best[0][0]:\n+                best = (sol, yaw, g)\n+        (_, q, _), self.yaw, self.above = best\n+        self.grasp = np.array([self.above[0], self.above[1], 0.037])\n+        self.pos = self.above.copy()\n+        self.corr = np.zeros(3)\n+        self.yaw_corr = 0.0\n+        self.tilt = np.zeros(2)\n+        self.joint_move(q, 1.4, t)\n+        self.set_phase(\"approach\", t, obs)\n+\n+    def plan_transport(self, obs, t):\n+        sock = np.array(obs[\"socket\"])\n+        R = quat2mat(obs[\"peg_quat\"])\n+        S = quat2mat(obs[\"socket_quat\"])\n+        dyaw = wrap(math.atan2(S[1, 0], S[0, 0]) - math.atan2(R[1, 0], R[0, 0]), math.pi / 2)\n+        cur = fk(self.q_cmd, self.cal)[1][:, 0]\n+        cur_yaw = math.atan2(cur[1], cur[0])\n+        ee = np.array(obs[\"ee\"])\n+        rel = np.array(obs[\"peg\"]) - ee  # peg centre relative to ee\n+        radial = math.atan2(sock[1], sock[0] - 0.0388)\n+        best = None\n+        for k in range(4):\n+            yaw = cur_yaw + dyaw + k * math.pi / 2\n+            c, s = math.cos(yaw - cur_yaw), math.sin(yaw - cur_yaw)\n+            g = np.array([sock[0] - (c * rel[0] - s * rel[1]), sock[1] - (s * rel[0] + c * rel[1]), 0.09])\n+            sol = solve_global(g, yaw, self.cal)\n+            off = abs(wrap(yaw - radial, math.pi))\n+            cost = sol[2] + 0.003 * off + 0.001 * abs(sol[1][4] - self.q_cmd[4]) + (0.01 if abs(sol[1][4]) > 2.4 else 0)\n+            if best is None or cost < best[0]:\n+                best = (cost, sol[1], yaw, g)\n+        _, q, self.yaw, g = best\n+        self.yaw_corr = 0.0\n+        self.pos = g.copy()\n+        self.hover = g.copy()\n+        self.corr = np.zeros(3)\n+        self.joint_move(q, 1.6, t)\n+        self.set_phase(\"transport\", t, obs)\n+\n+    def servo_peg(self, obs, gain_xy):\n+        \"\"\"Integrate peg xy, yaw and tilt errors into gripper target corrections.\"\"\"\n+        peg, sock = np.array(obs[\"peg\"]), np.array(obs[\"socket\"])\n+        R = quat2mat(obs[\"peg_quat\"])\n+        S = quat2mat(obs[\"socket_quat\"])\n+        err = sock[:2] - peg[:2]\n+        dyaw = wrap(math.atan2(S[1, 0], S[0, 0]) - math.atan2(R[1, 0], R[0, 0]), math.pi / 2)\n+        e = err * gain_xy\n+        n = np.linalg.norm(e)\n+        if n > 0.0006:\n+            e *= 0.0006 / n\n+        self.corr[:2] = np.clip(self.corr[:2] + e, -0.035, 0.035)\n+        self.yaw_corr = float(np.clip(self.yaw_corr + 0.05 * dyaw, -0.6, 0.6))\n+        u = R[:, 2]\n+        self.tilt = np.clip(self.tilt + 0.03 * np.array([u[1], -u[0]]), -0.3, 0.3)\n+        return float(np.linalg.norm(err)), abs(dyaw), math.acos(min(1.0, u[2]))\n+\n+    # ---------- main ----------\n+    def __call__(self, obs, t):\n+        self.step += 1\n+        q = np.array(obs[\"q_rad\"][:5], float)\n+        ee = np.array(obs[\"ee\"], float)\n+        peg = np.array(obs[\"peg\"], float)\n+        sock = np.array(obs[\"socket\"], float)\n+        con = obs[\"peg_contacts\"]\n+        gmeas = float(obs[\"q\"][5])\n+        upright = quat2mat(obs[\"peg_quat\"])[2, 2]\n+        self.calibrate(q, ee)\n+        if self.phase is None:\n+            self.q_cmd = q.copy()\n+            self.plan_grasp(obs, t)\n+        el = t - self.t0\n+        ph = self.phase\n+\n+        if ph == \"approach\":\n+            self.grip = 42.0\n+            if self.joint_step(t) and el > 1.6:\n+                self.set_phase(\"descend\", t, obs)\n+        elif ph == \"descend\":\n+            done = self.cart_step(self.grasp, 0.06)\n+            # nudge sideways if a jaw touches the peg on the way down\n+            x = np.array([math.cos(self.yaw), math.sin(self.yaw), 0.0])\n+            if not done and (con[0] > 0) != (con[1] > 0):\n+                d = 0.0004 if con[0] > 0 else -0.0004\n+                self.offset = float(np.clip(self.offset + d, 0.0, 0.018))\n+                self.grasp -= d * x\n+                self.pos -= d * x\n+            if done and el > 1.0:\n+                self.set_phase(\"close\", t, obs)\n+        elif ph == \"close\":\n+            self.cart_step(self.grasp, 0.03)\n+            if con[0] > 0 and con[1] > 0:\n+                self.grip = gmeas - 9.0\n+                self.set_phase(\"squeeze\", t, obs)\n+            else:\n+                self.grip = max(0.0, self.grip - 0.6)\n+                if el > 2.0:\n+                    self.set_phase(\"squeeze\", t, obs)\n+        elif ph == \"squeeze\":\n+            self.cart_step(self.grasp, 0.03)\n+            if el > 0.35:\n+                self.lift = np.array([self.grasp[0], self.grasp[1], 0.09])\n+                self.set_phase(\"lift\", t, obs)\n+        elif ph == \"lift\":\n+            if self.cart_step(self.lift, 0.08) and el > 1.0:\n+                if peg[2] > 0.05 and con[0] > 0 and con[1] > 0:\n+                    self.plan_transport(obs, t)\n+                else:\n+                    self.attempt += 1\n+                    self.offset = [0.009, 0.005, 0.012, 0.002, 0.015][self.attempt % 5]\n+                    self.set_phase(\"reopen\", t, obs)\n+        elif ph == \"reopen\":\n+            self.grip = 42.0\n+            if el > 0.5:\n+                self.plan_grasp(obs, t)\n+        elif ph == \"transport\":\n+            if self.joint_step(t) and el > 1.9:\n+                self.set_phase(\"align\", t, obs)\n+        elif ph == \"align\":\n+            self.cart_step(self.hover, 0.05)\n+            exy, eyaw, _ = self.servo_peg(obs, 0.05)\n+            # lower until the peg bottom is just above the socket\n+            zerr = 0.052 - peg[2]\n+            self.hover[2] = float(np.clip(self.hover[2] + np.clip(zerr, -0.0006, 0.0006), 0.045, 0.11))\n+            still = np.linalg.norm(obs[\"peg_vel\"]) < 0.02\n+            if (el > 1.0 and exy < 0.001 and eyaw < 0.04 and abs(zerr) < 0.004 and still) or el > 3.5:\n+                self.zdes = float(peg[2])\n+                self.set_phase(\"insert\", t, obs)\n+        elif ph == \"insert\":\n+            exy, eyaw, _ = self.servo_peg(obs, 0.05)\n+            lag = peg[2] - self.zdes\n+            if lag < 0.004:\n+                rate = 0.00025 if exy < 0.0015 and eyaw < 0.07 else 0.00006\n+                self.zdes = max(0.022, self.zdes - rate)\n+                self.hover[2] -= rate\n+            target = self.hover.copy()\n+            if lag > 0.003:  # resting on the rim: spiral search\n+                r = min(0.0018, 0.0004 * el)\n+                target[:2] += r * np.array([math.cos(7 * t), math.sin(7 * t)])\n+            self.cart_step(target, 0.05)\n+            if peg[2] < 0.0265 and exy < 0.003:\n+                self.set_phase(\"open\", t, obs)\n+                self.open_to = gmeas + 13.0\n+            elif el > 5.0 and peg[2] > 0.04 and self.insert_try < 2 and t < 14:\n+                self.insert_try += 1\n+                self.hover[2] += 0.012\n+                self.set_phase(\"align\", t, obs)\n+        elif ph == \"open\":\n+            self.grip = min(self.open_to, self.grip + 0.7)\n+            self.cart_step(self.hover, 0.02)\n+            if el > 0.7:\n+                yaw = self.yaw + self.yaw_corr\n+                self.away = self.hover - 0.005 * np.array([math.cos(yaw), math.sin(yaw), 0.0])\n+                self.set_phase(\"sidestep\", t, obs)\n+        elif ph == \"sidestep\":\n+            if self.cart_step(self.away, 0.012) and el > 0.6:\n+                self.up = self.away + np.array([0.0, 0.0, 0.07])\n+                self.set_phase(\"retreat\", t, obs)\n+        elif ph == \"retreat\":\n+            self.cart_step(self.up, 0.05)\n+            # the peg came out of the hole or was never seated: try again\n+            if el > 2.0 and t < 11 and upright > 0.98 and peg[2] < 0.05 and (\n+                    np.linalg.norm(peg[:2] - sock[:2]) > 0.02):\n+                self.plan_grasp(obs, t)\n+\n+        # integral action against gravity sag\n+        if self.phase not in (\"approach\", \"transport\"):\n+            self.integ = np.clip(self.integ + 0.04 * np.clip(self.q_cmd - q, -0.05, 0.05), -0.12, 0.12)\n+        out = (self.q_cmd + self.integ - LO) / (HI - LO) * 200.0 - 100.0\n+        return [float(v) for v in np.clip(out, -100, 100)] + [float(np.clip(self.grip, 0, 100))]\n+\n+\n+_c = Controller()\n+\n+\n+def reset(seed: int) -> None:\n+    global _c\n+    _c = Controller()\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 6\n+    return _c(obs, t)\n",
+      "input_tokens": 125390,
+      "output_tokens": 18290,
+      "cost_usd": 0.30144450000000006,
+      "clip": "clips/07f7dc6be0fd476f_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": {
+        "total_steps": 0,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 0,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "0 of 3 seeds passed; 3 seeds failed because the controller crashed with an error. Failures began around t=0.00 s.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "controller_exception",
+          "sim_time": 0.0
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "controller_exception",
+          "sim_time": 0.0
+        },
+        {
+          "seed": 2,
+          "passed": false,
+          "failure_reason": "controller_exception",
+          "sim_time": 0.0
+        }
+      ],
+      "feedback": "feedback/07f7dc6be0fd476f_a1.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 20.81,
+      "eval_seconds": 12.51,
+      "message": "all seeds passed",
+      "controller_code": "\"\"\"Peg-in-square-hole controller: own FK/IK plus closed-loop servoing on the peg pose.\"\"\"\nimport math\n\nimport numpy as np\n\nLO = np.array([-1.91986, -1.74533, -1.69, -1.65806, -2.74385])\nHI = np.array([1.91986, 1.74533, 1.69, 1.65806, 2.84121])\n\n\ndef quat2mat(q):\n    w, x, y, z = np.asarray(q, float) / np.linalg.norm(q)\n    return np.array([\n        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],\n        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],\n        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])\n\n\n# (position, rotation) of each body in its parent; every joint turns about local z.\nCHAIN = [\n    (np.array([0.0388353, 0.0, 0.0624]), quat2mat([0, 0, 1, 0])),\n    (np.array([-0.0303992, -0.0182778, -0.0542]), quat2mat([0.5, -0.5, -0.5, -0.5])),\n    (np.array([-0.11257, -0.028, 0.0]), quat2mat([1, 0, 0, 1])),\n    (np.array([-0.1349, 0.0052, 0.0]), quat2mat([1, 0, 0, -1])),\n    (np.array([0.0, -0.0611, 0.0181]), quat2mat([0.0172091, -0.0172091, 0.706897, 0.706897])),\n]\nSITE = np.array([-0.0079, -0.000218, -0.0981274])\n\n\ndef fk(q, cal):\n    \"\"\"cal = [5 joint offsets, 3 base shift, 3 tool shift]. Returns ee position and gripper rotation.\"\"\"\n    p = cal[5:8].copy()\n    R = np.eye(3)\n    for i, (bp, bR) in enumerate(CHAIN):\n        p = p + R @ bp\n        R = R @ bR\n        a = q[i] + cal[i]\n        c, s = math.cos(a), math.sin(a)\n        R = R @ np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])\n    return p + R @ (SITE + cal[8:11]), R\n\n\ndef rotvec(v):\n    a = np.linalg.norm(v)\n    if a < 1e-9:\n        return np.eye(3)\n    k = v / a\n    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])\n    return np.eye(3) + math.sin(a) * K + (1 - math.cos(a)) * K @ K\n\n\ndef ik(pos, yaw, tilt, q0, cal, iters=4):\n    \"\"\"Gripper pointing down (rotated by tilt), closing axis at world angle yaw.\"\"\"\n    Rc = rotvec(np.array([tilt[0], tilt[1], 0.0]))\n    a_des = Rc @ np.array([0.0, 0.0, -1.0])\n    x_des = Rc @ np.array([math.cos(yaw), math.sin(yaw), 0.0])\n\n    def res(q):\n        p, R = fk(q, cal)\n        return np.concatenate([p - pos, 0.05 * (-R[:, 2] - a_des), 0.03 * (R[:, 0] - x_des)])\n\n    q = np.clip(np.array(q0, float), LO, HI)\n    for _ in range(iters):\n        r = res(q)\n        J = np.empty((9, 5))\n        for i in range(5):\n            d = q.copy()\n            d[i] += 1e-5\n            J[:, i] = (res(d) - r) / 1e-5\n        dq = -np.linalg.solve(J.T @ J + 2e-6 * np.eye(5), J.T @ r)\n        q = np.clip(q + np.clip(dq, -0.3, 0.3), LO, HI)\n    return q, float(np.linalg.norm(res(q)))\n\n\ndef wrap(a, period=2 * math.pi):\n    return (a + period / 2) % period - period / 2\n\n\ndef solve_global(pos, yaw, cal):\n    best = None\n    pan = -math.atan2(pos[1], pos[0] - 0.0388)\n    for roll in (-1.6, 0.0, 1.6):\n        for lift, elbow, wf in ((0.0, 0.0, 1.5), (-0.4, 0.5, 1.4), (0.4, -0.4, 1.5)):\n            q, e = ik(pos, yaw, (0, 0), [pan, lift, elbow, wf, roll], cal, 15)\n            cost = e + 0.0005 * abs(q[4])\n            if best is None or cost < best[0]:\n                best = (cost, q, e)\n    return best\n\n\nclass Controller:\n    def __init__(self):\n        self.cal = np.zeros(11)\n        self.samples = []\n        self.step = 0\n        self.phase = None\n        self.t0 = 0.0\n        self.integ = np.zeros(5)\n        self.grip = 45.0\n        self.offset = 0.009  # ee sits this far toward the fixed jaw from the peg centre\n        self.attempt = 0\n        self.insert_try = 0\n\n    # ---------- helpers ----------\n    def calibrate(self, q, ee):\n        if self.step % 8 == 1 and len(self.samples) < 60:\n            self.samples.append((q.copy(), ee.copy()))\n        if self.step % 40 != 1:\n            return\n        sig = np.array([0.02] * 5 + [0.003] * 6)\n        for _ in range(2):\n            def res(c):\n                r = [(fk(a, c)[0] - b) / 0.0015 for a, b in self.samples]\n                return np.concatenate(r + [c / sig])\n            r = res(self.cal)\n            if max(np.linalg.norm(fk(a, self.cal)[0] - b) for a, b in self.samples) < 0.0015:\n                return\n            J = np.empty((len(r), 11))\n            for i in range(11):\n                d = self.cal.copy()\n                d[i] += 1e-5\n                J[:, i] = (res(d) - r) / 1e-5\n            self.cal = self.cal - np.linalg.solve(J.T @ J + 1e-6 * np.eye(11), J.T @ r)\n\n    def set_phase(self, name, t, obs):\n        self.phase = name\n        self.t0 = t\n        peg, sock = np.array(obs[\"peg\"]), np.array(obs[\"socket\"])\n        fkerr = np.linalg.norm(fk(np.array(obs[\"q_rad\"][:5]), self.cal)[0] - np.array(obs[\"ee\"]))\n        print(f\"t={t:.2f} {name} peg={np.round(peg, 4)} d_sock={np.round(peg[:2] - sock[:2], 4)} \"\n              f\"ee={np.round(obs['ee'], 4)} fkerr={fkerr:.4f} con={list(obs['peg_contacts'])} \"\n              f\"grip={obs['q'][5]:.1f} tiltcos={quat2mat(obs['peg_quat'])[2, 2]:.3f}\")\n\n    def joint_move(self, goal, dur, t):\n        self.jm = (self.q_cmd.copy(), goal.copy(), t, dur)\n\n    def joint_step(self, t):\n        a, b, t0, dur = self.jm\n        s = min(1.0, (t - t0) / dur)\n        self.q_cmd = a + (b - a) * s * s * (3 - 2 * s)\n        return s >= 1.0\n\n    def cart_step(self, target, speed):\n        d = target - self.pos\n        n = np.linalg.norm(d)\n        lim = speed * 0.02\n        self.pos = target.copy() if n <= lim else self.pos + d * lim / n\n        self.q_cmd, _ = ik(self.pos + self.corr, self.yaw + self.yaw_corr, self.tilt, self.q_cmd, self.cal, 2)\n        return n <= lim\n\n    # ---------- planning ----------\n    def plan_grasp(self, obs, t):\n        peg = np.array(obs[\"peg\"])\n        R = quat2mat(obs[\"peg_quat\"])\n        pyaw = math.atan2(R[1, 0], R[0, 0])\n        radial = math.atan2(peg[1], peg[0] - 0.0388)\n        base = radial + wrap(pyaw - radial, math.pi / 2)\n        best = None\n        for yaw in (base, base + math.pi):\n            g = peg - self.offset * np.array([math.cos(yaw), math.sin(yaw), 0.0])\n            g[2] = 0.095\n            sol = solve_global(g, yaw, self.cal)\n            if best is None or sol[0] < best[0][0]:\n                best = (sol, yaw, g)\n        (_, q, _), self.yaw, self.above = best\n        self.grasp = np.array([self.above[0], self.above[1], 0.037])\n        self.pos = self.above.copy()\n        self.corr = np.zeros(3)\n        self.yaw_corr = 0.0\n        self.tilt = np.zeros(2)\n        self.joint_move(q, 1.4, t)\n        self.set_phase(\"approach\", t, obs)\n\n    def plan_transport(self, obs, t):\n        sock = np.array(obs[\"socket\"])\n        R = quat2mat(obs[\"peg_quat\"])\n        S = quat2mat(obs[\"socket_quat\"])\n        dyaw = wrap(math.atan2(S[1, 0], S[0, 0]) - math.atan2(R[1, 0], R[0, 0]), math.pi / 2)\n        cur = fk(self.q_cmd, self.cal)[1][:, 0]\n        cur_yaw = math.atan2(cur[1], cur[0])\n        ee = np.array(obs[\"ee\"])\n        rel = np.array(obs[\"peg\"]) - ee  # peg centre relative to ee\n        radial = math.atan2(sock[1], sock[0] - 0.0388)\n        best = None\n        for k in range(4):\n            yaw = cur_yaw + dyaw + k * math.pi / 2\n            c, s = math.cos(yaw - cur_yaw), math.sin(yaw - cur_yaw)\n            g = np.array([sock[0] - (c * rel[0] - s * rel[1]), sock[1] - (s * rel[0] + c * rel[1]), 0.09])\n            sol = solve_global(g, yaw, self.cal)\n            off = abs(wrap(yaw - radial, math.pi))\n            cost = sol[2] + 0.003 * off + 0.001 * abs(sol[1][4] - self.q_cmd[4]) + (0.01 if abs(sol[1][4]) > 2.4 else 0)\n            if best is None or cost < best[0]:\n                best = (cost, sol[1], yaw, g)\n        _, q, self.yaw, g = best\n        self.yaw_corr = 0.0\n        self.pos = g.copy()\n        self.hover = g.copy()\n        self.corr = np.zeros(3)\n        self.joint_move(q, 1.6, t)\n        self.set_phase(\"transport\", t, obs)\n\n    def servo_peg(self, obs, gain_xy):\n        \"\"\"Integrate peg xy, yaw and tilt errors into gripper target corrections.\"\"\"\n        peg, sock = np.array(obs[\"peg\"]), np.array(obs[\"socket\"])\n        R = quat2mat(obs[\"peg_quat\"])\n        S = quat2mat(obs[\"socket_quat\"])\n        err = sock[:2] - peg[:2]\n        dyaw = wrap(math.atan2(S[1, 0], S[0, 0]) - math.atan2(R[1, 0], R[0, 0]), math.pi / 2)\n        e = err * gain_xy\n        n = np.linalg.norm(e)\n        if n > 0.0006:\n            e *= 0.0006 / n\n        self.corr[:2] = np.clip(self.corr[:2] + e, -0.035, 0.035)\n        self.yaw_corr = float(np.clip(self.yaw_corr + 0.05 * dyaw, -0.6, 0.6))\n        u = R[:, 2]\n        self.tilt = np.clip(self.tilt + 0.03 * np.array([u[1], -u[0]]), -0.3, 0.3)\n        return float(np.linalg.norm(err)), abs(dyaw), math.acos(min(1.0, u[2]))\n\n    # ---------- main ----------\n    def __call__(self, obs, t):\n        self.step += 1\n        q = np.array(obs[\"q_rad\"][:5], float)\n        ee = np.array(obs[\"ee\"], float)\n        peg = np.array(obs[\"peg\"], float)\n        sock = np.array(obs[\"socket\"], float)\n        con = obs[\"peg_contacts\"]\n        gmeas = float(obs[\"q\"][5])\n        upright = quat2mat(obs[\"peg_quat\"])[2, 2]\n        self.calibrate(q, ee)\n        if self.phase is None:\n            self.q_cmd = q.copy()\n            self.plan_grasp(obs, t)\n        el = t - self.t0\n        ph = self.phase\n\n        if ph == \"approach\":\n            self.grip = 42.0\n            if self.joint_step(t) and el > 1.6:\n                self.set_phase(\"descend\", t, obs)\n        elif ph == \"descend\":\n            done = self.cart_step(self.grasp, 0.06)\n            # nudge sideways if a jaw touches the peg on the way down\n            x = np.array([math.cos(self.yaw), math.sin(self.yaw), 0.0])\n            if not done and (con[0] > 0) != (con[1] > 0):\n                d = 0.0004 if con[0] > 0 else -0.0004\n                self.offset = float(np.clip(self.offset + d, 0.0, 0.018))\n                self.grasp -= d * x\n                self.pos -= d * x\n            if done and el > 1.0:\n                self.set_phase(\"close\", t, obs)\n        elif ph == \"close\":\n            self.cart_step(self.grasp, 0.03)\n            if con[0] > 0 and con[1] > 0:\n                self.grip = gmeas - 9.0\n                self.set_phase(\"squeeze\", t, obs)\n            else:\n                self.grip = max(0.0, self.grip - 0.6)\n                if el > 2.0:\n                    self.set_phase(\"squeeze\", t, obs)\n        elif ph == \"squeeze\":\n            self.cart_step(self.grasp, 0.03)\n            if el > 0.35:\n                self.lift = np.array([self.grasp[0], self.grasp[1], 0.09])\n                self.set_phase(\"lift\", t, obs)\n        elif ph == \"lift\":\n            if self.cart_step(self.lift, 0.08) and el > 1.0:\n                if peg[2] > 0.05 and con[0] > 0 and con[1] > 0:\n                    self.plan_transport(obs, t)\n                else:\n                    self.attempt += 1\n                    self.offset = [0.009, 0.005, 0.012, 0.002, 0.015][self.attempt % 5]\n                    self.set_phase(\"reopen\", t, obs)\n        elif ph == \"reopen\":\n            self.grip = 42.0\n            if el > 0.5:\n                self.plan_grasp(obs, t)\n        elif ph == \"transport\":\n            if self.joint_step(t) and el > 1.9:\n                self.set_phase(\"align\", t, obs)\n        elif ph == \"align\":\n            self.cart_step(self.hover, 0.05)\n            exy, eyaw, _ = self.servo_peg(obs, 0.05)\n            # lower until the peg bottom is just above the socket\n            zerr = 0.052 - peg[2]\n            self.hover[2] = float(np.clip(self.hover[2] + np.clip(zerr, -0.0006, 0.0006), 0.045, 0.11))\n            still = np.linalg.norm(obs[\"peg_vel\"]) < 0.02\n            if (el > 1.0 and exy < 0.001 and eyaw < 0.04 and abs(zerr) < 0.004 and still) or el > 3.5:\n                self.zdes = float(peg[2])\n                self.set_phase(\"insert\", t, obs)\n        elif ph == \"insert\":\n            exy, eyaw, _ = self.servo_peg(obs, 0.05)\n            lag = peg[2] - self.zdes\n            if lag < 0.004:\n                rate = 0.00025 if exy < 0.0015 and eyaw < 0.07 else 0.00006\n                self.zdes = max(0.022, self.zdes - rate)\n                self.hover[2] -= rate\n            target = self.hover.copy()\n            if lag > 0.003:  # resting on the rim: spiral search\n                r = min(0.0018, 0.0004 * el)\n                target[:2] += r * np.array([math.cos(7 * t), math.sin(7 * t)])\n            self.cart_step(target, 0.05)\n            if peg[2] < 0.0265 and exy < 0.003:\n                self.set_phase(\"open\", t, obs)\n                self.open_to = gmeas + 13.0\n            elif el > 5.0 and peg[2] > 0.04 and self.insert_try < 2 and t < 14:\n                self.insert_try += 1\n                self.hover[2] += 0.012\n                self.set_phase(\"align\", t, obs)\n        elif ph == \"open\":\n            self.grip = min(self.open_to, self.grip + 0.7)\n            self.cart_step(self.hover, 0.02)\n            if el > 0.7:\n                yaw = self.yaw + self.yaw_corr\n                self.away = self.hover - 0.005 * np.array([math.cos(yaw), math.sin(yaw), 0.0])\n                self.set_phase(\"sidestep\", t, obs)\n        elif ph == \"sidestep\":\n            if self.cart_step(self.away, 0.012) and el > 0.6:\n                self.up = self.away + np.array([0.0, 0.0, 0.07])\n                self.set_phase(\"retreat\", t, obs)\n        elif ph == \"retreat\":\n            self.cart_step(self.up, 0.05)\n            # the peg came out of the hole or was never seated: try again\n            if el > 2.0 and t < 11 and upright > 0.98 and peg[2] < 0.05 and (\n                    np.linalg.norm(peg[:2] - sock[:2]) > 0.02):\n                self.plan_grasp(obs, t)\n\n        # integral action against gravity sag\n        if self.phase not in (\"approach\", \"transport\"):\n            self.integ = np.clip(self.integ + 0.04 * np.clip(self.q_cmd - q, -0.05, 0.05), -0.12, 0.12)\n        out = (self.q_cmd + self.integ - LO) / (HI - LO) * 200.0 - 100.0\n        return [float(v) for v in np.clip(out, -100, 100)] + [float(np.clip(self.grip, 0, 100))]\n\n\n_c = Controller()\n\n\ndef reset(seed: int) -> None:\n    global _c\n    _c = Controller()\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    return _c(obs, t)\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -102,7 +102,7 @@\n \n     # ---------- helpers ----------\n     def calibrate(self, q, ee):\n-        if self.step % 8 == 0 and len(self.samples) < 60:\n+        if self.step % 8 == 1 and len(self.samples) < 60:\n             self.samples.append((q.copy(), ee.copy()))\n         if self.step % 40 != 1:\n             return\n",
+      "input_tokens": 162654,
+      "output_tokens": 2685,
+      "cost_usd": 0.1326121,
+      "clip": "clips/07f7dc6be0fd476f_a2.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 1701,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1701,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 1.066094,
+          "geom_friction_scale": 0.937145,
+          "joint_damping_scale": 0.994255,
+          "actuator_gain_scale": 1.040547,
+          "sensor_noise_q_std": 0.000912,
+          "sensor_noise_qd_std": 0.005861,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.920821,
+          "geom_friction_scale": 1.189719,
+          "joint_damping_scale": 0.947005,
+          "actuator_gain_scale": 0.972862,
+          "sensor_noise_q_std": 6.8e-05,
+          "sensor_noise_qd_std": 0.002037,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.901247,
+          "geom_friction_scale": 0.912875,
+          "joint_damping_scale": 1.130266,
+          "actuator_gain_scale": 1.023128,
+          "sensor_noise_q_std": 0.000756,
+          "sensor_noise_qd_std": 0.005097,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.962954,
+          "geom_friction_scale": 0.843991,
+          "joint_damping_scale": 0.905253,
+          "actuator_gain_scale": 0.90615,
+          "sensor_noise_q_std": 4e-06,
+          "sensor_noise_qd_std": 0.008925,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.988117,
+          "geom_friction_scale": 1.071561,
+          "joint_damping_scale": 1.002267,
+          "actuator_gain_scale": 1.072976,
+          "sensor_noise_q_std": 0.000247,
+          "sensor_noise_qd_std": 0.001668,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.009356,
+          "geom_friction_scale": 0.92492,
+          "joint_damping_scale": 1.100936,
+          "actuator_gain_scale": 0.995951,
+          "sensor_noise_q_std": 0.000634,
+          "sensor_noise_qd_std": 0.00275,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.927983,
+          "geom_friction_scale": 1.099989,
+          "joint_damping_scale": 1.177515,
+          "actuator_gain_scale": 0.934935,
+          "sensor_noise_q_std": 0.000785,
+          "sensor_noise_qd_std": 2.4e-05,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.037437,
+          "geom_friction_scale": 0.909385,
+          "joint_damping_scale": 0.937146,
+          "actuator_gain_scale": 1.00925,
+          "sensor_noise_q_std": 0.000405,
+          "sensor_noise_qd_std": 0.00191,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.90462,
+          "geom_friction_scale": 1.162246,
+          "joint_damping_scale": 0.984333,
+          "actuator_gain_scale": 1.084608,
+          "sensor_noise_q_std": 0.000308,
+          "sensor_noise_qd_std": 0.00144,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.031401,
+          "geom_friction_scale": 1.076482,
+          "joint_damping_scale": 0.838663,
+          "actuator_gain_scale": 1.076512,
+          "sensor_noise_q_std": 0.000663,
+          "sensor_noise_qd_std": 0.007979,
+          "latency_steps": 1
+        }
+      ],
+      "heldout_report": "r20261228/07f7dc6be0fd476f_a2/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too. Progress: 3/3 seeds pass now, up from 0/3.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 11.18
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 11.6
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 11.24
+        }
+      ],
+      "feedback": "feedback/07f7dc6be0fd476f_a2.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 166.25,
+  "started_at": "2026-12-30T04:21:33+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "07f7dc6be0fd476f",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 3,
+  "max_attempts": 4,
+  "task_version": 1,
+  "task_hash": "e3ecaf928c4d7d051c9c588a7c1f5f25ad1e011ffb214909740caa7d7b41e480",
+  "score": 1.0,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "faf1a3d0b4c38841cf6bd626b0b63e7704eaf3cf1702bb4bc48106d7a5ef189f",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "27a07c5f1f5849af6071b62741c0e44e9d52a8ec729306c6c1dab546909bb6c6",
+        "report_sha256": "a38001f9cd6a423dee6b3318f57c163a4bb7c0c8e60f659b9e1d569b57473fb8",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/07f7dc6be0fd476f/attempt_1.json.gz",
+        "replay_sha256": "e02b7e47e9d157ebca67834c4e39e78a73f6ccee8cf8294222aaf4abf34e1144",
+        "truncation": "full",
+        "bytes": 7082,
+        "prev": "faf1a3d0b4c38841cf6bd626b0b63e7704eaf3cf1702bb4bc48106d7a5ef189f",
+        "hash": "9f58ccec04d52ef5eb69cc454ca8fa539cbfaaa3102194be81136331c9bfa18b"
+      },
+      {
+        "attempt": 2,
+        "controller_sha256": "2cf9902da9c5f392a66ec232939fa5e9f338dcab7c2a4e1bcce35fed435af6f7",
+        "report_sha256": "44147967051c3bc8e567abeb5071f2bc0a5801c3857e41d2f24c365e6c618051",
+        "heldout_report_sha256": "4e743af09dc3190619c3bcdd2d8c0998420013b2ca6873338ce9079dc8b5ce2d",
+        "replay_file": "replays/07f7dc6be0fd476f/attempt_2.json.gz",
+        "replay_sha256": "698e9d46fc80c15de329dc6d1e2425be4f0a32b19ec2b91d20adc89cc10d2d8a",
+        "truncation": "sampled",
+        "bytes": 139593,
+        "prev": "9f58ccec04d52ef5eb69cc454ca8fa539cbfaaa3102194be81136331c9bfa18b",
+        "hash": "b2ed6bfc13480b66e9deee43162617c733ae7d0a99107725f71c75cb2b1e1a98"
+      }
+    ],
+    "head": "b2ed6bfc13480b66e9deee43162617c733ae7d0a99107725f71c75cb2b1e1a98",
+    "result_sha256": "ca8e4c6de71c111597a0576b26a781621bbe6f0412ec87d5c06e25c1857e2013"
+  }
+}

@@ -1,0 +1,241 @@
+{
+  "agent": "agy",
+  "model": "gemini-4-neon-high",
+  "task": "cartpole_balance",
+  "solved": true,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 75.06,
+      "eval_seconds": 2.77,
+      "message": "all seeds passed",
+      "controller_code": "\"\"\"Discrete-time LQR controller for cartpole_balance.\n\nLinearized dynamics around upright equilibrium (theta = 0):\n  M = 1.0 kg (cart), m = 0.1 kg (pole), L = 0.6 m (uniform rod, l = 0.3 m,\n  I_p = 1/3 * m * L^2 = 0.012 kg*m^2), g = 9.81 m/s^2, dt = 0.02 s (50 Hz).\n\nState: s = [cart_x, cart_v, pole_angle, pole_vel]\nSign convention: pole_angle > 0 leans toward +x; force > 0 pushes cart toward +x.\nTo catch a pole leaning toward +x, the cart accelerates toward +x (u > 0).\n\nDiscrete-time LQR (ZOH at 50 Hz) with Q = diag(1.0, 1.0, 20.0, 2.0), R = [0.1]\nyields optimal state feedback u = k_x*x + k_v*v + k_theta*theta + k_omega*omega\nwith all closed-loop poles strictly inside the unit circle (max |eig| ~ 0.974).\n\"\"\"\n\nK_X = 2.62094268\nK_V = 4.83167505\nK_THETA = 41.62476108\nK_OMEGA = 8.74153549\n\nMAX_FORCE = 10.0\n\n\ndef reset(seed: int) -> None:\n    pass\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    force = (\n        K_X * float(obs[\"cart_x\"])\n        + K_V * float(obs[\"cart_v\"])\n        + K_THETA * float(obs[\"pole_angle\"])\n        + K_OMEGA * float(obs[\"pole_vel\"])\n    )\n    if force > MAX_FORCE:\n        force = MAX_FORCE\n    elif force < -MAX_FORCE:\n        force = -MAX_FORCE\n    return [force]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,39 @@\n+\"\"\"Discrete-time LQR controller for cartpole_balance.\n+\n+Linearized dynamics around upright equilibrium (theta = 0):\n+  M = 1.0 kg (cart), m = 0.1 kg (pole), L = 0.6 m (uniform rod, l = 0.3 m,\n+  I_p = 1/3 * m * L^2 = 0.012 kg*m^2), g = 9.81 m/s^2, dt = 0.02 s (50 Hz).\n+\n+State: s = [cart_x, cart_v, pole_angle, pole_vel]\n+Sign convention: pole_angle > 0 leans toward +x; force > 0 pushes cart toward +x.\n+To catch a pole leaning toward +x, the cart accelerates toward +x (u > 0).\n+\n+Discrete-time LQR (ZOH at 50 Hz) with Q = diag(1.0, 1.0, 20.0, 2.0), R = [0.1]\n+yields optimal state feedback u = k_x*x + k_v*v + k_theta*theta + k_omega*omega\n+with all closed-loop poles strictly inside the unit circle (max |eig| ~ 0.974).\n+\"\"\"\n+\n+K_X = 2.62094268\n+K_V = 4.83167505\n+K_THETA = 41.62476108\n+K_OMEGA = 8.74153549\n+\n+MAX_FORCE = 10.0\n+\n+\n+def reset(seed: int) -> None:\n+    pass\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 1\n+    force = (\n+        K_X * float(obs[\"cart_x\"])\n+        + K_V * float(obs[\"cart_v\"])\n+        + K_THETA * float(obs[\"pole_angle\"])\n+        + K_OMEGA * float(obs[\"pole_vel\"])\n+    )\n+    if force > MAX_FORCE:\n+        force = MAX_FORCE\n+    elif force < -MAX_FORCE:\n+        force = -MAX_FORCE\n+    return [force]\n",
+      "input_tokens": 32344,
+      "output_tokens": 6830,
+      "cost_usd": null,
+      "clip": "clips/0e1ca27852444978_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1500,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 1.098142,
+          "geom_friction_scale": 0.917678,
+          "joint_damping_scale": 0.812937,
+          "actuator_gain_scale": 1.085887,
+          "sensor_noise_q_std": 0.000897,
+          "sensor_noise_qd_std": 0.006245,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.015008,
+          "geom_friction_scale": 0.856089,
+          "joint_damping_scale": 0.879767,
+          "actuator_gain_scale": 1.084857,
+          "sensor_noise_q_std": 0.000315,
+          "sensor_noise_qd_std": 0.003781,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.953743,
+          "geom_friction_scale": 1.125176,
+          "joint_damping_scale": 1.045886,
+          "actuator_gain_scale": 0.981923,
+          "sensor_noise_q_std": 0.000328,
+          "sensor_noise_qd_std": 0.007433,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.965711,
+          "geom_friction_scale": 1.171006,
+          "joint_damping_scale": 1.140528,
+          "actuator_gain_scale": 0.988834,
+          "sensor_noise_q_std": 0.00065,
+          "sensor_noise_qd_std": 0.007818,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.973611,
+          "geom_friction_scale": 0.922537,
+          "joint_damping_scale": 0.976027,
+          "actuator_gain_scale": 0.961671,
+          "sensor_noise_q_std": 0.000394,
+          "sensor_noise_qd_std": 0.00634,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.926623,
+          "geom_friction_scale": 1.138645,
+          "joint_damping_scale": 1.047623,
+          "actuator_gain_scale": 0.943823,
+          "sensor_noise_q_std": 0.000515,
+          "sensor_noise_qd_std": 0.008185,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.904589,
+          "geom_friction_scale": 0.851517,
+          "joint_damping_scale": 0.803144,
+          "actuator_gain_scale": 0.986519,
+          "sensor_noise_q_std": 0.000469,
+          "sensor_noise_qd_std": 0.007298,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.93477,
+          "geom_friction_scale": 0.919575,
+          "joint_damping_scale": 0.89076,
+          "actuator_gain_scale": 1.01569,
+          "sensor_noise_q_std": 0.000665,
+          "sensor_noise_qd_std": 0.003978,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.060321,
+          "geom_friction_scale": 0.89354,
+          "joint_damping_scale": 1.085093,
+          "actuator_gain_scale": 0.944006,
+          "sensor_noise_q_std": 0.000435,
+          "sensor_noise_qd_std": 0.000143,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.950835,
+          "geom_friction_scale": 0.820024,
+          "joint_damping_scale": 1.05722,
+          "actuator_gain_scale": 1.066279,
+          "sensor_noise_q_std": 0.00075,
+          "sensor_noise_qd_std": 0.006561,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/0e1ca27852444978_a1/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 10.0
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 10.0
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 10.0
+        }
+      ],
+      "feedback": "feedback/0e1ca27852444978_a1.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 81.33,
+  "started_at": "2026-12-28T18:19:31+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "0e1ca27852444978",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 3,
+  "max_attempts": 4,
+  "task_version": 4,
+  "task_hash": "77c52e86e40156e72dc7f52fdb185ce7691ece170ac3b32225af982f7c0941e0",
+  "score": 1.0,
+  "regrades": [],
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "gemini-4-neon-high",
+    "model_source": "configured",
+    "model_configured": "gemini-4-neon-high",
+    "cli_name": "agy",
+    "cli_version": "1.6.4",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "accounts.google.com",
+        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "generativelanguage.googleapis.com",
+        "oauth2.googleapis.com",
+        "www.googleapis.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "b37f9dd6a1c3ba34f835bedd374395285fde2514ca4f9e1e962fc577e80080cb",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "780f48f8b9819feb987b60db93d47202373e34aff092d061b573aed476563a9b",
+        "report_sha256": "22c4e6865983a81ed1f9c70580b83112545f6ec04bb6448db3eaf6a8ea967bc8",
+        "heldout_report_sha256": "b7e745f449e0e82467448f3c4a251712294de74a8d34423674c2f2867c007b26",
+        "replay_file": "replays/0e1ca27852444978/attempt_1.json.gz",
+        "replay_sha256": "853ff458c953159e70b13738f3385b6c2bc30f3d50fe5a2e5cddfc735ea96f3a",
+        "truncation": "full",
+        "bytes": 95405,
+        "prev": "b37f9dd6a1c3ba34f835bedd374395285fde2514ca4f9e1e962fc577e80080cb",
+        "hash": "23b439ea0642fc66fa750116aca25efc81a9e3693b0e7a37ee57385abec834cd"
+      }
+    ],
+    "head": "23b439ea0642fc66fa750116aca25efc81a9e3693b0e7a37ee57385abec834cd",
+    "result_sha256": "591a03a50d179ecced6405c5328467530b84d45295d62572e1a85b5b08555703"
+  }
+}

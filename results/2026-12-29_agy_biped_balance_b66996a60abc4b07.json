@@ -1,0 +1,278 @@
+{
+  "agent": "agy",
+  "model": "gemini-4-neon-high",
+  "task": "biped_balance",
+  "solved": true,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 534.83,
+      "eval_seconds": 3.57,
+      "message": "all seeds passed",
+      "controller_code": "import math\n\nL_THIGH = 0.30\nL_SHIN = 0.30\nL_LEG = L_THIGH + L_SHIN\n\nJOINT_LIMITS = [\n    (-1.2, 1.2),  # hip_l\n    (0.0, 2.4),   # knee_l\n    (-0.8, 0.8),  # ankle_l\n    (-1.2, 1.2),  # hip_r\n    (0.0, 2.4),   # knee_r\n    (-0.8, 0.8),  # ankle_r\n]\n\n_state = {}\n\n\ndef _clip(x: float, lo: float, hi: float) -> float:\n    if x < lo:\n        return lo\n    if x > hi:\n        return hi\n    return x\n\n\ndef _smooth(s: float) -> float:\n    s = _clip(s, 0.0, 1.0)\n    return 0.5 * (1.0 - math.cos(math.pi * s))\n\n\ndef _leg_fk(theta: float, h: float, k: float) -> tuple[float, float]:\n    \"\"\"Hip-to-ankle (dx, dz) in world frame using canonical +y angles.\"\"\"\n    th1 = theta + h\n    th2 = th1 + k\n    dx = -L_THIGH * math.sin(th1) - L_SHIN * math.sin(th2)\n    dz = -L_THIGH * math.cos(th1) - L_SHIN * math.cos(th2)\n    return dx, dz\n\n\ndef _leg_ik(\n    dx: float,\n    dz: float,\n    theta_torso: float = 0.0,\n    theta_foot: float = 0.0,\n    r_max: float = 0.596,\n) -> tuple[float, float, float]:\n    \"\"\"2-link IK returning canonical +y angles (h, k, a) with k >= 0.\"\"\"\n    dz = min(dz, -0.10)\n    r = math.hypot(dx, dz)\n    if r > r_max:\n        # Preserve dz where possible; clamp dx first, then scale if needed\n        if abs(dz) < r_max:\n            max_dx = math.sqrt(max(0.0, r_max * r_max - dz * dz))\n            dx = _clip(dx, -max_dx, max_dx)\n            r = math.hypot(dx, dz)\n        else:\n            scale = r_max / r\n            dx *= scale\n            dz *= scale\n            r = r_max\n    if r < 0.15:\n        scale = 0.15 / max(r, 1e-6)\n        dx *= scale\n        dz *= scale\n        r = 0.15\n\n    cos_half_k = _clip(r / L_LEG, -1.0, 1.0)\n    k = 2.0 * math.acos(cos_half_k)\n    phi = math.atan2(-dx, -dz)\n    h = phi - 0.5 * k - theta_torso\n    a = theta_foot - phi - 0.5 * k\n    return h, k, a\n\n\ndef _to_action(\n    hl: float,\n    kl: float,\n    al: float,\n    hr: float,\n    kr: float,\n    ar: float,\n    s_h: float,\n    s_a: float,\n) -> list[float]:\n    raw = [s_h * hl, kl, s_a * al, s_h * hr, kr, s_a * ar]\n    out = []\n    for val, (lo, hi) in zip(raw, JOINT_LIMITS):\n        if not math.isfinite(val):\n            val = 0.0\n        out.append(float(_clip(val, lo, hi)))\n    return out\n\n\ndef reset(seed: int = 0) -> None:\n    _state.clear()\n    _state[\"initialized\"] = False\n    _state[\"prev_t\"] = -1.0\n    _state[\"t0\"] = 0.0\n    _state[\"z_init\"] = 0.65\n    _state[\"z_ankle_offset\"] = 0.05\n    _state[\"s_a\"] = 1.0\n    _state[\"s_h\"] = 1.0\n    _state[\"p1_done\"] = False\n    _state[\"p2_done\"] = False\n    _state[\"theta_p1\"] = 0.0\n    _state[\"sum_vx_p1\"] = 0.0\n    _state[\"theta_p2\"] = 0.0\n    _state[\"q_p2\"] = [0.0] * 6\n    _state[\"p2_recorded\"] = False\n    _state[\"phase\"] = \"probe\"\n    _state[\"t_phase\"] = 0.0\n    _state[\"dx_l_start\"] = 0.0\n    _state[\"dx_r_start\"] = 0.0\n    _state[\"dz_l_start\"] = -0.525\n    _state[\"dz_r_start\"] = -0.525\n    _state[\"d_span\"] = 0.30\n    _state[\"td_count\"] = 0\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    if not _state or not _state.get(\"initialized\", False) or t < _state.get(\"prev_t\", -1.0) - 1e-9:\n        reset(0)\n        _state[\"initialized\"] = True\n        _state[\"t0\"] = float(t)\n        z_init = float(obs[\"torso_height\"])\n        _state[\"z_init\"] = z_init\n        _state[\"z_ankle_offset\"] = _clip(z_init - L_LEG, 0.02, 0.09)\n        _state[\"theta_p1\"] = float(obs[\"torso_pitch\"])\n\n    _state[\"prev_t\"] = float(t)\n    dt_ep = float(t) - _state[\"t0\"]\n\n    z_hip = float(obs[\"torso_height\"])\n    theta = float(obs[\"torso_pitch\"])\n    theta_dot = float(obs[\"torso_pitch_rate\"])\n    vx = float(obs[\"torso_vel\"][0])\n    vz = float(obs[\"torso_vel\"][1])\n    q = [float(x) for x in obs[\"q\"]]\n    fc_l = int(obs[\"foot_contact\"][0])\n    fc_r = int(obs[\"foot_contact\"][1])\n\n    s_a = _state[\"s_a\"]\n    s_h = _state[\"s_h\"]\n    z_off = _state[\"z_ankle_offset\"]\n\n    # --- Phase 0: Fast, safe online calibration of ankle and hip axis signs ---\n    if _state[\"phase\"] == \"probe\":\n        if dt_ep < 0.015:\n            _state[\"theta_p1\"] = theta\n            return [0.0] * 6\n\n        # Probe 1: tiny ankle nudge to verify s_a\n        if dt_ep < 0.115:\n            _state[\"sum_vx_p1\"] += vx\n            return [0.0, 0.0, 0.03, 0.0, 0.0, 0.03]\n\n        if not _state[\"p1_done\"]:\n            d_theta = theta - _state[\"theta_p1\"]\n            score_a = -d_theta - 0.10 * _state[\"sum_vx_p1\"]\n            _state[\"s_a\"] = -1.0 if score_a < 0.0 else 1.0\n            s_a = _state[\"s_a\"]\n            _state[\"p1_done\"] = True\n\n        # Settle 1 using identified s_a\n        if dt_ep < 0.195:\n            a_stab = _clip(0.30 * theta + 0.06 * vx, -0.06, 0.06)\n            return _to_action(0.0, 0.0, a_stab, 0.0, 0.0, a_stab, 1.0, s_a)\n\n        if not _state[\"p2_recorded\"]:\n            _state[\"theta_p2\"] = theta\n            _state[\"q_p2\"] = list(q)\n            _state[\"p2_recorded\"] = True\n\n        # Probe 2: tiny hip nudge to verify s_h\n        if dt_ep < 0.275:\n            return [0.05, 0.0, 0.0, 0.05, 0.0, 0.0]\n\n        if not _state[\"p2_done\"]:\n            d_theta = theta - _state[\"theta_p2\"]\n            q_p2 = _state[\"q_p2\"]\n            d_qh = 0.5 * ((q[0] - q_p2[0]) + (q[3] - q_p2[3]))\n            d_qk = 0.5 * ((q[1] - q_p2[1]) + (q[4] - q_p2[4]))\n            d_qa = 0.5 * ((q[2] - q_p2[2]) + (q[5] - q_p2[5]))\n            score_h = -(d_theta + d_qk + s_a * d_qa) * d_qh\n            _state[\"s_h\"] = -1.0 if score_h < 0.0 else 1.0\n            s_h = _state[\"s_h\"]\n            _state[\"p2_done\"] = True\n\n        # Settle 2 upright before pre-crouch (straight legs, zero jump)\n        if dt_ep < 0.355:\n            h_fb = 0.35 * theta + 0.015 * theta_dot\n            a_fb = _clip(0.25 * theta + 0.03 * theta_dot + 0.10 * vx, -0.06, 0.06)\n            return _to_action(\n                h_fb, 0.0, a_fb,\n                h_fb, 0.0, a_fb,\n                s_h, s_a,\n            )\n\n        _state[\"phase\"] = \"precrouch\"\n        _state[\"t_phase\"] = dt_ep\n\n    # Canonical current joint angles & measured hip-to-ankle positions\n    hl_m, kl_m, al_m = s_h * q[0], q[1], s_a * q[2]\n    hr_m, kr_m, ar_m = s_h * q[3], q[4], s_a * q[5]\n    dx_l_m, dz_l_m = _leg_fk(theta, hl_m, kl_m)\n    dx_r_m, dz_r_m = _leg_fk(theta, hr_m, kr_m)\n\n    # --- Phase 1: Gentle pre-crouch (smooth joint-space ramp from straight legs) ---\n    if _state[\"phase\"] == \"precrouch\":\n        dur = 0.26\n        u = _smooth((dt_ep - _state[\"t_phase\"]) / dur)\n        dx_target = 0.02\n        dz_target = -0.525\n        h_end, k_end, a_end = _leg_ik(dx_target, dz_target, 0.0, 0.0, r_max=0.594)\n        h_ik = h_end * u\n        k_ik = k_end * u\n        a_ik = a_end * u\n        dx_des, _ = _leg_fk(0.0, h_ik, k_ik)\n\n        x_err = dx_des - 0.5 * (dx_l_m + dx_r_m)\n        h_fb = 0.40 * theta + 0.015 * theta_dot\n        a_fb = _clip(0.40 * x_err + 0.10 * vx + 0.20 * theta + 0.025 * theta_dot, -0.08, 0.08)\n\n        if dt_ep - _state[\"t_phase\"] >= dur:\n            _state[\"phase\"] = \"step\"\n            _state[\"t_phase\"] = dt_ep\n\n        return _to_action(\n            h_ik + h_fb, k_ik, a_ik + a_fb,\n            h_ik + h_fb, k_ik, a_ik + a_fb,\n            s_h, s_a,\n        )\n\n    # --- Phase 2: Single-support step (left foot forward, right leg balances) ---\n    if _state[\"phase\"] == \"step\":\n        dur = 0.44\n        s = _clip((dt_ep - _state[\"t_phase\"]) / dur, 0.0, 1.0)\n        u_r = _smooth((s - 0.15) / 0.80)\n        u_x = _smooth((s - 0.12) / 0.78)\n\n        # Right (stance) leg: shift hip smoothly from -2 cm to +5 cm over right ankle\n        dx_r_des = 0.02 - 0.07 * u_r\n        dz_r_des = -0.525\n        z_des = -dz_r_des + z_off\n        dz_r_cmd = _clip(dz_r_des - 0.30 * (z_des - z_hip) + 0.02 * vz, -0.570, -0.505)\n\n        hr_ik, kr_ik, ar_ik = _leg_ik(dx_r_des, dz_r_cmd, 0.0, 0.0, r_max=0.590)\n        hr_fb = 0.40 * theta + 0.020 * theta_dot\n        x_r_err = dx_r_des - dx_r_m\n        ar_fb = _clip(\n            0.40 * x_r_err + 0.14 * vx + 0.25 * theta + 0.03 * theta_dot,\n            -0.08,\n            0.08,\n        )\n\n        # Left (swing) leg: vertical liftoff, 7 cm clearance, reach +0.25 m, vertical landing\n        dx_l_des = 0.02 + 0.23 * u_x\n        lift = 0.070 * math.sin(math.pi * s)\n        dz_l_des = dz_r_des + lift - 0.004 * (s ** 4)\n        hl_ik, kl_ik, al_ik = _leg_ik(dx_l_des, dz_l_des, theta, 0.0, r_max=0.590)\n\n        if s >= 1.0:\n            _state[\"phase\"] = \"touchdown\"\n            _state[\"t_phase\"] = dt_ep\n            _state[\"td_count\"] = 0\n\n        return _to_action(\n            hl_ik, kl_ik, al_ik,\n            hr_ik + hr_fb, kr_ik, ar_ik + ar_fb,\n            s_h, s_a,\n        )\n\n    # --- Phase 3: Ensure firm touchdown of left foot before centering ---\n    if _state[\"phase\"] == \"touchdown\":\n        elapsed = dt_ep - _state[\"t_phase\"]\n        if fc_l == 1:\n            _state[\"td_count\"] += 1\n        else:\n            _state[\"td_count\"] = 0\n\n        dx_r_des = -0.05\n        dz_r_des = -0.525 + 0.012 * _clip(elapsed / 0.16, 0.0, 1.0)\n        z_des = -dz_r_des + z_off\n        dz_r_cmd = _clip(dz_r_des - 0.25 * (z_des - z_hip) + 0.02 * vz, -0.560, -0.505)\n\n        hr_ik, kr_ik, ar_ik = _leg_ik(dx_r_des, dz_r_cmd, 0.0, 0.0, r_max=0.590)\n        hr_fb = 0.40 * theta + 0.018 * theta_dot\n        x_r_err = dx_r_des - dx_r_m\n        ar_fb = _clip(\n            0.40 * x_r_err + 0.12 * vx + 0.25 * theta + 0.03 * theta_dot,\n            -0.08,\n            0.08,\n        )\n\n        dx_l_des = 0.25\n        dz_l_des = dz_r_des - 0.004 - 0.008 * _clip(elapsed / 0.14, 0.0, 1.0)\n        hl_ik, kl_ik, al_ik = _leg_ik(dx_l_des, dz_l_des, theta * 0.5, 0.0, r_max=0.590)\n\n        if _state[\"td_count\"] >= 2 or elapsed >= 0.20:\n            _state[\"phase\"] = \"center\"\n            _state[\"t_phase\"] = dt_ep\n            _state[\"dx_l_start\"] = dx_l_m\n            _state[\"dx_r_start\"] = dx_r_m\n            _state[\"dz_l_start\"] = _clip(dz_l_m, -0.56, -0.49)\n            _state[\"dz_r_start\"] = _clip(dz_r_m, -0.56, -0.49)\n            _state[\"d_span\"] = _clip(dx_l_m - dx_r_m, 0.12, 0.44)\n\n        return _to_action(\n            hl_ik, kl_ik, al_ik,\n            hr_ik + hr_fb, kr_ik, ar_ik + ar_fb,\n            s_h, s_a,\n        )\n\n    # --- Phase 4: Smoothly center hip into symmetric double-support split stance ---\n    if _state[\"phase\"] == \"center\":\n        dur = 0.36\n        u = _smooth((dt_ep - _state[\"t_phase\"]) / dur)\n\n        if fc_l == 1 and fc_r == 1 and abs(vx) < 0.25 and abs(theta) < 0.15:\n            meas_span = _clip(dx_l_m - dx_r_m, 0.12, 0.44)\n            _state[\"d_span\"] = 0.85 * _state[\"d_span\"] + 0.15 * meas_span\n\n        d_span = _state[\"d_span\"]\n        half_span = 0.5 * d_span\n        dz_target = -min(0.560, math.sqrt(max(0.25, 0.586 * 0.586 - half_span * half_span)))\n\n        dx_l_des = _state[\"dx_l_start\"] + (half_span - _state[\"dx_l_start\"]) * u\n        dx_r_des = _state[\"dx_r_start\"] + (-half_span - _state[\"dx_r_start\"]) * u\n        dz_l_des = _state[\"dz_l_start\"] + (dz_target - _state[\"dz_l_start\"]) * u\n        dz_r_des = _state[\"dz_r_start\"] + (dz_target - _state[\"dz_r_start\"]) * u\n\n        dz_avg = 0.5 * (dz_l_des + dz_r_des)\n        z_des = -dz_avg + z_off\n        dz_fb = _clip(-0.30 * (z_des - z_hip) + 0.02 * vz, -0.03, 0.03)\n        dz_l_cmd = _clip(dz_l_des + dz_fb, -0.585, -0.500)\n        dz_r_cmd = _clip(dz_r_des + dz_fb, -0.585, -0.500)\n\n        x_rel_err = 0.5 * ((dx_l_des - dx_l_m) + (dx_r_des - dx_r_m))\n        x_yield = _clip(0.30 * x_rel_err - 0.02 * vx, -0.06, 0.06)\n\n        hl_ik, kl_ik, al_ik = _leg_ik(dx_l_des - x_yield, dz_l_cmd, 0.0, 0.0, r_max=0.594)\n        hr_ik, kr_ik, ar_ik = _leg_ik(dx_r_des - x_yield, dz_r_cmd, 0.0, 0.0, r_max=0.594)\n\n        h_fb = 0.45 * theta + 0.015 * theta_dot\n        a_fb = _clip(\n            0.40 * x_rel_err + 0.12 * vx + 0.25 * theta + 0.03 * theta_dot,\n            -0.10,\n            0.10,\n        )\n\n        if dt_ep - _state[\"t_phase\"] >= dur:\n            _state[\"phase\"] = \"balance\"\n            _state[\"t_phase\"] = dt_ep\n\n        return _to_action(\n            hl_ik + h_fb, kl_ik, al_ik + a_fb,\n            hr_ik + h_fb, kr_ik, ar_ik + a_fb,\n            s_h, s_a,\n        )\n\n    # --- Phase 5: Active double-support split-stance push-recovery balance ---\n    if fc_l == 1 and fc_r == 1 and abs(vx) < 0.06 and abs(theta) < 0.06 and abs(theta_dot) < 0.15:\n        meas_span = _clip(dx_l_m - dx_r_m, 0.12, 0.44)\n        _state[\"d_span\"] = 0.96 * _state[\"d_span\"] + 0.04 * meas_span\n\n    d_span = _state[\"d_span\"]\n    half_span = 0.5 * d_span\n    dz_nom = -min(0.560, math.sqrt(max(0.25, 0.586 * 0.586 - half_span * half_span)))\n\n    # Hip displacement relative to midpoint of the two ankles (+x = hip forward of midpoint)\n    x_rel = -0.5 * (dx_l_m + dx_r_m)\n\n    # Overdamped horizontal compliance + active velocity braking\n    x_cmd = _clip(0.35 * x_rel - 0.025 * vx, -0.10, 0.10)\n\n    # Height regulation (keep torso_height well above 0.50 m)\n    z_des = -dz_nom + z_off\n    dz_cmd = _clip(dz_nom - 0.30 * (z_des - z_hip) + 0.02 * vz, -0.585, -0.515)\n\n    dx_l_cmd = half_span - x_cmd\n    dx_r_cmd = -half_span - x_cmd\n\n    hl_ik, kl_ik, al_ik = _leg_ik(dx_l_cmd, dz_cmd, 0.0, 0.0, r_max=0.594)\n    hr_ik, kr_ik, ar_ik = _leg_ik(dx_r_cmd, dz_cmd, 0.0, 0.0, r_max=0.594)\n\n    # Strong, well-damped upright torso pitch stabilization\n    h_fb = 0.45 * theta + 0.015 * theta_dot\n\n    # ZMP / ankle balance torque resisting tipping and horizontal velocity\n    a_fb = _clip(\n        0.50 * x_rel + 0.12 * vx + 0.25 * theta + 0.03 * theta_dot,\n        -0.12,\n        0.12,\n    )\n\n    return _to_action(\n        hl_ik + h_fb, kl_ik, al_ik + a_fb,\n        hr_ik + h_fb, kr_ik, ar_ik + a_fb,\n        s_h, s_a,\n    )\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,401 @@\n+import math\n+\n+L_THIGH = 0.30\n+L_SHIN = 0.30\n+L_LEG = L_THIGH + L_SHIN\n+\n+JOINT_LIMITS = [\n+    (-1.2, 1.2),  # hip_l\n+    (0.0, 2.4),   # knee_l\n+    (-0.8, 0.8),  # ankle_l\n+    (-1.2, 1.2),  # hip_r\n+    (0.0, 2.4),   # knee_r\n+    (-0.8, 0.8),  # ankle_r\n+]\n+\n+_state = {}\n+\n+\n+def _clip(x: float, lo: float, hi: float) -> float:\n+    if x < lo:\n+        return lo\n+    if x > hi:\n+        return hi\n+    return x\n+\n+\n+def _smooth(s: float) -> float:\n+    s = _clip(s, 0.0, 1.0)\n+    return 0.5 * (1.0 - math.cos(math.pi * s))\n+\n+\n+def _leg_fk(theta: float, h: float, k: float) -> tuple[float, float]:\n+    \"\"\"Hip-to-ankle (dx, dz) in world frame using canonical +y angles.\"\"\"\n+    th1 = theta + h\n+    th2 = th1 + k\n+    dx = -L_THIGH * math.sin(th1) - L_SHIN * math.sin(th2)\n+    dz = -L_THIGH * math.cos(th1) - L_SHIN * math.cos(th2)\n+    return dx, dz\n+\n+\n+def _leg_ik(\n+    dx: float,\n+    dz: float,\n+    theta_torso: float = 0.0,\n+    theta_foot: float = 0.0,\n+    r_max: float = 0.596,\n+) -> tuple[float, float, float]:\n+    \"\"\"2-link IK returning canonical +y angles (h, k, a) with k >= 0.\"\"\"\n+    dz = min(dz, -0.10)\n+    r = math.hypot(dx, dz)\n+    if r > r_max:\n+        # Preserve dz where possible; clamp dx first, then scale if needed\n+        if abs(dz) < r_max:\n+            max_dx = math.sqrt(max(0.0, r_max * r_max - dz * dz))\n+            dx = _clip(dx, -max_dx, max_dx)\n+            r = math.hypot(dx, dz)\n+        else:\n+            scale = r_max / r\n+            dx *= scale\n+            dz *= scale\n+            r = r_max\n+    if r < 0.15:\n+        scale = 0.15 / max(r, 1e-6)\n+        dx *= scale\n+        dz *= scale\n+        r = 0.15\n+\n+    cos_half_k = _clip(r / L_LEG, -1.0, 1.0)\n+    k = 2.0 * math.acos(cos_half_k)\n+    phi = math.atan2(-dx, -dz)\n+    h = phi - 0.5 * k - theta_torso\n+    a = theta_foot - phi - 0.5 * k\n+    return h, k, a\n+\n+\n+def _to_action(\n+    hl: float,\n+    kl: float,\n+    al: float,\n+    hr: float,\n+    kr: float,\n+    ar: float,\n+    s_h: float,\n+    s_a: float,\n+) -> list[float]:\n+    raw = [s_h * hl, kl, s_a * al, s_h * hr, kr, s_a * ar]\n+    out = []\n+    for val, (lo, hi) in zip(raw, JOINT_LIMITS):\n+        if not math.isfinite(val):\n+            val = 0.0\n+        out.append(float(_clip(val, lo, hi)))\n+    return out\n+\n+\n+def reset(seed: int = 0) -> None:\n+    _state.clear()\n+    _state[\"initialized\"] = False\n+    _state[\"prev_t\"] = -1.0\n+    _state[\"t0\"] = 0.0\n+    _state[\"z_init\"] = 0.65\n+    _state[\"z_ankle_offset\"] = 0.05\n+    _state[\"s_a\"] = 1.0\n+    _state[\"s_h\"] = 1.0\n+    _state[\"p1_done\"] = False\n+    _state[\"p2_done\"] = False\n+    _state[\"theta_p1\"] = 0.0\n+    _state[\"sum_vx_p1\"] = 0.0\n+    _state[\"theta_p2\"] = 0.0\n+    _state[\"q_p2\"] = [0.0] * 6\n+    _state[\"p2_recorded\"] = False\n+    _state[\"phase\"] = \"probe\"\n+    _state[\"t_phase\"] = 0.0\n+    _state[\"dx_l_start\"] = 0.0\n+    _state[\"dx_r_start\"] = 0.0\n+    _state[\"dz_l_start\"] = -0.525\n+    _state[\"dz_r_start\"] = -0.525\n+    _state[\"d_span\"] = 0.30\n+    _state[\"td_count\"] = 0\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 6\n+    if not _state or not _state.get(\"initialized\", False) or t < _state.get(\"prev_t\", -1.0) - 1e-9:\n+        reset(0)\n+        _state[\"initialized\"] = True\n+        _state[\"t0\"] = float(t)\n+        z_init = float(obs[\"torso_height\"])\n+        _state[\"z_init\"] = z_init\n+        _state[\"z_ankle_offset\"] = _clip(z_init - L_LEG, 0.02, 0.09)\n+        _state[\"theta_p1\"] = float(obs[\"torso_pitch\"])\n+\n+    _state[\"prev_t\"] = float(t)\n+    dt_ep = float(t) - _state[\"t0\"]\n+\n+    z_hip = float(obs[\"torso_height\"])\n+    theta = float(obs[\"torso_pitch\"])\n+    theta_dot = float(obs[\"torso_pitch_rate\"])\n+    vx = float(obs[\"torso_vel\"][0])\n+    vz = float(obs[\"torso_vel\"][1])\n+    q = [float(x) for x in obs[\"q\"]]\n+    fc_l = int(obs[\"foot_contact\"][0])\n+    fc_r = int(obs[\"foot_contact\"][1])\n+\n+    s_a = _state[\"s_a\"]\n+    s_h = _state[\"s_h\"]\n+    z_off = _state[\"z_ankle_offset\"]\n+\n+    # --- Phase 0: Fast, safe online calibration of ankle and hip axis signs ---\n+    if _state[\"phase\"] == \"probe\":\n+        if dt_ep < 0.015:\n+            _state[\"theta_p1\"] = theta\n+            return [0.0] * 6\n+\n+        # Probe 1: tiny ankle nudge to verify s_a\n+        if dt_ep < 0.115:\n+            _state[\"sum_vx_p1\"] += vx\n+            return [0.0, 0.0, 0.03, 0.0, 0.0, 0.03]\n+\n+        if not _state[\"p1_done\"]:\n+            d_theta = theta - _state[\"theta_p1\"]\n+            score_a = -d_theta - 0.10 * _state[\"sum_vx_p1\"]\n+            _state[\"s_a\"] = -1.0 if score_a < 0.0 else 1.0\n+            s_a = _state[\"s_a\"]\n+            _state[\"p1_done\"] = True\n+\n+        # Settle 1 using identified s_a\n+        if dt_ep < 0.195:\n+            a_stab = _clip(0.30 * theta + 0.06 * vx, -0.06, 0.06)\n+            return _to_action(0.0, 0.0, a_stab, 0.0, 0.0, a_stab, 1.0, s_a)\n+\n+        if not _state[\"p2_recorded\"]:\n+            _state[\"theta_p2\"] = theta\n+            _state[\"q_p2\"] = list(q)\n+            _state[\"p2_recorded\"] = True\n+\n+        # Probe 2: tiny hip nudge to verify s_h\n+        if dt_ep < 0.275:\n+            return [0.05, 0.0, 0.0, 0.05, 0.0, 0.0]\n+\n+        if not _state[\"p2_done\"]:\n+            d_theta = theta - _state[\"theta_p2\"]\n+            q_p2 = _state[\"q_p2\"]\n+            d_qh = 0.5 * ((q[0] - q_p2[0]) + (q[3] - q_p2[3]))\n+            d_qk = 0.5 * ((q[1] - q_p2[1]) + (q[4] - q_p2[4]))\n+            d_qa = 0.5 * ((q[2] - q_p2[2]) + (q[5] - q_p2[5]))\n+            score_h = -(d_theta + d_qk + s_a * d_qa) * d_qh\n+            _state[\"s_h\"] = -1.0 if score_h < 0.0 else 1.0\n+            s_h = _state[\"s_h\"]\n+            _state[\"p2_done\"] = True\n+\n+        # Settle 2 upright before pre-crouch (straight legs, zero jump)\n+        if dt_ep < 0.355:\n+            h_fb = 0.35 * theta + 0.015 * theta_dot\n+            a_fb = _clip(0.25 * theta + 0.03 * theta_dot + 0.10 * vx, -0.06, 0.06)\n+            return _to_action(\n+                h_fb, 0.0, a_fb,\n+                h_fb, 0.0, a_fb,\n+                s_h, s_a,\n+            )\n+\n+        _state[\"phase\"] = \"precrouch\"\n+        _state[\"t_phase\"] = dt_ep\n+\n+    # Canonical current joint angles & measured hip-to-ankle positions\n+    hl_m, kl_m, al_m = s_h * q[0], q[1], s_a * q[2]\n+    hr_m, kr_m, ar_m = s_h * q[3], q[4], s_a * q[5]\n+    dx_l_m, dz_l_m = _leg_fk(theta, hl_m, kl_m)\n+    dx_r_m, dz_r_m = _leg_fk(theta, hr_m, kr_m)\n+\n+    # --- Phase 1: Gentle pre-crouch (smooth joint-space ramp from straight legs) ---\n+    if _state[\"phase\"] == \"precrouch\":\n+        dur = 0.26\n+        u = _smooth((dt_ep - _state[\"t_phase\"]) / dur)\n+        dx_target = 0.02\n+        dz_target = -0.525\n+        h_end, k_end, a_end = _leg_ik(dx_target, dz_target, 0.0, 0.0, r_max=0.594)\n+        h_ik = h_end * u\n+        k_ik = k_end * u\n+        a_ik = a_end * u\n+        dx_des, _ = _leg_fk(0.0, h_ik, k_ik)\n+\n+        x_err = dx_des - 0.5 * (dx_l_m + dx_r_m)\n+        h_fb = 0.40 * theta + 0.015 * theta_dot\n+        a_fb = _clip(0.40 * x_err + 0.10 * vx + 0.20 * theta + 0.025 * theta_dot, -0.08, 0.08)\n+\n+        if dt_ep - _state[\"t_phase\"] >= dur:\n+            _state[\"phase\"] = \"step\"\n+            _state[\"t_phase\"] = dt_ep\n+\n+        return _to_action(\n+            h_ik + h_fb, k_ik, a_ik + a_fb,\n+            h_ik + h_fb, k_ik, a_ik + a_fb,\n+            s_h, s_a,\n+        )\n+\n+    # --- Phase 2: Single-support step (left foot forward, right leg balances) ---\n+    if _state[\"phase\"] == \"step\":\n+        dur = 0.44\n+        s = _clip((dt_ep - _state[\"t_phase\"]) / dur, 0.0, 1.0)\n+        u_r = _smooth((s - 0.15) / 0.80)\n+        u_x = _smooth((s - 0.12) / 0.78)\n+\n+        # Right (stance) leg: shift hip smoothly from -2 cm to +5 cm over right ankle\n+        dx_r_des = 0.02 - 0.07 * u_r\n+        dz_r_des = -0.525\n+        z_des = -dz_r_des + z_off\n+        dz_r_cmd = _clip(dz_r_des - 0.30 * (z_des - z_hip) + 0.02 * vz, -0.570, -0.505)\n+\n+        hr_ik, kr_ik, ar_ik = _leg_ik(dx_r_des, dz_r_cmd, 0.0, 0.0, r_max=0.590)\n+        hr_fb = 0.40 * theta + 0.020 * theta_dot\n+        x_r_err = dx_r_des - dx_r_m\n+        ar_fb = _clip(\n+            0.40 * x_r_err + 0.14 * vx + 0.25 * theta + 0.03 * theta_dot,\n+            -0.08,\n+            0.08,\n+        )\n+\n+        # Left (swing) leg: vertical liftoff, 7 cm clearance, reach +0.25 m, vertical landing\n+        dx_l_des = 0.02 + 0.23 * u_x\n+        lift = 0.070 * math.sin(math.pi * s)\n+        dz_l_des = dz_r_des + lift - 0.004 * (s ** 4)\n+        hl_ik, kl_ik, al_ik = _leg_ik(dx_l_des, dz_l_des, theta, 0.0, r_max=0.590)\n+\n+        if s >= 1.0:\n+            _state[\"phase\"] = \"touchdown\"\n+            _state[\"t_phase\"] = dt_ep\n+            _state[\"td_count\"] = 0\n+\n+        return _to_action(\n+            hl_ik, kl_ik, al_ik,\n+            hr_ik + hr_fb, kr_ik, ar_ik + ar_fb,\n+            s_h, s_a,\n+        )\n+\n+    # --- Phase 3: Ensure firm touchdown of left foot before centering ---\n+    if _state[\"phase\"] == \"touchdown\":\n+        elapsed = dt_ep - _state[\"t_phase\"]\n+        if fc_l == 1:\n+            _state[\"td_count\"] += 1\n+        else:\n+            _state[\"td_count\"] = 0\n+\n+        dx_r_des = -0.05\n+        dz_r_des = -0.525 + 0.012 * _clip(elapsed / 0.16, 0.0, 1.0)\n+        z_des = -dz_r_des + z_off\n+        dz_r_cmd = _clip(dz_r_des - 0.25 * (z_des - z_hip) + 0.02 * vz, -0.560, -0.505)\n+\n+        hr_ik, kr_ik, ar_ik = _leg_ik(dx_r_des, dz_r_cmd, 0.0, 0.0, r_max=0.590)\n+        hr_fb = 0.40 * theta + 0.018 * theta_dot\n+        x_r_err = dx_r_des - dx_r_m\n+        ar_fb = _clip(\n+            0.40 * x_r_err + 0.12 * vx + 0.25 * theta + 0.03 * theta_dot,\n+            -0.08,\n+            0.08,\n+        )\n+\n+        dx_l_des = 0.25\n+        dz_l_des = dz_r_des - 0.004 - 0.008 * _clip(elapsed / 0.14, 0.0, 1.0)\n+        hl_ik, kl_ik, al_ik = _leg_ik(dx_l_des, dz_l_des, theta * 0.5, 0.0, r_max=0.590)\n+\n+        if _state[\"td_count\"] >= 2 or elapsed >= 0.20:\n+            _state[\"phase\"] = \"center\"\n+            _state[\"t_phase\"] = dt_ep\n+            _state[\"dx_l_start\"] = dx_l_m\n+            _state[\"dx_r_start\"] = dx_r_m\n+            _state[\"dz_l_start\"] = _clip(dz_l_m, -0.56, -0.49)\n+            _state[\"dz_r_start\"] = _clip(dz_r_m, -0.56, -0.49)\n+            _state[\"d_span\"] = _clip(dx_l_m - dx_r_m, 0.12, 0.44)\n+\n+        return _to_action(\n+            hl_ik, kl_ik, al_ik,\n+            hr_ik + hr_fb, kr_ik, ar_ik + ar_fb,\n+            s_h, s_a,\n+        )\n+\n+    # --- Phase 4: Smoothly center hip into symmetric double-support split stance ---\n+    if _state[\"phase\"] == \"center\":\n+        dur = 0.36\n+        u = _smooth((dt_ep - _state[\"t_phase\"]) / dur)\n+\n+        if fc_l == 1 and fc_r == 1 and abs(vx) < 0.25 and abs(theta) < 0.15:\n+            meas_span = _clip(dx_l_m - dx_r_m, 0.12, 0.44)\n+            _state[\"d_span\"] = 0.85 * _state[\"d_span\"] + 0.15 * meas_span\n+\n+        d_span = _state[\"d_span\"]\n+        half_span = 0.5 * d_span\n+        dz_target = -min(0.560, math.sqrt(max(0.25, 0.586 * 0.586 - half_span * half_span)))\n+\n+        dx_l_des = _state[\"dx_l_start\"] + (half_span - _state[\"dx_l_start\"]) * u\n+        dx_r_des = _state[\"dx_r_start\"] + (-half_span - _state[\"dx_r_start\"]) * u\n+        dz_l_des = _state[\"dz_l_start\"] + (dz_target - _state[\"dz_l_start\"]) * u\n+        dz_r_des = _state[\"dz_r_start\"] + (dz_target - _state[\"dz_r_start\"]) * u\n+\n+        dz_avg = 0.5 * (dz_l_des + dz_r_des)\n+        z_des = -dz_avg + z_off\n+        dz_fb = _clip(-0.30 * (z_des - z_hip) + 0.02 * vz, -0.03, 0.03)\n+        dz_l_cmd = _clip(dz_l_des + dz_fb, -0.585, -0.500)\n+        dz_r_cmd = _clip(dz_r_des + dz_fb, -0.585, -0.500)\n+\n+        x_rel_err = 0.5 * ((dx_l_des - dx_l_m) + (dx_r_des - dx_r_m))\n+        x_yield = _clip(0.30 * x_rel_err - 0.02 * vx, -0.06, 0.06)\n+\n+        hl_ik, kl_ik, al_ik = _leg_ik(dx_l_des - x_yield, dz_l_cmd, 0.0, 0.0, r_max=0.594)\n+        hr_ik, kr_ik, ar_ik = _leg_ik(dx_r_des - x_yield, dz_r_cmd, 0.0, 0.0, r_max=0.594)\n+\n+        h_fb = 0.45 * theta + 0.015 * theta_dot\n+        a_fb = _clip(\n+            0.40 * x_rel_err + 0.12 * vx + 0.25 * theta + 0.03 * theta_dot,\n+            -0.10,\n+            0.10,\n+        )\n+\n+        if dt_ep - _state[\"t_phase\"] >= dur:\n+            _state[\"phase\"] = \"balance\"\n+            _state[\"t_phase\"] = dt_ep\n+\n+        return _to_action(\n+            hl_ik + h_fb, kl_ik, al_ik + a_fb,\n+            hr_ik + h_fb, kr_ik, ar_ik + a_fb,\n+            s_h, s_a,\n+        )\n+\n+    # --- Phase 5: Active double-support split-stance push-recovery balance ---\n+    if fc_l == 1 and fc_r == 1 and abs(vx) < 0.06 and abs(theta) < 0.06 and abs(theta_dot) < 0.15:\n+        meas_span = _clip(dx_l_m - dx_r_m, 0.12, 0.44)\n+        _state[\"d_span\"] = 0.96 * _state[\"d_span\"] + 0.04 * meas_span\n+\n+    d_span = _state[\"d_span\"]\n+    half_span = 0.5 * d_span\n+    dz_nom = -min(0.560, math.sqrt(max(0.25, 0.586 * 0.586 - half_span * half_span)))\n+\n+    # Hip displacement relative to midpoint of the two ankles (+x = hip forward of midpoint)\n+    x_rel = -0.5 * (dx_l_m + dx_r_m)\n+\n+    # Overdamped horizontal compliance + active velocity braking\n+    x_cmd = _clip(0.35 * x_rel - 0.025 * vx, -0.10, 0.10)\n+\n+    # Height regulation (keep torso_height well above 0.50 m)\n+    z_des = -dz_nom + z_off\n+    dz_cmd = _clip(dz_nom - 0.30 * (z_des - z_hip) + 0.02 * vz, -0.585, -0.515)\n+\n+    dx_l_cmd = half_span - x_cmd\n+    dx_r_cmd = -half_span - x_cmd\n+\n+    hl_ik, kl_ik, al_ik = _leg_ik(dx_l_cmd, dz_cmd, 0.0, 0.0, r_max=0.594)\n+    hr_ik, kr_ik, ar_ik = _leg_ik(dx_r_cmd, dz_cmd, 0.0, 0.0, r_max=0.594)\n+\n+    # Strong, well-damped upright torso pitch stabilization\n+    h_fb = 0.45 * theta + 0.015 * theta_dot\n+\n+    # ZMP / ankle balance torque resisting tipping and horizontal velocity\n+    a_fb = _clip(\n+        0.50 * x_rel + 0.12 * vx + 0.25 * theta + 0.03 * theta_dot,\n+        -0.12,\n+        0.12,\n+    )\n+\n+    return _to_action(\n+        hl_ik + h_fb, kl_ik, al_ik + a_fb,\n+        hr_ik + h_fb, kr_ik, ar_ik + a_fb,\n+        s_h, s_a,\n+    )\n",
+      "input_tokens": 123695,
+      "output_tokens": 79117,
+      "cost_usd": null,
+      "clip": "clips/b66996a60abc4b07_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1200,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 1.172156,
+          "geom_friction_scale": 1.134336,
+          "joint_damping_scale": 1.112738,
+          "actuator_gain_scale": 0.994268,
+          "sensor_noise_q_std": 1.5e-05,
+          "sensor_noise_qd_std": 0.005831,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.100822,
+          "geom_friction_scale": 1.169355,
+          "joint_damping_scale": 1.056597,
+          "actuator_gain_scale": 1.086497,
+          "sensor_noise_q_std": 0.000984,
+          "sensor_noise_qd_std": 0.002893,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.01194,
+          "geom_friction_scale": 1.178518,
+          "joint_damping_scale": 1.131923,
+          "actuator_gain_scale": 0.993919,
+          "sensor_noise_q_std": 0.000993,
+          "sensor_noise_qd_std": 0.004453,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.213295,
+          "geom_friction_scale": 0.9532,
+          "joint_damping_scale": 1.044008,
+          "actuator_gain_scale": 1.064401,
+          "sensor_noise_q_std": 0.000892,
+          "sensor_noise_qd_std": 0.008525,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.13641,
+          "geom_friction_scale": 1.019051,
+          "joint_damping_scale": 1.053578,
+          "actuator_gain_scale": 1.073686,
+          "sensor_noise_q_std": 0.000292,
+          "sensor_noise_qd_std": 0.000894,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.144958,
+          "geom_friction_scale": 0.884015,
+          "joint_damping_scale": 1.06828,
+          "actuator_gain_scale": 1.035902,
+          "sensor_noise_q_std": 0.000843,
+          "sensor_noise_qd_std": 0.006414,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.129007,
+          "geom_friction_scale": 0.82302,
+          "joint_damping_scale": 0.957933,
+          "actuator_gain_scale": 0.993661,
+          "sensor_noise_q_std": 0.000833,
+          "sensor_noise_qd_std": 0.009878,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.1437,
+          "geom_friction_scale": 1.002991,
+          "joint_damping_scale": 1.159858,
+          "actuator_gain_scale": 0.993187,
+          "sensor_noise_q_std": 0.000615,
+          "sensor_noise_qd_std": 0.001793,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.127118,
+          "geom_friction_scale": 0.888908,
+          "joint_damping_scale": 1.026159,
+          "actuator_gain_scale": 1.045819,
+          "sensor_noise_q_std": 0.000844,
+          "sensor_noise_qd_std": 0.009781,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.190287,
+          "geom_friction_scale": 1.036706,
+          "joint_damping_scale": 1.109182,
+          "actuator_gain_scale": 1.034697,
+          "sensor_noise_q_std": 0.000119,
+          "sensor_noise_qd_std": 0.009946,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/b66996a60abc4b07_a1/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        }
+      ],
+      "feedback": "feedback/b66996a60abc4b07_a1.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 1743.37,
+  "started_at": "2026-12-29T04:04:29+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "b66996a60abc4b07",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [
+    {
+      "attempt": 1,
+      "reason": "agent_failed",
+      "message": "agent call failed: (call timed out)",
+      "agent_seconds": 600.01,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 1,
+      "reason": "agent_failed",
+      "message": "agent call failed: (call timed out)",
+      "agent_seconds": 600.01,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "scrub_dropped": null
+    }
+  ],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 3,
+  "max_attempts": 4,
+  "task_version": 4,
+  "task_hash": "fdc03c79a6197e19ef3ccb227bc5e3df2d54b7f4c36ca1403fd739fece0136c2",
+  "score": 1.0,
+  "regrades": [],
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "gemini-4-neon-high",
+    "model_source": "configured",
+    "model_configured": "gemini-4-neon-high",
+    "cli_name": "agy",
+    "cli_version": "1.6.4",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "accounts.google.com",
+        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "generativelanguage.googleapis.com",
+        "oauth2.googleapis.com",
+        "www.googleapis.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "2175c1d65d14ad73aae2186acd8a5d2687e4cb40517a09e7d39789e4b4b21b77",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "a23a2d9ea0071e929cc5cdfceb94af34748bb1cc9daf2420d3a48d8d18bbb6c5",
+        "report_sha256": "b27c35ad1158d768479e3743dd1e513813529dae7cf197a166da6bb8be8a9bd1",
+        "heldout_report_sha256": "0034b8ff85a710d97184b9203e71d7e79013c8dd8f549267f5703953eaff56b0",
+        "replay_file": "replays/b66996a60abc4b07/attempt_1.json.gz",
+        "replay_sha256": "9315a62417f5889696edc70210cd56a3bf04f30a5926a2987843a78c86f34bdd",
+        "truncation": "sampled",
+        "bytes": 96543,
+        "prev": "2175c1d65d14ad73aae2186acd8a5d2687e4cb40517a09e7d39789e4b4b21b77",
+        "hash": "f7e0ce314d6ef93d110827b2bc9695c55d74f432e978178b5397d02ce8791592"
+      }
+    ],
+    "head": "f7e0ce314d6ef93d110827b2bc9695c55d74f432e978178b5397d02ce8791592",
+    "result_sha256": "c506acee3d61652dabb954db6c1d33a36f4d6b43274d22d9c3ada007e59b801f"
+  }
+}

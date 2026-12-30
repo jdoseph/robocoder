@@ -7,7 +7,7 @@ The one planning document: priority order, open backlog (IDs kept), done list, a
 Signature idea: *every score ships with a certificate anyone can re-simulate and check.*
 
 1. **Scoring integrity.** Meet every condition of the [scoring-integrity gate](#scoring-integrity-gate) below (salted held-out seeds, k >= 5 trials, recorded budget and versions, `robocoder verify` passing on every published row). Remaining backlog: T10, T12, Trustworthy score 6 (T5 and Trustworthy score 2 code is done; the gate needs a salted k >= 5 round).
-2. **A verified public round** with a `runs.csv` ledger and a known-issues list: every agent on all tasks, k >= 5, salted held-out, each row checked by `robocoder verify`. Open: the board has no published rows. Round `r20261227` is not finished and not published ([known issues](../results/known_issues.md)); the 10 `public-dev` rows of 2026-12-13 are in `results/archive/`. `robocoder leaderboard` writes the ledger and the Known issues section.
+2. **A verified public round** with a `runs.csv` ledger and a known-issues list: every agent on all tasks, k >= 5, salted held-out, each row checked by `robocoder verify`. Open: round `r20261228` is published as a PREVIEW, because gemini left 41 of 65 jobs incomplete. Round `r20261227` is not finished and not published ([known issues](../results/known_issues.md)); the 10 `public-dev` rows of 2026-12-13 are in `results/archive/`. `robocoder leaderboard` writes the ledger and the Known issues section.
 3. **Slop cuts.** Remove stale or duplicated docs, dead code and unused files. Feature videos are dropped and no roadmap item requires them (the clip-export items 10, 11 and G are product features, not docs videos).
 4. **Launch post draft** ([LAUNCH_DRAFT.md](LAUNCH_DRAFT.md)); claims in it are gated on the verified round.
 5. **Features:**
@@ -39,7 +39,7 @@ Until every condition holds the leaderboard is labelled **preview** (README bloc
 
 - [x] Step limits are CPU-time based (`29daac4`).
 - [ ] Every grader audit passes (`robocoder audit`; green today, checked each time `robocoder leaderboard` runs).
-- [ ] Only salted held-out seeds are used (no published results yet; needs a salted round).
+- [x] Only salted held-out seeds are used (all 151 rows of preview round `r20261228` are salted).
 - [ ] Every agent x task pair has k >= 5 trials, ranked by mean with 95% CIs (ranking and CI code shipped; the data is not there yet).
 - [ ] Every row records model, CLI version, budget and a hash-chained replay (recorded for new results; legacy rows lack it).
 - [ ] `robocoder verify` passes for every published row (command shipped; `robocoder leaderboard` runs it and records the result in `results/gate.json`; stays unmet until a salted k >= 5 round gives published rows).

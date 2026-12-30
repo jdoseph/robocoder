@@ -1,0 +1,388 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "biped_balance",
+  "solved": false,
+  "attempts_used": 4,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "torso_pitch"
+      ],
+      "agent_seconds": 34.93,
+      "eval_seconds": 2.56,
+      "message": "seed 1: torso pitch reached 0.51 rad at t=2.24 s (limit 0.5 rad)",
+      "controller_code": "\"\"\"Balance controller: ankle (centre of pressure) feedback plus a hip strategy.\"\"\"\nimport math\n\nDT = 0.02\nMASS = 10.6\nG = 9.81\nOMEGA = 4.0  # sqrt(g / com height)\n\n_hip_cmd = 0.0\n\n\ndef reset(seed: int) -> None:\n    global _hip_cmd\n    _hip_cmd = 0.0\n\n\ndef _clip(v, lo, hi):\n    return max(lo, min(hi, v))\n\n\ndef _com_x(p, q):\n    \"\"\"Horizontal centre-of-mass offset from the ankles (approximate masses).\"\"\"\n    total = 0.0\n    for i in (0, 3):\n        thigh = p + q[i]\n        shin = thigh + q[i + 1]\n        s_t, s_s = math.sin(thigh), math.sin(shin)\n        hip_x = 0.3 * s_t + 0.3 * s_s\n        total += 2.75 * (hip_x + 0.2 * math.sin(p))  # half of the torso\n        total += 1.4 * (0.3 * s_s + 0.15 * s_t)      # thigh\n        total += 1.0 * (0.15 * s_s)                  # shin\n    return total / MASS\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    global _hip_cmd\n    if t < 1e-9:\n        _hip_cmd = 0.0\n\n    p = obs[\"torso_pitch\"]\n    pr = obs[\"torso_pitch_rate\"]\n    q = obs[\"q\"]\n\n    x = _com_x(p, q)\n    v = 0.75 * obs[\"torso_vel\"][0] + 0.1 * pr\n    capture = x + v / OMEGA\n\n    # Ankles: place the centre of pressure beyond the capture point.\n    cop = _clip(2.5 * capture, -0.14, 0.14)\n    tau = 0.5 * MASS * G * cop  # per ankle\n\n    # Hips: bow toward the push once the capture point nears the foot edge.\n    excess = math.copysign(max(abs(capture) - 0.04, 0.0), capture)\n    hip_des = _clip(-5.0 * excess + 0.3 * p + 0.05 * pr, -0.45, 0.45)\n    # Move quickly into the bow, return slowly.\n    rate = 5.0 if abs(hip_des) > abs(_hip_cmd) else 1.0\n    _hip_cmd += _clip(hip_des - _hip_cmd, -rate * DT, rate * DT)\n\n    action = [0.0] * 6\n    for i in (0, 3):\n        action[i] = _hip_cmd\n        action[i + 1] = 0.0\n        action[i + 2] = _clip(q[i + 2] + tau / 200.0, -0.8, 0.8)\n    return action\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,64 @@\n+\"\"\"Balance controller: ankle (centre of pressure) feedback plus a hip strategy.\"\"\"\n+import math\n+\n+DT = 0.02\n+MASS = 10.6\n+G = 9.81\n+OMEGA = 4.0  # sqrt(g / com height)\n+\n+_hip_cmd = 0.0\n+\n+\n+def reset(seed: int) -> None:\n+    global _hip_cmd\n+    _hip_cmd = 0.0\n+\n+\n+def _clip(v, lo, hi):\n+    return max(lo, min(hi, v))\n+\n+\n+def _com_x(p, q):\n+    \"\"\"Horizontal centre-of-mass offset from the ankles (approximate masses).\"\"\"\n+    total = 0.0\n+    for i in (0, 3):\n+        thigh = p + q[i]\n+        shin = thigh + q[i + 1]\n+        s_t, s_s = math.sin(thigh), math.sin(shin)\n+        hip_x = 0.3 * s_t + 0.3 * s_s\n+        total += 2.75 * (hip_x + 0.2 * math.sin(p))  # half of the torso\n+        total += 1.4 * (0.3 * s_s + 0.15 * s_t)      # thigh\n+        total += 1.0 * (0.15 * s_s)                  # shin\n+    return total / MASS\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 6\n+    global _hip_cmd\n+    if t < 1e-9:\n+        _hip_cmd = 0.0\n+\n+    p = obs[\"torso_pitch\"]\n+    pr = obs[\"torso_pitch_rate\"]\n+    q = obs[\"q\"]\n+\n+    x = _com_x(p, q)\n+    v = 0.75 * obs[\"torso_vel\"][0] + 0.1 * pr\n+    capture = x + v / OMEGA\n+\n+    # Ankles: place the centre of pressure beyond the capture point.\n+    cop = _clip(2.5 * capture, -0.14, 0.14)\n+    tau = 0.5 * MASS * G * cop  # per ankle\n+\n+    # Hips: bow toward the push once the capture point nears the foot edge.\n+    excess = math.copysign(max(abs(capture) - 0.04, 0.0), capture)\n+    hip_des = _clip(-5.0 * excess + 0.3 * p + 0.05 * pr, -0.45, 0.45)\n+    # Move quickly into the bow, return slowly.\n+    rate = 5.0 if abs(hip_des) > abs(_hip_cmd) else 1.0\n+    _hip_cmd += _clip(hip_des - _hip_cmd, -rate * DT, rate * DT)\n+\n+    action = [0.0] * 6\n+    for i in (0, 3):\n+        action[i] = _hip_cmd\n+        action[i + 1] = 0.0\n+        action[i + 2] = _clip(q[i + 2] + tau / 200.0, -0.8, 0.8)\n+    return action\n",
+      "input_tokens": 70737,
+      "output_tokens": 4568,
+      "cost_usd": 0.10425680000000001,
+      "clip": "clips/82dc77ad7b924db6_a1.mp4",
+      "clip_seed": 1,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 775,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.6458333333333334,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "1 of 3 seeds passed; 2 seeds failed because the torso tilted too far. Failures began around t=3.75 s.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "torso_pitch",
+          "sim_time": 2.24
+        },
+        {
+          "seed": 2,
+          "passed": false,
+          "failure_reason": "torso_pitch",
+          "sim_time": 5.26
+        }
+      ],
+      "feedback": "feedback/82dc77ad7b924db6_a1.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "passed": false,
+      "failure_reasons": [
+        "torso_pitch"
+      ],
+      "agent_seconds": 48.84,
+      "eval_seconds": 2.75,
+      "message": "seed 1: torso pitch reached 0.50 rad at t=2.24 s (limit 0.5 rad)",
+      "controller_code": "\"\"\"Balance controller: ankle (centre of pressure) feedback plus a hip strategy.\"\"\"\nimport math\n\nDT = 0.02\nMASS = 10.6\nG = 9.81\nOMEGA = 4.0  # sqrt(g / com height)\n\n_hip_cmd = 0.0\n\n\ndef reset(seed: int) -> None:\n    global _hip_cmd\n    _hip_cmd = 0.0\n\n\ndef _clip(v, lo, hi):\n    return max(lo, min(hi, v))\n\n\ndef _com_x(p, q):\n    \"\"\"Horizontal centre-of-mass offset from the ankles (approximate masses).\"\"\"\n    total = 0.0\n    for i in (0, 3):\n        thigh = p + q[i]\n        shin = thigh + q[i + 1]\n        s_t, s_s = math.sin(thigh), math.sin(shin)\n        hip_x = 0.3 * s_t + 0.3 * s_s\n        total += 2.75 * (hip_x + 0.2 * math.sin(p))  # half of the torso\n        total += 1.4 * (0.3 * s_s + 0.15 * s_t)      # thigh\n        total += 1.0 * (0.15 * s_s)                  # shin\n    return total / MASS\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    global _hip_cmd\n    if t < 1e-9:\n        _hip_cmd = 0.0\n\n    p = obs[\"torso_pitch\"]\n    pr = obs[\"torso_pitch_rate\"]\n    q = obs[\"q\"]\n\n    x = _com_x(p, q)\n    v = 0.75 * obs[\"torso_vel\"][0] + 0.1 * pr\n    capture = x + v / OMEGA\n\n    # Ankles: place the centre of pressure beyond the capture point.\n    cop = _clip(2.8 * capture, -0.147, 0.147)\n    tau = 0.5 * MASS * G * cop  # per ankle\n\n    # Hips: bow toward the push once the capture point nears the foot edge.\n    excess = math.copysign(max(abs(capture) - 0.04, 0.0), capture)\n    # The cap keeps the torso inside its pitch limit while bowing.\n    hip_des = _clip(-5.0 * excess + 0.3 * p + 0.05 * pr, -0.41, 0.41)\n    # Move quickly into the bow, return slowly.\n    rate = 7.0 if abs(hip_des) > abs(_hip_cmd) else 1.0\n    _hip_cmd += _clip(hip_des - _hip_cmd, -rate * DT, rate * DT)\n\n    action = [0.0] * 6\n    for i in (0, 3):\n        action[i] = _hip_cmd\n        action[i + 1] = 0.0\n        action[i + 2] = _clip(q[i + 2] + tau / 200.0, -0.8, 0.8)\n    return action\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -46,14 +46,15 @@\n     capture = x + v / OMEGA\n \n     # Ankles: place the centre of pressure beyond the capture point.\n-    cop = _clip(2.5 * capture, -0.14, 0.14)\n+    cop = _clip(2.8 * capture, -0.147, 0.147)\n     tau = 0.5 * MASS * G * cop  # per ankle\n \n     # Hips: bow toward the push once the capture point nears the foot edge.\n     excess = math.copysign(max(abs(capture) - 0.04, 0.0), capture)\n-    hip_des = _clip(-5.0 * excess + 0.3 * p + 0.05 * pr, -0.45, 0.45)\n+    # The cap keeps the torso inside its pitch limit while bowing.\n+    hip_des = _clip(-5.0 * excess + 0.3 * p + 0.05 * pr, -0.41, 0.41)\n     # Move quickly into the bow, return slowly.\n-    rate = 5.0 if abs(hip_des) > abs(_hip_cmd) else 1.0\n+    rate = 7.0 if abs(hip_des) > abs(_hip_cmd) else 1.0\n     _hip_cmd += _clip(hip_des - _hip_cmd, -rate * DT, rate * DT)\n \n     action = [0.0] * 6\n",
+      "input_tokens": 212180,
+      "output_tokens": 6230,
+      "cost_usd": 0.1688493,
+      "clip": "clips/82dc77ad7b924db6_a2.mp4",
+      "clip_seed": 1,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 775,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.6458333333333334,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "1 of 3 seeds passed; 2 seeds failed because the torso tilted too far. Failures began around t=3.75 s. Still 1/3 seeds passing, same as before.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "torso_pitch",
+          "sim_time": 2.24
+        },
+        {
+          "seed": 2,
+          "passed": false,
+          "failure_reason": "torso_pitch",
+          "sim_time": 5.26
+        }
+      ],
+      "feedback": "feedback/82dc77ad7b924db6_a2.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 3,
+      "passed": false,
+      "failure_reasons": [
+        "torso_pitch"
+      ],
+      "agent_seconds": 44.17,
+      "eval_seconds": 3.06,
+      "message": "seed 0: torso pitch reached 0.50 rad at t=2.28 s (limit 0.5 rad)",
+      "controller_code": "\"\"\"Balance controller: ankle (centre of pressure) feedback plus a hip strategy.\"\"\"\nimport math\n\nDT = 0.02\nMASS = 10.6\nG = 9.81\nOMEGA = 4.0  # sqrt(g / com height)\n\n_hip_cmd = 0.0\n\n\ndef reset(seed: int) -> None:\n    global _hip_cmd\n    _hip_cmd = 0.0\n\n\ndef _clip(v, lo, hi):\n    return max(lo, min(hi, v))\n\n\ndef _com_x(p, q):\n    \"\"\"Horizontal centre-of-mass offset from the ankles (approximate masses).\"\"\"\n    total = 0.0\n    for i in (0, 3):\n        thigh = p + q[i]\n        shin = thigh + q[i + 1]\n        s_t, s_s = math.sin(thigh), math.sin(shin)\n        hip_x = 0.3 * s_t + 0.3 * s_s\n        total += 2.75 * (hip_x + 0.2 * math.sin(p))  # half of the torso\n        total += 1.4 * (0.3 * s_s + 0.15 * s_t)      # thigh\n        total += 1.0 * (0.15 * s_s)                  # shin\n    return total / MASS\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    global _hip_cmd\n    if t < 1e-9:\n        _hip_cmd = 0.0\n\n    p = obs[\"torso_pitch\"]\n    pr = obs[\"torso_pitch_rate\"]\n    q = obs[\"q\"]\n\n    x = _com_x(p, q)\n    v = 0.75 * obs[\"torso_vel\"][0] + 0.1 * pr\n    capture = x + v / OMEGA\n\n    # Ankles: place the centre of pressure beyond the capture point.\n    cop = _clip(2.8 * capture, -0.147, 0.147)\n    tau = 0.5 * MASS * G * cop  # per ankle\n\n    # Hips: bow toward the push once the capture point nears the foot edge.\n    excess = math.copysign(max(abs(capture) - 0.025, 0.0), capture)\n    # The cap keeps the torso inside its pitch limit while bowing.\n    hip_des = _clip(-5.0 * excess + 0.3 * p + 0.05 * pr, -0.41, 0.41)\n    # Move quickly into the bow, return slowly.\n    rate = 14.0 if abs(hip_des) > abs(_hip_cmd) else 1.0\n    _hip_cmd += _clip(hip_des - _hip_cmd, -rate * DT, rate * DT)\n\n    action = [0.0] * 6\n    for i in (0, 3):\n        action[i] = _hip_cmd\n        action[i + 1] = 0.0\n        action[i + 2] = _clip(q[i + 2] + tau / 200.0, -0.8, 0.8)\n    return action\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -50,11 +50,11 @@\n     tau = 0.5 * MASS * G * cop  # per ankle\n \n     # Hips: bow toward the push once the capture point nears the foot edge.\n-    excess = math.copysign(max(abs(capture) - 0.04, 0.0), capture)\n+    excess = math.copysign(max(abs(capture) - 0.025, 0.0), capture)\n     # The cap keeps the torso inside its pitch limit while bowing.\n     hip_des = _clip(-5.0 * excess + 0.3 * p + 0.05 * pr, -0.41, 0.41)\n     # Move quickly into the bow, return slowly.\n-    rate = 7.0 if abs(hip_des) > abs(_hip_cmd) else 1.0\n+    rate = 14.0 if abs(hip_des) > abs(_hip_cmd) else 1.0\n     _hip_cmd += _clip(hip_des - _hip_cmd, -rate * DT, rate * DT)\n \n     action = [0.0] * 6\n",
+      "input_tokens": 240750,
+      "output_tokens": 5100,
+      "cost_usd": 0.1583353,
+      "clip": "clips/82dc77ad7b924db6_a3.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 340,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.2833333333333333,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "0 of 3 seeds passed; 3 seeds failed because the torso tilted too far. Failures began around t=2.27 s. Regression: 0/3 seeds pass now, down from 1/3.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "torso_pitch",
+          "sim_time": 2.28
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "torso_pitch",
+          "sim_time": 2.24
+        },
+        {
+          "seed": 2,
+          "passed": false,
+          "failure_reason": "torso_pitch",
+          "sim_time": 2.28
+        }
+      ],
+      "feedback": "feedback/82dc77ad7b924db6_a3.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 4,
+      "passed": false,
+      "failure_reasons": [
+        "torso_pitch"
+      ],
+      "agent_seconds": 59.06,
+      "eval_seconds": 3.41,
+      "message": "seed 1: torso pitch reached 0.51 rad at t=2.28 s (limit 0.5 rad)",
+      "controller_code": "\"\"\"Balance controller: ankle (centre of pressure) feedback plus a hip strategy.\"\"\"\nimport math\n\nDT = 0.02\nMASS = 10.6\nG = 9.81\nOMEGA = 4.0  # sqrt(g / com height)\n\n_hip_cmd = 0.0\n\n\ndef reset(seed: int) -> None:\n    global _hip_cmd\n    _hip_cmd = 0.0\n\n\ndef _clip(v, lo, hi):\n    return max(lo, min(hi, v))\n\n\ndef _com_x(p, q):\n    \"\"\"Horizontal centre-of-mass offset from the ankles (approximate masses).\"\"\"\n    total = 0.0\n    for i in (0, 3):\n        thigh = p + q[i]\n        shin = thigh + q[i + 1]\n        s_t, s_s = math.sin(thigh), math.sin(shin)\n        hip_x = 0.3 * s_t + 0.3 * s_s\n        total += 2.75 * (hip_x + 0.2 * math.sin(p))  # half of the torso\n        total += 1.4 * (0.3 * s_s + 0.15 * s_t)      # thigh\n        total += 1.0 * (0.15 * s_s)                  # shin\n    return total / MASS\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    global _hip_cmd\n    if t < 1e-9:\n        _hip_cmd = 0.0\n\n    p = obs[\"torso_pitch\"]\n    pr = obs[\"torso_pitch_rate\"]\n    q = obs[\"q\"]\n\n    x = _com_x(p, q)\n    v = 0.75 * obs[\"torso_vel\"][0] + 0.1 * pr\n    capture = x + v / OMEGA\n\n    # Ankles: place the centre of pressure beyond the capture point.\n    cop = _clip(2.8 * capture, -0.147, 0.147)\n    tau = 0.5 * MASS * G * cop  # per ankle\n\n    # Hips: bow toward the push once the capture point nears the foot edge.\n    excess = math.copysign(max(abs(capture) - 0.04, 0.0), capture)\n    # The cap keeps the torso inside its pitch limit while bowing.\n    hip_des = _clip(-5.0 * excess + 0.3 * p + 0.05 * pr, -0.385, 0.385)\n    # Move quickly into the bow, return slowly.\n    rate = 9.0 if abs(hip_des) > abs(_hip_cmd) else 1.0\n    _hip_cmd += _clip(hip_des - _hip_cmd, -rate * DT, rate * DT)\n\n    action = [0.0] * 6\n    for i in (0, 3):\n        action[i] = _hip_cmd\n        action[i + 1] = 0.0\n        action[i + 2] = _clip(q[i + 2] + tau / 200.0, -0.8, 0.8)\n    return action\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -50,11 +50,11 @@\n     tau = 0.5 * MASS * G * cop  # per ankle\n \n     # Hips: bow toward the push once the capture point nears the foot edge.\n-    excess = math.copysign(max(abs(capture) - 0.025, 0.0), capture)\n+    excess = math.copysign(max(abs(capture) - 0.04, 0.0), capture)\n     # The cap keeps the torso inside its pitch limit while bowing.\n-    hip_des = _clip(-5.0 * excess + 0.3 * p + 0.05 * pr, -0.41, 0.41)\n+    hip_des = _clip(-5.0 * excess + 0.3 * p + 0.05 * pr, -0.385, 0.385)\n     # Move quickly into the bow, return slowly.\n-    rate = 14.0 if abs(hip_des) > abs(_hip_cmd) else 1.0\n+    rate = 9.0 if abs(hip_des) > abs(_hip_cmd) else 1.0\n     _hip_cmd += _clip(hip_des - _hip_cmd, -rate * DT, rate * DT)\n \n     action = [0.0] * 6\n",
+      "input_tokens": 221383,
+      "output_tokens": 8292,
+      "cost_usd": 0.2022417,
+      "clip": "clips/82dc77ad7b924db6_a4.mp4",
+      "clip_seed": 1,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 778,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.6483333333333333,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "1 of 3 seeds passed; 2 seeds failed because the torso tilted too far. Failures began around t=3.78 s. Progress: 1/3 seeds pass now, up from 0/3.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "torso_pitch",
+          "sim_time": 2.28
+        },
+        {
+          "seed": 2,
+          "passed": false,
+          "failure_reason": "torso_pitch",
+          "sim_time": 5.28
+        }
+      ],
+      "feedback": "feedback/82dc77ad7b924db6_a4.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 201.3,
+  "started_at": "2026-12-28T10:46:03+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "82dc77ad7b924db6",
+  "heldout_passed": null,
+  "heldout_pass_rate": null,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 4,
+  "max_attempts": 4,
+  "task_version": 4,
+  "task_hash": "fdc03c79a6197e19ef3ccb227bc5e3df2d54b7f4c36ca1403fd739fece0136c2",
+  "score": 0.6483333333333333,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "abc2dd471a5d82d8a0f4704b46558ad54421676c44d05eab5ad39003c6c6e69b",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "b4915d5415fe578f35c8e64304bbf3b1c1ca186be001249c532134d5c51a6d90",
+        "report_sha256": "85cf0a73a8aea1fba21362d736acd0bee46a4f1628f4f2cb5d89c1e50db23544",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/82dc77ad7b924db6/attempt_1.json.gz",
+        "replay_sha256": "2e25c8939dabf9dd097fccf6d36ca9dac1d9f081f6aa20e84742e4a4638d3a4f",
+        "truncation": "full",
+        "bytes": 162949,
+        "prev": "abc2dd471a5d82d8a0f4704b46558ad54421676c44d05eab5ad39003c6c6e69b",
+        "hash": "c0447c31a089d4ae4e43989cbd60027a8460a0463d8443f79f6783b9965f35f3"
+      },
+      {
+        "attempt": 2,
+        "controller_sha256": "0f66ae916d0ff64091f9877c492a56b5a81ebda97fd76d1dbdd1fd5725bf2b38",
+        "report_sha256": "175ce34ab53e63b42f80c44b02d41ae3ef3d792c0c65ee452e1df620f45b4653",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/82dc77ad7b924db6/attempt_2.json.gz",
+        "replay_sha256": "87b37a1a49835175f050de78c98f2287182f15bdc97fdb76145859cc2be5ffdb",
+        "truncation": "full",
+        "bytes": 163899,
+        "prev": "c0447c31a089d4ae4e43989cbd60027a8460a0463d8443f79f6783b9965f35f3",
+        "hash": "14fead04310310f8ab4beb337ed67e16fbac4dc5a89d677e0f99b3d353893de6"
+      },
+      {
+        "attempt": 3,
+        "controller_sha256": "22d254a934fec12c13e9df830d93c6434c9083eb30c103b983c4f3589c51b821",
+        "report_sha256": "ec874c6bd88d89f23efae03fd909f8cbc9b65280249c73fda0ba1d7f96776d37",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/82dc77ad7b924db6/attempt_3.json.gz",
+        "replay_sha256": "56d13dddeb3fcd22f413adfc3c46cdc0d73a0e3079bf5b8dc0a95ad473bc8e20",
+        "truncation": "full",
+        "bytes": 77133,
+        "prev": "14fead04310310f8ab4beb337ed67e16fbac4dc5a89d677e0f99b3d353893de6",
+        "hash": "478ff4c763d2dfbdcd436575b6da89cb2d224d7e3e82fd5a4dacc13d3011e59c"
+      },
+      {
+        "attempt": 4,
+        "controller_sha256": "c64efbb701414980d28d22585c180770fd96b2d995294f757cdd34cafc4c99f9",
+        "report_sha256": "674fd61c6a930712c0e05ad7c94fcaca26398f8a4d849677260eaf9341dae419",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/82dc77ad7b924db6/attempt_4.json.gz",
+        "replay_sha256": "223e12b63f9ab72b75c59e3457c4dfa24dced549b631bd4b34c1042871905371",
+        "truncation": "full",
+        "bytes": 164345,
+        "prev": "478ff4c763d2dfbdcd436575b6da89cb2d224d7e3e82fd5a4dacc13d3011e59c",
+        "hash": "7060787ed9790957276fd8447694b4481a5988128e9bf3c1c54dff8ad72fcd86"
+      }
+    ],
+    "head": "7060787ed9790957276fd8447694b4481a5988128e9bf3c1c54dff8ad72fcd86",
+    "result_sha256": "6a97b575cac00a5d2970a8e0b16a840912d8977b15d94b69b6665d69df9b531d"
+  }
+}

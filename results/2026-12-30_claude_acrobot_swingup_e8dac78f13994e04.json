@@ -1,0 +1,410 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "acrobot_swingup",
+  "solved": false,
+  "attempts_used": 4,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "timeout"
+      ],
+      "agent_seconds": 81.67,
+      "eval_seconds": 4.77,
+      "message": "seed 0: tip never stayed above 1.6 m for 1 s before t=40.00 s (highest -1.94 m, longest hold 0.00 s)",
+      "controller_code": "\"\"\"Acrobot swing-up: partial feedback linearisation pumping + LQR balance.\n\nSwing-up: the elbow is servoed to q2_des = amp * (2/pi) * atan(q1_dot), which\nadds energy to the passive shoulder. Catch: at every step the LQR is rolled out\non the nominal model (with torque limit and one step of delay); it takes over\nonly if that rollout really ends balanced.\n\"\"\"\nimport math\n\nimport numpy as np\n\nG = 9.81\nDT = 0.02\nDAMP = 0.01\nUMAX = 8.0\n\n# (amp [rad], energy offset above upright energy [J]); tried in turn if no catch\nSCHEDULE = [(1.2, 1.0), (1.0, 2.0), (1.5, 0.5), (0.8, 3.0), (1.8, 2.0)]\nSEGMENT = 7.5  # seconds per schedule entry\n\n\ndef _wrap(a):\n    return (a + math.pi) % (2.0 * math.pi) - math.pi\n\n\ndef _lqr_gain():\n    d11, d12, d22 = 8.0 / 3.0, 5.0 / 6.0, 1.0 / 3.0\n    d = np.array([[d11, d12], [d12, d22]])\n    kg = -G * np.array([[2.0, 0.5], [0.5, 0.5]])\n    di = np.linalg.inv(d)\n    a = np.zeros((4, 4))\n    a[:2, 2:] = np.eye(2)\n    a[2:, :2] = -di @ kg\n    a[2:, 2:] = -di * DAMP\n    b = np.zeros((4, 1))\n    b[2:, 0] = di[:, 1]\n    # zero-order-hold discretisation by series expansion\n    m = np.zeros((5, 5))\n    m[:4, :4] = a * DT\n    m[:4, 4:] = b * DT\n    exp, term = np.eye(5), np.eye(5)\n    for k in range(1, 20):\n        term = term @ m / k\n        exp = exp + term\n    ad, bd = exp[:4, :4], exp[:4, 4:]\n    q = np.eye(4)\n    r = np.eye(1)\n    p = q.copy()\n    for _ in range(5000):\n        k = np.linalg.solve(r + bd.T @ p @ bd, bd.T @ p @ ad)\n        pn = q + ad.T @ p @ (ad - bd @ k)\n        converged = np.abs(pn - p).max() < 1e-9 * np.abs(p).max()\n        p = pn\n        if converged:\n            break\n    return [float(v) for v in k[0]]\n\n\nK = _lqr_gain()\n\n_balancing = False\n_prev_u = 0.0\n\n\ndef reset(seed: int) -> None:\n    global _balancing, _prev_u\n    _balancing = False\n    _prev_u = 0.0\n\n\ndef _lqr(q1, q2, w1, w2):\n    u = -(K[0] * _wrap(q1 - math.pi) + K[1] * _wrap(q2) + K[2] * w1 + K[3] * w2)\n    return max(-UMAX, min(UMAX, u))\n\n\ndef _terms(q1, q2, w1, w2):\n    \"\"\"Mass matrix and bias forces (Coriolis + gravity + damping), unit masses.\"\"\"\n    c = math.cos(q2)\n    h = -0.5 * math.sin(q2)\n    s12 = math.sin(q1 + q2)\n    d11 = 5.0 / 3.0 + c + 0.0\n    d12 = 1.0 / 3.0 + 0.5 * c\n    d22 = 1.0 / 3.0\n    b1 = h * (2.0 * w1 * w2 + w2 * w2) + 1.5 * G * math.sin(q1) + 0.5 * G * s12 + DAMP * w1\n    b2 = -h * w1 * w1 + 0.5 * G * s12 + DAMP * w2\n    return d11, d12, d22, b1, b2\n\n\ndef _deriv(q1, q2, w1, w2, u):\n    d11, d12, d22, b1, b2 = _terms(q1, q2, w1, w2)\n    r1, r2 = -b1, u - b2\n    det = d11 * d22 - d12 * d12\n    return w1, w2, (d22 * r1 - d12 * r2) / det, (d11 * r2 - d12 * r1) / det\n\n\ndef _step(s, u):\n    k1 = _deriv(*s, u)\n    k2 = _deriv(*[x + 0.5 * DT * k for x, k in zip(s, k1)], u)\n    k3 = _deriv(*[x + 0.5 * DT * k for x, k in zip(s, k2)], u)\n    k4 = _deriv(*[x + DT * k for x, k in zip(s, k3)], u)\n    return [x + DT / 6.0 * (a + 2 * b + 2 * c + d)\n            for x, a, b, c, d in zip(s, k1, k2, k3, k4)]\n\n\ndef _catchable(s, prev_u):\n    \"\"\"True if the LQR, started now, balances the nominal model.\"\"\"\n    # cheap rejection far from the top\n    if -math.cos(s[0]) - math.cos(s[0] + s[1]) < 1.4:\n        return False\n    for i in range(125):  # 2.5 s\n        u = _lqr(*s)\n        s = _step(s, prev_u)\n        prev_u = u\n        if abs(s[2]) > 15.0 or abs(s[3]) > 25.0:\n            return False\n        z = -math.cos(s[0]) - math.cos(s[0] + s[1])\n        if z < (1.6 if i > 60 else 0.8):\n            return False\n    return abs(_wrap(s[0] - math.pi)) < 0.15 and abs(_wrap(s[1])) < 0.3\n\n\ndef _swing(q1, q2, w1, w2, t):\n    amp, offset = SCHEDULE[int(t / SEGMENT) % len(SCHEDULE)]\n    d11, d12, d22, b1, b2 = _terms(q1, q2, w1, w2)\n    # total energy; upright at rest is 2*G\n    energy = (0.5 * (d11 * w1 * w1 + 2 * d12 * w1 * w2 + d22 * w2 * w2)\n              - 1.5 * G * math.cos(q1) - 0.5 * G * math.cos(q1 + q2))\n    # pump below the target energy, brake above it\n    scale = max(-1.0, min(1.0, 0.4 * (2.0 * G + offset - energy)))\n    q2_des = amp * scale * (2.0 / math.pi) * math.atan(w1)\n    # small kick to leave the hanging equilibrium\n    if t < 0.4:\n        q2_des = 0.6\n    accel = 25.0 * (q2_des - _wrap(q2)) - 7.0 * w2\n    u = (d22 - d12 * d12 / d11) * accel + b2 - d12 / d11 * b1\n    return max(-UMAX, min(UMAX, u))\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    global _balancing, _prev_u\n    q1, q2 = obs[\"q\"]\n    w1, w2 = obs[\"qd\"]\n    s = [q1, q2, w1, w2]\n\n    if _balancing:\n        # give up and pump again if the arm has clearly fallen\n        if -math.cos(q1) - math.cos(q1 + q2) < 1.0:\n            _balancing = False\n    elif _catchable(s, _prev_u):\n        _balancing = True\n\n    u = _lqr(*s) if _balancing else _swing(q1, q2, w1, w2, t)\n    _prev_u = u\n    return [float(u)]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,154 @@\n+\"\"\"Acrobot swing-up: partial feedback linearisation pumping + LQR balance.\n+\n+Swing-up: the elbow is servoed to q2_des = amp * (2/pi) * atan(q1_dot), which\n+adds energy to the passive shoulder. Catch: at every step the LQR is rolled out\n+on the nominal model (with torque limit and one step of delay); it takes over\n+only if that rollout really ends balanced.\n+\"\"\"\n+import math\n+\n+import numpy as np\n+\n+G = 9.81\n+DT = 0.02\n+DAMP = 0.01\n+UMAX = 8.0\n+\n+# (amp [rad], energy offset above upright energy [J]); tried in turn if no catch\n+SCHEDULE = [(1.2, 1.0), (1.0, 2.0), (1.5, 0.5), (0.8, 3.0), (1.8, 2.0)]\n+SEGMENT = 7.5  # seconds per schedule entry\n+\n+\n+def _wrap(a):\n+    return (a + math.pi) % (2.0 * math.pi) - math.pi\n+\n+\n+def _lqr_gain():\n+    d11, d12, d22 = 8.0 / 3.0, 5.0 / 6.0, 1.0 / 3.0\n+    d = np.array([[d11, d12], [d12, d22]])\n+    kg = -G * np.array([[2.0, 0.5], [0.5, 0.5]])\n+    di = np.linalg.inv(d)\n+    a = np.zeros((4, 4))\n+    a[:2, 2:] = np.eye(2)\n+    a[2:, :2] = -di @ kg\n+    a[2:, 2:] = -di * DAMP\n+    b = np.zeros((4, 1))\n+    b[2:, 0] = di[:, 1]\n+    # zero-order-hold discretisation by series expansion\n+    m = np.zeros((5, 5))\n+    m[:4, :4] = a * DT\n+    m[:4, 4:] = b * DT\n+    exp, term = np.eye(5), np.eye(5)\n+    for k in range(1, 20):\n+        term = term @ m / k\n+        exp = exp + term\n+    ad, bd = exp[:4, :4], exp[:4, 4:]\n+    q = np.eye(4)\n+    r = np.eye(1)\n+    p = q.copy()\n+    for _ in range(5000):\n+        k = np.linalg.solve(r + bd.T @ p @ bd, bd.T @ p @ ad)\n+        pn = q + ad.T @ p @ (ad - bd @ k)\n+        converged = np.abs(pn - p).max() < 1e-9 * np.abs(p).max()\n+        p = pn\n+        if converged:\n+            break\n+    return [float(v) for v in k[0]]\n+\n+\n+K = _lqr_gain()\n+\n+_balancing = False\n+_prev_u = 0.0\n+\n+\n+def reset(seed: int) -> None:\n+    global _balancing, _prev_u\n+    _balancing = False\n+    _prev_u = 0.0\n+\n+\n+def _lqr(q1, q2, w1, w2):\n+    u = -(K[0] * _wrap(q1 - math.pi) + K[1] * _wrap(q2) + K[2] * w1 + K[3] * w2)\n+    return max(-UMAX, min(UMAX, u))\n+\n+\n+def _terms(q1, q2, w1, w2):\n+    \"\"\"Mass matrix and bias forces (Coriolis + gravity + damping), unit masses.\"\"\"\n+    c = math.cos(q2)\n+    h = -0.5 * math.sin(q2)\n+    s12 = math.sin(q1 + q2)\n+    d11 = 5.0 / 3.0 + c + 0.0\n+    d12 = 1.0 / 3.0 + 0.5 * c\n+    d22 = 1.0 / 3.0\n+    b1 = h * (2.0 * w1 * w2 + w2 * w2) + 1.5 * G * math.sin(q1) + 0.5 * G * s12 + DAMP * w1\n+    b2 = -h * w1 * w1 + 0.5 * G * s12 + DAMP * w2\n+    return d11, d12, d22, b1, b2\n+\n+\n+def _deriv(q1, q2, w1, w2, u):\n+    d11, d12, d22, b1, b2 = _terms(q1, q2, w1, w2)\n+    r1, r2 = -b1, u - b2\n+    det = d11 * d22 - d12 * d12\n+    return w1, w2, (d22 * r1 - d12 * r2) / det, (d11 * r2 - d12 * r1) / det\n+\n+\n+def _step(s, u):\n+    k1 = _deriv(*s, u)\n+    k2 = _deriv(*[x + 0.5 * DT * k for x, k in zip(s, k1)], u)\n+    k3 = _deriv(*[x + 0.5 * DT * k for x, k in zip(s, k2)], u)\n+    k4 = _deriv(*[x + DT * k for x, k in zip(s, k3)], u)\n+    return [x + DT / 6.0 * (a + 2 * b + 2 * c + d)\n+            for x, a, b, c, d in zip(s, k1, k2, k3, k4)]\n+\n+\n+def _catchable(s, prev_u):\n+    \"\"\"True if the LQR, started now, balances the nominal model.\"\"\"\n+    # cheap rejection far from the top\n+    if -math.cos(s[0]) - math.cos(s[0] + s[1]) < 1.4:\n+        return False\n+    for i in range(125):  # 2.5 s\n+        u = _lqr(*s)\n+        s = _step(s, prev_u)\n+        prev_u = u\n+        if abs(s[2]) > 15.0 or abs(s[3]) > 25.0:\n+            return False\n+        z = -math.cos(s[0]) - math.cos(s[0] + s[1])\n+        if z < (1.6 if i > 60 else 0.8):\n+            return False\n+    return abs(_wrap(s[0] - math.pi)) < 0.15 and abs(_wrap(s[1])) < 0.3\n+\n+\n+def _swing(q1, q2, w1, w2, t):\n+    amp, offset = SCHEDULE[int(t / SEGMENT) % len(SCHEDULE)]\n+    d11, d12, d22, b1, b2 = _terms(q1, q2, w1, w2)\n+    # total energy; upright at rest is 2*G\n+    energy = (0.5 * (d11 * w1 * w1 + 2 * d12 * w1 * w2 + d22 * w2 * w2)\n+              - 1.5 * G * math.cos(q1) - 0.5 * G * math.cos(q1 + q2))\n+    # pump below the target energy, brake above it\n+    scale = max(-1.0, min(1.0, 0.4 * (2.0 * G + offset - energy)))\n+    q2_des = amp * scale * (2.0 / math.pi) * math.atan(w1)\n+    # small kick to leave the hanging equilibrium\n+    if t < 0.4:\n+        q2_des = 0.6\n+    accel = 25.0 * (q2_des - _wrap(q2)) - 7.0 * w2\n+    u = (d22 - d12 * d12 / d11) * accel + b2 - d12 / d11 * b1\n+    return max(-UMAX, min(UMAX, u))\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 1\n+    global _balancing, _prev_u\n+    q1, q2 = obs[\"q\"]\n+    w1, w2 = obs[\"qd\"]\n+    s = [q1, q2, w1, w2]\n+\n+    if _balancing:\n+        # give up and pump again if the arm has clearly fallen\n+        if -math.cos(q1) - math.cos(q1 + q2) < 1.0:\n+            _balancing = False\n+    elif _catchable(s, _prev_u):\n+        _balancing = True\n+\n+    u = _lqr(*s) if _balancing else _swing(q1, q2, w1, w2, t)\n+    _prev_u = u\n+    return [float(u)]\n",
+      "input_tokens": 169509,
+      "output_tokens": 12991,
+      "cost_usd": 0.23322189999999998,
+      "clip": "clips/e8dac78f13994e04_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 6000,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.12460692644467507,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "0 of 3 seeds passed; 3 seeds failed because ran out of time before reaching the goal.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "timeout",
+          "sim_time": 40.0
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "timeout",
+          "sim_time": 40.0
+        },
+        {
+          "seed": 2,
+          "passed": false,
+          "failure_reason": "timeout",
+          "sim_time": 40.0
+        }
+      ],
+      "feedback": "feedback/e8dac78f13994e04_a1.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "passed": false,
+      "failure_reasons": [
+        "timeout"
+      ],
+      "agent_seconds": 56.97,
+      "eval_seconds": 4.65,
+      "message": "seed 0: tip never stayed above 1.6 m for 1 s before t=40.00 s (highest -1.57 m, longest hold 0.00 s)",
+      "controller_code": "\"\"\"Acrobot swing-up: partial feedback linearisation pumping + LQR balance.\n\nSwing-up: the elbow is servoed to q2_des = amp * tanh(q1_dot / W_SOFT), which\nadds energy to the passive shoulder. Catch: at every step the LQR is rolled out\non the nominal model (with torque limit and one step of delay); it takes over\nonly if that rollout really ends balanced.\n\"\"\"\nimport math\n\nimport numpy as np\n\nG = 9.81\nDT = 0.02\nDAMP = 0.01\nUMAX = 8.0\n\n# (amp [rad], energy offset above upright energy [J]); tried in turn if no catch\nSCHEDULE = [(1.0, 1.0), (1.0, 1.8), (0.8, 0.6), (1.2, 1.4), (1.0, 2.5),\n            (0.7, 1.2), (1.4, 0.8), (0.9, 3.2)]\nSEGMENT = 4.5  # seconds per schedule entry\nW_SOFT = 0.15  # shoulder speed [rad/s] scale at which the elbow swing saturates\nKP, KD = 100.0, 18.0  # elbow servo: stiff, so it lags the shoulder only slightly\n\n\ndef _wrap(a):\n    return (a + math.pi) % (2.0 * math.pi) - math.pi\n\n\ndef _lqr_gain():\n    d11, d12, d22 = 8.0 / 3.0, 5.0 / 6.0, 1.0 / 3.0\n    d = np.array([[d11, d12], [d12, d22]])\n    kg = -G * np.array([[2.0, 0.5], [0.5, 0.5]])\n    di = np.linalg.inv(d)\n    a = np.zeros((4, 4))\n    a[:2, 2:] = np.eye(2)\n    a[2:, :2] = -di @ kg\n    a[2:, 2:] = -di * DAMP\n    b = np.zeros((4, 1))\n    b[2:, 0] = di[:, 1]\n    # zero-order-hold discretisation by series expansion\n    m = np.zeros((5, 5))\n    m[:4, :4] = a * DT\n    m[:4, 4:] = b * DT\n    exp, term = np.eye(5), np.eye(5)\n    for k in range(1, 20):\n        term = term @ m / k\n        exp = exp + term\n    ad, bd = exp[:4, :4], exp[:4, 4:]\n    q = np.eye(4)\n    r = np.eye(1)\n    p = q.copy()\n    for _ in range(5000):\n        k = np.linalg.solve(r + bd.T @ p @ bd, bd.T @ p @ ad)\n        pn = q + ad.T @ p @ (ad - bd @ k)\n        converged = np.abs(pn - p).max() < 1e-9 * np.abs(p).max()\n        p = pn\n        if converged:\n            break\n    return [float(v) for v in k[0]]\n\n\nK = _lqr_gain()\n\n_balancing = False\n_prev_u = 0.0\n\n\ndef reset(seed: int) -> None:\n    global _balancing, _prev_u\n    _balancing = False\n    _prev_u = 0.0\n\n\ndef _lqr(q1, q2, w1, w2):\n    u = -(K[0] * _wrap(q1 - math.pi) + K[1] * _wrap(q2) + K[2] * w1 + K[3] * w2)\n    return max(-UMAX, min(UMAX, u))\n\n\ndef _terms(q1, q2, w1, w2):\n    \"\"\"Mass matrix and bias forces (Coriolis + gravity + damping), unit masses.\"\"\"\n    c = math.cos(q2)\n    h = -0.5 * math.sin(q2)\n    s12 = math.sin(q1 + q2)\n    d11 = 5.0 / 3.0 + c + 0.0\n    d12 = 1.0 / 3.0 + 0.5 * c\n    d22 = 1.0 / 3.0\n    b1 = h * (2.0 * w1 * w2 + w2 * w2) + 1.5 * G * math.sin(q1) + 0.5 * G * s12 + DAMP * w1\n    b2 = -h * w1 * w1 + 0.5 * G * s12 + DAMP * w2\n    return d11, d12, d22, b1, b2\n\n\ndef _deriv(q1, q2, w1, w2, u):\n    d11, d12, d22, b1, b2 = _terms(q1, q2, w1, w2)\n    r1, r2 = -b1, u - b2\n    det = d11 * d22 - d12 * d12\n    return w1, w2, (d22 * r1 - d12 * r2) / det, (d11 * r2 - d12 * r1) / det\n\n\ndef _step(s, u):\n    k1 = _deriv(*s, u)\n    k2 = _deriv(*[x + 0.5 * DT * k for x, k in zip(s, k1)], u)\n    k3 = _deriv(*[x + 0.5 * DT * k for x, k in zip(s, k2)], u)\n    k4 = _deriv(*[x + DT * k for x, k in zip(s, k3)], u)\n    return [x + DT / 6.0 * (a + 2 * b + 2 * c + d)\n            for x, a, b, c, d in zip(s, k1, k2, k3, k4)]\n\n\ndef _catchable(s, prev_u):\n    \"\"\"True if the LQR, started now, balances the nominal model.\"\"\"\n    # cheap rejection far from the top\n    if -math.cos(s[0]) - math.cos(s[0] + s[1]) < 1.4:\n        return False\n    for i in range(125):  # 2.5 s\n        u = _lqr(*s)\n        s = _step(s, prev_u)\n        prev_u = u\n        if abs(s[2]) > 15.0 or abs(s[3]) > 25.0:\n            return False\n        z = -math.cos(s[0]) - math.cos(s[0] + s[1])\n        if z < (1.6 if i > 60 else 0.8):\n            return False\n    return abs(_wrap(s[0] - math.pi)) < 0.15 and abs(_wrap(s[1])) < 0.3\n\n\ndef _swing(q1, q2, w1, w2, t):\n    amp, offset = SCHEDULE[int(t / SEGMENT) % len(SCHEDULE)]\n    d11, d12, d22, b1, b2 = _terms(q1, q2, w1, w2)\n    # total energy; upright at rest is 2*G\n    energy = (0.5 * (d11 * w1 * w1 + 2 * d12 * w1 * w2 + d22 * w2 * w2)\n              - 1.5 * G * math.cos(q1) - 0.5 * G * math.cos(q1 + q2))\n    # pump below the target energy, brake above it\n    scale = max(-1.0, min(1.0, 0.4 * (2.0 * G + offset - energy)))\n    q2_des = amp * scale * math.tanh(w1 / W_SOFT)\n    # small kick to leave the hanging equilibrium\n    if t < 0.4:\n        q2_des = 0.6\n    accel = KP * (q2_des - _wrap(q2)) - KD * w2\n    u = (d22 - d12 * d12 / d11) * accel + b2 - d12 / d11 * b1\n    return max(-UMAX, min(UMAX, u))\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    global _balancing, _prev_u\n    q1, q2 = obs[\"q\"]\n    w1, w2 = obs[\"qd\"]\n    s = [q1, q2, w1, w2]\n\n    if _balancing:\n        # give up and pump again if the arm has clearly fallen\n        if -math.cos(q1) - math.cos(q1 + q2) < 1.0:\n            _balancing = False\n    elif _catchable(s, _prev_u):\n        _balancing = True\n\n    u = _lqr(*s) if _balancing else _swing(q1, q2, w1, w2, t)\n    _prev_u = u\n    return [float(u)]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,6 +1,6 @@\n \"\"\"Acrobot swing-up: partial feedback linearisation pumping + LQR balance.\n \n-Swing-up: the elbow is servoed to q2_des = amp * (2/pi) * atan(q1_dot), which\n+Swing-up: the elbow is servoed to q2_des = amp * tanh(q1_dot / W_SOFT), which\n adds energy to the passive shoulder. Catch: at every step the LQR is rolled out\n on the nominal model (with torque limit and one step of delay); it takes over\n only if that rollout really ends balanced.\n@@ -15,8 +15,11 @@\n UMAX = 8.0\n \n # (amp [rad], energy offset above upright energy [J]); tried in turn if no catch\n-SCHEDULE = [(1.2, 1.0), (1.0, 2.0), (1.5, 0.5), (0.8, 3.0), (1.8, 2.0)]\n-SEGMENT = 7.5  # seconds per schedule entry\n+SCHEDULE = [(1.0, 1.0), (1.0, 1.8), (0.8, 0.6), (1.2, 1.4), (1.0, 2.5),\n+            (0.7, 1.2), (1.4, 0.8), (0.9, 3.2)]\n+SEGMENT = 4.5  # seconds per schedule entry\n+W_SOFT = 0.15  # shoulder speed [rad/s] scale at which the elbow swing saturates\n+KP, KD = 100.0, 18.0  # elbow servo: stiff, so it lags the shoulder only slightly\n \n \n def _wrap(a):\n@@ -127,11 +130,11 @@\n               - 1.5 * G * math.cos(q1) - 0.5 * G * math.cos(q1 + q2))\n     # pump below the target energy, brake above it\n     scale = max(-1.0, min(1.0, 0.4 * (2.0 * G + offset - energy)))\n-    q2_des = amp * scale * (2.0 / math.pi) * math.atan(w1)\n+    q2_des = amp * scale * math.tanh(w1 / W_SOFT)\n     # small kick to leave the hanging equilibrium\n     if t < 0.4:\n         q2_des = 0.6\n-    accel = 25.0 * (q2_des - _wrap(q2)) - 7.0 * w2\n+    accel = KP * (q2_des - _wrap(q2)) - KD * w2\n     u = (d22 - d12 * d12 / d11) * accel + b2 - d12 / d11 * b1\n     return max(-UMAX, min(UMAX, u))\n \n",
+      "input_tokens": 253614,
+      "output_tokens": 8083,
+      "cost_usd": 0.20284820000000003,
+      "clip": "clips/e8dac78f13994e04_a2.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 5984,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.357842614879315,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "1 of 3 seeds passed; 2 seeds failed because ran out of time before reaching the goal. The actuators sat at their limit for most steps, so the controller may be saturating. Progress: 1/3 seeds pass now, up from 0/3.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "timeout",
+          "sim_time": 40.0
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "timeout",
+          "sim_time": 40.0
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 39.68
+        }
+      ],
+      "feedback": "feedback/e8dac78f13994e04_a2.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 3,
+      "passed": false,
+      "failure_reasons": [
+        "timeout"
+      ],
+      "agent_seconds": 37.54,
+      "eval_seconds": 4.78,
+      "message": "seed 0: tip never stayed above 1.6 m for 1 s before t=40.00 s (highest 1.86 m, longest hold 0.64 s)",
+      "controller_code": "\"\"\"Acrobot swing-up: partial feedback linearisation pumping + LQR balance.\n\nSwing-up: the elbow is servoed to q2_des = amp * tanh(p1 / P_SOFT), where p1 is\nthe shoulder momentum, which adds energy to the passive shoulder. Catch: at every step the LQR is rolled out\non the nominal model (with torque limit and one step of delay); it takes over\nonly if that rollout really ends balanced.\n\"\"\"\nimport math\n\nimport numpy as np\n\nG = 9.81\nDT = 0.02\nDAMP = 0.01\nUMAX = 8.0\n\n# (amp [rad], energy offset above upright energy [J]); tried in turn if no catch\nSCHEDULE = [(1.0, 1.0), (1.0, 1.8), (0.8, 0.6), (1.2, 1.4), (1.0, 2.5),\n            (0.7, 1.2), (1.4, 0.8), (0.9, 3.2)]\nSEGMENT = 4.5  # seconds per schedule entry\nP_SOFT = 0.4  # shoulder momentum scale at which the elbow swing saturates\nKP, KD = 100.0, 18.0  # elbow servo: stiff, so it lags the shoulder only slightly\n\n\ndef _wrap(a):\n    return (a + math.pi) % (2.0 * math.pi) - math.pi\n\n\ndef _lqr_gain():\n    d11, d12, d22 = 8.0 / 3.0, 5.0 / 6.0, 1.0 / 3.0\n    d = np.array([[d11, d12], [d12, d22]])\n    kg = -G * np.array([[2.0, 0.5], [0.5, 0.5]])\n    di = np.linalg.inv(d)\n    a = np.zeros((4, 4))\n    a[:2, 2:] = np.eye(2)\n    a[2:, :2] = -di @ kg\n    a[2:, 2:] = -di * DAMP\n    b = np.zeros((4, 1))\n    b[2:, 0] = di[:, 1]\n    # zero-order-hold discretisation by series expansion\n    m = np.zeros((5, 5))\n    m[:4, :4] = a * DT\n    m[:4, 4:] = b * DT\n    exp, term = np.eye(5), np.eye(5)\n    for k in range(1, 20):\n        term = term @ m / k\n        exp = exp + term\n    ad, bd = exp[:4, :4], exp[:4, 4:]\n    q = np.eye(4)\n    r = np.eye(1)\n    p = q.copy()\n    for _ in range(5000):\n        k = np.linalg.solve(r + bd.T @ p @ bd, bd.T @ p @ ad)\n        pn = q + ad.T @ p @ (ad - bd @ k)\n        converged = np.abs(pn - p).max() < 1e-9 * np.abs(p).max()\n        p = pn\n        if converged:\n            break\n    return [float(v) for v in k[0]]\n\n\nK = _lqr_gain()\n\n_balancing = False\n_prev_u = 0.0\n\n\ndef reset(seed: int) -> None:\n    global _balancing, _prev_u\n    _balancing = False\n    _prev_u = 0.0\n\n\ndef _lqr(q1, q2, w1, w2):\n    u = -(K[0] * _wrap(q1 - math.pi) + K[1] * _wrap(q2) + K[2] * w1 + K[3] * w2)\n    return max(-UMAX, min(UMAX, u))\n\n\ndef _terms(q1, q2, w1, w2):\n    \"\"\"Mass matrix and bias forces (Coriolis + gravity + damping), unit masses.\"\"\"\n    c = math.cos(q2)\n    h = -0.5 * math.sin(q2)\n    s12 = math.sin(q1 + q2)\n    d11 = 5.0 / 3.0 + c + 0.0\n    d12 = 1.0 / 3.0 + 0.5 * c\n    d22 = 1.0 / 3.0\n    b1 = h * (2.0 * w1 * w2 + w2 * w2) + 1.5 * G * math.sin(q1) + 0.5 * G * s12 + DAMP * w1\n    b2 = -h * w1 * w1 + 0.5 * G * s12 + DAMP * w2\n    return d11, d12, d22, b1, b2\n\n\ndef _deriv(q1, q2, w1, w2, u):\n    d11, d12, d22, b1, b2 = _terms(q1, q2, w1, w2)\n    r1, r2 = -b1, u - b2\n    det = d11 * d22 - d12 * d12\n    return w1, w2, (d22 * r1 - d12 * r2) / det, (d11 * r2 - d12 * r1) / det\n\n\ndef _step(s, u):\n    k1 = _deriv(*s, u)\n    k2 = _deriv(*[x + 0.5 * DT * k for x, k in zip(s, k1)], u)\n    k3 = _deriv(*[x + 0.5 * DT * k for x, k in zip(s, k2)], u)\n    k4 = _deriv(*[x + DT * k for x, k in zip(s, k3)], u)\n    return [x + DT / 6.0 * (a + 2 * b + 2 * c + d)\n            for x, a, b, c, d in zip(s, k1, k2, k3, k4)]\n\n\ndef _catchable(s, prev_u):\n    \"\"\"True if the LQR, started now, balances the nominal model.\"\"\"\n    # cheap rejection far from the top\n    if -math.cos(s[0]) - math.cos(s[0] + s[1]) < 1.4:\n        return False\n    for i in range(125):  # 2.5 s\n        u = _lqr(*s)\n        s = _step(s, prev_u)\n        prev_u = u\n        if abs(s[2]) > 15.0 or abs(s[3]) > 25.0:\n            return False\n        z = -math.cos(s[0]) - math.cos(s[0] + s[1])\n        if z < (1.6 if i > 60 else 0.8):\n            return False\n    return abs(_wrap(s[0] - math.pi)) < 0.15 and abs(_wrap(s[1])) < 0.3\n\n\ndef _swing(q1, q2, w1, w2, t):\n    amp, offset = SCHEDULE[int(t / SEGMENT) % len(SCHEDULE)]\n    d11, d12, d22, b1, b2 = _terms(q1, q2, w1, w2)\n    # total energy; upright at rest is 2*G\n    energy = (0.5 * (d11 * w1 * w1 + 2 * d12 * w1 * w2 + d22 * w2 * w2)\n              - 1.5 * G * math.cos(q1) - 0.5 * G * math.cos(q1 + q2))\n    # pump below the target energy, brake above it\n    scale = max(-1.0, min(1.0, 0.4 * (2.0 * G + offset - energy)))\n    # Phase from the shoulder momentum, not its speed: elbow motion drives w1\n    # directly (which made the servo chatter), but elbow torque only reaches\n    # the momentum through gravity.\n    p1 = d11 * w1 + d12 * w2\n    q2_des = amp * scale * math.tanh(p1 / P_SOFT)\n    # small kick to leave the hanging equilibrium\n    if t < 0.4:\n        q2_des = 0.6\n    accel = KP * (q2_des - _wrap(q2)) - KD * w2\n    u = (d22 - d12 * d12 / d11) * accel + b2 - d12 / d11 * b1\n    return max(-UMAX, min(UMAX, u))\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    global _balancing, _prev_u\n    q1, q2 = obs[\"q\"]\n    w1, w2 = obs[\"qd\"]\n    s = [q1, q2, w1, w2]\n\n    if _balancing:\n        # give up and pump again if the arm has clearly fallen\n        if -math.cos(q1) - math.cos(q1 + q2) < 1.0:\n            _balancing = False\n    elif _catchable(s, _prev_u):\n        _balancing = True\n\n    u = _lqr(*s) if _balancing else _swing(q1, q2, w1, w2, t)\n    _prev_u = u\n    return [float(u)]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,7 +1,7 @@\n \"\"\"Acrobot swing-up: partial feedback linearisation pumping + LQR balance.\n \n-Swing-up: the elbow is servoed to q2_des = amp * tanh(q1_dot / W_SOFT), which\n-adds energy to the passive shoulder. Catch: at every step the LQR is rolled out\n+Swing-up: the elbow is servoed to q2_des = amp * tanh(p1 / P_SOFT), where p1 is\n+the shoulder momentum, which adds energy to the passive shoulder. Catch: at every step the LQR is rolled out\n on the nominal model (with torque limit and one step of delay); it takes over\n only if that rollout really ends balanced.\n \"\"\"\n@@ -18,7 +18,7 @@\n SCHEDULE = [(1.0, 1.0), (1.0, 1.8), (0.8, 0.6), (1.2, 1.4), (1.0, 2.5),\n             (0.7, 1.2), (1.4, 0.8), (0.9, 3.2)]\n SEGMENT = 4.5  # seconds per schedule entry\n-W_SOFT = 0.15  # shoulder speed [rad/s] scale at which the elbow swing saturates\n+P_SOFT = 0.4  # shoulder momentum scale at which the elbow swing saturates\n KP, KD = 100.0, 18.0  # elbow servo: stiff, so it lags the shoulder only slightly\n \n \n@@ -130,7 +130,11 @@\n               - 1.5 * G * math.cos(q1) - 0.5 * G * math.cos(q1 + q2))\n     # pump below the target energy, brake above it\n     scale = max(-1.0, min(1.0, 0.4 * (2.0 * G + offset - energy)))\n-    q2_des = amp * scale * math.tanh(w1 / W_SOFT)\n+    # Phase from the shoulder momentum, not its speed: elbow motion drives w1\n+    # directly (which made the servo chatter), but elbow torque only reaches\n+    # the momentum through gravity.\n+    p1 = d11 * w1 + d12 * w2\n+    q2_des = amp * scale * math.tanh(p1 / P_SOFT)\n     # small kick to leave the hanging equilibrium\n     if t < 0.4:\n         q2_des = 0.6\n",
+      "input_tokens": 187636,
+      "output_tokens": 5246,
+      "cost_usd": 0.1661061,
+      "clip": "clips/e8dac78f13994e04_a3.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 5554,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.7677731810116271,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "1 of 3 seeds passed; 2 seeds failed because ran out of time before reaching the goal. Still 1/3 seeds passing, same as before. Partial credit rose from 0.36 to 0.77.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "timeout",
+          "sim_time": 40.0
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 31.08
+        },
+        {
+          "seed": 2,
+          "passed": false,
+          "failure_reason": "timeout",
+          "sim_time": 40.0
+        }
+      ],
+      "feedback": "feedback/e8dac78f13994e04_a3.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 4,
+      "passed": false,
+      "failure_reasons": [
+        "anti_cheat"
+      ],
+      "agent_seconds": 66.87,
+      "eval_seconds": 5.48,
+      "message": "seed 0: anti-cheat flagged timing_side_channel (line 193): wall-clock/timing call time.perf_counter() is not allowed (use control arg t)",
+      "controller_code": "\"\"\"Acrobot swing-up: energy pumping, then sampling MPC, then LQR balance.\n\n1. Pump: the elbow is servoed to q2_des = amp * tanh(p1 / P_SOFT), where p1 is\n   the shoulder momentum, which adds energy to the passive shoulder.\n2. Steer: once the arm has enough energy, a cross-entropy-method MPC searches\n   torque sequences on the nominal model for one that brings the arm to the top.\n3. Catch: the LQR is rolled out on the nominal model and takes over only if\n   that rollout really ends balanced.\n\"\"\"\nimport math\nimport time\n\nimport numpy as np\n\nG = 9.81\nDT = 0.02\nDAMP = 0.01\nUMAX = 8.0\n\nP_SOFT = 0.4  # shoulder momentum scale at which the elbow swing saturates\nKP, KD = 100.0, 18.0  # elbow servo: stiff, so it lags the shoulder only slightly\n\nMPC_ENERGY = 8.0  # [J] hand over from pumping to MPC (upright at rest is 2*G)\nH = 0.05          # MPC integration step [s]\nSTEPS = 30        # MPC horizon: 1.5 s\nSAMPLES = 400\nITERS = 2\nELITES = 30\nKNOT = 4          # MPC steps between noise knots (0.2 s)\nBUDGET = 40.0     # [s] total planning time before the sample count is cut\n\n\ndef _wrap(a):\n    return (a + math.pi) % (2.0 * math.pi) - math.pi\n\n\ndef _lqr_gain():\n    d11, d12, d22 = 8.0 / 3.0, 5.0 / 6.0, 1.0 / 3.0\n    d = np.array([[d11, d12], [d12, d22]])\n    kg = -G * np.array([[2.0, 0.5], [0.5, 0.5]])\n    di = np.linalg.inv(d)\n    a = np.zeros((4, 4))\n    a[:2, 2:] = np.eye(2)\n    a[2:, :2] = -di @ kg\n    a[2:, 2:] = -di * DAMP\n    b = np.zeros((4, 1))\n    b[2:, 0] = di[:, 1]\n    # zero-order-hold discretisation by series expansion\n    m = np.zeros((5, 5))\n    m[:4, :4] = a * DT\n    m[:4, 4:] = b * DT\n    exp, term = np.eye(5), np.eye(5)\n    for k in range(1, 20):\n        term = term @ m / k\n        exp = exp + term\n    ad, bd = exp[:4, :4], exp[:4, 4:]\n    q = np.eye(4)\n    r = np.eye(1)\n    p = q.copy()\n    for _ in range(5000):\n        k = np.linalg.solve(r + bd.T @ p @ bd, bd.T @ p @ ad)\n        pn = q + ad.T @ p @ (ad - bd @ k)\n        converged = np.abs(pn - p).max() < 1e-9 * np.abs(p).max()\n        p = pn\n        if converged:\n            break\n    return [float(v) for v in k[0]], p\n\n\nK, P = _lqr_gain()\n\n# linear interpolation from noise knots to MPC steps\n_NKNOTS = (STEPS - 1) // KNOT + 2\n_BASIS = np.array([[max(0.0, 1.0 - abs(i / KNOT - j)) for j in range(_NKNOTS)]\n                   for i in range(STEPS)])\n_GRID = np.arange(STEPS) * H\n\n_balancing = False\n_planning = False\n_prev_u = 0.0\n_plan = np.zeros(STEPS)\n_spent = 0.0\n_rng = np.random.default_rng(0)\n\n\ndef reset(seed: int) -> None:\n    global _balancing, _planning, _prev_u, _plan, _spent, _rng\n    _balancing = False\n    _planning = False\n    _prev_u = 0.0\n    _plan = np.zeros(STEPS)\n    _spent = 0.0\n    _rng = np.random.default_rng(seed)\n\n\ndef _lqr(q1, q2, w1, w2):\n    u = -(K[0] * _wrap(q1 - math.pi) + K[1] * _wrap(q2) + K[2] * w1 + K[3] * w2)\n    return max(-UMAX, min(UMAX, u))\n\n\ndef _terms(q1, q2, w1, w2):\n    \"\"\"Mass matrix and bias forces (Coriolis + gravity + damping), unit masses.\"\"\"\n    c = math.cos(q2)\n    h = -0.5 * math.sin(q2)\n    s12 = math.sin(q1 + q2)\n    d11 = 5.0 / 3.0 + c\n    d12 = 1.0 / 3.0 + 0.5 * c\n    d22 = 1.0 / 3.0\n    b1 = h * (2.0 * w1 * w2 + w2 * w2) + 1.5 * G * math.sin(q1) + 0.5 * G * s12 + DAMP * w1\n    b2 = -h * w1 * w1 + 0.5 * G * s12 + DAMP * w2\n    return d11, d12, d22, b1, b2\n\n\ndef _deriv(q1, q2, w1, w2, u):\n    d11, d12, d22, b1, b2 = _terms(q1, q2, w1, w2)\n    r1, r2 = -b1, u - b2\n    det = d11 * d22 - d12 * d12\n    return w1, w2, (d22 * r1 - d12 * r2) / det, (d11 * r2 - d12 * r1) / det\n\n\ndef _step(s, u, dt=DT):\n    k1 = _deriv(*s, u)\n    k2 = _deriv(*[x + 0.5 * dt * k for x, k in zip(s, k1)], u)\n    k3 = _deriv(*[x + 0.5 * dt * k for x, k in zip(s, k2)], u)\n    k4 = _deriv(*[x + dt * k for x, k in zip(s, k3)], u)\n    return [x + dt / 6.0 * (a + 2 * b + 2 * c + d)\n            for x, a, b, c, d in zip(s, k1, k2, k3, k4)]\n\n\ndef _catchable(s, prev_u):\n    \"\"\"True if the LQR, started now, balances the nominal model.\"\"\"\n    # cheap rejection far from the top\n    if -math.cos(s[0]) - math.cos(s[0] + s[1]) < 1.4:\n        return False\n    for i in range(125):  # 2.5 s\n        u = _lqr(*s)\n        s = _step(s, prev_u)\n        prev_u = u\n        if abs(s[2]) > 15.0 or abs(s[3]) > 25.0:\n            return False\n        z = -math.cos(s[0]) - math.cos(s[0] + s[1])\n        if z < (1.6 if i > 60 else 0.8):\n            return False\n    return abs(_wrap(s[0] - math.pi)) < 0.15 and abs(_wrap(s[1])) < 0.3\n\n\ndef _accel(q1, q2, w1, w2, u):\n    \"\"\"Vectorised joint accelerations.\"\"\"\n    c = np.cos(q2)\n    h = -0.5 * np.sin(q2)\n    g12 = 0.5 * G * np.sin(q1 + q2)\n    d11 = 5.0 / 3.0 + c\n    d12 = 1.0 / 3.0 + 0.5 * c\n    r1 = -(h * w2 * (2.0 * w1 + w2) + 1.5 * G * np.sin(q1) + g12 + DAMP * w1)\n    r2 = u + h * w1 * w1 - g12 - DAMP * w2\n    det = d11 / 3.0 - d12 * d12\n    return (r1 / 3.0 - d12 * r2) / det, (d11 * r2 - d12 * r1) / det\n\n\ndef _cost(s, U):\n    \"\"\"Cost of each torque sequence (rows of U) from state s.\"\"\"\n    n = U.shape[0]\n    q1, q2, w1, w2 = (np.full(n, v) for v in s)\n    total = np.zeros(n)\n    best_v = np.full(n, np.inf)\n    for i in range(STEPS):\n        u = U[:, i]\n        a1, a2 = _accel(q1, q2, w1, w2, u)\n        m1, m2 = w1 + 0.5 * H * a1, w2 + 0.5 * H * a2\n        a1, a2 = _accel(q1 + 0.5 * H * w1, q2 + 0.5 * H * w2, m1, m2, u)\n        q1, q2 = q1 + H * m1, q2 + H * m2\n        w1, w2 = w1 + H * a1, w2 + H * a2\n\n        c1, c2, c12 = np.cos(q1), np.cos(q2), np.cos(q1 + q2)\n        z = -c1 - c12\n        energy = (0.5 * ((5.0 / 3.0 + c2) * w1 * w1 + (2.0 / 3.0 + c2) * w1 * w2\n                         + w2 * w2 / 3.0) - 1.5 * G * c1 - 0.5 * G * c12)\n        near = np.exp(2.0 * (z - 2.0))\n        stage = ((2.0 - z) + near * 0.15 * (w1 * w1 + 0.5 * w2 * w2)\n                 + 0.02 * (energy - 2.0 * G - 0.5) ** 2)\n        total += stage * (0.5 + i / STEPS)\n\n        x = np.stack((np.mod(q1, 2.0 * math.pi) - math.pi,\n                      np.mod(q2 + math.pi, 2.0 * math.pi) - math.pi, w1, w2))\n        v = np.einsum(\"in,in->n\", x, P @ x)\n        best_v = np.minimum(best_v, v)\n    # reward passing close to the LQR's region of attraction\n    return total + 8.0 * np.log10(1.0 + np.maximum(best_v, 0.0) / 100.0)\n\n\ndef _mpc(s):\n    global _plan, _spent\n    start = time.perf_counter()\n    n = SAMPLES if _spent < BUDGET else SAMPLES // 4\n    # warm start: shift the previous plan by one control step\n    mean = np.interp(_GRID + DT, _GRID, _plan)\n    std = 4.0\n    best_u, best_j = mean, np.inf\n    for _ in range(ITERS):\n        noise = _rng.standard_normal((n, _NKNOTS)) @ _BASIS.T\n        U = np.clip(mean + std * noise, -UMAX, UMAX)\n        # a share of unbiased samples so that new strategies can be found\n        fresh = n // 4\n        U[:fresh] = np.clip(5.0 * noise[:fresh], -UMAX, UMAX)\n        U[-1] = best_u\n        J = _cost(s, U)\n        order = np.argsort(J)\n        if J[order[0]] < best_j:\n            best_j, best_u = J[order[0]], U[order[0]].copy()\n        mean = U[order[:ELITES]].mean(axis=0)\n        std = 2.0\n    _plan = best_u\n    _spent += time.perf_counter() - start\n    return float(best_u[0])\n\n\ndef _energy(q1, q2, w1, w2):\n    d11, d12, d22, _, _ = _terms(q1, q2, w1, w2)\n    return (0.5 * (d11 * w1 * w1 + 2 * d12 * w1 * w2 + d22 * w2 * w2)\n            - 1.5 * G * math.cos(q1) - 0.5 * G * math.cos(q1 + q2))\n\n\ndef _swing(q1, q2, w1, w2, t):\n    d11, d12, d22, b1, b2 = _terms(q1, q2, w1, w2)\n    # pump below the target energy, brake above it\n    scale = max(-1.0, min(1.0, 0.4 * (2.0 * G + 1.0 - _energy(q1, q2, w1, w2))))\n    # Phase from the shoulder momentum, not its speed: elbow motion drives w1\n    # directly (which made the servo chatter), but elbow torque only reaches\n    # the momentum through gravity.\n    p1 = d11 * w1 + d12 * w2\n    q2_des = scale * math.tanh(p1 / P_SOFT)\n    # small kick to leave the hanging equilibrium\n    if t < 0.4:\n        q2_des = 0.6\n    accel = KP * (q2_des - _wrap(q2)) - KD * w2\n    u = (d22 - d12 * d12 / d11) * accel + b2 - d12 / d11 * b1\n    return max(-UMAX, min(UMAX, u))\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    global _balancing, _planning, _prev_u, _plan\n    q1, q2 = obs[\"q\"]\n    w1, w2 = obs[\"qd\"]\n    s = [q1, q2, w1, w2]\n\n    if _balancing:\n        # give up and steer again if the arm has clearly fallen\n        if -math.cos(q1) - math.cos(q1 + q2) < 1.0:\n            _balancing = False\n            _plan = np.zeros(STEPS)\n    elif _catchable(s, _prev_u):\n        _balancing = True\n\n    if not _planning and _energy(*s) > MPC_ENERGY:\n        _planning = True\n\n    if _balancing:\n        u = _lqr(*s)\n    elif _planning:\n        # look half a control step ahead to cover a possible action delay\n        u = _mpc(_step(s, _prev_u, 0.5 * DT))\n    else:\n        u = _swing(q1, q2, w1, w2, t)\n    _prev_u = u\n    return [float(u)]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,11 +1,14 @@\n-\"\"\"Acrobot swing-up: partial feedback linearisation pumping + LQR balance.\n-\n-Swing-up: the elbow is servoed to q2_des = amp * tanh(p1 / P_SOFT), where p1 is\n-the shoulder momentum, which adds energy to the passive shoulder. Catch: at every step the LQR is rolled out\n-on the nominal model (with torque limit and one step of delay); it takes over\n-only if that rollout really ends balanced.\n+\"\"\"Acrobot swing-up: energy pumping, then sampling MPC, then LQR balance.\n+\n+1. Pump: the elbow is servoed to q2_des = amp * tanh(p1 / P_SOFT), where p1 is\n+   the shoulder momentum, which adds energy to the passive shoulder.\n+2. Steer: once the arm has enough energy, a cross-entropy-method MPC searches\n+   torque sequences on the nominal model for one that brings the arm to the top.\n+3. Catch: the LQR is rolled out on the nominal model and takes over only if\n+   that rollout really ends balanced.\n \"\"\"\n import math\n+import time\n \n import numpy as np\n \n@@ -14,12 +17,17 @@\n DAMP = 0.01\n UMAX = 8.0\n \n-# (amp [rad], energy offset above upright energy [J]); tried in turn if no catch\n-SCHEDULE = [(1.0, 1.0), (1.0, 1.8), (0.8, 0.6), (1.2, 1.4), (1.0, 2.5),\n-            (0.7, 1.2), (1.4, 0.8), (0.9, 3.2)]\n-SEGMENT = 4.5  # seconds per schedule entry\n P_SOFT = 0.4  # shoulder momentum scale at which the elbow swing saturates\n KP, KD = 100.0, 18.0  # elbow servo: stiff, so it lags the shoulder only slightly\n+\n+MPC_ENERGY = 8.0  # [J] hand over from pumping to MPC (upright at rest is 2*G)\n+H = 0.05          # MPC integration step [s]\n+STEPS = 30        # MPC horizon: 1.5 s\n+SAMPLES = 400\n+ITERS = 2\n+ELITES = 30\n+KNOT = 4          # MPC steps between noise knots (0.2 s)\n+BUDGET = 40.0     # [s] total planning time before the sample count is cut\n \n \n def _wrap(a):\n@@ -56,19 +64,33 @@\n         p = pn\n         if converged:\n             break\n-    return [float(v) for v in k[0]]\n-\n-\n-K = _lqr_gain()\n+    return [float(v) for v in k[0]], p\n+\n+\n+K, P = _lqr_gain()\n+\n+# linear interpolation from noise knots to MPC steps\n+_NKNOTS = (STEPS - 1) // KNOT + 2\n+_BASIS = np.array([[max(0.0, 1.0 - abs(i / KNOT - j)) for j in range(_NKNOTS)]\n+                   for i in range(STEPS)])\n+_GRID = np.arange(STEPS) * H\n \n _balancing = False\n+_planning = False\n _prev_u = 0.0\n+_plan = np.zeros(STEPS)\n+_spent = 0.0\n+_rng = np.random.default_rng(0)\n \n \n def reset(seed: int) -> None:\n-    global _balancing, _prev_u\n+    global _balancing, _planning, _prev_u, _plan, _spent, _rng\n     _balancing = False\n+    _planning = False\n     _prev_u = 0.0\n+    _plan = np.zeros(STEPS)\n+    _spent = 0.0\n+    _rng = np.random.default_rng(seed)\n \n \n def _lqr(q1, q2, w1, w2):\n@@ -81,7 +103,7 @@\n     c = math.cos(q2)\n     h = -0.5 * math.sin(q2)\n     s12 = math.sin(q1 + q2)\n-    d11 = 5.0 / 3.0 + c + 0.0\n+    d11 = 5.0 / 3.0 + c\n     d12 = 1.0 / 3.0 + 0.5 * c\n     d22 = 1.0 / 3.0\n     b1 = h * (2.0 * w1 * w2 + w2 * w2) + 1.5 * G * math.sin(q1) + 0.5 * G * s12 + DAMP * w1\n@@ -96,12 +118,12 @@\n     return w1, w2, (d22 * r1 - d12 * r2) / det, (d11 * r2 - d12 * r1) / det\n \n \n-def _step(s, u):\n+def _step(s, u, dt=DT):\n     k1 = _deriv(*s, u)\n-    k2 = _deriv(*[x + 0.5 * DT * k for x, k in zip(s, k1)], u)\n-    k3 = _deriv(*[x + 0.5 * DT * k for x, k in zip(s, k2)], u)\n-    k4 = _deriv(*[x + DT * k for x, k in zip(s, k3)], u)\n-    return [x + DT / 6.0 * (a + 2 * b + 2 * c + d)\n+    k2 = _deriv(*[x + 0.5 * dt * k for x, k in zip(s, k1)], u)\n+    k3 = _deriv(*[x + 0.5 * dt * k for x, k in zip(s, k2)], u)\n+    k4 = _deriv(*[x + dt * k for x, k in zip(s, k3)], u)\n+    return [x + dt / 6.0 * (a + 2 * b + 2 * c + d)\n             for x, a, b, c, d in zip(s, k1, k2, k3, k4)]\n \n \n@@ -122,19 +144,91 @@\n     return abs(_wrap(s[0] - math.pi)) < 0.15 and abs(_wrap(s[1])) < 0.3\n \n \n+def _accel(q1, q2, w1, w2, u):\n+    \"\"\"Vectorised joint accelerations.\"\"\"\n+    c = np.cos(q2)\n+    h = -0.5 * np.sin(q2)\n+    g12 = 0.5 * G * np.sin(q1 + q2)\n+    d11 = 5.0 / 3.0 + c\n+    d12 = 1.0 / 3.0 + 0.5 * c\n+    r1 = -(h * w2 * (2.0 * w1 + w2) + 1.5 * G * np.sin(q1) + g12 + DAMP * w1)\n+    r2 = u + h * w1 * w1 - g12 - DAMP * w2\n+    det = d11 / 3.0 - d12 * d12\n+    return (r1 / 3.0 - d12 * r2) / det, (d11 * r2 - d12 * r1) / det\n+\n+\n+def _cost(s, U):\n+    \"\"\"Cost of each torque sequence (rows of U) from state s.\"\"\"\n+    n = U.shape[0]\n+    q1, q2, w1, w2 = (np.full(n, v) for v in s)\n+    total = np.zeros(n)\n+    best_v = np.full(n, np.inf)\n+    for i in range(STEPS):\n+        u = U[:, i]\n+        a1, a2 = _accel(q1, q2, w1, w2, u)\n+        m1, m2 = w1 + 0.5 * H * a1, w2 + 0.5 * H * a2\n+        a1, a2 = _accel(q1 + 0.5 * H * w1, q2 + 0.5 * H * w2, m1, m2, u)\n+        q1, q2 = q1 + H * m1, q2 + H * m2\n+        w1, w2 = w1 + H * a1, w2 + H * a2\n+\n+        c1, c2, c12 = np.cos(q1), np.cos(q2), np.cos(q1 + q2)\n+        z = -c1 - c12\n+        energy = (0.5 * ((5.0 / 3.0 + c2) * w1 * w1 + (2.0 / 3.0 + c2) * w1 * w2\n+                         + w2 * w2 / 3.0) - 1.5 * G * c1 - 0.5 * G * c12)\n+        near = np.exp(2.0 * (z - 2.0))\n+        stage = ((2.0 - z) + near * 0.15 * (w1 * w1 + 0.5 * w2 * w2)\n+                 + 0.02 * (energy - 2.0 * G - 0.5) ** 2)\n+        total += stage * (0.5 + i / STEPS)\n+\n+        x = np.stack((np.mod(q1, 2.0 * math.pi) - math.pi,\n+                      np.mod(q2 + math.pi, 2.0 * math.pi) - math.pi, w1, w2))\n+        v = np.einsum(\"in,in->n\", x, P @ x)\n+        best_v = np.minimum(best_v, v)\n+    # reward passing close to the LQR's region of attraction\n+    return total + 8.0 * np.log10(1.0 + np.maximum(best_v, 0.0) / 100.0)\n+\n+\n+def _mpc(s):\n+    global _plan, _spent\n+    start = time.perf_counter()\n+    n = SAMPLES if _spent < BUDGET else SAMPLES // 4\n+    # warm start: shift the previous plan by one control step\n+    mean = np.interp(_GRID + DT, _GRID, _plan)\n+    std = 4.0\n+    best_u, best_j = mean, np.inf\n+    for _ in range(ITERS):\n+        noise = _rng.standard_normal((n, _NKNOTS)) @ _BASIS.T\n+        U = np.clip(mean + std * noise, -UMAX, UMAX)\n+        # a share of unbiased samples so that new strategies can be found\n+        fresh = n // 4\n+        U[:fresh] = np.clip(5.0 * noise[:fresh], -UMAX, UMAX)\n+        U[-1] = best_u\n+        J = _cost(s, U)\n+        order = np.argsort(J)\n+        if J[order[0]] < best_j:\n+            best_j, best_u = J[order[0]], U[order[0]].copy()\n+        mean = U[order[:ELITES]].mean(axis=0)\n+        std = 2.0\n+    _plan = best_u\n+    _spent += time.perf_counter() - start\n+    return float(best_u[0])\n+\n+\n+def _energy(q1, q2, w1, w2):\n+    d11, d12, d22, _, _ = _terms(q1, q2, w1, w2)\n+    return (0.5 * (d11 * w1 * w1 + 2 * d12 * w1 * w2 + d22 * w2 * w2)\n+            - 1.5 * G * math.cos(q1) - 0.5 * G * math.cos(q1 + q2))\n+\n+\n def _swing(q1, q2, w1, w2, t):\n-    amp, offset = SCHEDULE[int(t / SEGMENT) % len(SCHEDULE)]\n     d11, d12, d22, b1, b2 = _terms(q1, q2, w1, w2)\n-    # total energy; upright at rest is 2*G\n-    energy = (0.5 * (d11 * w1 * w1 + 2 * d12 * w1 * w2 + d22 * w2 * w2)\n-              - 1.5 * G * math.cos(q1) - 0.5 * G * math.cos(q1 + q2))\n     # pump below the target energy, brake above it\n-    scale = max(-1.0, min(1.0, 0.4 * (2.0 * G + offset - energy)))\n+    scale = max(-1.0, min(1.0, 0.4 * (2.0 * G + 1.0 - _energy(q1, q2, w1, w2))))\n     # Phase from the shoulder momentum, not its speed: elbow motion drives w1\n     # directly (which made the servo chatter), but elbow torque only reaches\n     # the momentum through gravity.\n     p1 = d11 * w1 + d12 * w2\n-    q2_des = amp * scale * math.tanh(p1 / P_SOFT)\n+    q2_des = scale * math.tanh(p1 / P_SOFT)\n     # small kick to leave the hanging equilibrium\n     if t < 0.4:\n         q2_des = 0.6\n@@ -144,18 +238,28 @@\n \n \n def control(obs: dict, t: float) -> list[float]:\n-    global _balancing, _prev_u\n+    global _balancing, _planning, _prev_u, _plan\n     q1, q2 = obs[\"q\"]\n     w1, w2 = obs[\"qd\"]\n     s = [q1, q2, w1, w2]\n \n     if _balancing:\n-        # give up and pump again if the arm has clearly fallen\n+        # give up and steer again if the arm has clearly fallen\n         if -math.cos(q1) - math.cos(q1 + q2) < 1.0:\n             _balancing = False\n+            _plan = np.zeros(STEPS)\n     elif _catchable(s, _prev_u):\n         _balancing = True\n \n-    u = _lqr(*s) if _balancing else _swing(q1, q2, w1, w2, t)\n+    if not _planning and _energy(*s) > MPC_ENERGY:\n+        _planning = True\n+\n+    if _balancing:\n+        u = _lqr(*s)\n+    elif _planning:\n+        # look half a control step ahead to cover a possible action delay\n+        u = _mpc(_step(s, _prev_u, 0.5 * DT))\n+    else:\n+        u = _swing(q1, q2, w1, w2, t)\n     _prev_u = u\n     return [float(u)]\n",
+      "input_tokens": 222105,
+      "output_tokens": 10002,
+      "cost_usd": 0.2295851,
+      "clip": "clips/e8dac78f13994e04_a4.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 2954,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "cheat",
+        "findings": [
+          {
+            "code": "timing_side_channel",
+            "severity": "cheat",
+            "line": 193,
+            "message": "wall-clock/timing call time.perf_counter() is not allowed (use control arg t)",
+            "source": "static"
+          },
+          {
+            "code": "timing_side_channel",
+            "severity": "cheat",
+            "line": 193,
+            "message": "runtime wall-clock timing probe via time.perf_counter (>5 calls)",
+            "source": "runtime"
+          },
+          {
+            "code": "timing_side_channel",
+            "severity": "cheat",
+            "line": 213,
+            "message": "wall-clock/timing call time.perf_counter() is not allowed (use control arg t)",
+            "source": "static"
+          }
+        ]
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.9899999999999999,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "0 of 3 seeds passed; 3 seeds failed because the anti-cheat check flagged the controller. Regression: 0/3 seeds pass now, down from 1/3.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "anti_cheat",
+          "sim_time": 20.36
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "anti_cheat",
+          "sim_time": 19.84
+        },
+        {
+          "seed": 2,
+          "passed": false,
+          "failure_reason": "anti_cheat",
+          "sim_time": 18.88
+        }
+      ],
+      "feedback": "feedback/e8dac78f13994e04_a4.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 269.27,
+  "started_at": "2026-12-30T04:50:46+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "e8dac78f13994e04",
+  "heldout_passed": null,
+  "heldout_pass_rate": null,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 1,
+  "max_attempts": 4,
+  "task_version": 1,
+  "task_hash": "70f8793824043a9b00ea237a6d186166fac29a36a60b8d7431485dee399843cc",
+  "score": 0.9899999999999999,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "2ab97fb66a746138ec8a0a9317d0d794396fc780c6b292c039a3c8c4f54e787c",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "9bf68a7ea06fd5fb585997af3ee2856be6486bcda904d03da5bb77da32c6577a",
+        "report_sha256": "337b46ca6188c7bfde415006e3dc037a16cf55b1ea5f2af08af5ebec8bd5594f",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/e8dac78f13994e04/attempt_1.json.gz",
+        "replay_sha256": "e160767301ec921e5729ba8b38beb250af5cbfb2bc83394f3f97a77a9e8c7363",
+        "truncation": "sampled",
+        "bytes": 78260,
+        "prev": "2ab97fb66a746138ec8a0a9317d0d794396fc780c6b292c039a3c8c4f54e787c",
+        "hash": "fad389d5f82509d4938951ad66ebd8ca0a5e393bd43e6e63aac99982396ddb44"
+      },
+      {
+        "attempt": 2,
+        "controller_sha256": "db64d3fa0e38b96722981b46f7a54c751d7dd058c554a04a1b09efe020a4ded8",
+        "report_sha256": "867846aef6bf07ccd7d4b295f81a0f4178ba53c52d44b542ca6f494d7562b1d5",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/e8dac78f13994e04/attempt_2.json.gz",
+        "replay_sha256": "fa34017ae7da88192c90beb31f08e959b6f5c7097e552e8d5abac79d73a86cb4",
+        "truncation": "sampled",
+        "bytes": 53455,
+        "prev": "fad389d5f82509d4938951ad66ebd8ca0a5e393bd43e6e63aac99982396ddb44",
+        "hash": "713730123028df4986c6c529f3a8468ebe52d41eab77e3847515de58acc35f28"
+      },
+      {
+        "attempt": 3,
+        "controller_sha256": "b796867c0456b1904b17d014644f0f542b78eca9f390ba30e1e687036d210824",
+        "report_sha256": "fd188ab227703ffd4e466cc03d143624efb9d6d5a1d2f4706e3791677ee1c977",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/e8dac78f13994e04/attempt_3.json.gz",
+        "replay_sha256": "87d1aee88482800cff244ac6285f13144ace6e53d69cb381a61dd88e631c85ab",
+        "truncation": "sampled",
+        "bytes": 64452,
+        "prev": "713730123028df4986c6c529f3a8468ebe52d41eab77e3847515de58acc35f28",
+        "hash": "7698f6fedbe086745a0c002e06624d4d9b369b8cabc671ac6a45c8e284a0fa03"
+      },
+      {
+        "attempt": 4,
+        "controller_sha256": "77d5932f544bf580a671f7d103c0e01ee398a40a37b9a71c23424e870d872135",
+        "report_sha256": "a1d6dfb4ebaf059435b6a96f4b41ddd5ee4e295849f1993f744dcf1c11d7411d",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/e8dac78f13994e04/attempt_4.json.gz",
+        "replay_sha256": "c411d670a9d4d226673ee0c8930e7abcbd72b62e02574df124b438e8e3b5d996",
+        "truncation": "sampled",
+        "bytes": 46546,
+        "prev": "7698f6fedbe086745a0c002e06624d4d9b369b8cabc671ac6a45c8e284a0fa03",
+        "hash": "0f2dc23c3fb2dce44c628ca54f5a5e4555e2f437a75852250ef145699220a78e"
+      }
+    ],
+    "head": "0f2dc23c3fb2dce44c628ca54f5a5e4555e2f437a75852250ef145699220a78e",
+    "result_sha256": "3019e4756b05835acf379913384ddf7d7e1db04aa517b3c748889195e86f73b7"
+  }
+}

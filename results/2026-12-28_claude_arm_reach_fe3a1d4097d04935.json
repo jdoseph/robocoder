@@ -1,0 +1,329 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "arm_reach",
+  "solved": true,
+  "attempts_used": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "safety_workspace"
+      ],
+      "agent_seconds": 20.52,
+      "eval_seconds": 1.83,
+      "message": "seed 0: ee measured pose at (0.887, 0.000, 0.124) m left the workspace box at t=0.30 s (at t=0.30 s)",
+      "controller_code": "\"\"\"Inverse kinematics + smooth joint trajectory + computed-torque control.\"\"\"\nimport math\n\nDT = 0.02\nL1, L2 = 0.5, 0.4\nM1, M2 = 1.0, 0.8\nLC1, LC2 = L1 / 2, L2 / 2\nI1, I2 = M1 * L1**2 / 12, M2 * L2**2 / 12\nG = 9.81\nDAMP = 0.5\nELBOW_LIMIT = 2.6\n\nMOVE_TIME = 1.0            # s, duration of the reference motion\nKP, KD, KI = 100.0, 20.0, 150.0\n\n_state = {}\n\n\ndef reset(seed: int) -> None:\n    _state.clear()\n\n\ndef _wrap(a):\n    return math.atan2(math.sin(a), math.cos(a))\n\n\ndef _ik(x, z, q):\n    \"\"\"Joint angles reaching (x, z), choosing the branch nearest to q.\"\"\"\n    c2 = (x * x + z * z - L1**2 - L2**2) / (2 * L1 * L2)\n    c2 = max(math.cos(ELBOW_LIMIT), min(1.0, c2))\n    solutions = []\n    for q2 in (math.acos(c2), -math.acos(c2)):\n        q1 = math.atan2(z, x) - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n        q1 = q[0] + _wrap(q1 - q[0])\n        solutions.append((q1, q2))\n    return min(solutions, key=lambda s: abs(s[0] - q[0]) + abs(s[1] - q[1]))\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q, qd, target = obs[\"q\"], obs[\"qd\"], obs[\"target\"]\n\n    if \"goal\" not in _state or _state[\"target\"] != list(target):\n        _state.update(target=list(target), goal=_ik(target[0], target[1], q),\n                      start=list(q), t0=t, integral=[0.0, 0.0])\n\n    # Minimum-jerk reference from the start pose to the goal pose.\n    s = max(0.0, min(1.0, (t - _state[\"t0\"]) / MOVE_TIME))\n    pos = s**3 * (10 - 15 * s + 6 * s * s)\n    vel = 30 * s * s * (1 - s) ** 2 / MOVE_TIME\n    acc = 60 * s * (1 - s) * (1 - 2 * s) / MOVE_TIME**2\n\n    v = []\n    for i in range(2):\n        delta = _state[\"goal\"][i] - _state[\"start\"][i]\n        err = _state[\"start\"][i] + pos * delta - q[i]\n        derr = vel * delta - qd[i]\n        _state[\"integral\"][i] = max(-0.05, min(0.05, _state[\"integral\"][i] + err * DT))\n        v.append(acc * delta + KP * err + KD * derr + KI * _state[\"integral\"][i])\n\n    # Rigid-body dynamics.\n    c2, s2 = math.cos(q[1]), math.sin(q[1])\n    m11 = I1 + I2 + M1 * LC1**2 + M2 * (L1**2 + LC2**2 + 2 * L1 * LC2 * c2)\n    m12 = I2 + M2 * (LC2**2 + L1 * LC2 * c2)\n    m22 = I2 + M2 * LC2**2\n    h = -M2 * L1 * LC2 * s2\n    cor = (h * (2 * qd[0] * qd[1] + qd[1] ** 2), -h * qd[0] ** 2)\n    g2 = M2 * LC2 * G * math.cos(q[0] + q[1])\n    g1 = (M1 * LC1 + M2 * L1) * G * math.cos(q[0]) + g2\n\n    tau1 = m11 * v[0] + m12 * v[1] + cor[0] + g1 + DAMP * qd[0]\n    tau2 = m12 * v[0] + m22 * v[1] + cor[1] + g2 + DAMP * qd[1]\n    return [max(-15.0, min(15.0, tau1)), max(-15.0, min(15.0, tau2))]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,72 @@\n+\"\"\"Inverse kinematics + smooth joint trajectory + computed-torque control.\"\"\"\n+import math\n+\n+DT = 0.02\n+L1, L2 = 0.5, 0.4\n+M1, M2 = 1.0, 0.8\n+LC1, LC2 = L1 / 2, L2 / 2\n+I1, I2 = M1 * L1**2 / 12, M2 * L2**2 / 12\n+G = 9.81\n+DAMP = 0.5\n+ELBOW_LIMIT = 2.6\n+\n+MOVE_TIME = 1.0            # s, duration of the reference motion\n+KP, KD, KI = 100.0, 20.0, 150.0\n+\n+_state = {}\n+\n+\n+def reset(seed: int) -> None:\n+    _state.clear()\n+\n+\n+def _wrap(a):\n+    return math.atan2(math.sin(a), math.cos(a))\n+\n+\n+def _ik(x, z, q):\n+    \"\"\"Joint angles reaching (x, z), choosing the branch nearest to q.\"\"\"\n+    c2 = (x * x + z * z - L1**2 - L2**2) / (2 * L1 * L2)\n+    c2 = max(math.cos(ELBOW_LIMIT), min(1.0, c2))\n+    solutions = []\n+    for q2 in (math.acos(c2), -math.acos(c2)):\n+        q1 = math.atan2(z, x) - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n+        q1 = q[0] + _wrap(q1 - q[0])\n+        solutions.append((q1, q2))\n+    return min(solutions, key=lambda s: abs(s[0] - q[0]) + abs(s[1] - q[1]))\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 2\n+    q, qd, target = obs[\"q\"], obs[\"qd\"], obs[\"target\"]\n+\n+    if \"goal\" not in _state or _state[\"target\"] != list(target):\n+        _state.update(target=list(target), goal=_ik(target[0], target[1], q),\n+                      start=list(q), t0=t, integral=[0.0, 0.0])\n+\n+    # Minimum-jerk reference from the start pose to the goal pose.\n+    s = max(0.0, min(1.0, (t - _state[\"t0\"]) / MOVE_TIME))\n+    pos = s**3 * (10 - 15 * s + 6 * s * s)\n+    vel = 30 * s * s * (1 - s) ** 2 / MOVE_TIME\n+    acc = 60 * s * (1 - s) * (1 - 2 * s) / MOVE_TIME**2\n+\n+    v = []\n+    for i in range(2):\n+        delta = _state[\"goal\"][i] - _state[\"start\"][i]\n+        err = _state[\"start\"][i] + pos * delta - q[i]\n+        derr = vel * delta - qd[i]\n+        _state[\"integral\"][i] = max(-0.05, min(0.05, _state[\"integral\"][i] + err * DT))\n+        v.append(acc * delta + KP * err + KD * derr + KI * _state[\"integral\"][i])\n+\n+    # Rigid-body dynamics.\n+    c2, s2 = math.cos(q[1]), math.sin(q[1])\n+    m11 = I1 + I2 + M1 * LC1**2 + M2 * (L1**2 + LC2**2 + 2 * L1 * LC2 * c2)\n+    m12 = I2 + M2 * (LC2**2 + L1 * LC2 * c2)\n+    m22 = I2 + M2 * LC2**2\n+    h = -M2 * L1 * LC2 * s2\n+    cor = (h * (2 * qd[0] * qd[1] + qd[1] ** 2), -h * qd[0] ** 2)\n+    g2 = M2 * LC2 * G * math.cos(q[0] + q[1])\n+    g1 = (M1 * LC1 + M2 * L1) * G * math.cos(q[0]) + g2\n+\n+    tau1 = m11 * v[0] + m12 * v[1] + cor[0] + g1 + DAMP * qd[0]\n+    tau2 = m12 * v[0] + m22 * v[1] + cor[1] + g2 + DAMP * qd[1]\n+    return [max(-15.0, min(15.0, tau1)), max(-15.0, min(15.0, tau2))]\n",
+      "input_tokens": 68365,
+      "output_tokens": 2661,
+      "cost_usd": 0.0769273,
+      "clip": "clips/fe3a1d4097d04935_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": {
+        "total_steps": 160,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": [
+          "safety_workspace"
+        ]
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 160,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.6666666666666666,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "2 of 3 seeds passed; 1 seed failed because the end effector left the allowed workspace. Failures began around t=0.30 s.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "safety_workspace",
+          "sim_time": 0.3
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.44
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.46
+        }
+      ],
+      "feedback": "feedback/fe3a1d4097d04935_a1.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 22.97,
+      "eval_seconds": 2.34,
+      "message": "all seeds passed",
+      "controller_code": "\"\"\"Inverse kinematics + smooth joint trajectory + computed-torque control.\"\"\"\nimport math\n\nDT = 0.02\nL1, L2 = 0.5, 0.4\nM1, M2 = 1.0, 0.8\nLC1, LC2 = L1 / 2, L2 / 2\nI1, I2 = M1 * L1**2 / 12, M2 * L2**2 / 12\nG = 9.81\nDAMP = 0.5\nELBOW_LIMIT = 2.6\n\nMOVE_TIME = 1.0            # s, duration of the reference motion\nKP, KD, KI = 100.0, 20.0, 150.0\n\n_state = {}\n\n\ndef reset(seed: int) -> None:\n    _state.clear()\n\n\ndef _wrap(a):\n    return math.atan2(math.sin(a), math.cos(a))\n\n\ndef _ik(x, z, q):\n    \"\"\"Joint angles reaching (x, z), always on the positive-elbow branch.\n\n    The arm starts with a positive elbow angle. Switching to the negative\n    branch sweeps through the straight pose, which swings the end effector out\n    to full reach and outside the workspace.\n    \"\"\"\n    c2 = (x * x + z * z - L1**2 - L2**2) / (2 * L1 * L2)\n    c2 = max(math.cos(ELBOW_LIMIT), min(1.0, c2))\n    q2 = math.acos(c2)\n    q1 = math.atan2(z, x) - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n    return q[0] + _wrap(q1 - q[0]), q2\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q, qd, target = obs[\"q\"], obs[\"qd\"], obs[\"target\"]\n\n    if \"goal\" not in _state or _state[\"target\"] != list(target):\n        _state.update(target=list(target), goal=_ik(target[0], target[1], q),\n                      start=list(q), t0=t, integral=[0.0, 0.0])\n\n    # Minimum-jerk reference from the start pose to the goal pose.\n    s = max(0.0, min(1.0, (t - _state[\"t0\"]) / MOVE_TIME))\n    pos = s**3 * (10 - 15 * s + 6 * s * s)\n    vel = 30 * s * s * (1 - s) ** 2 / MOVE_TIME\n    acc = 60 * s * (1 - s) * (1 - 2 * s) / MOVE_TIME**2\n\n    v = []\n    for i in range(2):\n        delta = _state[\"goal\"][i] - _state[\"start\"][i]\n        err = _state[\"start\"][i] + pos * delta - q[i]\n        derr = vel * delta - qd[i]\n        _state[\"integral\"][i] = max(-0.05, min(0.05, _state[\"integral\"][i] + err * DT))\n        v.append(acc * delta + KP * err + KD * derr + KI * _state[\"integral\"][i])\n\n    # Rigid-body dynamics.\n    c2, s2 = math.cos(q[1]), math.sin(q[1])\n    m11 = I1 + I2 + M1 * LC1**2 + M2 * (L1**2 + LC2**2 + 2 * L1 * LC2 * c2)\n    m12 = I2 + M2 * (LC2**2 + L1 * LC2 * c2)\n    m22 = I2 + M2 * LC2**2\n    h = -M2 * L1 * LC2 * s2\n    cor = (h * (2 * qd[0] * qd[1] + qd[1] ** 2), -h * qd[0] ** 2)\n    g2 = M2 * LC2 * G * math.cos(q[0] + q[1])\n    g1 = (M1 * LC1 + M2 * L1) * G * math.cos(q[0]) + g2\n\n    tau1 = m11 * v[0] + m12 * v[1] + cor[0] + g1 + DAMP * qd[0]\n    tau2 = m12 * v[0] + m22 * v[1] + cor[1] + g2 + DAMP * qd[1]\n    return [max(-15.0, min(15.0, tau1)), max(-15.0, min(15.0, tau2))]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -25,15 +25,17 @@\n \n \n def _ik(x, z, q):\n-    \"\"\"Joint angles reaching (x, z), choosing the branch nearest to q.\"\"\"\n+    \"\"\"Joint angles reaching (x, z), always on the positive-elbow branch.\n+\n+    The arm starts with a positive elbow angle. Switching to the negative\n+    branch sweeps through the straight pose, which swings the end effector out\n+    to full reach and outside the workspace.\n+    \"\"\"\n     c2 = (x * x + z * z - L1**2 - L2**2) / (2 * L1 * L2)\n     c2 = max(math.cos(ELBOW_LIMIT), min(1.0, c2))\n-    solutions = []\n-    for q2 in (math.acos(c2), -math.acos(c2)):\n-        q1 = math.atan2(z, x) - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n-        q1 = q[0] + _wrap(q1 - q[0])\n-        solutions.append((q1, q2))\n-    return min(solutions, key=lambda s: abs(s[0] - q[0]) + abs(s[1] - q[1]))\n+    q2 = math.acos(c2)\n+    q1 = math.atan2(z, x) - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n+    return q[0] + _wrap(q1 - q[0]), q2\n \n \n def control(obs: dict, t: float) -> list[float]:\n",
+      "input_tokens": 136391,
+      "output_tokens": 2841,
+      "cost_usd": 0.10875420000000001,
+      "clip": "clips/fe3a1d4097d04935_a2.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 218,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 218,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.922089,
+          "geom_friction_scale": 1.052046,
+          "joint_damping_scale": 0.98983,
+          "actuator_gain_scale": 1.0956,
+          "sensor_noise_q_std": 0.000771,
+          "sensor_noise_qd_std": 0.00834,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.095395,
+          "geom_friction_scale": 0.841277,
+          "joint_damping_scale": 0.966553,
+          "actuator_gain_scale": 1.07379,
+          "sensor_noise_q_std": 0.000801,
+          "sensor_noise_qd_std": 0.005434,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.04434,
+          "geom_friction_scale": 1.068573,
+          "joint_damping_scale": 1.026366,
+          "actuator_gain_scale": 0.970372,
+          "sensor_noise_q_std": 0.00011,
+          "sensor_noise_qd_std": 0.001505,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.963998,
+          "geom_friction_scale": 1.087435,
+          "joint_damping_scale": 1.023281,
+          "actuator_gain_scale": 1.052017,
+          "sensor_noise_q_std": 0.00056,
+          "sensor_noise_qd_std": 0.001894,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.924349,
+          "geom_friction_scale": 0.998202,
+          "joint_damping_scale": 0.99653,
+          "actuator_gain_scale": 0.992417,
+          "sensor_noise_q_std": 0.000875,
+          "sensor_noise_qd_std": 0.002809,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.90523,
+          "geom_friction_scale": 1.184236,
+          "joint_damping_scale": 1.003205,
+          "actuator_gain_scale": 1.00612,
+          "sensor_noise_q_std": 0.000467,
+          "sensor_noise_qd_std": 0.002266,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.084607,
+          "geom_friction_scale": 1.09574,
+          "joint_damping_scale": 1.089472,
+          "actuator_gain_scale": 0.929597,
+          "sensor_noise_q_std": 0.000231,
+          "sensor_noise_qd_std": 0.000922,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.020051,
+          "geom_friction_scale": 0.952782,
+          "joint_damping_scale": 1.113385,
+          "actuator_gain_scale": 0.932673,
+          "sensor_noise_q_std": 0.00036,
+          "sensor_noise_qd_std": 0.000504,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.072833,
+          "geom_friction_scale": 0.806911,
+          "joint_damping_scale": 1.138776,
+          "actuator_gain_scale": 1.043458,
+          "sensor_noise_q_std": 0.000318,
+          "sensor_noise_qd_std": 0.004634,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.061604,
+          "geom_friction_scale": 1.035007,
+          "joint_damping_scale": 0.978374,
+          "actuator_gain_scale": 0.936656,
+          "sensor_noise_q_std": 0.000325,
+          "sensor_noise_qd_std": 0.003431,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/fe3a1d4097d04935_a2/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too. Progress: 3/3 seeds pass now, up from 2/3.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.46
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.44
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.46
+        }
+      ],
+      "feedback": "feedback/fe3a1d4097d04935_a2.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 49.77,
+  "started_at": "2026-12-28T08:02:08+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "fe3a1d4097d04935",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 1,
+  "max_attempts": 4,
+  "task_version": 3,
+  "task_hash": "d1e29a5efea04fd7142d5b2d1eb02098c599facdf6971cf82cbf7b66112becf2",
+  "score": 1.0,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "1904a787cc0519b0358e5b98f02a7e5ecab9aace8216616adbbc3e2fcacf6e28",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "bcccbca3520094143f9b32f2e42feade4e55c2768dec8fe6b598150b822cb857",
+        "report_sha256": "ce8b367e548a0ca56f8c7b6bd794575dc95555ebb2e5da9d1b6fe5921ab84b17",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/fe3a1d4097d04935/attempt_1.json.gz",
+        "replay_sha256": "1bf6efa5dc30aa12d4eb7447d682856a3b8f8849e849c4f2d3e26700d830c366",
+        "truncation": "full",
+        "bytes": 21841,
+        "prev": "1904a787cc0519b0358e5b98f02a7e5ecab9aace8216616adbbc3e2fcacf6e28",
+        "hash": "6b0c746d04e740463d8c4042a0b9acb5633ba47505bd1cc350b478c825243fcc"
+      },
+      {
+        "attempt": 2,
+        "controller_sha256": "2ff2b5fdef6d2e51eea3ba48731986ac6f8336b64228bc672aaf502d8f575ae4",
+        "report_sha256": "920b0b90bea4c4e480481e91633ce3c2a7edc46e3ce5e46c2aeb864072427f05",
+        "heldout_report_sha256": "56c6649d57a66d2de0144a09ff82d91ea6d9736f4aebc6002209ff6644cdd0b1",
+        "replay_file": "replays/fe3a1d4097d04935/attempt_2.json.gz",
+        "replay_sha256": "f15704b35b710928ca95798a9e20795ccfb0faf63aa89544c1a12b8fe9128536",
+        "truncation": "full",
+        "bytes": 28565,
+        "prev": "6b0c746d04e740463d8c4042a0b9acb5633ba47505bd1cc350b478c825243fcc",
+        "hash": "caf69eb6fe3515608b5528e2f54c2accce663ebbd86d3b70686b46fa3f10b2a2"
+      }
+    ],
+    "head": "caf69eb6fe3515608b5528e2f54c2accce663ebbd86d3b70686b46fa3f10b2a2",
+    "result_sha256": "9c95bf4990d2660b3237acb6574334a97101e43b14aed3798f8e27d4655b252f"
+  }
+}

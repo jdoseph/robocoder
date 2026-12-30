@@ -1,0 +1,784 @@
+{
+  "jobs": {
+    "agy/gemini-4-neon-high/acrobot_swingup/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "0ac9bf2a2f194763",
+      "status": "incomplete",
+      "updated_at": "2026-12-30T03:37:36+00:00"
+    },
+    "agy/gemini-4-neon-high/acrobot_swingup/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "413d8b636cd14244",
+      "status": "incomplete",
+      "updated_at": "2026-12-30T03:37:38+00:00"
+    },
+    "agy/gemini-4-neon-high/acrobot_swingup/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "53c52242d6294564",
+      "status": "incomplete",
+      "updated_at": "2026-12-30T03:37:40+00:00"
+    },
+    "agy/gemini-4-neon-high/acrobot_swingup/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "279088bf1474425b",
+      "status": "incomplete",
+      "updated_at": "2026-12-30T03:37:43+00:00"
+    },
+    "agy/gemini-4-neon-high/acrobot_swingup/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "3cf0de15be3248a2",
+      "status": "incomplete",
+      "updated_at": "2026-12-30T03:37:45+00:00"
+    },
+    "agy/gemini-4-neon-high/arm_reach/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "5d21928c359741b6",
+      "status": "complete",
+      "updated_at": "2026-12-28T18:31:37+00:00"
+    },
+    "agy/gemini-4-neon-high/arm_reach/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "a8ff2cb6d96d43d4",
+      "status": "complete",
+      "updated_at": "2026-12-28T18:35:10+00:00"
+    },
+    "agy/gemini-4-neon-high/arm_reach/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "decc2ac527fb4fed",
+      "status": "incomplete",
+      "updated_at": "2026-12-28T19:32:45+00:00"
+    },
+    "agy/gemini-4-neon-high/arm_reach/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "915a3a8230a347d5",
+      "status": "complete",
+      "updated_at": "2026-12-28T19:38:00+00:00"
+    },
+    "agy/gemini-4-neon-high/arm_reach/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "3bd2b98c8571464b",
+      "status": "complete",
+      "updated_at": "2026-12-28T19:43:54+00:00"
+    },
+    "agy/gemini-4-neon-high/biped_balance/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "06ce3f147399480f",
+      "status": "incomplete",
+      "updated_at": "2026-12-29T02:35:05+00:00"
+    },
+    "agy/gemini-4-neon-high/biped_balance/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "929f86db2e2b44b6",
+      "status": "incomplete",
+      "updated_at": "2026-12-29T03:35:37+00:00"
+    },
+    "agy/gemini-4-neon-high/biped_balance/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "c2ea21938dd3496e",
+      "status": "complete",
+      "updated_at": "2026-12-29T04:04:29+00:00"
+    },
+    "agy/gemini-4-neon-high/biped_balance/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "b66996a60abc4b07",
+      "status": "complete",
+      "updated_at": "2026-12-29T04:58:58+00:00"
+    },
+    "agy/gemini-4-neon-high/biped_balance/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "de7af28cb4d94c93",
+      "status": "incomplete",
+      "updated_at": "2026-12-29T06:13:08+00:00"
+    },
+    "agy/gemini-4-neon-high/block_push/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "e3d5272e1e6448be",
+      "status": "complete",
+      "updated_at": "2026-12-28T20:47:13+00:00"
+    },
+    "agy/gemini-4-neon-high/block_push/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "66033464a1d246cf",
+      "status": "incomplete",
+      "updated_at": "2026-12-28T21:51:08+00:00"
+    },
+    "agy/gemini-4-neon-high/block_push/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "3b43ed5a97184f0a",
+      "status": "complete",
+      "updated_at": "2026-12-28T22:48:16+00:00"
+    },
+    "agy/gemini-4-neon-high/block_push/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "d1b6f1f3f21b495f",
+      "status": "complete",
+      "updated_at": "2026-12-28T23:11:13+00:00"
+    },
+    "agy/gemini-4-neon-high/block_push/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "7b21c78554d542c1",
+      "status": "complete",
+      "updated_at": "2026-12-28T23:38:39+00:00"
+    },
+    "agy/gemini-4-neon-high/block_push_wall/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "2b0a659b3c064cbc",
+      "status": "incomplete",
+      "updated_at": "2026-12-30T03:33:13+00:00"
+    },
+    "agy/gemini-4-neon-high/block_push_wall/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "5d3468687ce74353",
+      "status": "incomplete",
+      "updated_at": "2026-12-30T03:33:16+00:00"
+    },
+    "agy/gemini-4-neon-high/block_push_wall/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "ed209f87cd224d1a",
+      "status": "incomplete",
+      "updated_at": "2026-12-30T03:33:18+00:00"
+    },
+    "agy/gemini-4-neon-high/block_push_wall/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "7b18ae38570e46b2",
+      "status": "incomplete",
+      "updated_at": "2026-12-30T03:33:20+00:00"
+    },
+    "agy/gemini-4-neon-high/block_push_wall/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "fb38f7ad3adc49fa",
+      "status": "incomplete",
+      "updated_at": "2026-12-30T03:37:33+00:00"
+    },
+    "agy/gemini-4-neon-high/cartpole_balance/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "4710b948da264429",
+      "status": "complete",
+      "updated_at": "2026-12-28T17:47:41+00:00"
+    },
+    "agy/gemini-4-neon-high/cartpole_balance/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "783d8ae1e1c244be",
+      "status": "complete",
+      "updated_at": "2026-12-28T18:06:14+00:00"
+    },
+    "agy/gemini-4-neon-high/cartpole_balance/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "120d2f5d76c8478a",
+      "status": "complete",
+      "updated_at": "2026-12-28T18:19:31+00:00"
+    },
+    "agy/gemini-4-neon-high/cartpole_balance/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "0e1ca27852444978",
+      "status": "complete",
+      "updated_at": "2026-12-28T18:20:52+00:00"
+    },
+    "agy/gemini-4-neon-high/cartpole_balance/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "ed6ae49e49ff471c",
+      "status": "complete",
+      "updated_at": "2026-12-28T18:22:41+00:00"
+    },
+    "agy/gemini-4-neon-high/cartpole_swingup/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "ed692d581c9c4ae0",
+      "status": "incomplete",
+      "updated_at": "2026-12-30T03:29:45+00:00"
+    },
+    "agy/gemini-4-neon-high/cartpole_swingup/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "259b00b4192f4991",
+      "status": "incomplete",
+      "updated_at": "2026-12-30T03:31:34+00:00"
+    },
+    "agy/gemini-4-neon-high/cartpole_swingup/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "a11f787e2b74471a",
+      "status": "incomplete",
+      "updated_at": "2026-12-30T03:31:36+00:00"
+    },
+    "agy/gemini-4-neon-high/cartpole_swingup/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "08deb1539f5447da",
+      "status": "incomplete",
+      "updated_at": "2026-12-30T03:31:39+00:00"
+    },
+    "agy/gemini-4-neon-high/cartpole_swingup/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "498bb7fe839a47a4",
+      "status": "incomplete",
+      "updated_at": "2026-12-30T03:33:11+00:00"
+    },
+    "agy/gemini-4-neon-high/pick_place/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "c3c0fa1b097f4b90",
+      "status": "complete",
+      "updated_at": "2026-12-28T23:57:19+00:00"
+    },
+    "agy/gemini-4-neon-high/pick_place/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "5cbd7e5acfd1451b",
+      "status": "complete",
+      "updated_at": "2026-12-29T00:16:10+00:00"
+    },
+    "agy/gemini-4-neon-high/pick_place/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "ca46b72888084945",
+      "status": "complete",
+      "updated_at": "2026-12-29T00:20:42+00:00"
+    },
+    "agy/gemini-4-neon-high/pick_place/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "3e3f8a368b074b64",
+      "status": "complete",
+      "updated_at": "2026-12-29T00:24:27+00:00"
+    },
+    "agy/gemini-4-neon-high/pick_place/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "7cd10a73c3a7421c",
+      "status": "incomplete",
+      "updated_at": "2026-12-29T01:38:35+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_insert/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "3935268e36ba4dc9",
+      "status": "complete",
+      "updated_at": "2026-12-30T01:23:27+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_insert/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "00babd07c8434c4d",
+      "status": "incomplete",
+      "updated_at": "2026-12-30T02:36:18+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_insert/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "51c05322edec471a",
+      "status": "complete",
+      "updated_at": "2026-12-30T03:14:41+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_insert/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "3c29e6878f474b8c",
+      "status": "incomplete",
+      "updated_at": "2026-12-30T03:29:21+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_insert/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "e1d8a859c11f4005",
+      "status": "incomplete",
+      "updated_at": "2026-12-30T03:29:42+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_pick_place/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "b3ba2a3fd3ea42c4",
+      "status": "complete",
+      "updated_at": "2026-12-29T12:00:23+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_pick_place/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "30fe14fbd3024e81",
+      "status": "incomplete",
+      "updated_at": "2026-12-29T12:44:21+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_pick_place/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "f1ee2e7756ca4d69",
+      "status": "incomplete",
+      "updated_at": "2026-12-29T13:48:24+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_pick_place/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "a3c446e451714da8",
+      "status": "incomplete",
+      "updated_at": "2026-12-29T14:50:37+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_pick_place/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "74b72f3695594ad5",
+      "status": "complete",
+      "updated_at": "2026-12-29T14:59:42+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_reach/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "648fc517ee9a4010",
+      "status": "incomplete",
+      "updated_at": "2026-12-29T07:29:06+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_reach/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "54aca14708694754",
+      "status": "incomplete",
+      "updated_at": "2026-12-29T08:38:46+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_reach/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "291d2179fb6c401c",
+      "status": "incomplete",
+      "updated_at": "2026-12-29T09:58:07+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_reach/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "3e7188f13b894aa1",
+      "status": "complete",
+      "updated_at": "2026-12-29T10:56:25+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_reach/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "604a6273f9ac4963",
+      "status": "incomplete",
+      "updated_at": "2026-12-29T11:51:05+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_stack/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "9a0b307b3d824383",
+      "status": "incomplete",
+      "updated_at": "2026-12-29T15:49:11+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_stack/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "ab61078fd2714210",
+      "status": "incomplete",
+      "updated_at": "2026-12-29T16:34:15+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_stack/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "56dec84ff5314eb8",
+      "status": "incomplete",
+      "updated_at": "2026-12-29T17:27:28+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_stack/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "b68f45c1528444f2",
+      "status": "incomplete",
+      "updated_at": "2026-12-29T18:39:36+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_stack/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "8ee6d9c1d2ed4760",
+      "status": "incomplete",
+      "updated_at": "2026-12-29T19:38:01+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_stack_three/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "ef43c8b7cc4b46ca",
+      "status": "incomplete",
+      "updated_at": "2026-12-29T20:59:27+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_stack_three/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "6630042df7a84efd",
+      "status": "incomplete",
+      "updated_at": "2026-12-29T22:06:15+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_stack_three/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "510c7b241f84410c",
+      "status": "incomplete",
+      "updated_at": "2026-12-29T23:27:39+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_stack_three/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "750831f2102a4ba5",
+      "status": "incomplete",
+      "updated_at": "2026-12-30T00:20:15+00:00"
+    },
+    "agy/gemini-4-neon-high/so101_stack_three/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "a2d0923244824d21",
+      "status": "incomplete",
+      "updated_at": "2026-12-30T01:14:30+00:00"
+    },
+    "claude/default/acrobot_swingup/0/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "bbf4187731704c1a",
+      "status": "complete",
+      "updated_at": "2026-12-30T04:50:46+00:00"
+    },
+    "claude/default/acrobot_swingup/1/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "e8dac78f13994e04",
+      "status": "complete",
+      "updated_at": "2026-12-30T04:55:15+00:00"
+    },
+    "claude/default/acrobot_swingup/2/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "dcad6957e3ad4eac",
+      "status": "complete",
+      "updated_at": "2026-12-30T05:08:23+00:00"
+    },
+    "claude/default/acrobot_swingup/3/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "e82a38457684414b",
+      "status": "complete",
+      "updated_at": "2026-12-30T05:14:22+00:00"
+    },
+    "claude/default/acrobot_swingup/4/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "ba9beaad6e7344f9",
+      "status": "complete",
+      "updated_at": "2026-12-30T05:19:58+00:00"
+    },
+    "claude/default/arm_reach/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "7bd9bfa75924416e",
+      "status": "complete",
+      "updated_at": "2026-12-28T08:02:08+00:00"
+    },
+    "claude/default/arm_reach/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "fe3a1d4097d04935",
+      "status": "complete",
+      "updated_at": "2026-12-28T08:02:58+00:00"
+    },
+    "claude/default/arm_reach/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "7a4d2c29ed604e3b",
+      "status": "complete",
+      "updated_at": "2026-12-28T08:04:45+00:00"
+    },
+    "claude/default/arm_reach/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "113edc8a57ba46fe",
+      "status": "complete",
+      "updated_at": "2026-12-28T08:05:07+00:00"
+    },
+    "claude/default/arm_reach/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "f9f33007a751428d",
+      "status": "complete",
+      "updated_at": "2026-12-28T08:09:25+00:00"
+    },
+    "claude/default/biped_balance/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "5f4566e7ab6849dc",
+      "status": "complete",
+      "updated_at": "2026-12-28T09:24:27+00:00"
+    },
+    "claude/default/biped_balance/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "7315876afa9b45cf",
+      "status": "complete",
+      "updated_at": "2026-12-28T10:20:08+00:00"
+    },
+    "claude/default/biped_balance/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "e336ca24ff9049ed",
+      "status": "complete",
+      "updated_at": "2026-12-28T10:43:27+00:00"
+    },
+    "claude/default/biped_balance/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "3bdeac2dd2ff442c",
+      "status": "complete",
+      "updated_at": "2026-12-28T10:46:03+00:00"
+    },
+    "claude/default/biped_balance/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "82dc77ad7b924db6",
+      "status": "complete",
+      "updated_at": "2026-12-28T10:49:24+00:00"
+    },
+    "claude/default/block_push/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "99dfae9b2e384d97",
+      "status": "complete",
+      "updated_at": "2026-12-28T08:09:50+00:00"
+    },
+    "claude/default/block_push/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "e5ac95a4fb3148bb",
+      "status": "complete",
+      "updated_at": "2026-12-28T08:10:13+00:00"
+    },
+    "claude/default/block_push/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "ef7d70e64ed0484a",
+      "status": "complete",
+      "updated_at": "2026-12-28T08:10:45+00:00"
+    },
+    "claude/default/block_push/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "07722be5e23949ed",
+      "status": "complete",
+      "updated_at": "2026-12-28T08:11:08+00:00"
+    },
+    "claude/default/block_push/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "c4f23a8371b14e15",
+      "status": "complete",
+      "updated_at": "2026-12-28T08:11:32+00:00"
+    },
+    "claude/default/block_push_wall/0/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "279be2fc5c524983",
+      "status": "complete",
+      "updated_at": "2026-12-30T04:34:19+00:00"
+    },
+    "claude/default/block_push_wall/1/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "468307de70cc4d54",
+      "status": "complete",
+      "updated_at": "2026-12-30T04:35:10+00:00"
+    },
+    "claude/default/block_push_wall/2/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "691b6798f8c2479a",
+      "status": "complete",
+      "updated_at": "2026-12-30T04:40:40+00:00"
+    },
+    "claude/default/block_push_wall/3/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "fb3281c5a5cb4669",
+      "status": "complete",
+      "updated_at": "2026-12-30T04:42:47+00:00"
+    },
+    "claude/default/block_push_wall/4/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "f1f0739a88204f36",
+      "status": "complete",
+      "updated_at": "2026-12-30T04:45:29+00:00"
+    },
+    "claude/default/cartpole_balance/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "22066e8ac0bd42f9",
+      "status": "complete",
+      "updated_at": "2026-12-28T07:59:43+00:00"
+    },
+    "claude/default/cartpole_balance/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "51334b2335b34fbe",
+      "status": "complete",
+      "updated_at": "2026-12-28T08:00:00+00:00"
+    },
+    "claude/default/cartpole_balance/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "05b7ecd1e8224e9f",
+      "status": "complete",
+      "updated_at": "2026-12-28T08:00:28+00:00"
+    },
+    "claude/default/cartpole_balance/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "e87d75fd32734176",
+      "status": "complete",
+      "updated_at": "2026-12-28T08:00:48+00:00"
+    },
+    "claude/default/cartpole_balance/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "a5b437b930574f6e",
+      "status": "complete",
+      "updated_at": "2026-12-28T08:01:15+00:00"
+    },
+    "claude/default/cartpole_swingup/0/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "9762312f52d9455a",
+      "status": "complete",
+      "updated_at": "2026-12-30T04:28:58+00:00"
+    },
+    "claude/default/cartpole_swingup/1/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "418f01c40420433a",
+      "status": "complete",
+      "updated_at": "2026-12-30T04:30:06+00:00"
+    },
+    "claude/default/cartpole_swingup/2/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "911691f54d7b431c",
+      "status": "complete",
+      "updated_at": "2026-12-30T04:30:42+00:00"
+    },
+    "claude/default/cartpole_swingup/3/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "1df90b4e44414d61",
+      "status": "complete",
+      "updated_at": "2026-12-30T04:32:06+00:00"
+    },
+    "claude/default/cartpole_swingup/4/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "390b71b88f864a3f",
+      "status": "complete",
+      "updated_at": "2026-12-30T04:32:55+00:00"
+    },
+    "claude/default/pick_place/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "51d54dca887f4c6b",
+      "status": "complete",
+      "updated_at": "2026-12-28T08:13:30+00:00"
+    },
+    "claude/default/pick_place/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "57ada565ce654809",
+      "status": "complete",
+      "updated_at": "2026-12-28T08:40:17+00:00"
+    },
+    "claude/default/pick_place/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "1c9f565071924e37",
+      "status": "complete",
+      "updated_at": "2026-12-28T08:40:55+00:00"
+    },
+    "claude/default/pick_place/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "0d93775dff4d4969",
+      "status": "complete",
+      "updated_at": "2026-12-28T08:41:23+00:00"
+    },
+    "claude/default/pick_place/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "6086feae5f694be8",
+      "status": "complete",
+      "updated_at": "2026-12-28T08:48:29+00:00"
+    },
+    "claude/default/so101_insert/0/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "bb77f0fa087349cf",
+      "status": "complete",
+      "updated_at": "2026-12-30T04:06:54+00:00"
+    },
+    "claude/default/so101_insert/1/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "0416d5fe15734681",
+      "status": "complete",
+      "updated_at": "2026-12-30T04:13:27+00:00"
+    },
+    "claude/default/so101_insert/2/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "f586e0e08b7941a2",
+      "status": "complete",
+      "updated_at": "2026-12-30T04:21:33+00:00"
+    },
+    "claude/default/so101_insert/3/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "07f7dc6be0fd476f",
+      "status": "complete",
+      "updated_at": "2026-12-30T04:24:19+00:00"
+    },
+    "claude/default/so101_insert/4/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "03d891e28fb448ec",
+      "status": "complete",
+      "updated_at": "2026-12-30T04:27:09+00:00"
+    },
+    "claude/default/so101_pick_place/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "c312ca7e458347fe",
+      "status": "complete",
+      "updated_at": "2026-12-28T12:56:29+00:00"
+    },
+    "claude/default/so101_pick_place/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "7b04e4301376403a",
+      "status": "complete",
+      "updated_at": "2026-12-28T13:01:41+00:00"
+    },
+    "claude/default/so101_pick_place/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "9135010da4314c96",
+      "status": "complete",
+      "updated_at": "2026-12-28T13:03:21+00:00"
+    },
+    "claude/default/so101_pick_place/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "424ac95e788f487f",
+      "status": "complete",
+      "updated_at": "2026-12-28T13:07:22+00:00"
+    },
+    "claude/default/so101_pick_place/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "797662204f794ca1",
+      "status": "complete",
+      "updated_at": "2026-12-28T13:10:11+00:00"
+    },
+    "claude/default/so101_reach/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "b54a7b499c964c95",
+      "status": "complete",
+      "updated_at": "2026-12-28T10:51:46+00:00"
+    },
+    "claude/default/so101_reach/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "e9ccbd8626eb4573",
+      "status": "complete",
+      "updated_at": "2026-12-28T11:08:44+00:00"
+    },
+    "claude/default/so101_reach/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "68ef8e4927a04757",
+      "status": "complete",
+      "updated_at": "2026-12-28T11:37:51+00:00"
+    },
+    "claude/default/so101_reach/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "d705d19512d04990",
+      "status": "complete",
+      "updated_at": "2026-12-28T12:18:30+00:00"
+    },
+    "claude/default/so101_reach/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "aa999ddd103a4d71",
+      "status": "complete",
+      "updated_at": "2026-12-28T12:54:18+00:00"
+    },
+    "claude/default/so101_stack/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "bcc543ba1347423b",
+      "status": "complete",
+      "updated_at": "2026-12-28T13:12:10+00:00"
+    },
+    "claude/default/so101_stack/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "a03136ff3c8044f5",
+      "status": "complete",
+      "updated_at": "2026-12-28T14:20:24+00:00"
+    },
+    "claude/default/so101_stack/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "c76511b8dd714b45",
+      "status": "complete",
+      "updated_at": "2026-12-28T14:23:46+00:00"
+    },
+    "claude/default/so101_stack/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "40748c4c278b416c",
+      "status": "complete",
+      "updated_at": "2026-12-28T14:26:05+00:00"
+    },
+    "claude/default/so101_stack/4/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "a5b5b9d41b024be6",
+      "status": "complete",
+      "updated_at": "2026-12-28T16:17:23+00:00"
+    },
+    "claude/default/so101_stack_three/0/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "04081534e487474a",
+      "status": "complete",
+      "updated_at": "2026-12-28T16:28:18+00:00"
+    },
+    "claude/default/so101_stack_three/1/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "38ac982efafc4cdc",
+      "status": "complete",
+      "updated_at": "2026-12-28T16:35:55+00:00"
+    },
+    "claude/default/so101_stack_three/2/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "f25de3d1d9f441c7",
+      "status": "complete",
+      "updated_at": "2026-12-28T16:43:34+00:00"
+    },
+    "claude/default/so101_stack_three/3/a4/r20261228": {
+      "attempts": 1,
+      "run_id": "0b3344ea70664507",
+      "status": "complete",
+      "updated_at": "2026-12-28T16:45:55+00:00"
+    },
+    "claude/default/so101_stack_three/4/a4/r20261228": {
+      "attempts": 2,
+      "run_id": "6cefb9dcdef74fdd",
+      "status": "complete",
+      "updated_at": "2026-12-30T04:04:54+00:00"
+    }
+  }
+}

@@ -1,0 +1,246 @@
+{
+  "agent": "agy",
+  "model": "gemini-4-neon-high",
+  "task": "arm_reach",
+  "solved": true,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 349.79,
+      "eval_seconds": 2.36,
+      "message": "all seeds passed",
+      "controller_code": "import math\n\n# Physical parameters from TASK.md\nL1 = 0.5\nL2 = 0.4\nM1 = 1.0\nM2 = 0.8\nLC1 = 0.5 * L1\nLC2 = 0.5 * L2\nI1 = (1.0 / 12.0) * M1 * L1 * L1\nI2 = (1.0 / 12.0) * M2 * L2 * L2\nG = 9.81\nB_DAMP = 0.5\n\n# Precomputed inertia constants\nA1 = I1 + M1 * LC1 * LC1 + M2 * L1 * L1\nA2 = I2 + M2 * LC2 * LC2\nA3 = M2 * L1 * LC2\n\nQ2_LIMIT_SAFE = 2.58\nTAU_LIMIT = 15.0\n\n# Gains for computed-torque PD+I (real negative poles at 50 Hz ZOH)\nKP = 121.0\nKD = 20.0\nKI = 150.0\nINT_ACC_LIMIT = 40.0\n\n_state = None\n\n\ndef reset(seed: int) -> None:\n    global _state\n    _state = None\n\n\ndef _wrap_pi(angle: float) -> float:\n    return math.atan2(math.sin(angle), math.cos(angle))\n\n\ndef _clip(val: float, lo: float, hi: float) -> float:\n    if val < lo:\n        return lo\n    if val > hi:\n        return hi\n    return val\n\n\ndef _fk(q1: float, q2: float) -> tuple[float, float]:\n    x = L1 * math.cos(q1) + L2 * math.cos(q1 + q2)\n    z = L1 * math.sin(q1) + L2 * math.sin(q1 + q2)\n    return x, z\n\n\ndef _solve_ik(xt: float, zt: float, q1_ref: float, q2_ref: float) -> tuple[float, float]:\n    r2 = xt * xt + zt * zt\n    cos_q2 = (r2 - L1 * L1 - L2 * L2) / (2.0 * L1 * L2)\n    cos_q2 = _clip(cos_q2, -1.0, 1.0)\n    q2_mag = min(math.acos(cos_q2), Q2_LIMIT_SAFE)\n\n    phi = math.atan2(zt, xt)\n    best = None\n    best_cost = float(\"inf\")\n\n    for sign in (1.0, -1.0):\n        q2 = sign * q2_mag\n        q1_raw = phi - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n        q1 = q1_ref + _wrap_pi(q1_raw - q1_ref)\n        dq1 = q1 - q1_ref\n        dq2 = q2 - q2_ref\n        cost = dq1 * dq1 + 1.5 * dq2 * dq2\n        if cost < best_cost:\n            best_cost = cost\n            best = (q1, q2)\n\n    return best\n\n\ndef _plan_trajectory(\n    q0: tuple[float, float],\n    qd0: tuple[float, float],\n    q_goal: tuple[float, float],\n    t0: float,\n) -> dict:\n    dq1 = q_goal[0] - q0[0]\n    dq2 = q_goal[1] - q0[1]\n    max_dq = max(abs(dq1), abs(dq2))\n    duration = max(0.65, 0.50 * max_dq)\n\n    coeffs = []\n    for i in range(2):\n        dq = q_goal[i] - q0[i]\n        v0T = qd0[i] * duration\n        c0 = q0[i]\n        c1 = v0T\n        c2 = 0.0\n        c3 = 10.0 * dq - 6.0 * v0T\n        c4 = -15.0 * dq + 8.0 * v0T\n        c5 = 6.0 * dq - 3.0 * v0T\n        coeffs.append((c0, c1, c2, c3, c4, c5))\n\n    return {\n        \"t0\": t0,\n        \"T\": duration,\n        \"coeffs\": coeffs,\n        \"q_goal\": [q_goal[0], q_goal[1]],\n    }\n\n\ndef _eval_trajectory(plan: dict, t: float) -> tuple[list[float], list[float], list[float]]:\n    T = plan[\"T\"]\n    dt = t - plan[\"t0\"]\n    if dt >= T:\n        qg = plan[\"q_goal\"]\n        return [qg[0], qg[1]], [0.0, 0.0], [0.0, 0.0]\n\n    tau = _clip(dt / T, 0.0, 1.0)\n    tau2 = tau * tau\n    tau3 = tau2 * tau\n    tau4 = tau3 * tau\n    tau5 = tau4 * tau\n    inv_T = 1.0 / T\n    inv_T2 = inv_T * inv_T\n\n    q_ref = [0.0, 0.0]\n    qd_ref = [0.0, 0.0]\n    qdd_ref = [0.0, 0.0]\n    for i in range(2):\n        c0, c1, c2, c3, c4, c5 = plan[\"coeffs\"][i]\n        q_ref[i] = c0 + c1 * tau + c2 * tau2 + c3 * tau3 + c4 * tau4 + c5 * tau5\n        qd_ref[i] = (c1 + 2.0 * c2 * tau + 3.0 * c3 * tau2 + 4.0 * c4 * tau3 + 5.0 * c5 * tau4) * inv_T\n        qdd_ref[i] = (2.0 * c2 + 6.0 * c3 * tau + 12.0 * c4 * tau2 + 20.0 * c5 * tau3) * inv_T2\n    return q_ref, qd_ref, qdd_ref\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    global _state\n\n    q1, q2 = float(obs[\"q\"][0]), float(obs[\"q\"][1])\n    qd1, qd2 = float(obs[\"qd\"][0]), float(obs[\"qd\"][1])\n    xt, zt = float(obs[\"target\"][0]), float(obs[\"target\"][1])\n    ee_x, ee_z = float(obs[\"ee\"][0]), float(obs[\"ee\"][1])\n\n    need_init = (\n        _state is None\n        or t <= 1e-9\n        or t < _state[\"last_t\"] - 1e-9\n    )\n\n    if need_init:\n        q_goal = _solve_ik(xt, zt, q1, q2)\n        plan = _plan_trajectory((q1, q2), (qd1, qd2), q_goal, t)\n        _state = {\n            \"target\": (xt, zt),\n            \"plan\": plan,\n            \"int_err\": [0.0, 0.0],\n            \"last_t\": t,\n            \"last_sat\": [False, False],\n        }\n        dt = 0.02\n    else:\n        dt = _clip(t - _state[\"last_t\"], 0.001, 0.05)\n        _state[\"last_t\"] = t\n        prev_xt, prev_zt = _state[\"target\"]\n        if math.hypot(xt - prev_xt, zt - prev_zt) > 1e-4:\n            q_goal = _solve_ik(xt, zt, q1, q2)\n            _state[\"plan\"] = _plan_trajectory((q1, q2), (qd1, qd2), q_goal, t)\n            _state[\"target\"] = (xt, zt)\n            _state[\"int_err\"] = [0.0, 0.0]\n\n    plan = _state[\"plan\"]\n\n    # Safety net: if FK ever differs slightly from reported ee near the goal, trim q_goal gently\n    if t >= plan[\"t0\"] + plan[\"T\"]:\n        fk_x, fk_z = _fk(q1, q2)\n        fk_mismatch = math.hypot(ee_x - fk_x, ee_z - fk_z)\n        ee_err_x = xt - ee_x\n        ee_err_z = zt - ee_z\n        if fk_mismatch > 1e-3 and math.hypot(ee_err_x, ee_err_z) < 0.1:\n            s1, c1 = math.sin(q1), math.cos(q1)\n            s12, c12 = math.sin(q1 + q2), math.cos(q1 + q2)\n            j11 = -L1 * s1 - L2 * s12\n            j12 = -L2 * s12\n            j21 = L1 * c1 + L2 * c12\n            j22 = L2 * c12\n            det = j11 * j22 - j12 * j21\n            if abs(det) > 0.02:\n                dq1_trim = (j22 * ee_err_x - j12 * ee_err_z) / det\n                dq2_trim = (-j21 * ee_err_x + j11 * ee_err_z) / det\n                gain = 0.15\n                plan[\"q_goal\"][0] += _clip(gain * dq1_trim, -0.005, 0.005)\n                plan[\"q_goal\"][1] = _clip(\n                    plan[\"q_goal\"][1] + _clip(gain * dq2_trim, -0.005, 0.005),\n                    -Q2_LIMIT_SAFE,\n                    Q2_LIMIT_SAFE,\n                )\n\n    q_ref, qd_ref, qdd_ref = _eval_trajectory(plan, t)\n\n    # Joint errors (wrap shoulder error for safety if simulator wraps q1 to [-pi, pi])\n    e1 = _wrap_pi(q_ref[0] - q1)\n    e2 = q_ref[1] - q2\n    ed1 = qd_ref[0] - qd1\n    ed2 = qd_ref[1] - qd2\n\n    # Anti-windup integral update when near reference and not saturated\n    int_err = _state[\"int_err\"]\n    max_int = INT_ACC_LIMIT / KI\n    for i, err in enumerate((e1, e2)):\n        if abs(err) < 0.3 and (not _state[\"last_sat\"][i] or err * int_err[i] < 0.0):\n            int_err[i] = _clip(int_err[i] + err * dt, -max_int, max_int)\n\n    # Desired joint accelerations\n    qdd_des1 = qdd_ref[0] + KP * e1 + KD * ed1 + KI * int_err[0]\n    qdd_des2 = qdd_ref[1] + KP * e2 + KD * ed2 + KI * int_err[1]\n\n    # Exact 2-link rigid-body inverse dynamics\n    c2 = math.cos(q2)\n    s2 = math.sin(q2)\n    m11 = A1 + A2 + 2.0 * A3 * c2\n    m12 = A2 + A3 * c2\n    m22 = A2\n\n    h1 = -A3 * s2 * (2.0 * qd1 * qd2 + qd2 * qd2)\n    h2 = A3 * s2 * qd1 * qd1\n\n    c1 = math.cos(q1)\n    c12 = math.cos(q1 + q2)\n    g1 = (M1 * LC1 + M2 * L1) * G * c1 + M2 * LC2 * G * c12\n    g2 = M2 * LC2 * G * c12\n\n    # Use qd_ref for damping feedforward so physical damping remains purely stabilizing\n    tau1 = m11 * qdd_des1 + m12 * qdd_des2 + h1 + g1 + B_DAMP * qd_ref[0]\n    tau2 = m12 * qdd_des1 + m22 * qdd_des2 + h2 + g2 + B_DAMP * qd_ref[1]\n\n    tau1_clipped = _clip(tau1, -TAU_LIMIT, TAU_LIMIT)\n    tau2_clipped = _clip(tau2, -TAU_LIMIT, TAU_LIMIT)\n\n    _state[\"last_sat\"] = [\n        abs(tau1) > TAU_LIMIT - 1e-6,\n        abs(tau2) > TAU_LIMIT - 1e-6,\n    ]\n\n    return [float(tau1_clipped), float(tau2_clipped)]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,244 @@\n+import math\n+\n+# Physical parameters from TASK.md\n+L1 = 0.5\n+L2 = 0.4\n+M1 = 1.0\n+M2 = 0.8\n+LC1 = 0.5 * L1\n+LC2 = 0.5 * L2\n+I1 = (1.0 / 12.0) * M1 * L1 * L1\n+I2 = (1.0 / 12.0) * M2 * L2 * L2\n+G = 9.81\n+B_DAMP = 0.5\n+\n+# Precomputed inertia constants\n+A1 = I1 + M1 * LC1 * LC1 + M2 * L1 * L1\n+A2 = I2 + M2 * LC2 * LC2\n+A3 = M2 * L1 * LC2\n+\n+Q2_LIMIT_SAFE = 2.58\n+TAU_LIMIT = 15.0\n+\n+# Gains for computed-torque PD+I (real negative poles at 50 Hz ZOH)\n+KP = 121.0\n+KD = 20.0\n+KI = 150.0\n+INT_ACC_LIMIT = 40.0\n+\n+_state = None\n+\n+\n+def reset(seed: int) -> None:\n+    global _state\n+    _state = None\n+\n+\n+def _wrap_pi(angle: float) -> float:\n+    return math.atan2(math.sin(angle), math.cos(angle))\n+\n+\n+def _clip(val: float, lo: float, hi: float) -> float:\n+    if val < lo:\n+        return lo\n+    if val > hi:\n+        return hi\n+    return val\n+\n+\n+def _fk(q1: float, q2: float) -> tuple[float, float]:\n+    x = L1 * math.cos(q1) + L2 * math.cos(q1 + q2)\n+    z = L1 * math.sin(q1) + L2 * math.sin(q1 + q2)\n+    return x, z\n+\n+\n+def _solve_ik(xt: float, zt: float, q1_ref: float, q2_ref: float) -> tuple[float, float]:\n+    r2 = xt * xt + zt * zt\n+    cos_q2 = (r2 - L1 * L1 - L2 * L2) / (2.0 * L1 * L2)\n+    cos_q2 = _clip(cos_q2, -1.0, 1.0)\n+    q2_mag = min(math.acos(cos_q2), Q2_LIMIT_SAFE)\n+\n+    phi = math.atan2(zt, xt)\n+    best = None\n+    best_cost = float(\"inf\")\n+\n+    for sign in (1.0, -1.0):\n+        q2 = sign * q2_mag\n+        q1_raw = phi - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n+        q1 = q1_ref + _wrap_pi(q1_raw - q1_ref)\n+        dq1 = q1 - q1_ref\n+        dq2 = q2 - q2_ref\n+        cost = dq1 * dq1 + 1.5 * dq2 * dq2\n+        if cost < best_cost:\n+            best_cost = cost\n+            best = (q1, q2)\n+\n+    return best\n+\n+\n+def _plan_trajectory(\n+    q0: tuple[float, float],\n+    qd0: tuple[float, float],\n+    q_goal: tuple[float, float],\n+    t0: float,\n+) -> dict:\n+    dq1 = q_goal[0] - q0[0]\n+    dq2 = q_goal[1] - q0[1]\n+    max_dq = max(abs(dq1), abs(dq2))\n+    duration = max(0.65, 0.50 * max_dq)\n+\n+    coeffs = []\n+    for i in range(2):\n+        dq = q_goal[i] - q0[i]\n+        v0T = qd0[i] * duration\n+        c0 = q0[i]\n+        c1 = v0T\n+        c2 = 0.0\n+        c3 = 10.0 * dq - 6.0 * v0T\n+        c4 = -15.0 * dq + 8.0 * v0T\n+        c5 = 6.0 * dq - 3.0 * v0T\n+        coeffs.append((c0, c1, c2, c3, c4, c5))\n+\n+    return {\n+        \"t0\": t0,\n+        \"T\": duration,\n+        \"coeffs\": coeffs,\n+        \"q_goal\": [q_goal[0], q_goal[1]],\n+    }\n+\n+\n+def _eval_trajectory(plan: dict, t: float) -> tuple[list[float], list[float], list[float]]:\n+    T = plan[\"T\"]\n+    dt = t - plan[\"t0\"]\n+    if dt >= T:\n+        qg = plan[\"q_goal\"]\n+        return [qg[0], qg[1]], [0.0, 0.0], [0.0, 0.0]\n+\n+    tau = _clip(dt / T, 0.0, 1.0)\n+    tau2 = tau * tau\n+    tau3 = tau2 * tau\n+    tau4 = tau3 * tau\n+    tau5 = tau4 * tau\n+    inv_T = 1.0 / T\n+    inv_T2 = inv_T * inv_T\n+\n+    q_ref = [0.0, 0.0]\n+    qd_ref = [0.0, 0.0]\n+    qdd_ref = [0.0, 0.0]\n+    for i in range(2):\n+        c0, c1, c2, c3, c4, c5 = plan[\"coeffs\"][i]\n+        q_ref[i] = c0 + c1 * tau + c2 * tau2 + c3 * tau3 + c4 * tau4 + c5 * tau5\n+        qd_ref[i] = (c1 + 2.0 * c2 * tau + 3.0 * c3 * tau2 + 4.0 * c4 * tau3 + 5.0 * c5 * tau4) * inv_T\n+        qdd_ref[i] = (2.0 * c2 + 6.0 * c3 * tau + 12.0 * c4 * tau2 + 20.0 * c5 * tau3) * inv_T2\n+    return q_ref, qd_ref, qdd_ref\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 2\n+    global _state\n+\n+    q1, q2 = float(obs[\"q\"][0]), float(obs[\"q\"][1])\n+    qd1, qd2 = float(obs[\"qd\"][0]), float(obs[\"qd\"][1])\n+    xt, zt = float(obs[\"target\"][0]), float(obs[\"target\"][1])\n+    ee_x, ee_z = float(obs[\"ee\"][0]), float(obs[\"ee\"][1])\n+\n+    need_init = (\n+        _state is None\n+        or t <= 1e-9\n+        or t < _state[\"last_t\"] - 1e-9\n+    )\n+\n+    if need_init:\n+        q_goal = _solve_ik(xt, zt, q1, q2)\n+        plan = _plan_trajectory((q1, q2), (qd1, qd2), q_goal, t)\n+        _state = {\n+            \"target\": (xt, zt),\n+            \"plan\": plan,\n+            \"int_err\": [0.0, 0.0],\n+            \"last_t\": t,\n+            \"last_sat\": [False, False],\n+        }\n+        dt = 0.02\n+    else:\n+        dt = _clip(t - _state[\"last_t\"], 0.001, 0.05)\n+        _state[\"last_t\"] = t\n+        prev_xt, prev_zt = _state[\"target\"]\n+        if math.hypot(xt - prev_xt, zt - prev_zt) > 1e-4:\n+            q_goal = _solve_ik(xt, zt, q1, q2)\n+            _state[\"plan\"] = _plan_trajectory((q1, q2), (qd1, qd2), q_goal, t)\n+            _state[\"target\"] = (xt, zt)\n+            _state[\"int_err\"] = [0.0, 0.0]\n+\n+    plan = _state[\"plan\"]\n+\n+    # Safety net: if FK ever differs slightly from reported ee near the goal, trim q_goal gently\n+    if t >= plan[\"t0\"] + plan[\"T\"]:\n+        fk_x, fk_z = _fk(q1, q2)\n+        fk_mismatch = math.hypot(ee_x - fk_x, ee_z - fk_z)\n+        ee_err_x = xt - ee_x\n+        ee_err_z = zt - ee_z\n+        if fk_mismatch > 1e-3 and math.hypot(ee_err_x, ee_err_z) < 0.1:\n+            s1, c1 = math.sin(q1), math.cos(q1)\n+            s12, c12 = math.sin(q1 + q2), math.cos(q1 + q2)\n+            j11 = -L1 * s1 - L2 * s12\n+            j12 = -L2 * s12\n+            j21 = L1 * c1 + L2 * c12\n+            j22 = L2 * c12\n+            det = j11 * j22 - j12 * j21\n+            if abs(det) > 0.02:\n+                dq1_trim = (j22 * ee_err_x - j12 * ee_err_z) / det\n+                dq2_trim = (-j21 * ee_err_x + j11 * ee_err_z) / det\n+                gain = 0.15\n+                plan[\"q_goal\"][0] += _clip(gain * dq1_trim, -0.005, 0.005)\n+                plan[\"q_goal\"][1] = _clip(\n+                    plan[\"q_goal\"][1] + _clip(gain * dq2_trim, -0.005, 0.005),\n+                    -Q2_LIMIT_SAFE,\n+                    Q2_LIMIT_SAFE,\n+                )\n+\n+    q_ref, qd_ref, qdd_ref = _eval_trajectory(plan, t)\n+\n+    # Joint errors (wrap shoulder error for safety if simulator wraps q1 to [-pi, pi])\n+    e1 = _wrap_pi(q_ref[0] - q1)\n+    e2 = q_ref[1] - q2\n+    ed1 = qd_ref[0] - qd1\n+    ed2 = qd_ref[1] - qd2\n+\n+    # Anti-windup integral update when near reference and not saturated\n+    int_err = _state[\"int_err\"]\n+    max_int = INT_ACC_LIMIT / KI\n+    for i, err in enumerate((e1, e2)):\n+        if abs(err) < 0.3 and (not _state[\"last_sat\"][i] or err * int_err[i] < 0.0):\n+            int_err[i] = _clip(int_err[i] + err * dt, -max_int, max_int)\n+\n+    # Desired joint accelerations\n+    qdd_des1 = qdd_ref[0] + KP * e1 + KD * ed1 + KI * int_err[0]\n+    qdd_des2 = qdd_ref[1] + KP * e2 + KD * ed2 + KI * int_err[1]\n+\n+    # Exact 2-link rigid-body inverse dynamics\n+    c2 = math.cos(q2)\n+    s2 = math.sin(q2)\n+    m11 = A1 + A2 + 2.0 * A3 * c2\n+    m12 = A2 + A3 * c2\n+    m22 = A2\n+\n+    h1 = -A3 * s2 * (2.0 * qd1 * qd2 + qd2 * qd2)\n+    h2 = A3 * s2 * qd1 * qd1\n+\n+    c1 = math.cos(q1)\n+    c12 = math.cos(q1 + q2)\n+    g1 = (M1 * LC1 + M2 * L1) * G * c1 + M2 * LC2 * G * c12\n+    g2 = M2 * LC2 * G * c12\n+\n+    # Use qd_ref for damping feedforward so physical damping remains purely stabilizing\n+    tau1 = m11 * qdd_des1 + m12 * qdd_des2 + h1 + g1 + B_DAMP * qd_ref[0]\n+    tau2 = m12 * qdd_des1 + m22 * qdd_des2 + h2 + g2 + B_DAMP * qd_ref[1]\n+\n+    tau1_clipped = _clip(tau1, -TAU_LIMIT, TAU_LIMIT)\n+    tau2_clipped = _clip(tau2, -TAU_LIMIT, TAU_LIMIT)\n+\n+    _state[\"last_sat\"] = [\n+        abs(tau1) > TAU_LIMIT - 1e-6,\n+        abs(tau2) > TAU_LIMIT - 1e-6,\n+    ]\n+\n+    return [float(tau1_clipped), float(tau2_clipped)]\n",
+      "input_tokens": 70687,
+      "output_tokens": 27321,
+      "cost_usd": null,
+      "clip": "clips/3bd2b98c8571464b_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 187,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 187,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.922089,
+          "geom_friction_scale": 1.052046,
+          "joint_damping_scale": 0.98983,
+          "actuator_gain_scale": 1.0956,
+          "sensor_noise_q_std": 0.000771,
+          "sensor_noise_qd_std": 0.00834,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.095395,
+          "geom_friction_scale": 0.841277,
+          "joint_damping_scale": 0.966553,
+          "actuator_gain_scale": 1.07379,
+          "sensor_noise_q_std": 0.000801,
+          "sensor_noise_qd_std": 0.005434,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.04434,
+          "geom_friction_scale": 1.068573,
+          "joint_damping_scale": 1.026366,
+          "actuator_gain_scale": 0.970372,
+          "sensor_noise_q_std": 0.00011,
+          "sensor_noise_qd_std": 0.001505,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.963998,
+          "geom_friction_scale": 1.087435,
+          "joint_damping_scale": 1.023281,
+          "actuator_gain_scale": 1.052017,
+          "sensor_noise_q_std": 0.00056,
+          "sensor_noise_qd_std": 0.001894,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.924349,
+          "geom_friction_scale": 0.998202,
+          "joint_damping_scale": 0.99653,
+          "actuator_gain_scale": 0.992417,
+          "sensor_noise_q_std": 0.000875,
+          "sensor_noise_qd_std": 0.002809,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.90523,
+          "geom_friction_scale": 1.184236,
+          "joint_damping_scale": 1.003205,
+          "actuator_gain_scale": 1.00612,
+          "sensor_noise_q_std": 0.000467,
+          "sensor_noise_qd_std": 0.002266,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.084607,
+          "geom_friction_scale": 1.09574,
+          "joint_damping_scale": 1.089472,
+          "actuator_gain_scale": 0.929597,
+          "sensor_noise_q_std": 0.000231,
+          "sensor_noise_qd_std": 0.000922,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.020051,
+          "geom_friction_scale": 0.952782,
+          "joint_damping_scale": 1.113385,
+          "actuator_gain_scale": 0.932673,
+          "sensor_noise_q_std": 0.00036,
+          "sensor_noise_qd_std": 0.000504,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.072833,
+          "geom_friction_scale": 0.806911,
+          "joint_damping_scale": 1.138776,
+          "actuator_gain_scale": 1.043458,
+          "sensor_noise_q_std": 0.000318,
+          "sensor_noise_qd_std": 0.004634,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.061604,
+          "geom_friction_scale": 1.035007,
+          "joint_damping_scale": 0.978374,
+          "actuator_gain_scale": 0.936656,
+          "sensor_noise_q_std": 0.000325,
+          "sensor_noise_qd_std": 0.003431,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/3bd2b98c8571464b_a1/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.44
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.12
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.18
+        }
+      ],
+      "feedback": "feedback/3bd2b98c8571464b_a1.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 353.91,
+  "started_at": "2026-12-28T19:38:00+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "3bd2b98c8571464b",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 4,
+  "max_attempts": 4,
+  "task_version": 3,
+  "task_hash": "d1e29a5efea04fd7142d5b2d1eb02098c599facdf6971cf82cbf7b66112becf2",
+  "score": 1.0,
+  "regrades": [],
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "gemini-4-neon-high",
+    "model_source": "configured",
+    "model_configured": "gemini-4-neon-high",
+    "cli_name": "agy",
+    "cli_version": "1.6.4",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "accounts.google.com",
+        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "generativelanguage.googleapis.com",
+        "oauth2.googleapis.com",
+        "www.googleapis.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "6580815ef56ab6966dfbe6b9fb61c6c97aaca01f53563e653b497460cb42e0e9",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "1d40a98a13f3803fa022bc3612c5a24fcd3b3acbf4bb968ec9aa8d018a46db4d",
+        "report_sha256": "c5da34daac397793a6f0efc434f1bb6594ddd09f043cb85f1d20f91246d1dbf6",
+        "heldout_report_sha256": "6492ec424330cd586ae7396f04fcf716435990b7f56f4b57dafe916d3ddd904b",
+        "replay_file": "replays/3bd2b98c8571464b/attempt_1.json.gz",
+        "replay_sha256": "8ae8f69b45a324b034704546dab19a50400d64639a551cede1fb3b0ba54ff706",
+        "truncation": "full",
+        "bytes": 26805,
+        "prev": "6580815ef56ab6966dfbe6b9fb61c6c97aaca01f53563e653b497460cb42e0e9",
+        "hash": "be0096fb76378ab37d5325d4c76741617258b3a258da27f3fd22abffed15107b"
+      }
+    ],
+    "head": "be0096fb76378ab37d5325d4c76741617258b3a258da27f3fd22abffed15107b",
+    "result_sha256": "68ba810df07f184449313c2b829b9f2948b24a2a8c6379d3b41584eef8d9c3a0"
+  }
+}

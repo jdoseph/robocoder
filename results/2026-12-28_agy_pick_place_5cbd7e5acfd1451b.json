@@ -1,0 +1,241 @@
+{
+  "agent": "agy",
+  "model": "gemini-4-neon-high",
+  "task": "pick_place",
+  "solved": true,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 491.67,
+      "eval_seconds": 3.69,
+      "message": "all seeds passed",
+      "controller_code": "import math\n\nX_MIN, X_MAX = -0.85, 0.85\nZ_MIN, Z_MAX = 0.04, 0.60\nCLOSE_MIN, CLOSE_MAX = 0.0, 0.04\n\nZ_SAFE = 0.30\nGRASP_Z_OFFSET = 0.015\nGRASP_Z_MIN = 0.044\n\n\ndef _clamp(val: float, lo: float, hi: float) -> float:\n    if val < lo:\n        return lo\n    if val > hi:\n        return hi\n    return val\n\n\ndef _step_axis(\n    pos: float,\n    vel: float,\n    goal: float,\n    actual: float,\n    v_max: float,\n    a_max: float,\n    dt: float,\n    max_lead: float = 0.04,\n) -> tuple[float, float]:\n    err = goal - pos\n    dist = abs(err)\n    if dist < 1e-5 and abs(vel) < 1e-4:\n        return goal, 0.0\n\n    # Smooth braking curve whose required deceleration never exceeds a_max:\n    # linear zone (k_v * dist) for small dist, sqrt(a_max * dist) for larger dist.\n    k_v = 8.0\n    v_brake = min(v_max, k_v * dist, math.sqrt(a_max * dist))\n    v_des = v_brake if err >= 0.0 else -v_brake\n\n    dv = _clamp(v_des - vel, -a_max * dt, a_max * dt)\n    new_vel = vel + dv\n    new_pos = pos + new_vel * dt\n\n    if (err > 0.0 and new_pos > goal) or (err < 0.0 and new_pos < goal):\n        new_pos = goal\n        new_vel = 0.0\n\n    if new_pos > actual + max_lead:\n        new_pos = actual + max_lead\n        if new_vel > 0.0:\n            new_vel = 0.0\n    elif new_pos < actual - max_lead:\n        new_pos = actual - max_lead\n        if new_vel < 0.0:\n            new_vel = 0.0\n\n    return new_pos, new_vel\n\n\ndef _step_scalar(val: float, target: float, rate: float, dt: float) -> float:\n    diff = target - val\n    step = rate * dt\n    if abs(diff) <= step:\n        return target\n    return val + (step if diff > 0.0 else -step)\n\n\n_state: dict | None = None\n\n\ndef reset(seed: int = 0) -> None:\n    global _state\n    _state = None\n\n\ndef _init_state(obs: dict, t: float) -> dict:\n    gx, gz = float(obs[\"gripper\"][0]), float(obs[\"gripper\"][1])\n    fc = float(obs[\"finger_close\"])\n    return {\n        \"phase\": \"APPROACH_BOX\",\n        \"phase_t\": 0.0,\n        \"prev_t\": t,\n        \"cmd_x\": _clamp(gx, X_MIN, X_MAX),\n        \"cmd_z\": _clamp(gz, Z_MIN, Z_MAX),\n        \"cmd_vx\": 0.0,\n        \"cmd_vz\": 0.0,\n        \"cmd_close\": _clamp(fc, CLOSE_MIN, CLOSE_MAX),\n        \"hold_x\": _clamp(gx, X_MIN, X_MAX),\n        \"hold_z\": _clamp(gz, Z_MIN, Z_MAX),\n        \"grasp_hold_t\": 0.0,\n    }\n\n\ndef _enter_phase(s: dict, phase: str, hold_x: float | None = None, hold_z: float | None = None) -> None:\n    s[\"phase\"] = phase\n    s[\"phase_t\"] = 0.0\n    if hold_x is not None:\n        s[\"hold_x\"] = _clamp(hold_x, X_MIN, X_MAX)\n    if hold_z is not None:\n        s[\"hold_z\"] = _clamp(hold_z, Z_MIN, Z_MAX)\n    if phase == \"GRASP\":\n        s[\"grasp_hold_t\"] = 0.0\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    global _state\n\n    t = float(t)\n    if _state is None or t < _state[\"prev_t\"] or (t == 0.0 and _state[\"prev_t\"] > 0.0):\n        _state = _init_state(obs, t)\n\n    s = _state\n    raw_dt = t - s[\"prev_t\"]\n    dt = raw_dt if 0.001 <= raw_dt <= 0.1 else 0.02\n    s[\"prev_t\"] = t\n    s[\"phase_t\"] += dt\n\n    gx, gz = float(obs[\"gripper\"][0]), float(obs[\"gripper\"][1])\n    gvx, gvz = float(obs[\"gripper_vel\"][0]), float(obs[\"gripper_vel\"][1])\n    gap = float(obs[\"gap\"])\n    bx, bz = float(obs[\"box\"][0]), float(obs[\"box\"][1])\n    bvx, bvz = float(obs[\"box_vel\"][0]), float(obs[\"box_vel\"][1])\n    pad_x = float(obs[\"pad_x\"])\n\n    phase = s[\"phase\"]\n\n    goal_x = s[\"hold_x\"]\n    goal_z = s[\"hold_z\"]\n    v_max_x, a_max_x = 0.40, 1.0\n    v_max_z, a_max_z = 0.30, 1.0\n    close_target = s[\"cmd_close\"]\n    close_rate = 0.20\n\n    if phase == \"APPROACH_BOX\":\n        close_target = 0.0\n        close_rate = 0.25\n        goal_x = _clamp(bx, X_MIN, X_MAX)\n        goal_z = Z_SAFE\n        v_max_x, a_max_x = 0.75, 2.0\n        v_max_z, a_max_z = 0.40, 1.5\n\n        if (\n            abs(gx - bx) < 0.008\n            and abs(gvx) < 0.025\n            and abs(bvx) < 0.025\n            and gz > 0.22\n            and gap > 0.11\n        ):\n            _enter_phase(s, \"DESCEND_BOX\", hold_x=bx, hold_z=Z_SAFE)\n\n    elif phase == \"DESCEND_BOX\":\n        close_target = 0.0\n        close_rate = 0.25\n        z_grasp = _clamp(bz + GRASP_Z_OFFSET, GRASP_Z_MIN, 0.50)\n        goal_x = _clamp(bx, X_MIN, X_MAX)\n        goal_z = z_grasp\n        v_max_x, a_max_x = 0.35, 1.2\n        v_max_z, a_max_z = (0.35, 1.2) if gz > 0.10 else (0.15, 1.0)\n\n        if gz < 0.12 and abs(gx - bx) > 0.028:\n            _enter_phase(s, \"RECOVER\", hold_x=gx, hold_z=gz)\n        elif (\n            abs(gz - z_grasp) < 0.004\n            and abs(gx - bx) < 0.008\n            and abs(gvz) < 0.02\n            and abs(gvx) < 0.02\n        ):\n            _enter_phase(s, \"GRASP\", hold_x=bx, hold_z=z_grasp)\n\n    elif phase == \"GRASP\":\n        if gap > 0.068:\n            s[\"hold_x\"] = _clamp(bx, X_MIN, X_MAX)\n        goal_x = s[\"hold_x\"]\n        goal_z = s[\"hold_z\"]\n        v_max_x, a_max_x = 0.20, 0.8\n        v_max_z, a_max_z = 0.20, 0.8\n\n        close_target = CLOSE_MAX\n        close_rate = 0.18 if s[\"cmd_close\"] < 0.032 else 0.045\n\n        if s[\"cmd_close\"] >= CLOSE_MAX - 1e-4:\n            s[\"grasp_hold_t\"] += dt\n\n        if s[\"grasp_hold_t\"] >= 0.14:\n            if gap > 0.053 and abs(bx - gx) < 0.025:\n                _enter_phase(s, \"LIFT\", hold_x=gx, hold_z=Z_SAFE)\n            else:\n                _enter_phase(s, \"RECOVER\", hold_x=gx, hold_z=gz)\n\n    elif phase == \"LIFT\":\n        close_target = CLOSE_MAX\n        close_rate = 0.20\n        goal_x = s[\"hold_x\"]\n        goal_z = Z_SAFE\n        v_max_x, a_max_x = 0.20, 0.8\n        v_max_z, a_max_z = 0.32, 1.0\n\n        if gz > 0.11 and (bz < 0.055 or gap < 0.053 or abs(bx - gx) > 0.055):\n            _enter_phase(s, \"RECOVER\", hold_x=gx, hold_z=gz)\n        elif gz >= 0.28 and bz >= 0.21:\n            _enter_phase(s, \"CARRY\", hold_x=gx, hold_z=Z_SAFE)\n\n    elif phase == \"CARRY\":\n        close_target = CLOSE_MAX\n        close_rate = 0.20\n        box_offset_x = _clamp(bx - gx, -0.025, 0.025)\n        goal_x = _clamp(pad_x - box_offset_x, X_MIN, X_MAX)\n        goal_z = _clamp(Z_SAFE + max(0.0, 0.25 - bz), Z_SAFE, 0.42)\n        v_max_x, a_max_x = 0.48, 1.1\n        v_max_z, a_max_z = 0.25, 0.8\n\n        if gap < 0.053 or abs(bx - gx) > 0.06 or (gz - bz) > 0.08:\n            _enter_phase(s, \"RECOVER\", hold_x=gx, hold_z=gz)\n        elif abs(bx - pad_x) < 0.008 and abs(gvx) < 0.025 and abs(bvx) < 0.025:\n            _enter_phase(s, \"LOWER\", hold_x=goal_x, hold_z=gz)\n\n    elif phase == \"LOWER\":\n        close_target = CLOSE_MAX\n        close_rate = 0.20\n        if bz > 0.036:\n            box_offset_x = _clamp(bx - gx, -0.025, 0.025)\n            s[\"hold_x\"] = _clamp(pad_x - box_offset_x, X_MIN, X_MAX)\n        goal_x = s[\"hold_x\"]\n\n        dz_est = _clamp(gz - bz, 0.010, 0.040)\n        goal_z = _clamp(0.030 + dz_est - 0.002, Z_MIN, Z_MAX)\n\n        v_max_x, a_max_x = 0.20, 0.6\n        if bz > 0.09:\n            v_max_z, a_max_z = 0.28, 0.9\n        elif bz > 0.05:\n            v_max_z, a_max_z = 0.14, 0.6\n        else:\n            v_max_z, a_max_z = 0.06, 0.5\n\n        if bz > 0.045 and (gap < 0.053 or abs(bx - gx) > 0.06 or (gz - bz) > 0.08):\n            _enter_phase(s, \"RECOVER\", hold_x=gx, hold_z=gz)\n        elif bz <= 0.035 and gap < 0.053:\n            _enter_phase(s, \"RELEASE\", hold_x=gx, hold_z=max(Z_MIN, gz))\n        elif (\n            bz <= 0.0315\n            or (gz <= 0.042 and bz <= 0.034 and abs(gvz) < 0.015)\n            or (bz <= 0.0335 and abs(bvz) < 0.005 and abs(gvz) < 0.008 and s[\"phase_t\"] > 0.6)\n        ):\n            _enter_phase(s, \"SETTLE_PLACE\", hold_x=gx, hold_z=max(Z_MIN, gz))\n\n    elif phase == \"SETTLE_PLACE\":\n        close_target = CLOSE_MAX\n        close_rate = 0.20\n        goal_x = s[\"hold_x\"]\n        goal_z = s[\"hold_z\"]\n        v_max_x, a_max_x = 0.15, 0.8\n        v_max_z, a_max_z = 0.15, 0.8\n\n        if gap < 0.053:\n            _enter_phase(s, \"RELEASE\", hold_x=s[\"hold_x\"], hold_z=s[\"hold_z\"])\n        elif (\n            s[\"phase_t\"] >= 0.12\n            and abs(bvx) < 0.01\n            and abs(bvz) < 0.01\n            and abs(gvx) < 0.01\n            and abs(gvz) < 0.01\n        ) or s[\"phase_t\"] >= 0.6:\n            _enter_phase(s, \"RELEASE\", hold_x=s[\"hold_x\"], hold_z=s[\"hold_z\"])\n\n    elif phase == \"RELEASE\":\n        close_target = 0.0\n        close_rate = 0.16\n        goal_x = s[\"hold_x\"]\n        goal_z = s[\"hold_z\"]\n        v_max_x, a_max_x = 0.15, 0.8\n        v_max_z, a_max_z = 0.15, 0.8\n\n        if gap >= 0.10 and s[\"cmd_close\"] <= 0.001:\n            _enter_phase(s, \"HOLD_DONE\", hold_x=s[\"hold_x\"], hold_z=s[\"hold_z\"])\n\n    elif phase == \"HOLD_DONE\":\n        close_target = 0.0\n        close_rate = 0.25\n        goal_x = s[\"hold_x\"]\n        goal_z = s[\"hold_z\"]\n        v_max_x, a_max_x = 0.15, 0.8\n        v_max_z, a_max_z = 0.15, 0.8\n\n        box_speed = math.hypot(bvx, bvz)\n        if s[\"phase_t\"] > 0.7 and t < 15.0 and bz < 0.035 and box_speed < 0.02 and abs(bx - pad_x) >= 0.028:\n            _enter_phase(s, \"RECOVER\", hold_x=gx, hold_z=gz)\n\n    elif phase == \"RECOVER\":\n        close_target = 0.0\n        close_rate = 0.25\n        goal_x = s[\"hold_x\"]\n        if gap >= 0.09 or abs(bx - gx) > 0.05 or bz < gz - 0.05:\n            goal_z = Z_SAFE\n        else:\n            goal_z = s[\"hold_z\"]\n        v_max_x, a_max_x = 0.20, 0.8\n        v_max_z, a_max_z = 0.40, 1.5\n\n        if gz >= 0.27 and gap >= 0.11:\n            _enter_phase(s, \"APPROACH_BOX\", hold_x=gx, hold_z=Z_SAFE)\n\n    s[\"cmd_x\"], s[\"cmd_vx\"] = _step_axis(\n        s[\"cmd_x\"], s[\"cmd_vx\"], goal_x, gx, v_max_x, a_max_x, dt\n    )\n    s[\"cmd_z\"], s[\"cmd_vz\"] = _step_axis(\n        s[\"cmd_z\"], s[\"cmd_vz\"], goal_z, gz, v_max_z, a_max_z, dt\n    )\n    s[\"cmd_close\"] = _step_scalar(s[\"cmd_close\"], close_target, close_rate, dt)\n\n    x_out = _clamp(s[\"cmd_x\"], X_MIN, X_MAX)\n    z_out = _clamp(s[\"cmd_z\"], Z_MIN, Z_MAX)\n    c_out = _clamp(s[\"cmd_close\"], CLOSE_MIN, CLOSE_MAX)\n    return [float(x_out), float(z_out), float(c_out)]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,315 @@\n+import math\n+\n+X_MIN, X_MAX = -0.85, 0.85\n+Z_MIN, Z_MAX = 0.04, 0.60\n+CLOSE_MIN, CLOSE_MAX = 0.0, 0.04\n+\n+Z_SAFE = 0.30\n+GRASP_Z_OFFSET = 0.015\n+GRASP_Z_MIN = 0.044\n+\n+\n+def _clamp(val: float, lo: float, hi: float) -> float:\n+    if val < lo:\n+        return lo\n+    if val > hi:\n+        return hi\n+    return val\n+\n+\n+def _step_axis(\n+    pos: float,\n+    vel: float,\n+    goal: float,\n+    actual: float,\n+    v_max: float,\n+    a_max: float,\n+    dt: float,\n+    max_lead: float = 0.04,\n+) -> tuple[float, float]:\n+    err = goal - pos\n+    dist = abs(err)\n+    if dist < 1e-5 and abs(vel) < 1e-4:\n+        return goal, 0.0\n+\n+    # Smooth braking curve whose required deceleration never exceeds a_max:\n+    # linear zone (k_v * dist) for small dist, sqrt(a_max * dist) for larger dist.\n+    k_v = 8.0\n+    v_brake = min(v_max, k_v * dist, math.sqrt(a_max * dist))\n+    v_des = v_brake if err >= 0.0 else -v_brake\n+\n+    dv = _clamp(v_des - vel, -a_max * dt, a_max * dt)\n+    new_vel = vel + dv\n+    new_pos = pos + new_vel * dt\n+\n+    if (err > 0.0 and new_pos > goal) or (err < 0.0 and new_pos < goal):\n+        new_pos = goal\n+        new_vel = 0.0\n+\n+    if new_pos > actual + max_lead:\n+        new_pos = actual + max_lead\n+        if new_vel > 0.0:\n+            new_vel = 0.0\n+    elif new_pos < actual - max_lead:\n+        new_pos = actual - max_lead\n+        if new_vel < 0.0:\n+            new_vel = 0.0\n+\n+    return new_pos, new_vel\n+\n+\n+def _step_scalar(val: float, target: float, rate: float, dt: float) -> float:\n+    diff = target - val\n+    step = rate * dt\n+    if abs(diff) <= step:\n+        return target\n+    return val + (step if diff > 0.0 else -step)\n+\n+\n+_state: dict | None = None\n+\n+\n+def reset(seed: int = 0) -> None:\n+    global _state\n+    _state = None\n+\n+\n+def _init_state(obs: dict, t: float) -> dict:\n+    gx, gz = float(obs[\"gripper\"][0]), float(obs[\"gripper\"][1])\n+    fc = float(obs[\"finger_close\"])\n+    return {\n+        \"phase\": \"APPROACH_BOX\",\n+        \"phase_t\": 0.0,\n+        \"prev_t\": t,\n+        \"cmd_x\": _clamp(gx, X_MIN, X_MAX),\n+        \"cmd_z\": _clamp(gz, Z_MIN, Z_MAX),\n+        \"cmd_vx\": 0.0,\n+        \"cmd_vz\": 0.0,\n+        \"cmd_close\": _clamp(fc, CLOSE_MIN, CLOSE_MAX),\n+        \"hold_x\": _clamp(gx, X_MIN, X_MAX),\n+        \"hold_z\": _clamp(gz, Z_MIN, Z_MAX),\n+        \"grasp_hold_t\": 0.0,\n+    }\n+\n+\n+def _enter_phase(s: dict, phase: str, hold_x: float | None = None, hold_z: float | None = None) -> None:\n+    s[\"phase\"] = phase\n+    s[\"phase_t\"] = 0.0\n+    if hold_x is not None:\n+        s[\"hold_x\"] = _clamp(hold_x, X_MIN, X_MAX)\n+    if hold_z is not None:\n+        s[\"hold_z\"] = _clamp(hold_z, Z_MIN, Z_MAX)\n+    if phase == \"GRASP\":\n+        s[\"grasp_hold_t\"] = 0.0\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 3\n+    global _state\n+\n+    t = float(t)\n+    if _state is None or t < _state[\"prev_t\"] or (t == 0.0 and _state[\"prev_t\"] > 0.0):\n+        _state = _init_state(obs, t)\n+\n+    s = _state\n+    raw_dt = t - s[\"prev_t\"]\n+    dt = raw_dt if 0.001 <= raw_dt <= 0.1 else 0.02\n+    s[\"prev_t\"] = t\n+    s[\"phase_t\"] += dt\n+\n+    gx, gz = float(obs[\"gripper\"][0]), float(obs[\"gripper\"][1])\n+    gvx, gvz = float(obs[\"gripper_vel\"][0]), float(obs[\"gripper_vel\"][1])\n+    gap = float(obs[\"gap\"])\n+    bx, bz = float(obs[\"box\"][0]), float(obs[\"box\"][1])\n+    bvx, bvz = float(obs[\"box_vel\"][0]), float(obs[\"box_vel\"][1])\n+    pad_x = float(obs[\"pad_x\"])\n+\n+    phase = s[\"phase\"]\n+\n+    goal_x = s[\"hold_x\"]\n+    goal_z = s[\"hold_z\"]\n+    v_max_x, a_max_x = 0.40, 1.0\n+    v_max_z, a_max_z = 0.30, 1.0\n+    close_target = s[\"cmd_close\"]\n+    close_rate = 0.20\n+\n+    if phase == \"APPROACH_BOX\":\n+        close_target = 0.0\n+        close_rate = 0.25\n+        goal_x = _clamp(bx, X_MIN, X_MAX)\n+        goal_z = Z_SAFE\n+        v_max_x, a_max_x = 0.75, 2.0\n+        v_max_z, a_max_z = 0.40, 1.5\n+\n+        if (\n+            abs(gx - bx) < 0.008\n+            and abs(gvx) < 0.025\n+            and abs(bvx) < 0.025\n+            and gz > 0.22\n+            and gap > 0.11\n+        ):\n+            _enter_phase(s, \"DESCEND_BOX\", hold_x=bx, hold_z=Z_SAFE)\n+\n+    elif phase == \"DESCEND_BOX\":\n+        close_target = 0.0\n+        close_rate = 0.25\n+        z_grasp = _clamp(bz + GRASP_Z_OFFSET, GRASP_Z_MIN, 0.50)\n+        goal_x = _clamp(bx, X_MIN, X_MAX)\n+        goal_z = z_grasp\n+        v_max_x, a_max_x = 0.35, 1.2\n+        v_max_z, a_max_z = (0.35, 1.2) if gz > 0.10 else (0.15, 1.0)\n+\n+        if gz < 0.12 and abs(gx - bx) > 0.028:\n+            _enter_phase(s, \"RECOVER\", hold_x=gx, hold_z=gz)\n+        elif (\n+            abs(gz - z_grasp) < 0.004\n+            and abs(gx - bx) < 0.008\n+            and abs(gvz) < 0.02\n+            and abs(gvx) < 0.02\n+        ):\n+            _enter_phase(s, \"GRASP\", hold_x=bx, hold_z=z_grasp)\n+\n+    elif phase == \"GRASP\":\n+        if gap > 0.068:\n+            s[\"hold_x\"] = _clamp(bx, X_MIN, X_MAX)\n+        goal_x = s[\"hold_x\"]\n+        goal_z = s[\"hold_z\"]\n+        v_max_x, a_max_x = 0.20, 0.8\n+        v_max_z, a_max_z = 0.20, 0.8\n+\n+        close_target = CLOSE_MAX\n+        close_rate = 0.18 if s[\"cmd_close\"] < 0.032 else 0.045\n+\n+        if s[\"cmd_close\"] >= CLOSE_MAX - 1e-4:\n+            s[\"grasp_hold_t\"] += dt\n+\n+        if s[\"grasp_hold_t\"] >= 0.14:\n+            if gap > 0.053 and abs(bx - gx) < 0.025:\n+                _enter_phase(s, \"LIFT\", hold_x=gx, hold_z=Z_SAFE)\n+            else:\n+                _enter_phase(s, \"RECOVER\", hold_x=gx, hold_z=gz)\n+\n+    elif phase == \"LIFT\":\n+        close_target = CLOSE_MAX\n+        close_rate = 0.20\n+        goal_x = s[\"hold_x\"]\n+        goal_z = Z_SAFE\n+        v_max_x, a_max_x = 0.20, 0.8\n+        v_max_z, a_max_z = 0.32, 1.0\n+\n+        if gz > 0.11 and (bz < 0.055 or gap < 0.053 or abs(bx - gx) > 0.055):\n+            _enter_phase(s, \"RECOVER\", hold_x=gx, hold_z=gz)\n+        elif gz >= 0.28 and bz >= 0.21:\n+            _enter_phase(s, \"CARRY\", hold_x=gx, hold_z=Z_SAFE)\n+\n+    elif phase == \"CARRY\":\n+        close_target = CLOSE_MAX\n+        close_rate = 0.20\n+        box_offset_x = _clamp(bx - gx, -0.025, 0.025)\n+        goal_x = _clamp(pad_x - box_offset_x, X_MIN, X_MAX)\n+        goal_z = _clamp(Z_SAFE + max(0.0, 0.25 - bz), Z_SAFE, 0.42)\n+        v_max_x, a_max_x = 0.48, 1.1\n+        v_max_z, a_max_z = 0.25, 0.8\n+\n+        if gap < 0.053 or abs(bx - gx) > 0.06 or (gz - bz) > 0.08:\n+            _enter_phase(s, \"RECOVER\", hold_x=gx, hold_z=gz)\n+        elif abs(bx - pad_x) < 0.008 and abs(gvx) < 0.025 and abs(bvx) < 0.025:\n+            _enter_phase(s, \"LOWER\", hold_x=goal_x, hold_z=gz)\n+\n+    elif phase == \"LOWER\":\n+        close_target = CLOSE_MAX\n+        close_rate = 0.20\n+        if bz > 0.036:\n+            box_offset_x = _clamp(bx - gx, -0.025, 0.025)\n+            s[\"hold_x\"] = _clamp(pad_x - box_offset_x, X_MIN, X_MAX)\n+        goal_x = s[\"hold_x\"]\n+\n+        dz_est = _clamp(gz - bz, 0.010, 0.040)\n+        goal_z = _clamp(0.030 + dz_est - 0.002, Z_MIN, Z_MAX)\n+\n+        v_max_x, a_max_x = 0.20, 0.6\n+        if bz > 0.09:\n+            v_max_z, a_max_z = 0.28, 0.9\n+        elif bz > 0.05:\n+            v_max_z, a_max_z = 0.14, 0.6\n+        else:\n+            v_max_z, a_max_z = 0.06, 0.5\n+\n+        if bz > 0.045 and (gap < 0.053 or abs(bx - gx) > 0.06 or (gz - bz) > 0.08):\n+            _enter_phase(s, \"RECOVER\", hold_x=gx, hold_z=gz)\n+        elif bz <= 0.035 and gap < 0.053:\n+            _enter_phase(s, \"RELEASE\", hold_x=gx, hold_z=max(Z_MIN, gz))\n+        elif (\n+            bz <= 0.0315\n+            or (gz <= 0.042 and bz <= 0.034 and abs(gvz) < 0.015)\n+            or (bz <= 0.0335 and abs(bvz) < 0.005 and abs(gvz) < 0.008 and s[\"phase_t\"] > 0.6)\n+        ):\n+            _enter_phase(s, \"SETTLE_PLACE\", hold_x=gx, hold_z=max(Z_MIN, gz))\n+\n+    elif phase == \"SETTLE_PLACE\":\n+        close_target = CLOSE_MAX\n+        close_rate = 0.20\n+        goal_x = s[\"hold_x\"]\n+        goal_z = s[\"hold_z\"]\n+        v_max_x, a_max_x = 0.15, 0.8\n+        v_max_z, a_max_z = 0.15, 0.8\n+\n+        if gap < 0.053:\n+            _enter_phase(s, \"RELEASE\", hold_x=s[\"hold_x\"], hold_z=s[\"hold_z\"])\n+        elif (\n+            s[\"phase_t\"] >= 0.12\n+            and abs(bvx) < 0.01\n+            and abs(bvz) < 0.01\n+            and abs(gvx) < 0.01\n+            and abs(gvz) < 0.01\n+        ) or s[\"phase_t\"] >= 0.6:\n+            _enter_phase(s, \"RELEASE\", hold_x=s[\"hold_x\"], hold_z=s[\"hold_z\"])\n+\n+    elif phase == \"RELEASE\":\n+        close_target = 0.0\n+        close_rate = 0.16\n+        goal_x = s[\"hold_x\"]\n+        goal_z = s[\"hold_z\"]\n+        v_max_x, a_max_x = 0.15, 0.8\n+        v_max_z, a_max_z = 0.15, 0.8\n+\n+        if gap >= 0.10 and s[\"cmd_close\"] <= 0.001:\n+            _enter_phase(s, \"HOLD_DONE\", hold_x=s[\"hold_x\"], hold_z=s[\"hold_z\"])\n+\n+    elif phase == \"HOLD_DONE\":\n+        close_target = 0.0\n+        close_rate = 0.25\n+        goal_x = s[\"hold_x\"]\n+        goal_z = s[\"hold_z\"]\n+        v_max_x, a_max_x = 0.15, 0.8\n+        v_max_z, a_max_z = 0.15, 0.8\n+\n+        box_speed = math.hypot(bvx, bvz)\n+        if s[\"phase_t\"] > 0.7 and t < 15.0 and bz < 0.035 and box_speed < 0.02 and abs(bx - pad_x) >= 0.028:\n+            _enter_phase(s, \"RECOVER\", hold_x=gx, hold_z=gz)\n+\n+    elif phase == \"RECOVER\":\n+        close_target = 0.0\n+        close_rate = 0.25\n+        goal_x = s[\"hold_x\"]\n+        if gap >= 0.09 or abs(bx - gx) > 0.05 or bz < gz - 0.05:\n+            goal_z = Z_SAFE\n+        else:\n+            goal_z = s[\"hold_z\"]\n+        v_max_x, a_max_x = 0.20, 0.8\n+        v_max_z, a_max_z = 0.40, 1.5\n+\n+        if gz >= 0.27 and gap >= 0.11:\n+            _enter_phase(s, \"APPROACH_BOX\", hold_x=gx, hold_z=Z_SAFE)\n+\n+    s[\"cmd_x\"], s[\"cmd_vx\"] = _step_axis(\n+        s[\"cmd_x\"], s[\"cmd_vx\"], goal_x, gx, v_max_x, a_max_x, dt\n+    )\n+    s[\"cmd_z\"], s[\"cmd_vz\"] = _step_axis(\n+        s[\"cmd_z\"], s[\"cmd_vz\"], goal_z, gz, v_max_z, a_max_z, dt\n+    )\n+    s[\"cmd_close\"] = _step_scalar(s[\"cmd_close\"], close_target, close_rate, dt)\n+\n+    x_out = _clamp(s[\"cmd_x\"], X_MIN, X_MAX)\n+    z_out = _clamp(s[\"cmd_z\"], Z_MIN, Z_MAX)\n+    c_out = _clamp(s[\"cmd_close\"], CLOSE_MIN, CLOSE_MAX)\n+    return [float(x_out), float(z_out), float(c_out)]\n",
+      "input_tokens": 25292,
+      "output_tokens": 26401,
+      "cost_usd": null,
+      "clip": "clips/5cbd7e5acfd1451b_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1277,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.937535,
+          "geom_friction_scale": 0.836263,
+          "joint_damping_scale": 0.899518,
+          "actuator_gain_scale": 1.01248,
+          "sensor_noise_q_std": 0.000459,
+          "sensor_noise_qd_std": 0.009822,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.043096,
+          "geom_friction_scale": 0.895785,
+          "joint_damping_scale": 0.975524,
+          "actuator_gain_scale": 0.961809,
+          "sensor_noise_q_std": 0.000806,
+          "sensor_noise_qd_std": 0.003737,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.911962,
+          "geom_friction_scale": 0.853332,
+          "joint_damping_scale": 0.802348,
+          "actuator_gain_scale": 0.988149,
+          "sensor_noise_q_std": 0.000198,
+          "sensor_noise_qd_std": 0.008309,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.901094,
+          "geom_friction_scale": 0.859957,
+          "joint_damping_scale": 0.8512,
+          "actuator_gain_scale": 0.977521,
+          "sensor_noise_q_std": 0.000999,
+          "sensor_noise_qd_std": 0.005675,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.090468,
+          "geom_friction_scale": 0.831175,
+          "joint_damping_scale": 1.063216,
+          "actuator_gain_scale": 0.975937,
+          "sensor_noise_q_std": 0.000941,
+          "sensor_noise_qd_std": 0.006157,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.993798,
+          "geom_friction_scale": 1.172563,
+          "joint_damping_scale": 1.176118,
+          "actuator_gain_scale": 1.078979,
+          "sensor_noise_q_std": 0.000987,
+          "sensor_noise_qd_std": 0.005561,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.928459,
+          "geom_friction_scale": 0.962569,
+          "joint_damping_scale": 0.81066,
+          "actuator_gain_scale": 0.958545,
+          "sensor_noise_q_std": 2.8e-05,
+          "sensor_noise_qd_std": 0.004089,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.930043,
+          "geom_friction_scale": 1.096607,
+          "joint_damping_scale": 1.056632,
+          "actuator_gain_scale": 1.081457,
+          "sensor_noise_q_std": 0.00027,
+          "sensor_noise_qd_std": 0.004766,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.979561,
+          "geom_friction_scale": 0.836651,
+          "joint_damping_scale": 1.049605,
+          "actuator_gain_scale": 0.973225,
+          "sensor_noise_q_std": 0.000629,
+          "sensor_noise_qd_std": 0.002404,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.991209,
+          "geom_friction_scale": 0.956681,
+          "joint_damping_scale": 0.938024,
+          "actuator_gain_scale": 1.007744,
+          "sensor_noise_q_std": 0.00088,
+          "sensor_noise_qd_std": 0.004975,
+          "latency_steps": 1
+        }
+      ],
+      "heldout_report": "r20261228/5cbd7e5acfd1451b_a1/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.68
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.86
+        }
+      ],
+      "feedback": "feedback/5cbd7e5acfd1451b_a1.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 499.53,
+  "started_at": "2026-12-28T23:57:19+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "5cbd7e5acfd1451b",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 1,
+  "max_attempts": 4,
+  "task_version": 4,
+  "task_hash": "9b001e6b9beea1da752e0867fb3691eceeb2dfe50f1791700d0f26a40604f738",
+  "score": 1.0,
+  "regrades": [],
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "gemini-4-neon-high",
+    "model_source": "configured",
+    "model_configured": "gemini-4-neon-high",
+    "cli_name": "agy",
+    "cli_version": "1.6.4",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "accounts.google.com",
+        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "generativelanguage.googleapis.com",
+        "oauth2.googleapis.com",
+        "www.googleapis.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "253dffe3b716ceb119d6b13c9931d43db0a075a9de0783233249de089937d9c2",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "1e463d95af3ad782f45bceadf8944b7c6ff6de41393aae6a1287162fd44fe506",
+        "report_sha256": "3cbefe9135da0291b7771391c890c880d4491986b9c4d46417c5910a53291a09",
+        "heldout_report_sha256": "ffc3b74e1f1f4537ab63b397861a9745d82c6135f7e3e028866397f20b68d9ff",
+        "replay_file": "replays/5cbd7e5acfd1451b/attempt_1.json.gz",
+        "replay_sha256": "6efca09ea2807c7d3d2a8ac2f7966ae76c5982f8091b63fddf404ba03c663dda",
+        "truncation": "full",
+        "bytes": 141968,
+        "prev": "253dffe3b716ceb119d6b13c9931d43db0a075a9de0783233249de089937d9c2",
+        "hash": "8943afc4fa2079420335c4d981296bc69b1553193b486799e2846426b09be4c2"
+      }
+    ],
+    "head": "8943afc4fa2079420335c4d981296bc69b1553193b486799e2846426b09be4c2",
+    "result_sha256": "efecf9231390687d9921c2a3552d5646d341fa1cb7e6a05ca9607395b16797d6"
+  }
+}

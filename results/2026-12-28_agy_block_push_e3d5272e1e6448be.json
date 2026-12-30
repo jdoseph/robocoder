@@ -1,0 +1,278 @@
+{
+  "agent": "agy",
+  "model": "gemini-4-neon-high",
+  "task": "block_push",
+  "solved": true,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 480.75,
+      "eval_seconds": 2.47,
+      "message": "all seeds passed",
+      "controller_code": "import math\n\nBLOCK_HALF = 0.04\nPUSHER_R = 0.03\nCONTACT_DIST = BLOCK_HALF + PUSHER_R  # 0.07 m\nMAX_CMD = 0.5\n\nS_MAX = 0.033\nR_SAFE = 0.105\nR_ORBIT = 0.132\nD_STAGE = 0.112\n\n_state = {\n    \"mode\": \"ORBIT\",\n    \"face\": None,\n    \"orbit_dir\": 0,\n    \"last_t\": -1.0,\n}\n\n\ndef reset(seed: int) -> None:\n    _state[\"mode\"] = \"ORBIT\"\n    _state[\"face\"] = None\n    _state[\"orbit_dir\"] = 0\n    _state[\"last_t\"] = -1.0\n\n\ndef _wrap_angle(a: float) -> float:\n    return (a + math.pi) % (2.0 * math.pi) - math.pi\n\n\ndef _clip(x: float, lo: float, hi: float) -> float:\n    if x < lo:\n        return lo\n    if x > hi:\n        return hi\n    return x\n\n\ndef _select_face(yaw: float, goal_ang: float, p_ang: float, orbit_weight: float) -> int:\n    best_k = 0\n    best_cost = float(\"inf\")\n    fallback_k = 0\n    fallback_alpha = float(\"inf\")\n    for k in range(4):\n        theta_k = yaw + k * (0.5 * math.pi)\n        alpha_k = abs(_wrap_angle(goal_ang - theta_k))\n        if alpha_k < fallback_alpha:\n            fallback_alpha = alpha_k\n            fallback_k = k\n        if alpha_k <= 1.05:\n            back_ang = theta_k + math.pi\n            orb_ang = abs(_wrap_angle(back_ang - p_ang))\n            cost = alpha_k + orbit_weight * orb_ang\n            if cost < best_cost:\n                best_cost = cost\n                best_k = k\n    if best_cost < float(\"inf\"):\n        return best_k\n    return fallback_k\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    if t <= 1e-9 or t < _state[\"last_t\"] - 1e-9:\n        reset(0)\n    _state[\"last_t\"] = float(t)\n\n    px = float(obs[\"pusher\"][0])\n    py = float(obs[\"pusher\"][1])\n    bx = float(obs[\"block\"][0])\n    by = float(obs[\"block\"][1])\n    yaw = float(obs[\"block_yaw\"])\n    vbx = float(obs[\"block_vel\"][0])\n    vby = float(obs[\"block_vel\"][1])\n    omega = float(obs[\"block_yaw_rate\"])\n    gx = float(obs[\"goal\"][0])\n    gy = float(obs[\"goal\"][1])\n\n    dx = gx - bx\n    dy = gy - by\n    dist = math.hypot(dx, dy)\n    if dist < 1e-6:\n        return [0.0, 0.0]\n    goal_ang = math.atan2(dy, dx)\n\n    rx = px - bx\n    ry = py - by\n    r_p = math.hypot(rx, ry)\n    p_ang = math.atan2(ry, rx)\n\n    # Select or update active push face with hysteresis\n    face = _state[\"face\"]\n    if face is None:\n        face = _select_face(yaw, goal_ang, p_ang, orbit_weight=0.12)\n        _state[\"face\"] = face\n    else:\n        theta_cur = yaw + face * (0.5 * math.pi)\n        alpha_cur = abs(_wrap_angle(goal_ang - theta_cur))\n        if _state[\"mode\"] == \"ORBIT\" and alpha_cur > 1.00:\n            face = _select_face(yaw, goal_ang, p_ang, orbit_weight=0.08)\n            _state[\"face\"] = face\n            _state[\"orbit_dir\"] = 0\n        elif _state[\"mode\"] == \"PUSH\" and alpha_cur > 1.12:\n            face = _select_face(yaw, goal_ang, p_ang, orbit_weight=0.08)\n            _state[\"face\"] = face\n            _state[\"mode\"] = \"ORBIT\"\n            _state[\"orbit_dir\"] = 0\n\n    # Active face local frame: e1 = inward push normal, e2 = left tangent\n    theta = yaw + face * (0.5 * math.pi)\n    e1x = math.cos(theta)\n    e1y = math.sin(theta)\n    e2x = -e1y\n    e2y = e1x\n\n    p1 = rx * e1x + ry * e1y\n    p2 = rx * e2x + ry * e2y\n    vb1 = vbx * e1x + vby * e1y\n    vb2 = vbx * e2x + vby * e2y\n    d1 = dx * e1x + dy * e1y\n    d2 = dx * e2x + dy * e2y\n    alpha = math.atan2(d2, d1)\n\n    # Desired contact offset s_des along the active face\n    kappa_des = (2.5 * math.sin(alpha)) / max(dist, 0.10) + 4.5 * alpha\n    s_raw = -kappa_des / 95.0 + 0.004 * omega\n    s_lim = 0.035 if abs(alpha) > 0.45 else S_MAX\n    s_des = _clip(s_raw, -s_lim, s_lim)\n\n    # Mode transitions with hysteresis\n    if _state[\"mode\"] == \"ORBIT\":\n        if -0.130 <= p1 <= -0.074 and abs(p2) <= 0.040 and abs(p2 - s_des) <= 0.025:\n            _state[\"mode\"] = \"PUSH\"\n            _state[\"orbit_dir\"] = 0\n    else:\n        if p1 > -0.052 or p1 < -0.170 or abs(p2) > 0.048:\n            _state[\"mode\"] = \"ORBIT\"\n            _state[\"orbit_dir\"] = 0\n\n    if _state[\"mode\"] == \"PUSH\":\n        gap = -p1 - CONTACT_DIST\n        lat_err = s_des - p2\n\n        # Lateral velocity: track contact point on rotating block + feedback\n        ff2 = vb2 + omega * p1\n        v2_cmd = ff2 + 10.0 * lat_err\n        v2_lim = 0.45 if abs(p2) > 0.036 else 0.38\n        v2_cmd = _clip(v2_cmd, -v2_lim, v2_lim)\n\n        # Forward velocity\n        v_push = 0.42 - 0.16 * min(1.0, abs(alpha) / 0.7)\n        if dist < 0.14:\n            v_push = min(v_push, max(0.18, 2.2 * dist))\n\n        if gap > 0.006:\n            if abs(lat_err) > 0.015:\n                v1_cmd = vb1 + 6.0 * (-0.092 - p1)\n            else:\n                v1_cmd = vb1 + min(0.32, 0.15 + 3.5 * gap)\n        else:\n            if abs(p2) > 0.038 and (p2 * lat_err < 0.0):\n                align_scale = 0.15\n            else:\n                align_scale = max(0.25, 1.0 - abs(lat_err) / 0.025)\n            v1_cmd = v_push * align_scale - omega * p2 + max(0.0, 2.5 * gap)\n\n        vx = v1_cmd * e1x + v2_cmd * e2x\n        vy = v1_cmd * e1y + v2_cmd * e2y\n    else:\n        # ORBIT mode: navigate safely to staging point behind active face\n        tx = bx - D_STAGE * e1x + s_des * e2x\n        ty = by - D_STAGE * e1y + s_des * e2y\n\n        sx = tx - px\n        sy = ty - py\n        s2 = sx * sx + sy * sy\n        if s2 > 1e-12:\n            u = _clip((-(px - bx) * sx - (py - by) * sy) / s2, 0.0, 1.0)\n            cx = px + u * sx - bx\n            cy = py + u * sy - by\n            d_min = math.hypot(cx, cy)\n        else:\n            d_min = r_p\n\n        if d_min >= R_SAFE and r_p >= R_SAFE - 0.005:\n            err_d = math.hypot(sx, sy)\n            if err_d > 1e-5:\n                speed = min(0.48, max(0.18, 4.5 * err_d))\n                vx = vbx + speed * (sx / err_d)\n                vy = vby + speed * (sy / err_d)\n            else:\n                vx = vbx\n                vy = vby\n        else:\n            t_ang = math.atan2(ty - by, tx - bx)\n            d_phi = _wrap_angle(t_ang - p_ang)\n            if _state[\"orbit_dir\"] == 0 or abs(d_phi) < 1.5:\n                _state[\"orbit_dir\"] = 1 if d_phi >= 0.0 else -1\n            odir = _state[\"orbit_dir\"]\n\n            inv_r = 1.0 / max(r_p, 1e-6)\n            urx = rx * inv_r\n            ury = ry * inv_r\n            utx = -odir * ury\n            uty = odir * urx\n\n            if r_p < R_SAFE:\n                v_rad = min(0.45, 8.0 * (R_ORBIT - r_p))\n            else:\n                v_rad = _clip(5.0 * (R_ORBIT - r_p), -0.30, 0.35)\n\n            v_tan = min(0.48, max(0.22, 2.5 * abs(d_phi) * R_ORBIT))\n            if r_p < 0.100:\n                v_tan *= 0.3\n\n            vx = vbx + v_rad * urx + v_tan * utx\n            vy = vby + v_rad * ury + v_tan * uty\n\n    # Uniform box scaling to preserve velocity direction within [-0.5, 0.5]\n    m = max(abs(vx), abs(vy))\n    if m > MAX_CMD:\n        scale = MAX_CMD / m\n        vx *= scale\n        vy *= scale\n\n    return [float(vx), float(vy)]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,226 @@\n+import math\n+\n+BLOCK_HALF = 0.04\n+PUSHER_R = 0.03\n+CONTACT_DIST = BLOCK_HALF + PUSHER_R  # 0.07 m\n+MAX_CMD = 0.5\n+\n+S_MAX = 0.033\n+R_SAFE = 0.105\n+R_ORBIT = 0.132\n+D_STAGE = 0.112\n+\n+_state = {\n+    \"mode\": \"ORBIT\",\n+    \"face\": None,\n+    \"orbit_dir\": 0,\n+    \"last_t\": -1.0,\n+}\n+\n+\n+def reset(seed: int) -> None:\n+    _state[\"mode\"] = \"ORBIT\"\n+    _state[\"face\"] = None\n+    _state[\"orbit_dir\"] = 0\n+    _state[\"last_t\"] = -1.0\n+\n+\n+def _wrap_angle(a: float) -> float:\n+    return (a + math.pi) % (2.0 * math.pi) - math.pi\n+\n+\n+def _clip(x: float, lo: float, hi: float) -> float:\n+    if x < lo:\n+        return lo\n+    if x > hi:\n+        return hi\n+    return x\n+\n+\n+def _select_face(yaw: float, goal_ang: float, p_ang: float, orbit_weight: float) -> int:\n+    best_k = 0\n+    best_cost = float(\"inf\")\n+    fallback_k = 0\n+    fallback_alpha = float(\"inf\")\n+    for k in range(4):\n+        theta_k = yaw + k * (0.5 * math.pi)\n+        alpha_k = abs(_wrap_angle(goal_ang - theta_k))\n+        if alpha_k < fallback_alpha:\n+            fallback_alpha = alpha_k\n+            fallback_k = k\n+        if alpha_k <= 1.05:\n+            back_ang = theta_k + math.pi\n+            orb_ang = abs(_wrap_angle(back_ang - p_ang))\n+            cost = alpha_k + orbit_weight * orb_ang\n+            if cost < best_cost:\n+                best_cost = cost\n+                best_k = k\n+    if best_cost < float(\"inf\"):\n+        return best_k\n+    return fallback_k\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 2\n+    if t <= 1e-9 or t < _state[\"last_t\"] - 1e-9:\n+        reset(0)\n+    _state[\"last_t\"] = float(t)\n+\n+    px = float(obs[\"pusher\"][0])\n+    py = float(obs[\"pusher\"][1])\n+    bx = float(obs[\"block\"][0])\n+    by = float(obs[\"block\"][1])\n+    yaw = float(obs[\"block_yaw\"])\n+    vbx = float(obs[\"block_vel\"][0])\n+    vby = float(obs[\"block_vel\"][1])\n+    omega = float(obs[\"block_yaw_rate\"])\n+    gx = float(obs[\"goal\"][0])\n+    gy = float(obs[\"goal\"][1])\n+\n+    dx = gx - bx\n+    dy = gy - by\n+    dist = math.hypot(dx, dy)\n+    if dist < 1e-6:\n+        return [0.0, 0.0]\n+    goal_ang = math.atan2(dy, dx)\n+\n+    rx = px - bx\n+    ry = py - by\n+    r_p = math.hypot(rx, ry)\n+    p_ang = math.atan2(ry, rx)\n+\n+    # Select or update active push face with hysteresis\n+    face = _state[\"face\"]\n+    if face is None:\n+        face = _select_face(yaw, goal_ang, p_ang, orbit_weight=0.12)\n+        _state[\"face\"] = face\n+    else:\n+        theta_cur = yaw + face * (0.5 * math.pi)\n+        alpha_cur = abs(_wrap_angle(goal_ang - theta_cur))\n+        if _state[\"mode\"] == \"ORBIT\" and alpha_cur > 1.00:\n+            face = _select_face(yaw, goal_ang, p_ang, orbit_weight=0.08)\n+            _state[\"face\"] = face\n+            _state[\"orbit_dir\"] = 0\n+        elif _state[\"mode\"] == \"PUSH\" and alpha_cur > 1.12:\n+            face = _select_face(yaw, goal_ang, p_ang, orbit_weight=0.08)\n+            _state[\"face\"] = face\n+            _state[\"mode\"] = \"ORBIT\"\n+            _state[\"orbit_dir\"] = 0\n+\n+    # Active face local frame: e1 = inward push normal, e2 = left tangent\n+    theta = yaw + face * (0.5 * math.pi)\n+    e1x = math.cos(theta)\n+    e1y = math.sin(theta)\n+    e2x = -e1y\n+    e2y = e1x\n+\n+    p1 = rx * e1x + ry * e1y\n+    p2 = rx * e2x + ry * e2y\n+    vb1 = vbx * e1x + vby * e1y\n+    vb2 = vbx * e2x + vby * e2y\n+    d1 = dx * e1x + dy * e1y\n+    d2 = dx * e2x + dy * e2y\n+    alpha = math.atan2(d2, d1)\n+\n+    # Desired contact offset s_des along the active face\n+    kappa_des = (2.5 * math.sin(alpha)) / max(dist, 0.10) + 4.5 * alpha\n+    s_raw = -kappa_des / 95.0 + 0.004 * omega\n+    s_lim = 0.035 if abs(alpha) > 0.45 else S_MAX\n+    s_des = _clip(s_raw, -s_lim, s_lim)\n+\n+    # Mode transitions with hysteresis\n+    if _state[\"mode\"] == \"ORBIT\":\n+        if -0.130 <= p1 <= -0.074 and abs(p2) <= 0.040 and abs(p2 - s_des) <= 0.025:\n+            _state[\"mode\"] = \"PUSH\"\n+            _state[\"orbit_dir\"] = 0\n+    else:\n+        if p1 > -0.052 or p1 < -0.170 or abs(p2) > 0.048:\n+            _state[\"mode\"] = \"ORBIT\"\n+            _state[\"orbit_dir\"] = 0\n+\n+    if _state[\"mode\"] == \"PUSH\":\n+        gap = -p1 - CONTACT_DIST\n+        lat_err = s_des - p2\n+\n+        # Lateral velocity: track contact point on rotating block + feedback\n+        ff2 = vb2 + omega * p1\n+        v2_cmd = ff2 + 10.0 * lat_err\n+        v2_lim = 0.45 if abs(p2) > 0.036 else 0.38\n+        v2_cmd = _clip(v2_cmd, -v2_lim, v2_lim)\n+\n+        # Forward velocity\n+        v_push = 0.42 - 0.16 * min(1.0, abs(alpha) / 0.7)\n+        if dist < 0.14:\n+            v_push = min(v_push, max(0.18, 2.2 * dist))\n+\n+        if gap > 0.006:\n+            if abs(lat_err) > 0.015:\n+                v1_cmd = vb1 + 6.0 * (-0.092 - p1)\n+            else:\n+                v1_cmd = vb1 + min(0.32, 0.15 + 3.5 * gap)\n+        else:\n+            if abs(p2) > 0.038 and (p2 * lat_err < 0.0):\n+                align_scale = 0.15\n+            else:\n+                align_scale = max(0.25, 1.0 - abs(lat_err) / 0.025)\n+            v1_cmd = v_push * align_scale - omega * p2 + max(0.0, 2.5 * gap)\n+\n+        vx = v1_cmd * e1x + v2_cmd * e2x\n+        vy = v1_cmd * e1y + v2_cmd * e2y\n+    else:\n+        # ORBIT mode: navigate safely to staging point behind active face\n+        tx = bx - D_STAGE * e1x + s_des * e2x\n+        ty = by - D_STAGE * e1y + s_des * e2y\n+\n+        sx = tx - px\n+        sy = ty - py\n+        s2 = sx * sx + sy * sy\n+        if s2 > 1e-12:\n+            u = _clip((-(px - bx) * sx - (py - by) * sy) / s2, 0.0, 1.0)\n+            cx = px + u * sx - bx\n+            cy = py + u * sy - by\n+            d_min = math.hypot(cx, cy)\n+        else:\n+            d_min = r_p\n+\n+        if d_min >= R_SAFE and r_p >= R_SAFE - 0.005:\n+            err_d = math.hypot(sx, sy)\n+            if err_d > 1e-5:\n+                speed = min(0.48, max(0.18, 4.5 * err_d))\n+                vx = vbx + speed * (sx / err_d)\n+                vy = vby + speed * (sy / err_d)\n+            else:\n+                vx = vbx\n+                vy = vby\n+        else:\n+            t_ang = math.atan2(ty - by, tx - bx)\n+            d_phi = _wrap_angle(t_ang - p_ang)\n+            if _state[\"orbit_dir\"] == 0 or abs(d_phi) < 1.5:\n+                _state[\"orbit_dir\"] = 1 if d_phi >= 0.0 else -1\n+            odir = _state[\"orbit_dir\"]\n+\n+            inv_r = 1.0 / max(r_p, 1e-6)\n+            urx = rx * inv_r\n+            ury = ry * inv_r\n+            utx = -odir * ury\n+            uty = odir * urx\n+\n+            if r_p < R_SAFE:\n+                v_rad = min(0.45, 8.0 * (R_ORBIT - r_p))\n+            else:\n+                v_rad = _clip(5.0 * (R_ORBIT - r_p), -0.30, 0.35)\n+\n+            v_tan = min(0.48, max(0.22, 2.5 * abs(d_phi) * R_ORBIT))\n+            if r_p < 0.100:\n+                v_tan *= 0.3\n+\n+            vx = vbx + v_rad * urx + v_tan * utx\n+            vy = vby + v_rad * ury + v_tan * uty\n+\n+    # Uniform box scaling to preserve velocity direction within [-0.5, 0.5]\n+    m = max(abs(vx), abs(vy))\n+    if m > MAX_CMD:\n+        scale = MAX_CMD / m\n+        vx *= scale\n+        vy *= scale\n+\n+    return [float(vx), float(vy)]\n",
+      "input_tokens": 93290,
+      "output_tokens": 47192,
+      "cost_usd": null,
+      "clip": "clips/e3d5272e1e6448be_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 407,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.902935,
+          "geom_friction_scale": 0.881817,
+          "joint_damping_scale": 1.068987,
+          "actuator_gain_scale": 0.939571,
+          "sensor_noise_q_std": 0.000442,
+          "sensor_noise_qd_std": 0.001605,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.928792,
+          "geom_friction_scale": 0.927761,
+          "joint_damping_scale": 1.012046,
+          "actuator_gain_scale": 0.906586,
+          "sensor_noise_q_std": 3.8e-05,
+          "sensor_noise_qd_std": 0.003505,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.028694,
+          "geom_friction_scale": 1.125874,
+          "joint_damping_scale": 0.861428,
+          "actuator_gain_scale": 0.921877,
+          "sensor_noise_q_std": 0.000654,
+          "sensor_noise_qd_std": 0.007735,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.015729,
+          "geom_friction_scale": 1.092456,
+          "joint_damping_scale": 1.118935,
+          "actuator_gain_scale": 1.074725,
+          "sensor_noise_q_std": 0.000924,
+          "sensor_noise_qd_std": 0.007765,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.967076,
+          "geom_friction_scale": 1.110224,
+          "joint_damping_scale": 0.846485,
+          "actuator_gain_scale": 1.078687,
+          "sensor_noise_q_std": 0.000899,
+          "sensor_noise_qd_std": 0.006805,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.005164,
+          "geom_friction_scale": 1.16385,
+          "joint_damping_scale": 0.885796,
+          "actuator_gain_scale": 0.91956,
+          "sensor_noise_q_std": 0.000133,
+          "sensor_noise_qd_std": 0.001812,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.949303,
+          "geom_friction_scale": 1.19127,
+          "joint_damping_scale": 1.072486,
+          "actuator_gain_scale": 1.010079,
+          "sensor_noise_q_std": 5.3e-05,
+          "sensor_noise_qd_std": 0.00883,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.922688,
+          "geom_friction_scale": 0.996879,
+          "joint_damping_scale": 1.048727,
+          "actuator_gain_scale": 1.00054,
+          "sensor_noise_q_std": 0.000939,
+          "sensor_noise_qd_std": 0.002532,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.039863,
+          "geom_friction_scale": 0.887606,
+          "joint_damping_scale": 0.954458,
+          "actuator_gain_scale": 0.940846,
+          "sensor_noise_q_std": 0.000239,
+          "sensor_noise_qd_std": 0.006941,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.047542,
+          "geom_friction_scale": 1.196337,
+          "joint_damping_scale": 1.118399,
+          "actuator_gain_scale": 0.930692,
+          "sensor_noise_q_std": 0.000687,
+          "sensor_noise_qd_std": 0.008774,
+          "latency_steps": 1
+        }
+      ],
+      "heldout_report": "r20261228/e3d5272e1e6448be_a1/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 2.76
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 2.9
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 2.48
+        }
+      ],
+      "feedback": "feedback/e3d5272e1e6448be_a1.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 1685.4,
+  "started_at": "2026-12-28T19:43:54+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "e3d5272e1e6448be",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [
+    {
+      "attempt": 1,
+      "reason": "agent_failed",
+      "message": "agent call failed: (call timed out)",
+      "agent_seconds": 600.01,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 1,
+      "reason": "agent_failed",
+      "message": "agent call failed: (call timed out)",
+      "agent_seconds": 600.01,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "scrub_dropped": null
+    }
+  ],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 0,
+  "max_attempts": 4,
+  "task_version": 3,
+  "task_hash": "cae69375a08997e06689eb119de4bbe042040e571051b147d5c3765ebf8df285",
+  "score": 1.0,
+  "regrades": [],
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "gemini-4-neon-high",
+    "model_source": "configured",
+    "model_configured": "gemini-4-neon-high",
+    "cli_name": "agy",
+    "cli_version": "1.6.4",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "accounts.google.com",
+        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "generativelanguage.googleapis.com",
+        "oauth2.googleapis.com",
+        "www.googleapis.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "43baa1d75113cd0e32124503fc1bf0b442b8ad634ff819c7cc3b886e4162362a",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "0670f18aa9e9044814d94d3647c4484846308aa4d83940ac72f343e6458dcb33",
+        "report_sha256": "ee9ed473853164ed5e527d75326a8d7897d9a9a19804c44a499b795bf34152ad",
+        "heldout_report_sha256": "ba6112d7880748de36b8799f9dc88c0fa00c04ca3ec8736a4277e2d11b76dc56",
+        "replay_file": "replays/e3d5272e1e6448be/attempt_1.json.gz",
+        "replay_sha256": "8bd972f704cc19fd80c62cd66e9a3548af4b19292ebe18cad29b25938748fb64",
+        "truncation": "full",
+        "bytes": 46582,
+        "prev": "43baa1d75113cd0e32124503fc1bf0b442b8ad634ff819c7cc3b886e4162362a",
+        "hash": "52f66ddb60445baaf9fad2a6f3e9cd7f323825cde00670f7a42957019c138ce1"
+      }
+    ],
+    "head": "52f66ddb60445baaf9fad2a6f3e9cd7f323825cde00670f7a42957019c138ce1",
+    "result_sha256": "babc9340fc03bfe3c3113fe30f564e8af1d8affc09e8f2812b05fe1d83593879"
+  }
+}

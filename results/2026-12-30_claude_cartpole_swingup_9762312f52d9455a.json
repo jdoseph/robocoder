@@ -1,0 +1,317 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "cartpole_swingup",
+  "solved": true,
+  "attempts_used": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "cart_out_of_range"
+      ],
+      "agent_seconds": 64.04,
+      "eval_seconds": 1.91,
+      "message": "seed 0: cart reached x=-0.81 m at t=0.86 s (rail limit 0.8)",
+      "controller_code": "\"\"\"Cart-pole swing-up: energy pumping with rail centring, then LQR balance.\"\"\"\nimport math\n\nimport numpy as np\n\nM, m, L, I = 1.0, 0.1, 0.3, 0.0124  # L = pivot to pole centre of mass\nG, B, C, DT, FMAX = 9.81, 0.1, 0.001, 0.02, 3.0\n\nP = {\"ke\": 40.0, \"kx\": 4.0, \"kv\": 2.0, \"xmax\": 0.5, \"kw\": 60.0,\n     \"e_ref\": 0.0, \"catch\": 0.35}\n\n\ndef _deriv(s, f):\n    x, v, th, w = s\n    sn, cs = math.sin(th), math.cos(th)\n    a11, a12 = M + m, m * L * cs\n    r1 = f - B * v + m * L * sn * w * w\n    r2 = m * G * L * sn - C * w\n    det = a11 * I - a12 * a12\n    return np.array([v, (I * r1 - a12 * r2) / det, w, (a11 * r2 - a12 * r1) / det])\n\n\ndef _lqr():\n    A = np.zeros((4, 4))\n    for i in range(4):\n        e = np.zeros(4)\n        e[i] = 1e-6\n        A[:, i] = (_deriv(e, 0.0) - _deriv(-e, 0.0)) / 2e-6\n    b = (_deriv(np.zeros(4), 1e-6) - _deriv(np.zeros(4), -1e-6)) / 2e-6\n    Ad = np.eye(4) + A * DT + A @ A * DT**2 / 2\n    Bd = (b * DT + A @ b * DT**2 / 2).reshape(4, 1)\n    Q = np.diag([4.0, 1.0, 10.0, 1.0])\n    R = np.array([[0.5]])\n    S = Q.copy()\n    for _ in range(3000):\n        K = np.linalg.solve(R + Bd.T @ S @ Bd, Bd.T @ S @ Ad)\n        S = Q + Ad.T @ S @ (Ad - Bd @ K)\n    return K[0]\n\n\nK = _lqr()\n_state = {\"balancing\": False, \"last\": 0.0}\n\n\ndef reset(seed: int) -> None:\n    _state[\"balancing\"] = False\n    _state[\"last\"] = 0.0\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    s = np.array([obs[\"cart_x\"], obs[\"cart_v\"], obs[\"pole_angle\"], obs[\"pole_vel\"]], float)\n    # Predict half a step ahead to offset a possible actuation delay.\n    s = s + 0.5 * DT * _deriv(s, _state[\"last\"])\n    x, v, th, w = (float(q) for q in s)\n    th = math.atan2(math.sin(th), math.cos(th))\n\n    if _state[\"balancing\"]:\n        if abs(th) > 0.6:\n            _state[\"balancing\"] = False\n    elif abs(th) < P[\"catch\"] and abs(th + w / 5.0) < 0.22:\n        # th + w/5 measures the unstable motion (the pole's divergence rate is about 5/s).\n        _state[\"balancing\"] = True\n\n    if _state[\"balancing\"]:\n        # Limit the position error so recentring never overwhelms balancing.\n        f = -float(K @ np.array([max(-0.25, min(0.25, x)), v, th, w]))\n    else:\n        f = _swing(x, v, th, w)\n    f = max(-FMAX, min(FMAX, f))\n    _state[\"last\"] = f\n    return [f]\n\n\ndef _swing(x, v, th, w):\n    # Pole energy relative to resting upright.\n    E = 0.5 * I * w * w + m * G * L * (math.cos(th) - 1.0)\n    # dE/dt = -m L cos(th) w a, so this cart acceleration drives E to e_ref.\n    a = P[\"ke\"] * (E - P[\"e_ref\"]) * math.tanh(P[\"kw\"] * w * math.cos(th) / 10.0)\n    a -= P[\"kx\"] * x + P[\"kv\"] * v\n    over = abs(x) - P[\"xmax\"]\n    if over > 0:\n        a -= math.copysign(40.0 * over, x)\n    # Convert the desired cart acceleration into a force.\n    sn, cs = math.sin(th), math.cos(th)\n    thdd = (m * G * L * sn - C * w - m * L * cs * a) / I\n    return (M + m) * a + B * v + m * L * (cs * thdd - sn * w * w)\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,86 @@\n+\"\"\"Cart-pole swing-up: energy pumping with rail centring, then LQR balance.\"\"\"\n+import math\n+\n+import numpy as np\n+\n+M, m, L, I = 1.0, 0.1, 0.3, 0.0124  # L = pivot to pole centre of mass\n+G, B, C, DT, FMAX = 9.81, 0.1, 0.001, 0.02, 3.0\n+\n+P = {\"ke\": 40.0, \"kx\": 4.0, \"kv\": 2.0, \"xmax\": 0.5, \"kw\": 60.0,\n+     \"e_ref\": 0.0, \"catch\": 0.35}\n+\n+\n+def _deriv(s, f):\n+    x, v, th, w = s\n+    sn, cs = math.sin(th), math.cos(th)\n+    a11, a12 = M + m, m * L * cs\n+    r1 = f - B * v + m * L * sn * w * w\n+    r2 = m * G * L * sn - C * w\n+    det = a11 * I - a12 * a12\n+    return np.array([v, (I * r1 - a12 * r2) / det, w, (a11 * r2 - a12 * r1) / det])\n+\n+\n+def _lqr():\n+    A = np.zeros((4, 4))\n+    for i in range(4):\n+        e = np.zeros(4)\n+        e[i] = 1e-6\n+        A[:, i] = (_deriv(e, 0.0) - _deriv(-e, 0.0)) / 2e-6\n+    b = (_deriv(np.zeros(4), 1e-6) - _deriv(np.zeros(4), -1e-6)) / 2e-6\n+    Ad = np.eye(4) + A * DT + A @ A * DT**2 / 2\n+    Bd = (b * DT + A @ b * DT**2 / 2).reshape(4, 1)\n+    Q = np.diag([4.0, 1.0, 10.0, 1.0])\n+    R = np.array([[0.5]])\n+    S = Q.copy()\n+    for _ in range(3000):\n+        K = np.linalg.solve(R + Bd.T @ S @ Bd, Bd.T @ S @ Ad)\n+        S = Q + Ad.T @ S @ (Ad - Bd @ K)\n+    return K[0]\n+\n+\n+K = _lqr()\n+_state = {\"balancing\": False, \"last\": 0.0}\n+\n+\n+def reset(seed: int) -> None:\n+    _state[\"balancing\"] = False\n+    _state[\"last\"] = 0.0\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 1\n+    s = np.array([obs[\"cart_x\"], obs[\"cart_v\"], obs[\"pole_angle\"], obs[\"pole_vel\"]], float)\n+    # Predict half a step ahead to offset a possible actuation delay.\n+    s = s + 0.5 * DT * _deriv(s, _state[\"last\"])\n+    x, v, th, w = (float(q) for q in s)\n+    th = math.atan2(math.sin(th), math.cos(th))\n+\n+    if _state[\"balancing\"]:\n+        if abs(th) > 0.6:\n+            _state[\"balancing\"] = False\n+    elif abs(th) < P[\"catch\"] and abs(th + w / 5.0) < 0.22:\n+        # th + w/5 measures the unstable motion (the pole's divergence rate is about 5/s).\n+        _state[\"balancing\"] = True\n+\n+    if _state[\"balancing\"]:\n+        # Limit the position error so recentring never overwhelms balancing.\n+        f = -float(K @ np.array([max(-0.25, min(0.25, x)), v, th, w]))\n+    else:\n+        f = _swing(x, v, th, w)\n+    f = max(-FMAX, min(FMAX, f))\n+    _state[\"last\"] = f\n+    return [f]\n+\n+\n+def _swing(x, v, th, w):\n+    # Pole energy relative to resting upright.\n+    E = 0.5 * I * w * w + m * G * L * (math.cos(th) - 1.0)\n+    # dE/dt = -m L cos(th) w a, so this cart acceleration drives E to e_ref.\n+    a = P[\"ke\"] * (E - P[\"e_ref\"]) * math.tanh(P[\"kw\"] * w * math.cos(th) / 10.0)\n+    a -= P[\"kx\"] * x + P[\"kv\"] * v\n+    over = abs(x) - P[\"xmax\"]\n+    if over > 0:\n+        a -= math.copysign(40.0 * over, x)\n+    # Convert the desired cart acceleration into a force.\n+    sn, cs = math.sin(th), math.cos(th)\n+    thdd = (m * G * L * sn - C * w - m * L * cs * a) / I\n+    return (M + m) * a + B * v + m * L * (cs * thdd - sn * w * w)\n",
+      "input_tokens": 166911,
+      "output_tokens": 11053,
+      "cost_usd": 0.2072251,
+      "clip": "clips/9762312f52d9455a_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 128,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.004335961969979534,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "0 of 3 seeds passed; 3 seeds failed because the cart left the track. Failures began around t=0.85 s.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "cart_out_of_range",
+          "sim_time": 0.86
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "cart_out_of_range",
+          "sim_time": 0.84
+        },
+        {
+          "seed": 2,
+          "passed": false,
+          "failure_reason": "cart_out_of_range",
+          "sim_time": 0.86
+        }
+      ],
+      "feedback": "feedback/9762312f52d9455a_a1.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 36.19,
+      "eval_seconds": 2.44,
+      "message": "all seeds passed",
+      "controller_code": "\"\"\"Cart-pole swing-up: energy pumping with rail centring, then LQR balance.\"\"\"\nimport math\n\nimport numpy as np\n\nM, m, L, I = 1.0, 0.1, 0.3, 0.0124  # L = pivot to pole centre of mass\nG, B, C, DT, FMAX = 9.81, 0.1, 0.001, 0.02, 3.0\n\nP = {\"ke\": 40.0, \"kx\": 8.0, \"kv\": 2.5, \"xmax\": 0.45, \"kw\": 60.0,\n     \"e_ref\": 0.01, \"catch\": 0.3, \"amax\": 2.2}\n\n\ndef _deriv(s, f):\n    x, v, th, w = s\n    sn, cs = math.sin(th), math.cos(th)\n    a11, a12 = M + m, m * L * cs\n    r1 = f - B * v + m * L * sn * w * w\n    r2 = m * G * L * sn - C * w\n    det = a11 * I - a12 * a12\n    return np.array([v, (I * r1 - a12 * r2) / det, w, (a11 * r2 - a12 * r1) / det])\n\n\ndef _lqr():\n    A = np.zeros((4, 4))\n    for i in range(4):\n        e = np.zeros(4)\n        e[i] = 1e-6\n        A[:, i] = (_deriv(e, 0.0) - _deriv(-e, 0.0)) / 2e-6\n    b = (_deriv(np.zeros(4), 1e-6) - _deriv(np.zeros(4), -1e-6)) / 2e-6\n    Ad = np.eye(4) + A * DT + A @ A * DT**2 / 2\n    Bd = (b * DT + A @ b * DT**2 / 2).reshape(4, 1)\n    Q = np.diag([4.0, 1.0, 10.0, 1.0])\n    R = np.array([[0.5]])\n    S = Q.copy()\n    for _ in range(3000):\n        K = np.linalg.solve(R + Bd.T @ S @ Bd, Bd.T @ S @ Ad)\n        S = Q + Ad.T @ S @ (Ad - Bd @ K)\n    return K[0]\n\n\nK = _lqr()\n_state = {\"balancing\": False, \"last\": 0.0}\n\n\ndef reset(seed: int) -> None:\n    _state[\"balancing\"] = False\n    _state[\"last\"] = 0.0\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    s = np.array([obs[\"cart_x\"], obs[\"cart_v\"], obs[\"pole_angle\"], obs[\"pole_vel\"]], float)\n    # Predict half a step ahead to offset a possible actuation delay.\n    s = s + 0.5 * DT * _deriv(s, _state[\"last\"])\n    x, v, th, w = (float(q) for q in s)\n    th = math.atan2(math.sin(th), math.cos(th))\n\n    if _state[\"balancing\"]:\n        if abs(th) > 0.6:\n            _state[\"balancing\"] = False\n    elif abs(th) < P[\"catch\"] and abs(th + w / 5.0) < 0.22:\n        # th + w/5 measures the unstable motion (the pole's divergence rate is about 5/s).\n        _state[\"balancing\"] = True\n\n    if _state[\"balancing\"]:\n        # Limit the position error so recentring never overwhelms balancing.\n        f = -float(K @ np.array([max(-0.25, min(0.25, x)), v, th, w]))\n    else:\n        f = _swing(x, v, th, w)\n    f = max(-FMAX, min(FMAX, f))\n    _state[\"last\"] = f\n    return [f]\n\n\ndef _swing(x, v, th, w):\n    # Pole energy relative to resting upright.\n    E = 0.5 * I * w * w + m * G * L * (math.cos(th) - 1.0)\n    # dE/dt = -m L cos(th) w a, so this cart acceleration drives E to e_ref.\n    a = P[\"ke\"] * (E - P[\"e_ref\"]) * math.tanh(P[\"kw\"] * w * math.cos(th) / 10.0)\n    # Cap the pumping term so it cannot drown out the rail-centring terms below\n    # (the motor only gives about 2.7 m/s^2).\n    a = max(-P[\"amax\"], min(P[\"amax\"], a))\n    a -= P[\"kx\"] * x + P[\"kv\"] * v\n    over = abs(x) - P[\"xmax\"]\n    if over > 0:\n        a -= math.copysign(40.0 * over, x)\n    # Convert the desired cart acceleration into a force.\n    sn, cs = math.sin(th), math.cos(th)\n    thdd = (m * G * L * sn - C * w - m * L * cs * a) / I\n    return (M + m) * a + B * v + m * L * (cs * thdd - sn * w * w)\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -6,8 +6,8 @@\n M, m, L, I = 1.0, 0.1, 0.3, 0.0124  # L = pivot to pole centre of mass\n G, B, C, DT, FMAX = 9.81, 0.1, 0.001, 0.02, 3.0\n \n-P = {\"ke\": 40.0, \"kx\": 4.0, \"kv\": 2.0, \"xmax\": 0.5, \"kw\": 60.0,\n-     \"e_ref\": 0.0, \"catch\": 0.35}\n+P = {\"ke\": 40.0, \"kx\": 8.0, \"kv\": 2.5, \"xmax\": 0.45, \"kw\": 60.0,\n+     \"e_ref\": 0.01, \"catch\": 0.3, \"amax\": 2.2}\n \n \n def _deriv(s, f):\n@@ -76,6 +76,9 @@\n     E = 0.5 * I * w * w + m * G * L * (math.cos(th) - 1.0)\n     # dE/dt = -m L cos(th) w a, so this cart acceleration drives E to e_ref.\n     a = P[\"ke\"] * (E - P[\"e_ref\"]) * math.tanh(P[\"kw\"] * w * math.cos(th) / 10.0)\n+    # Cap the pumping term so it cannot drown out the rail-centring terms below\n+    # (the motor only gives about 2.7 m/s^2).\n+    a = max(-P[\"amax\"], min(P[\"amax\"], a))\n     a -= P[\"kx\"] * x + P[\"kv\"] * v\n     over = abs(x) - P[\"xmax\"]\n     if over > 0:\n",
+      "input_tokens": 140959,
+      "output_tokens": 4951,
+      "cost_usd": 0.13863360000000002,
+      "clip": "clips/9762312f52d9455a_a2.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 2100,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 1.010515,
+          "geom_friction_scale": 0.917243,
+          "joint_damping_scale": 1.17004,
+          "actuator_gain_scale": 0.981947,
+          "sensor_noise_q_std": 0.000909,
+          "sensor_noise_qd_std": 0.002389,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.939259,
+          "geom_friction_scale": 1.124746,
+          "joint_damping_scale": 1.09986,
+          "actuator_gain_scale": 0.919792,
+          "sensor_noise_q_std": 0.000938,
+          "sensor_noise_qd_std": 0.002312,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.928616,
+          "geom_friction_scale": 0.852001,
+          "joint_damping_scale": 1.037539,
+          "actuator_gain_scale": 1.040015,
+          "sensor_noise_q_std": 0.000758,
+          "sensor_noise_qd_std": 0.006685,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.90747,
+          "geom_friction_scale": 1.021708,
+          "joint_damping_scale": 1.099713,
+          "actuator_gain_scale": 0.944848,
+          "sensor_noise_q_std": 0.000643,
+          "sensor_noise_qd_std": 0.009021,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.092835,
+          "geom_friction_scale": 0.945135,
+          "joint_damping_scale": 0.838309,
+          "actuator_gain_scale": 0.995545,
+          "sensor_noise_q_std": 0.000805,
+          "sensor_noise_qd_std": 0.002228,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.989333,
+          "geom_friction_scale": 1.104384,
+          "joint_damping_scale": 1.158741,
+          "actuator_gain_scale": 0.957687,
+          "sensor_noise_q_std": 0.000295,
+          "sensor_noise_qd_std": 0.00854,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.971954,
+          "geom_friction_scale": 0.856388,
+          "joint_damping_scale": 1.17797,
+          "actuator_gain_scale": 1.047313,
+          "sensor_noise_q_std": 0.000625,
+          "sensor_noise_qd_std": 0.006526,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.912276,
+          "geom_friction_scale": 1.009045,
+          "joint_damping_scale": 1.006614,
+          "actuator_gain_scale": 0.981332,
+          "sensor_noise_q_std": 0.000886,
+          "sensor_noise_qd_std": 0.007299,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.071625,
+          "geom_friction_scale": 0.99539,
+          "joint_damping_scale": 1.01111,
+          "actuator_gain_scale": 0.949023,
+          "sensor_noise_q_std": 0.000566,
+          "sensor_noise_qd_std": 0.006554,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.003401,
+          "geom_friction_scale": 0.921243,
+          "joint_damping_scale": 1.141437,
+          "actuator_gain_scale": 0.913033,
+          "sensor_noise_q_std": 0.000849,
+          "sensor_noise_qd_std": 0.008202,
+          "latency_steps": 1
+        }
+      ],
+      "heldout_report": "r20261228/9762312f52d9455a_a2/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too. Progress: 3/3 seeds pass now, up from 0/3.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 14.0
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 14.0
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 14.0
+        }
+      ],
+      "feedback": "feedback/9762312f52d9455a_a2.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 109.55,
+  "started_at": "2026-12-30T04:27:09+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "9762312f52d9455a",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 0,
+  "max_attempts": 4,
+  "task_version": 2,
+  "task_hash": "5b120865f007a28f95234b245804843bd6c4f1547ee89947ba19d2e19a811d34",
+  "score": 1.0,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "8667154f6078b1a07659f594f03ef630b807d341754b84a1649dd9ded387b144",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "0fcf918f32a66d06e6366ccd89e1258b8b62de557cace2c47ae3c3d8bdec3d82",
+        "report_sha256": "faa91bf6aa59771266ca7cd3c11b6745ca7e7b45f4814b863fd250914ef7e550",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/9762312f52d9455a/attempt_1.json.gz",
+        "replay_sha256": "d4e45c1541c5cc22b8cbcc6b76905076a892eacca8a2858ecb7fb4d09b62edff",
+        "truncation": "full",
+        "bytes": 10093,
+        "prev": "8667154f6078b1a07659f594f03ef630b807d341754b84a1649dd9ded387b144",
+        "hash": "c03cc605491d6220cf9adde86ea1b1931859eace6c35d64268f74d78156a406d"
+      },
+      {
+        "attempt": 2,
+        "controller_sha256": "63072bf91617ab690ed3685640d16fc5e521e828a3851b1d6710c52dee916f9d",
+        "report_sha256": "68ba43c4851c42fbc4ba9175338ef779f82e95dae0a6fab03b873f4dcd2965b1",
+        "heldout_report_sha256": "2e15ceb679560d992740942c66a8e5bf91fb23a6b1f99dba8a60f5049b946744",
+        "replay_file": "replays/9762312f52d9455a/attempt_2.json.gz",
+        "replay_sha256": "736586b52aa4a6e8d443f8081bbdbffd086da8a1d7af770cc25da284a5292711",
+        "truncation": "full",
+        "bytes": 130308,
+        "prev": "c03cc605491d6220cf9adde86ea1b1931859eace6c35d64268f74d78156a406d",
+        "hash": "8489b562aa21494a157306b2e1ff11af1c92bf9786bde73bdf967640fb103963"
+      }
+    ],
+    "head": "8489b562aa21494a157306b2e1ff11af1c92bf9786bde73bdf967640fb103963",
+    "result_sha256": "9f36805d54b542a5b0e3f4670a9d37f5822126d71303b8647a700cfea3754e39"
+  }
+}

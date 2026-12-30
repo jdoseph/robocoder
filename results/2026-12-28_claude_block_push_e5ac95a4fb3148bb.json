@@ -1,0 +1,237 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "block_push",
+  "solved": true,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 17.46,
+      "eval_seconds": 2.5,
+      "message": "all seeds passed",
+      "controller_code": "import math\n\nimport numpy as np\n\n_pushing = False\n\n\ndef reset(seed: int) -> None:\n    global _pushing\n    _pushing = False\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    \"\"\"Get behind the block (orbiting around it), then push toward the goal.\"\"\"\n    global _pushing\n    p = np.array(obs[\"pusher\"], dtype=float)\n    b = np.array(obs[\"block\"], dtype=float)\n    g = np.array(obs[\"goal\"], dtype=float)\n\n    to_goal = g - b\n    dist = float(np.linalg.norm(to_goal))\n    if dist < 0.02:\n        return [0.0, 0.0]\n    d = to_goal / dist\n\n    r = p - b\n    along = float(r @ d)          # negative when the pusher is behind the block\n    lat = r - along * d           # sideways offset from the push line\n    off = float(np.linalg.norm(lat))\n\n    if _pushing:\n        if along > -0.035 or off > 0.055 or np.linalg.norm(r) > 0.13:\n            _pushing = False\n    elif along < -0.06 and off < 0.018 and np.linalg.norm(r) < 0.12:\n        _pushing = True\n\n    if _pushing:\n        speed = min(0.25, 0.06 + 1.0 * dist)\n        # Moving further to the side of the offset steers the block back.\n        v = speed * d - 3.0 * lat\n    else:\n        theta = math.atan2(r[1], r[0])\n        want = math.atan2(-d[1], -d[0])\n        diff = (want - theta + math.pi) % (2 * math.pi) - math.pi\n        if abs(diff) > 0.45:\n            # Circle around the block without touching it.\n            a = theta + max(-0.6, min(0.6, diff))\n            target = b + 0.125 * np.array([math.cos(a), math.sin(a)])\n            v = 6.0 * (target - p)\n        else:\n            target = b - 0.09 * d\n            if off < 0.018:\n                target = b - 0.065 * d\n            v = 5.0 * (target - p)\n\n    # Scale rather than clip, so the direction is preserved.\n    peak = float(np.max(np.abs(v)))\n    if peak > 0.5:\n        v = v * (0.5 / peak)\n    return [float(v[0]), float(v[1])]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,60 @@\n+import math\n+\n+import numpy as np\n+\n+_pushing = False\n+\n+\n+def reset(seed: int) -> None:\n+    global _pushing\n+    _pushing = False\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 2\n+    \"\"\"Get behind the block (orbiting around it), then push toward the goal.\"\"\"\n+    global _pushing\n+    p = np.array(obs[\"pusher\"], dtype=float)\n+    b = np.array(obs[\"block\"], dtype=float)\n+    g = np.array(obs[\"goal\"], dtype=float)\n+\n+    to_goal = g - b\n+    dist = float(np.linalg.norm(to_goal))\n+    if dist < 0.02:\n+        return [0.0, 0.0]\n+    d = to_goal / dist\n+\n+    r = p - b\n+    along = float(r @ d)          # negative when the pusher is behind the block\n+    lat = r - along * d           # sideways offset from the push line\n+    off = float(np.linalg.norm(lat))\n+\n+    if _pushing:\n+        if along > -0.035 or off > 0.055 or np.linalg.norm(r) > 0.13:\n+            _pushing = False\n+    elif along < -0.06 and off < 0.018 and np.linalg.norm(r) < 0.12:\n+        _pushing = True\n+\n+    if _pushing:\n+        speed = min(0.25, 0.06 + 1.0 * dist)\n+        # Moving further to the side of the offset steers the block back.\n+        v = speed * d - 3.0 * lat\n+    else:\n+        theta = math.atan2(r[1], r[0])\n+        want = math.atan2(-d[1], -d[0])\n+        diff = (want - theta + math.pi) % (2 * math.pi) - math.pi\n+        if abs(diff) > 0.45:\n+            # Circle around the block without touching it.\n+            a = theta + max(-0.6, min(0.6, diff))\n+            target = b + 0.125 * np.array([math.cos(a), math.sin(a)])\n+            v = 6.0 * (target - p)\n+        else:\n+            target = b - 0.09 * d\n+            if off < 0.018:\n+                target = b - 0.065 * d\n+            v = 5.0 * (target - p)\n+\n+    # Scale rather than clip, so the direction is preserved.\n+    peak = float(np.max(np.abs(v)))\n+    if peak > 0.5:\n+        v = v * (0.5 / peak)\n+    return [float(v[0]), float(v[1])]\n",
+      "input_tokens": 67906,
+      "output_tokens": 2203,
+      "cost_usd": 0.0703943,
+      "clip": "clips/e5ac95a4fb3148bb_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 442,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.902935,
+          "geom_friction_scale": 0.881817,
+          "joint_damping_scale": 1.068987,
+          "actuator_gain_scale": 0.939571,
+          "sensor_noise_q_std": 0.000442,
+          "sensor_noise_qd_std": 0.001605,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.928792,
+          "geom_friction_scale": 0.927761,
+          "joint_damping_scale": 1.012046,
+          "actuator_gain_scale": 0.906586,
+          "sensor_noise_q_std": 3.8e-05,
+          "sensor_noise_qd_std": 0.003505,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.028694,
+          "geom_friction_scale": 1.125874,
+          "joint_damping_scale": 0.861428,
+          "actuator_gain_scale": 0.921877,
+          "sensor_noise_q_std": 0.000654,
+          "sensor_noise_qd_std": 0.007735,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.015729,
+          "geom_friction_scale": 1.092456,
+          "joint_damping_scale": 1.118935,
+          "actuator_gain_scale": 1.074725,
+          "sensor_noise_q_std": 0.000924,
+          "sensor_noise_qd_std": 0.007765,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.967076,
+          "geom_friction_scale": 1.110224,
+          "joint_damping_scale": 0.846485,
+          "actuator_gain_scale": 1.078687,
+          "sensor_noise_q_std": 0.000899,
+          "sensor_noise_qd_std": 0.006805,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.005164,
+          "geom_friction_scale": 1.16385,
+          "joint_damping_scale": 0.885796,
+          "actuator_gain_scale": 0.91956,
+          "sensor_noise_q_std": 0.000133,
+          "sensor_noise_qd_std": 0.001812,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.949303,
+          "geom_friction_scale": 1.19127,
+          "joint_damping_scale": 1.072486,
+          "actuator_gain_scale": 1.010079,
+          "sensor_noise_q_std": 5.3e-05,
+          "sensor_noise_qd_std": 0.00883,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.922688,
+          "geom_friction_scale": 0.996879,
+          "joint_damping_scale": 1.048727,
+          "actuator_gain_scale": 1.00054,
+          "sensor_noise_q_std": 0.000939,
+          "sensor_noise_qd_std": 0.002532,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.039863,
+          "geom_friction_scale": 0.887606,
+          "joint_damping_scale": 0.954458,
+          "actuator_gain_scale": 0.940846,
+          "sensor_noise_q_std": 0.000239,
+          "sensor_noise_qd_std": 0.006941,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.047542,
+          "geom_friction_scale": 1.196337,
+          "joint_damping_scale": 1.118399,
+          "actuator_gain_scale": 0.930692,
+          "sensor_noise_q_std": 0.000687,
+          "sensor_noise_qd_std": 0.008774,
+          "latency_steps": 1
+        }
+      ],
+      "heldout_report": "r20261228/e5ac95a4fb3148bb_a1/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 2.86
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 2.76
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 3.22
+        }
+      ],
+      "feedback": "feedback/e5ac95a4fb3148bb_a1.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 22.79,
+  "started_at": "2026-12-28T08:09:50+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "e5ac95a4fb3148bb",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 1,
+  "max_attempts": 4,
+  "task_version": 3,
+  "task_hash": "cae69375a08997e06689eb119de4bbe042040e571051b147d5c3765ebf8df285",
+  "score": 1.0,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "7cb0e98c7c5df0683002233f46b4c249d9ad6ba72fa07e793f3631bd0d36ec71",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "75075b14caec5db80e564ae2c331356bec86a615e9d4eeb85b005e4436c07d98",
+        "report_sha256": "c10d6cffb0a38b1a0129046eeb5638aaf7df3c9704a9a9e60faae954014beb95",
+        "heldout_report_sha256": "f026fed85aaaf340faf632904aff4e23163914b03fa57e1f8d24eef012a403d2",
+        "replay_file": "replays/e5ac95a4fb3148bb/attempt_1.json.gz",
+        "replay_sha256": "4b0a7f5eb5ffae9eccbd9bf4c69734a1bd92ecaaf98df08ac08edb538564b4b8",
+        "truncation": "full",
+        "bytes": 51671,
+        "prev": "7cb0e98c7c5df0683002233f46b4c249d9ad6ba72fa07e793f3631bd0d36ec71",
+        "hash": "ac3d8e958f400985058ccca71df64fa07b81ddd20f169ba54547d16bd8841484"
+      }
+    ],
+    "head": "ac3d8e958f400985058ccca71df64fa07b81ddd20f169ba54547d16bd8841484",
+    "result_sha256": "413b0af60868f5b828aedb553efbd6b835ff7b7c5741fc1dbd19ac63d612136e"
+  }
+}

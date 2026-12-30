@@ -1,0 +1,237 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "cartpole_balance",
+  "solved": true,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 11.84,
+      "eval_seconds": 2.27,
+      "message": "all seeds passed",
+      "controller_code": "\"\"\"LQR balance controller for the cart-pole.\"\"\"\nimport numpy as np\n\nM, m, L, g, dt = 1.0, 0.1, 0.6, 9.81, 0.02\nl = L / 2\n\n\ndef _gains():\n    # Linearised about upright; state = [x, v, angle, angle_rate].\n    H = np.array([[M + m, m * l], [m * l, 4.0 / 3.0 * m * l * l]])\n    Hinv = np.linalg.inv(H)\n    acc_angle = Hinv @ np.array([0.0, m * g * l])\n    acc_force = Hinv @ np.array([1.0, 0.0])\n    A = np.zeros((4, 4))\n    A[0, 1] = A[2, 3] = 1.0\n    A[1, 2], A[3, 2] = acc_angle\n    B = np.array([[0.0], [acc_force[0]], [0.0], [acc_force[1]]])\n    Ad = np.eye(4) + A * dt + A @ A * dt ** 2 / 2\n    Bd = (np.eye(4) * dt + A * dt ** 2 / 2) @ B\n    Q = np.diag([1.0, 1.0, 10.0, 1.0])\n    R = np.array([[0.1]])\n    P = Q.copy()\n    for _ in range(2000):\n        K = np.linalg.solve(R + Bd.T @ P @ Bd, Bd.T @ P @ Ad)\n        P = Q + Ad.T @ P @ (Ad - Bd @ K)\n    return K[0]\n\n\nK = _gains()\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    state = np.array([obs[\"cart_x\"], obs[\"cart_v\"], obs[\"pole_angle\"], obs[\"pole_vel\"]])\n    force = float(-K @ state)\n    return [max(-10.0, min(10.0, force))]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,35 @@\n+\"\"\"LQR balance controller for the cart-pole.\"\"\"\n+import numpy as np\n+\n+M, m, L, g, dt = 1.0, 0.1, 0.6, 9.81, 0.02\n+l = L / 2\n+\n+\n+def _gains():\n+    # Linearised about upright; state = [x, v, angle, angle_rate].\n+    H = np.array([[M + m, m * l], [m * l, 4.0 / 3.0 * m * l * l]])\n+    Hinv = np.linalg.inv(H)\n+    acc_angle = Hinv @ np.array([0.0, m * g * l])\n+    acc_force = Hinv @ np.array([1.0, 0.0])\n+    A = np.zeros((4, 4))\n+    A[0, 1] = A[2, 3] = 1.0\n+    A[1, 2], A[3, 2] = acc_angle\n+    B = np.array([[0.0], [acc_force[0]], [0.0], [acc_force[1]]])\n+    Ad = np.eye(4) + A * dt + A @ A * dt ** 2 / 2\n+    Bd = (np.eye(4) * dt + A * dt ** 2 / 2) @ B\n+    Q = np.diag([1.0, 1.0, 10.0, 1.0])\n+    R = np.array([[0.1]])\n+    P = Q.copy()\n+    for _ in range(2000):\n+        K = np.linalg.solve(R + Bd.T @ P @ Bd, Bd.T @ P @ Ad)\n+        P = Q + Ad.T @ P @ (Ad - Bd @ K)\n+    return K[0]\n+\n+\n+K = _gains()\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 1\n+    state = np.array([obs[\"cart_x\"], obs[\"cart_v\"], obs[\"pole_angle\"], obs[\"pole_vel\"]])\n+    force = float(-K @ state)\n+    return [max(-10.0, min(10.0, force))]\n",
+      "input_tokens": 66717,
+      "output_tokens": 1358,
+      "cost_usd": 0.0580775,
+      "clip": "clips/22066e8ac0bd42f9_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1500,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 1.098142,
+          "geom_friction_scale": 0.917678,
+          "joint_damping_scale": 0.812937,
+          "actuator_gain_scale": 1.085887,
+          "sensor_noise_q_std": 0.000897,
+          "sensor_noise_qd_std": 0.006245,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.015008,
+          "geom_friction_scale": 0.856089,
+          "joint_damping_scale": 0.879767,
+          "actuator_gain_scale": 1.084857,
+          "sensor_noise_q_std": 0.000315,
+          "sensor_noise_qd_std": 0.003781,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.953743,
+          "geom_friction_scale": 1.125176,
+          "joint_damping_scale": 1.045886,
+          "actuator_gain_scale": 0.981923,
+          "sensor_noise_q_std": 0.000328,
+          "sensor_noise_qd_std": 0.007433,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.965711,
+          "geom_friction_scale": 1.171006,
+          "joint_damping_scale": 1.140528,
+          "actuator_gain_scale": 0.988834,
+          "sensor_noise_q_std": 0.00065,
+          "sensor_noise_qd_std": 0.007818,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.973611,
+          "geom_friction_scale": 0.922537,
+          "joint_damping_scale": 0.976027,
+          "actuator_gain_scale": 0.961671,
+          "sensor_noise_q_std": 0.000394,
+          "sensor_noise_qd_std": 0.00634,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.926623,
+          "geom_friction_scale": 1.138645,
+          "joint_damping_scale": 1.047623,
+          "actuator_gain_scale": 0.943823,
+          "sensor_noise_q_std": 0.000515,
+          "sensor_noise_qd_std": 0.008185,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.904589,
+          "geom_friction_scale": 0.851517,
+          "joint_damping_scale": 0.803144,
+          "actuator_gain_scale": 0.986519,
+          "sensor_noise_q_std": 0.000469,
+          "sensor_noise_qd_std": 0.007298,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.93477,
+          "geom_friction_scale": 0.919575,
+          "joint_damping_scale": 0.89076,
+          "actuator_gain_scale": 1.01569,
+          "sensor_noise_q_std": 0.000665,
+          "sensor_noise_qd_std": 0.003978,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.060321,
+          "geom_friction_scale": 0.89354,
+          "joint_damping_scale": 1.085093,
+          "actuator_gain_scale": 0.944006,
+          "sensor_noise_q_std": 0.000435,
+          "sensor_noise_qd_std": 0.000143,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.950835,
+          "geom_friction_scale": 0.820024,
+          "joint_damping_scale": 1.05722,
+          "actuator_gain_scale": 1.066279,
+          "sensor_noise_q_std": 0.00075,
+          "sensor_noise_qd_std": 0.006561,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/22066e8ac0bd42f9_a1/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 10.0
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 10.0
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 10.0
+        }
+      ],
+      "feedback": "feedback/22066e8ac0bd42f9_a1.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 17.51,
+  "started_at": "2026-12-28T07:59:25+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "22066e8ac0bd42f9",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 0,
+  "max_attempts": 4,
+  "task_version": 4,
+  "task_hash": "77c52e86e40156e72dc7f52fdb185ce7691ece170ac3b32225af982f7c0941e0",
+  "score": 1.0,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "2887a0044b7210f916e7310d3ba3063251a75243158783c29e020f3e7a437cdd",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "d19e9edd19d74e2fe3b2ffa68c9658bc0116b148e120f1995de2e83f7f0e2459",
+        "report_sha256": "ff1795488e45efb079bd3120f98a416bc44ea177cf758faca0f26cc3ae48e2f2",
+        "heldout_report_sha256": "505cfd7c77ad6dcb34f633d33e693427f80541c35bc4e201b1ee8af357c21f81",
+        "replay_file": "replays/22066e8ac0bd42f9/attempt_1.json.gz",
+        "replay_sha256": "86ba30d715c33e04943911c35c49308f14c6fd1194ad71defef0c95338942cde",
+        "truncation": "full",
+        "bytes": 95371,
+        "prev": "2887a0044b7210f916e7310d3ba3063251a75243158783c29e020f3e7a437cdd",
+        "hash": "4383229b031b1137623fab61b3b362b672ecb72684bdd35dd5874cd632d5fae8"
+      }
+    ],
+    "head": "4383229b031b1137623fab61b3b362b672ecb72684bdd35dd5874cd632d5fae8",
+    "result_sha256": "212bb63f83b70c4aab51fb3d4d1d6c101541a1fdf8ffbf64bb8a8b0a59c471ed"
+  }
+}

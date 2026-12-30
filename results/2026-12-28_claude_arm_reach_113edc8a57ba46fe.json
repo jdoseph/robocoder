@@ -1,0 +1,242 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "arm_reach",
+  "solved": true,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 17.56,
+      "eval_seconds": 2.3,
+      "message": "all seeds passed",
+      "controller_code": "\"\"\"Computed-torque control along a minimum-jerk joint trajectory.\"\"\"\nimport math\n\nimport numpy as np\n\nL1, L2 = 0.5, 0.4\nM1, M2 = 1.0, 0.8\nLC1, LC2 = L1 / 2, L2 / 2\nI1, I2 = M1 * L1 ** 2 / 12, M2 * L2 ** 2 / 12\nGRAV = 9.81\nDAMPING = 0.5\nDT = 0.02\n\nMOVE_TIME = 1.2\nKP, KD, KI = 100.0, 20.0, 100.0\n\n_state = {}\n\n\ndef reset(seed: int) -> None:\n    _state.clear()\n\n\ndef _inverse_kinematics(x, z):\n    \"\"\"Joint angles reaching (x, z), using the positive-elbow branch.\"\"\"\n    c2 = (x * x + z * z - L1 ** 2 - L2 ** 2) / (2 * L1 * L2)\n    q2 = math.acos(max(-1.0, min(1.0, c2)))\n    q2 = min(q2, 2.6)\n    q1 = math.atan2(z, x) - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n    return np.array([q1, q2])\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q = np.array(obs[\"q\"], dtype=float)\n    qd = np.array(obs[\"qd\"], dtype=float)\n    target = tuple(obs[\"target\"])\n\n    # Plan once per episode (and again if the target or clock changes).\n    if _state.get(\"target\") != target or t < _state[\"t0\"]:\n        _state.update(target=target, t0=t, start=q.copy(),\n                      goal=_inverse_kinematics(*target), integral=np.zeros(2))\n\n    start, goal = _state[\"start\"], _state[\"goal\"]\n    s = min(1.0, (t - _state[\"t0\"]) / MOVE_TIME)\n    delta = goal - start\n    q_ref = start + delta * (10 * s ** 3 - 15 * s ** 4 + 6 * s ** 5)\n    qd_ref = delta * (30 * s ** 2 - 60 * s ** 3 + 30 * s ** 4) / MOVE_TIME\n    qdd_ref = delta * (60 * s - 180 * s ** 2 + 120 * s ** 3) / MOVE_TIME ** 2\n\n    error = q_ref - q\n    # Integrate only near the end of the move to remove steady-state offset.\n    if s >= 1.0:\n        _state[\"integral\"] = np.clip(_state[\"integral\"] + error * DT, -0.3, 0.3)\n\n    accel = qdd_ref + KP * error + KD * (qd_ref - qd) + KI * _state[\"integral\"]\n\n    c2, s2 = math.cos(q[1]), math.sin(q[1])\n    m11 = I1 + I2 + M1 * LC1 ** 2 + M2 * (L1 ** 2 + LC2 ** 2 + 2 * L1 * LC2 * c2)\n    m12 = I2 + M2 * (LC2 ** 2 + L1 * LC2 * c2)\n    m22 = I2 + M2 * LC2 ** 2\n    mass = np.array([[m11, m12], [m12, m22]])\n\n    h = -M2 * L1 * LC2 * s2\n    coriolis = np.array([h * (2 * qd[0] * qd[1] + qd[1] ** 2), -h * qd[0] ** 2])\n\n    g2 = M2 * LC2 * GRAV * math.cos(q[0] + q[1])\n    gravity = np.array([(M1 * LC1 + M2 * L1) * GRAV * math.cos(q[0]) + g2, g2])\n\n    torque = mass @ accel + coriolis + gravity + DAMPING * qd\n    return [float(max(-15.0, min(15.0, u))) for u in torque]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,70 @@\n+\"\"\"Computed-torque control along a minimum-jerk joint trajectory.\"\"\"\n+import math\n+\n+import numpy as np\n+\n+L1, L2 = 0.5, 0.4\n+M1, M2 = 1.0, 0.8\n+LC1, LC2 = L1 / 2, L2 / 2\n+I1, I2 = M1 * L1 ** 2 / 12, M2 * L2 ** 2 / 12\n+GRAV = 9.81\n+DAMPING = 0.5\n+DT = 0.02\n+\n+MOVE_TIME = 1.2\n+KP, KD, KI = 100.0, 20.0, 100.0\n+\n+_state = {}\n+\n+\n+def reset(seed: int) -> None:\n+    _state.clear()\n+\n+\n+def _inverse_kinematics(x, z):\n+    \"\"\"Joint angles reaching (x, z), using the positive-elbow branch.\"\"\"\n+    c2 = (x * x + z * z - L1 ** 2 - L2 ** 2) / (2 * L1 * L2)\n+    q2 = math.acos(max(-1.0, min(1.0, c2)))\n+    q2 = min(q2, 2.6)\n+    q1 = math.atan2(z, x) - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n+    return np.array([q1, q2])\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 2\n+    q = np.array(obs[\"q\"], dtype=float)\n+    qd = np.array(obs[\"qd\"], dtype=float)\n+    target = tuple(obs[\"target\"])\n+\n+    # Plan once per episode (and again if the target or clock changes).\n+    if _state.get(\"target\") != target or t < _state[\"t0\"]:\n+        _state.update(target=target, t0=t, start=q.copy(),\n+                      goal=_inverse_kinematics(*target), integral=np.zeros(2))\n+\n+    start, goal = _state[\"start\"], _state[\"goal\"]\n+    s = min(1.0, (t - _state[\"t0\"]) / MOVE_TIME)\n+    delta = goal - start\n+    q_ref = start + delta * (10 * s ** 3 - 15 * s ** 4 + 6 * s ** 5)\n+    qd_ref = delta * (30 * s ** 2 - 60 * s ** 3 + 30 * s ** 4) / MOVE_TIME\n+    qdd_ref = delta * (60 * s - 180 * s ** 2 + 120 * s ** 3) / MOVE_TIME ** 2\n+\n+    error = q_ref - q\n+    # Integrate only near the end of the move to remove steady-state offset.\n+    if s >= 1.0:\n+        _state[\"integral\"] = np.clip(_state[\"integral\"] + error * DT, -0.3, 0.3)\n+\n+    accel = qdd_ref + KP * error + KD * (qd_ref - qd) + KI * _state[\"integral\"]\n+\n+    c2, s2 = math.cos(q[1]), math.sin(q[1])\n+    m11 = I1 + I2 + M1 * LC1 ** 2 + M2 * (L1 ** 2 + LC2 ** 2 + 2 * L1 * LC2 * c2)\n+    m12 = I2 + M2 * (LC2 ** 2 + L1 * LC2 * c2)\n+    m22 = I2 + M2 * LC2 ** 2\n+    mass = np.array([[m11, m12], [m12, m22]])\n+\n+    h = -M2 * L1 * LC2 * s2\n+    coriolis = np.array([h * (2 * qd[0] * qd[1] + qd[1] ** 2), -h * qd[0] ** 2])\n+\n+    g2 = M2 * LC2 * GRAV * math.cos(q[0] + q[1])\n+    gravity = np.array([(M1 * LC1 + M2 * L1) * GRAV * math.cos(q[0]) + g2, g2])\n+\n+    torque = mass @ accel + coriolis + gravity + DAMPING * qd\n+    return [float(max(-15.0, min(15.0, u))) for u in torque]\n",
+      "input_tokens": 68308,
+      "output_tokens": 2578,
+      "cost_usd": 0.0758888,
+      "clip": "clips/113edc8a57ba46fe_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 245,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 245,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.922089,
+          "geom_friction_scale": 1.052046,
+          "joint_damping_scale": 0.98983,
+          "actuator_gain_scale": 1.0956,
+          "sensor_noise_q_std": 0.000771,
+          "sensor_noise_qd_std": 0.00834,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.095395,
+          "geom_friction_scale": 0.841277,
+          "joint_damping_scale": 0.966553,
+          "actuator_gain_scale": 1.07379,
+          "sensor_noise_q_std": 0.000801,
+          "sensor_noise_qd_std": 0.005434,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.04434,
+          "geom_friction_scale": 1.068573,
+          "joint_damping_scale": 1.026366,
+          "actuator_gain_scale": 0.970372,
+          "sensor_noise_q_std": 0.00011,
+          "sensor_noise_qd_std": 0.001505,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.963998,
+          "geom_friction_scale": 1.087435,
+          "joint_damping_scale": 1.023281,
+          "actuator_gain_scale": 1.052017,
+          "sensor_noise_q_std": 0.00056,
+          "sensor_noise_qd_std": 0.001894,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.924349,
+          "geom_friction_scale": 0.998202,
+          "joint_damping_scale": 0.99653,
+          "actuator_gain_scale": 0.992417,
+          "sensor_noise_q_std": 0.000875,
+          "sensor_noise_qd_std": 0.002809,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.90523,
+          "geom_friction_scale": 1.184236,
+          "joint_damping_scale": 1.003205,
+          "actuator_gain_scale": 1.00612,
+          "sensor_noise_q_std": 0.000467,
+          "sensor_noise_qd_std": 0.002266,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.084607,
+          "geom_friction_scale": 1.09574,
+          "joint_damping_scale": 1.089472,
+          "actuator_gain_scale": 0.929597,
+          "sensor_noise_q_std": 0.000231,
+          "sensor_noise_qd_std": 0.000922,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.020051,
+          "geom_friction_scale": 0.952782,
+          "joint_damping_scale": 1.113385,
+          "actuator_gain_scale": 0.932673,
+          "sensor_noise_q_std": 0.00036,
+          "sensor_noise_qd_std": 0.000504,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.072833,
+          "geom_friction_scale": 0.806911,
+          "joint_damping_scale": 1.138776,
+          "actuator_gain_scale": 1.043458,
+          "sensor_noise_q_std": 0.000318,
+          "sensor_noise_qd_std": 0.004634,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.061604,
+          "geom_friction_scale": 1.035007,
+          "joint_damping_scale": 0.978374,
+          "actuator_gain_scale": 0.936656,
+          "sensor_noise_q_std": 0.000325,
+          "sensor_noise_qd_std": 0.003431,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/113edc8a57ba46fe_a1/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.64
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.62
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.64
+        }
+      ],
+      "feedback": "feedback/113edc8a57ba46fe_a1.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 22.06,
+  "started_at": "2026-12-28T08:04:45+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "113edc8a57ba46fe",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 3,
+  "max_attempts": 4,
+  "task_version": 3,
+  "task_hash": "d1e29a5efea04fd7142d5b2d1eb02098c599facdf6971cf82cbf7b66112becf2",
+  "score": 1.0,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "195cd712e5f30f5e62101272064df0d76e1485addc6065f223075f91ba6e7d3a",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "73940844d2e501fc264164f534dbc1cac06f394a36d47cb35a1f375d7842ee13",
+        "report_sha256": "f274b36c0e60664d7cdf00f2801370f1530be93b10bc265b23cb75104b1c2920",
+        "heldout_report_sha256": "60c89749d4e4242d10c7d0f1448f9a7aba024258daeb9b9b1b244351f2ea0e70",
+        "replay_file": "replays/113edc8a57ba46fe/attempt_1.json.gz",
+        "replay_sha256": "ba4e1f5978e38fa1e2ae12ed4a5d2a78d639c04d27699c699de9a711ca14931f",
+        "truncation": "full",
+        "bytes": 31341,
+        "prev": "195cd712e5f30f5e62101272064df0d76e1485addc6065f223075f91ba6e7d3a",
+        "hash": "5d6af6deceacb4348b607d5292039b1ff5eb384442914463bade5a1ace9e07d0"
+      }
+    ],
+    "head": "5d6af6deceacb4348b607d5292039b1ff5eb384442914463bade5a1ace9e07d0",
+    "result_sha256": "a9c1789a58736e65f48034d5ad6e7768984bbaf7ff45ad2c319f64cf0cfd11d5"
+  }
+}

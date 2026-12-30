@@ -1,0 +1,241 @@
+{
+  "agent": "agy",
+  "model": "gemini-4-neon-high",
+  "task": "cartpole_balance",
+  "solved": true,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 470.86,
+      "eval_seconds": 2.13,
+      "message": "all seeds passed",
+      "controller_code": "# Discrete-time LQR gains computed for 50 Hz cart-pole dynamics\n# (M = 1.0 kg, m = 0.1 kg, L = 0.6 m uniform rod, g = 9.81 m/s^2,\n# Q = diag(1.0, 1.0, 50.0, 5.0), R = 0.1).\nK_X = 2.49267014\nK_V = 4.92894902\nK_THETA = 46.37050198\nK_OMEGA = 10.17062208\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    x = float(obs[\"cart_x\"])\n    v = float(obs[\"cart_v\"])\n    theta = float(obs[\"pole_angle\"])\n    omega = float(obs[\"pole_vel\"])\n\n    force = K_X * x + K_V * v + K_THETA * theta + K_OMEGA * omega\n    force = max(-10.0, min(10.0, force))\n    return [force]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,18 @@\n+# Discrete-time LQR gains computed for 50 Hz cart-pole dynamics\n+# (M = 1.0 kg, m = 0.1 kg, L = 0.6 m uniform rod, g = 9.81 m/s^2,\n+# Q = diag(1.0, 1.0, 50.0, 5.0), R = 0.1).\n+K_X = 2.49267014\n+K_V = 4.92894902\n+K_THETA = 46.37050198\n+K_OMEGA = 10.17062208\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 1\n+    x = float(obs[\"cart_x\"])\n+    v = float(obs[\"cart_v\"])\n+    theta = float(obs[\"pole_angle\"])\n+    omega = float(obs[\"pole_vel\"])\n+\n+    force = K_X * x + K_V * v + K_THETA * theta + K_OMEGA * omega\n+    force = max(-10.0, min(10.0, force))\n+    return [force]\n",
+      "input_tokens": 50285,
+      "output_tokens": 7891,
+      "cost_usd": null,
+      "clip": "clips/783d8ae1e1c244be_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1500,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 1.098142,
+          "geom_friction_scale": 0.917678,
+          "joint_damping_scale": 0.812937,
+          "actuator_gain_scale": 1.085887,
+          "sensor_noise_q_std": 0.000897,
+          "sensor_noise_qd_std": 0.006245,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.015008,
+          "geom_friction_scale": 0.856089,
+          "joint_damping_scale": 0.879767,
+          "actuator_gain_scale": 1.084857,
+          "sensor_noise_q_std": 0.000315,
+          "sensor_noise_qd_std": 0.003781,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.953743,
+          "geom_friction_scale": 1.125176,
+          "joint_damping_scale": 1.045886,
+          "actuator_gain_scale": 0.981923,
+          "sensor_noise_q_std": 0.000328,
+          "sensor_noise_qd_std": 0.007433,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.965711,
+          "geom_friction_scale": 1.171006,
+          "joint_damping_scale": 1.140528,
+          "actuator_gain_scale": 0.988834,
+          "sensor_noise_q_std": 0.00065,
+          "sensor_noise_qd_std": 0.007818,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.973611,
+          "geom_friction_scale": 0.922537,
+          "joint_damping_scale": 0.976027,
+          "actuator_gain_scale": 0.961671,
+          "sensor_noise_q_std": 0.000394,
+          "sensor_noise_qd_std": 0.00634,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.926623,
+          "geom_friction_scale": 1.138645,
+          "joint_damping_scale": 1.047623,
+          "actuator_gain_scale": 0.943823,
+          "sensor_noise_q_std": 0.000515,
+          "sensor_noise_qd_std": 0.008185,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.904589,
+          "geom_friction_scale": 0.851517,
+          "joint_damping_scale": 0.803144,
+          "actuator_gain_scale": 0.986519,
+          "sensor_noise_q_std": 0.000469,
+          "sensor_noise_qd_std": 0.007298,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.93477,
+          "geom_friction_scale": 0.919575,
+          "joint_damping_scale": 0.89076,
+          "actuator_gain_scale": 1.01569,
+          "sensor_noise_q_std": 0.000665,
+          "sensor_noise_qd_std": 0.003978,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.060321,
+          "geom_friction_scale": 0.89354,
+          "joint_damping_scale": 1.085093,
+          "actuator_gain_scale": 0.944006,
+          "sensor_noise_q_std": 0.000435,
+          "sensor_noise_qd_std": 0.000143,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.950835,
+          "geom_friction_scale": 0.820024,
+          "joint_damping_scale": 1.05722,
+          "actuator_gain_scale": 1.066279,
+          "sensor_noise_q_std": 0.00075,
+          "sensor_noise_qd_std": 0.006561,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/783d8ae1e1c244be_a1/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 10.0
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 10.0
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 10.0
+        }
+      ],
+      "feedback": "feedback/783d8ae1e1c244be_a1.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 475.53,
+  "started_at": "2026-12-28T17:47:41+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "783d8ae1e1c244be",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 1,
+  "max_attempts": 4,
+  "task_version": 4,
+  "task_hash": "77c52e86e40156e72dc7f52fdb185ce7691ece170ac3b32225af982f7c0941e0",
+  "score": 1.0,
+  "regrades": [],
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "gemini-4-neon-high",
+    "model_source": "configured",
+    "model_configured": "gemini-4-neon-high",
+    "cli_name": "agy",
+    "cli_version": "1.6.4",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "accounts.google.com",
+        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "generativelanguage.googleapis.com",
+        "oauth2.googleapis.com",
+        "www.googleapis.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "b8ef001817ced68e2d5f894b4f328e5e5508f1ed9dd0bb8b9e670700d0e2bc32",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "6be16eca0b034c50538006d5af73968aaf406d6608b3c865a844aa8eaedd7df6",
+        "report_sha256": "c14cec93c38e9381cee0397935a34b1d5c6b785ea71ef53f26e5687ffc4cca45",
+        "heldout_report_sha256": "602596dcdf966775e627504ebc410aef0d834cd693573cbe4f84e1e4791bff78",
+        "replay_file": "replays/783d8ae1e1c244be/attempt_1.json.gz",
+        "replay_sha256": "324d1fdd8abfc7d61ace21ef5b76498b8e477363abd62b8f4521d37b5774ee98",
+        "truncation": "full",
+        "bytes": 94618,
+        "prev": "b8ef001817ced68e2d5f894b4f328e5e5508f1ed9dd0bb8b9e670700d0e2bc32",
+        "hash": "57bb6efebc1417d2fab69a81dfdb58acb2d1b715b42cf5a974187e09216af887"
+      }
+    ],
+    "head": "57bb6efebc1417d2fab69a81dfdb58acb2d1b715b42cf5a974187e09216af887",
+    "result_sha256": "575ce89bcda38581e0eb637a607713ca430f3bb47190280e8ddbeb9c19ffc6e8"
+  }
+}

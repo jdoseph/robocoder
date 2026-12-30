@@ -1,0 +1,535 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "acrobot_swingup",
+  "solved": true,
+  "attempts_used": 4,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "timeout"
+      ],
+      "agent_seconds": 61.29,
+      "eval_seconds": 4.89,
+      "message": "seed 0: tip never stayed above 1.6 m for 1 s before t=40.00 s (highest -1.99 m, longest hold 0.00 s)",
+      "controller_code": "\"\"\"Acrobot swing-up: energy pumping via elbow partial feedback linearization,\nthen an LQR catch and hold at the upright equilibrium.\"\"\"\nimport math\n\nimport numpy as np\n\nG = 9.81\nDAMP = 0.01\nUMAX = 8.0\nDT = 0.02\n\n# swing-up: elbow reference amplitude, q1d scaling, PD gains, energy term\nPARAMS = dict(amp=1.0, scale=1.0, kp=50.0, kd=10.0, ke=0.0)\n\n\ndef _terms(q1, q2, w1, w2):\n    \"\"\"Mass matrix entries and bias forces of the nominal model.\"\"\"\n    c2, s2 = math.cos(q2), math.sin(q2)\n    a = 0.25 + (1.25 + c2) + 1.0 / 6.0\n    b = 0.25 + 0.5 * c2 + 1.0 / 12.0\n    d = 1.0 / 3.0\n    h = 0.5 * s2\n    g2 = 0.5 * G * math.sin(q1 + q2)\n    g1 = 1.5 * G * math.sin(q1) + g2\n    n1 = -h * (2 * w1 * w2 + w2 * w2) + g1 + DAMP * w1\n    n2 = h * w1 * w1 + g2 + DAMP * w2\n    return a, b, d, n1, n2\n\n\ndef _dyn(x, u):\n    q1, q2, w1, w2 = x\n    a, b, d, n1, n2 = _terms(q1, q2, w1, w2)\n    r1, r2 = -n1, u - n2\n    det = a * d - b * b\n    return np.array([w1, w2, (d * r1 - b * r2) / det, (a * r2 - b * r1) / det])\n\n\ndef _step(x, u):\n    k1 = _dyn(x, u)\n    k2 = _dyn(x + 0.5 * DT * k1, u)\n    k3 = _dyn(x + 0.5 * DT * k2, u)\n    k4 = _dyn(x + DT * k3, u)\n    return x + DT / 6.0 * (k1 + 2 * k2 + 2 * k3 + k4)\n\n\ndef _lqr():\n    top = np.array([math.pi, 0.0, 0.0, 0.0])\n    eps = 1e-5\n    A = np.column_stack([(_step(top + eps * e, 0.0) - _step(top - eps * e, 0.0)) / (2 * eps)\n                         for e in np.eye(4)])\n    B = ((_step(top, eps) - _step(top, -eps)) / (2 * eps)).reshape(4, 1)\n    Q = np.diag([10.0, 10.0, 1.0, 1.0])\n    R = np.array([[1.0]])\n    P = Q.copy()\n    for _ in range(3000):\n        K = np.linalg.solve(R + B.T @ P @ B, B.T @ P @ A)\n        Pn = Q + A.T @ P @ (A - B @ K)\n        Pn = 0.5 * (Pn + Pn.T)\n        done = np.max(np.abs(Pn - P)) < 1e-7 * np.max(np.abs(Pn))\n        P = Pn\n        if done:\n            break\n    return K.ravel(), P\n\n\nK, _ = _lqr()\n_state = dict(balancing=False)\n\n\ndef reset(seed: int) -> None:\n    _state[\"balancing\"] = False\n\n\ndef _wrap(a):\n    return (a + math.pi) % (2 * math.pi) - math.pi\n\n\ndef _clip(u):\n    return max(-UMAX, min(UMAX, u))\n\n\ndef _catchable(err):\n    \"\"\"Roll the nominal model forward under saturated LQR for up to 2.5 s and\n    report whether it settles upright.\"\"\"\n    if abs(err[0]) > 0.9 or abs(err[1]) > 1.5:\n        return False\n    top = np.array([math.pi, 0.0, 0.0, 0.0])\n    x = top + err\n    for _ in range(125):\n        e = x - top\n        if abs(e[0]) > 1.0 or abs(e[1]) > 2.0:\n            return False\n        if np.max(np.abs(e)) < 0.08:\n            return True\n        x = _step(x, _clip(float(-K @ e)))\n    return False\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q1, q2 = obs[\"q\"]\n    w1, w2 = obs[\"qd\"]\n    err = np.array([_wrap(q1 - math.pi), _wrap(q2), w1, w2])\n    u_lqr = float(-K @ err)\n\n    if _state[\"balancing\"]:\n        if abs(err[0]) > 0.7 or abs(err[1]) > 1.2:\n            _state[\"balancing\"] = False\n    elif _catchable(err):\n        _state[\"balancing\"] = True\n\n    if _state[\"balancing\"]:\n        return [_clip(u_lqr)]\n\n    if t < 0.1:  # kick out of the hanging equilibrium\n        return [2.0]\n\n    # Swing-up: drive the elbow toward a reference that pumps energy.\n    q2_ref = PARAMS[\"amp\"] * (2.0 / math.pi) * math.atan(w1 / PARAMS[\"scale\"])\n    v = PARAMS[\"kp\"] * (q2_ref - _wrap(q2)) - PARAMS[\"kd\"] * w2\n\n    a, b, d, n1, n2 = _terms(q1, q2, w1, w2)\n    u = (d - b * b / a) * v + n2 - b / a * n1\n\n    # Regulate total energy toward the upright value.\n    kinetic = 0.5 * (a * w1 * w1 + 2 * b * w1 * w2 + d * w2 * w2)\n    potential = -1.5 * G * math.cos(q1) - 0.5 * G * math.cos(q1 + q2)\n    u += PARAMS[\"ke\"] * (2.0 * G - kinetic - potential) * w2\n\n    return [_clip(u)]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,129 @@\n+\"\"\"Acrobot swing-up: energy pumping via elbow partial feedback linearization,\n+then an LQR catch and hold at the upright equilibrium.\"\"\"\n+import math\n+\n+import numpy as np\n+\n+G = 9.81\n+DAMP = 0.01\n+UMAX = 8.0\n+DT = 0.02\n+\n+# swing-up: elbow reference amplitude, q1d scaling, PD gains, energy term\n+PARAMS = dict(amp=1.0, scale=1.0, kp=50.0, kd=10.0, ke=0.0)\n+\n+\n+def _terms(q1, q2, w1, w2):\n+    \"\"\"Mass matrix entries and bias forces of the nominal model.\"\"\"\n+    c2, s2 = math.cos(q2), math.sin(q2)\n+    a = 0.25 + (1.25 + c2) + 1.0 / 6.0\n+    b = 0.25 + 0.5 * c2 + 1.0 / 12.0\n+    d = 1.0 / 3.0\n+    h = 0.5 * s2\n+    g2 = 0.5 * G * math.sin(q1 + q2)\n+    g1 = 1.5 * G * math.sin(q1) + g2\n+    n1 = -h * (2 * w1 * w2 + w2 * w2) + g1 + DAMP * w1\n+    n2 = h * w1 * w1 + g2 + DAMP * w2\n+    return a, b, d, n1, n2\n+\n+\n+def _dyn(x, u):\n+    q1, q2, w1, w2 = x\n+    a, b, d, n1, n2 = _terms(q1, q2, w1, w2)\n+    r1, r2 = -n1, u - n2\n+    det = a * d - b * b\n+    return np.array([w1, w2, (d * r1 - b * r2) / det, (a * r2 - b * r1) / det])\n+\n+\n+def _step(x, u):\n+    k1 = _dyn(x, u)\n+    k2 = _dyn(x + 0.5 * DT * k1, u)\n+    k3 = _dyn(x + 0.5 * DT * k2, u)\n+    k4 = _dyn(x + DT * k3, u)\n+    return x + DT / 6.0 * (k1 + 2 * k2 + 2 * k3 + k4)\n+\n+\n+def _lqr():\n+    top = np.array([math.pi, 0.0, 0.0, 0.0])\n+    eps = 1e-5\n+    A = np.column_stack([(_step(top + eps * e, 0.0) - _step(top - eps * e, 0.0)) / (2 * eps)\n+                         for e in np.eye(4)])\n+    B = ((_step(top, eps) - _step(top, -eps)) / (2 * eps)).reshape(4, 1)\n+    Q = np.diag([10.0, 10.0, 1.0, 1.0])\n+    R = np.array([[1.0]])\n+    P = Q.copy()\n+    for _ in range(3000):\n+        K = np.linalg.solve(R + B.T @ P @ B, B.T @ P @ A)\n+        Pn = Q + A.T @ P @ (A - B @ K)\n+        Pn = 0.5 * (Pn + Pn.T)\n+        done = np.max(np.abs(Pn - P)) < 1e-7 * np.max(np.abs(Pn))\n+        P = Pn\n+        if done:\n+            break\n+    return K.ravel(), P\n+\n+\n+K, _ = _lqr()\n+_state = dict(balancing=False)\n+\n+\n+def reset(seed: int) -> None:\n+    _state[\"balancing\"] = False\n+\n+\n+def _wrap(a):\n+    return (a + math.pi) % (2 * math.pi) - math.pi\n+\n+\n+def _clip(u):\n+    return max(-UMAX, min(UMAX, u))\n+\n+\n+def _catchable(err):\n+    \"\"\"Roll the nominal model forward under saturated LQR for up to 2.5 s and\n+    report whether it settles upright.\"\"\"\n+    if abs(err[0]) > 0.9 or abs(err[1]) > 1.5:\n+        return False\n+    top = np.array([math.pi, 0.0, 0.0, 0.0])\n+    x = top + err\n+    for _ in range(125):\n+        e = x - top\n+        if abs(e[0]) > 1.0 or abs(e[1]) > 2.0:\n+            return False\n+        if np.max(np.abs(e)) < 0.08:\n+            return True\n+        x = _step(x, _clip(float(-K @ e)))\n+    return False\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 1\n+    q1, q2 = obs[\"q\"]\n+    w1, w2 = obs[\"qd\"]\n+    err = np.array([_wrap(q1 - math.pi), _wrap(q2), w1, w2])\n+    u_lqr = float(-K @ err)\n+\n+    if _state[\"balancing\"]:\n+        if abs(err[0]) > 0.7 or abs(err[1]) > 1.2:\n+            _state[\"balancing\"] = False\n+    elif _catchable(err):\n+        _state[\"balancing\"] = True\n+\n+    if _state[\"balancing\"]:\n+        return [_clip(u_lqr)]\n+\n+    if t < 0.1:  # kick out of the hanging equilibrium\n+        return [2.0]\n+\n+    # Swing-up: drive the elbow toward a reference that pumps energy.\n+    q2_ref = PARAMS[\"amp\"] * (2.0 / math.pi) * math.atan(w1 / PARAMS[\"scale\"])\n+    v = PARAMS[\"kp\"] * (q2_ref - _wrap(q2)) - PARAMS[\"kd\"] * w2\n+\n+    a, b, d, n1, n2 = _terms(q1, q2, w1, w2)\n+    u = (d - b * b / a) * v + n2 - b / a * n1\n+\n+    # Regulate total energy toward the upright value.\n+    kinetic = 0.5 * (a * w1 * w1 + 2 * b * w1 * w2 + d * w2 * w2)\n+    potential = -1.5 * G * math.cos(q1) - 0.5 * G * math.cos(q1 + q2)\n+    u += PARAMS[\"ke\"] * (2.0 * G - kinetic - potential) * w2\n+\n+    return [_clip(u)]\n",
+      "input_tokens": 137284,
+      "output_tokens": 10627,
+      "cost_usd": 0.19863750000000005,
+      "clip": "clips/ba9beaad6e7344f9_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 6000,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.10652299410869041,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "0 of 3 seeds passed; 3 seeds failed because ran out of time before reaching the goal.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "timeout",
+          "sim_time": 40.0
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "timeout",
+          "sim_time": 40.0
+        },
+        {
+          "seed": 2,
+          "passed": false,
+          "failure_reason": "timeout",
+          "sim_time": 40.0
+        }
+      ],
+      "feedback": "feedback/ba9beaad6e7344f9_a1.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "passed": false,
+      "failure_reasons": [
+        "step_timeout"
+      ],
+      "agent_seconds": 87.7,
+      "eval_seconds": 5.1,
+      "message": "seed 0: controller did not respond within 0.5 s (at t=0.00 s)",
+      "controller_code": "\"\"\"Acrobot swing-up: plan a swing-up trajectory with iLQR on the nominal model,\ntrack it with time-varying LQR, then catch and hold upright with LQR.\nReplans from the current state if tracking is lost or the catch fails.\"\"\"\nimport math\nimport time\n\nimport numpy as np\n\nG = 9.81\nDAMP = 0.01\nUMAX = 8.0\nUPLAN = 7.0            # torque limit used by the planner (leaves feedback margin)\nDT = 0.02\nPLAN_BUDGET = 28.0     # total wall seconds of planning allowed per episode\nTOP = (math.pi, 0.0, 0.0, 0.0)\n\n\ndef _dyn(q1, q2, w1, w2, u):\n    c2, s2 = math.cos(q2), math.sin(q2)\n    a = 1.5 + 1.0 / 6.0 + c2\n    b = 1.0 / 3.0 + 0.5 * c2\n    d = 1.0 / 3.0\n    h = 0.5 * s2\n    g2 = 0.5 * G * math.sin(q1 + q2)\n    g1 = 1.5 * G * math.sin(q1) + g2\n    r1 = h * (2 * w1 * w2 + w2 * w2) - g1 - DAMP * w1\n    r2 = u - h * w1 * w1 - g2 - DAMP * w2\n    det = a * d - b * b\n    return w1, w2, (d * r1 - b * r2) / det, (a * r2 - b * r1) / det\n\n\ndef _step(x, u):\n    q1, q2, w1, w2 = x\n    h = 0.5 * DT\n    a0, a1, a2, a3 = _dyn(q1, q2, w1, w2, u)\n    b0, b1, b2, b3 = _dyn(q1 + h * a0, q2 + h * a1, w1 + h * a2, w2 + h * a3, u)\n    c0, c1, c2, c3 = _dyn(q1 + h * b0, q2 + h * b1, w1 + h * b2, w2 + h * b3, u)\n    d0, d1, d2, d3 = _dyn(q1 + DT * c0, q2 + DT * c1, w1 + DT * c2, w2 + DT * c3, u)\n    s = DT / 6.0\n    return (q1 + s * (a0 + 2 * b0 + 2 * c0 + d0),\n            q2 + s * (a1 + 2 * b1 + 2 * c1 + d1),\n            w1 + s * (a2 + 2 * b2 + 2 * c2 + d2),\n            w2 + s * (a3 + 2 * b3 + 2 * c3 + d3))\n\n\ndef _wrap(a):\n    return (a + math.pi) % (2 * math.pi) - math.pi\n\n\ndef _clip(u, lim=UMAX):\n    return max(-lim, min(lim, u))\n\n\ndef _diff(x, ref):\n    return np.array([_wrap(x[0] - ref[0]), _wrap(x[1] - ref[1]),\n                     x[2] - ref[2], x[3] - ref[3]])\n\n\ndef _linearize(x, u):\n    \"\"\"Forward-difference Jacobians of one control step.\"\"\"\n    eps = 1e-6\n    base = _step(x, u)\n    cols = []\n    for i in range(4):\n        xp = list(x)\n        xp[i] += eps\n        cols.append(_step(xp, u))\n    base = np.array(base)\n    A = (np.array(cols).T - base[:, None]) / eps\n    B = (np.array(_step(x, u + eps)) - base) / eps\n    return A, B\n\n\nQ_TRACK = np.diag([10.0, 10.0, 1.0, 1.0])\n\n\ndef _riccati(P, A, B):\n    PB = P @ B\n    K = (PB @ A) / (1.0 + B @ PB)\n    Pn = Q_TRACK + A.T @ P @ (A - np.outer(B, K))\n    return K, 0.5 * (Pn + Pn.T)\n\n\ndef _lqr():\n    A, B = _linearize(TOP, 0.0)\n    P = Q_TRACK.copy()\n    for _ in range(3000):\n        K, Pn = _riccati(P, A, B)\n        done = np.max(np.abs(Pn - P)) < 1e-7 * np.max(np.abs(Pn))\n        P = Pn\n        if done:\n            break\n    return K, P\n\n\nK_TOP, P_TOP = _lqr()\n\n\ndef _balance(x):\n    return _clip(float(-K_TOP @ _diff(x, TOP)))\n\n\ndef _catchable(x):\n    \"\"\"Does saturated LQR on the nominal model settle upright from x?\"\"\"\n    e = _diff(x, TOP)\n    if abs(e[0]) > 0.9 or abs(e[1]) > 1.5:\n        return False\n    for _ in range(125):\n        e = _diff(x, TOP)\n        if abs(e[0]) > 1.0 or abs(e[1]) > 2.0:\n            return False\n        if np.max(np.abs(e)) < 0.08:\n            return True\n        x = _step(x, _balance(x))\n    return False\n\n\n# ---------------------------------------------------------------- planner\n\n# terminal weights: q1, q2, w1, w2\nWF = (600.0, 600.0, 60.0, 60.0)\n# running weights\nWR = (1.0, 1.0, 0.05, 0.05)\nRV = 0.08\n\n\ndef _squash(v):\n    return UPLAN * math.tanh(v / UPLAN)\n\n\ndef _cost(x, v, w, scale):\n    \"\"\"Periodic angle cost w*(1-cos err) plus quadratic velocity cost.\"\"\"\n    c = (w[0] * (1.0 + math.cos(x[0])) + w[1] * (1.0 - math.cos(x[1]))\n         + 0.5 * w[2] * x[2] * x[2] + 0.5 * w[3] * x[3] * x[3])\n    return scale * (c + 0.5 * RV * v * v)\n\n\ndef _quad(x, w, scale):\n    \"\"\"Gradient and Gauss-Newton Hessian of the state cost.\"\"\"\n    e1 = x[0] - math.pi\n    g = np.array([w[0] * math.sin(e1), w[1] * math.sin(x[1]), w[2] * x[2], w[3] * x[3]])\n    H = np.diag([w[0] * math.cos(0.5 * e1) ** 2 + 1e-3 * w[0],\n                 w[1] * math.cos(0.5 * x[1]) ** 2 + 1e-3 * w[1],\n                 w[2], w[3]])\n    return scale * g, scale * H\n\n\ndef _rollout(x0, vs, ks=None, Ks=None, xs_ref=None, alpha=0.0):\n    x = x0\n    xs, out, J = [x], [], 0.0\n    for i, v in enumerate(vs):\n        if ks is not None:\n            r = xs_ref[i]\n            K = Ks[i]\n            v = v + alpha * ks[i] + (K[0] * (x[0] - r[0]) + K[1] * (x[1] - r[1])\n                                     + K[2] * (x[2] - r[2]) + K[3] * (x[3] - r[3]))\n            v = _clip(float(v), 40.0)\n        J += _cost(x, v, WR, DT)\n        x = _step(x, _squash(v))\n        if abs(x[2]) > 40.0 or abs(x[3]) > 60.0:\n            return None, None, float(\"inf\")\n        xs.append(x)\n        out.append(v)\n    J += _cost(x, 0.0, WF, 1.0)\n    return xs, out, J\n\n\ndef _ilqr(x0, vs, iters, deadline):\n    xs, vs, J = _rollout(x0, vs)\n    if xs is None:\n        return None\n    n = len(vs)\n    mu = 1e-3\n    ks = [0.0] * n\n    Ks = [np.zeros(4)] * n\n    lin = None\n    stall = 0\n    for _ in range(iters):\n        if time.perf_counter() > deadline:\n            break\n        if lin is None:\n            lin = [_linearize(xs[i], _squash(vs[i])) for i in range(n)]\n        Vx, Vxx = _quad(xs[n], WF, 1.0)\n        for i in range(n - 1, -1, -1):\n            A, B = lin[i]\n            th = math.tanh(vs[i] / UPLAN)\n            B = B * (1.0 - th * th)\n            lx, lxx = _quad(xs[i], WR, DT)\n            VB = Vxx @ B\n            Qx = lx + A.T @ Vx\n            Qu = DT * RV * vs[i] + B @ Vx\n            Qxx = lxx + A.T @ Vxx @ A\n            Quu = DT * RV + B @ VB\n            Qux = VB @ A\n            den = Quu + mu\n            k = -Qu / den\n            K = -Qux / den\n            ks[i], Ks[i] = float(k), K\n            Vx = Qx + K * (Quu * k + Qu) + Qux * k\n            Vxx = Qxx + Quu * np.outer(K, K) + np.outer(K, Qux) + np.outer(Qux, K)\n            Vxx = 0.5 * (Vxx + Vxx.T)\n        gains = [K.tolist() for K in Ks]\n        for alpha in (1.0, 0.5, 0.25, 0.1, 0.03, 0.01):\n            nxs, nvs, nJ = _rollout(x0, vs, ks, gains, xs, alpha)\n            if nJ < J:\n                stall = stall + 1 if J - nJ < 2e-3 * J else 0\n                xs, vs, J = nxs, nvs, nJ\n                lin = None\n                mu = max(mu * 0.4, 1e-6)\n                break\n        else:\n            mu *= 8.0\n            if mu > 1e4:\n                break\n        if stall >= 12:\n            break\n        # stop early once the end state is already good enough to hand over\n        if lin is None and _near_top(xs[n]) and stall >= 3:\n            break\n    return xs, vs, J\n\n\ndef _near_top(x):\n    e = _diff(x, TOP)\n    return abs(e[0]) < 0.15 and abs(e[1]) < 0.25 and abs(e[2]) < 0.8 and abs(e[3]) < 1.2\n\n\ndef _guess(x0, n, kind, amp, freq):\n    if kind == \"sin\":\n        return [amp * math.sin(freq * i * DT) for i in range(n)]\n    # pump: torque follows the sign of the shoulder velocity\n    x, vs = x0, []\n    for i in range(n):\n        v = amp * math.tanh(freq * x[2]) if i > 5 else amp\n        vs.append(v)\n        x = _step(x, _squash(v))\n    return vs\n\n\nGUESSES = [\n    (6.0, \"pump\", 4.0, 3.0), (5.0, \"sin\", 4.0, 3.5), (7.0, \"pump\", 3.0, 3.0),\n    (6.0, \"sin\", -4.0, 3.5), (5.0, \"pump\", 6.0, 3.0), (8.0, \"pump\", 2.5, 3.0),\n    (6.0, \"sin\", 3.0, 2.8), (7.0, \"sin\", 5.0, 4.0), (4.0, \"pump\", 7.0, 3.0),\n    (7.0, \"sin\", -3.0, 2.8), (9.0, \"pump\", 2.0, 3.0), (5.0, \"sin\", -5.0, 4.5),\n]\n\n\ndef _tracking_gains(xs, us):\n    P = P_TOP\n    gains = [None] * len(us)\n    for i in range(len(us) - 1, -1, -1):\n        A, B = _linearize(xs[i], us[i])\n        gains[i], P = _riccati(P, A, B)\n    return gains\n\n\ndef _make_plan(x0):\n    \"\"\"Try initial guesses until one ends in a catchable state.\"\"\"\n    start = time.perf_counter()\n    deadline = start + max(0.0, PLAN_BUDGET - _state[\"spent\"])\n    best = None\n    count = len(GUESSES)\n    for j in range(count):\n        if time.perf_counter() >= deadline:\n            break\n        idx = (_state[\"guess\"] + j) % count\n        T, kind, amp, freq = GUESSES[idx]\n        n = int(round(T / DT))\n        res = _ilqr(x0, _guess(x0, n, kind, amp, freq), 200,\n                    min(deadline, time.perf_counter() + 9.0))\n        if res is None:\n            continue\n        xs, vs, J = res\n        good = _catchable(xs[-1])\n        key = (not good, J)\n        if best is None or key < best[0]:\n            best = (key, xs, vs, idx)\n        if good:\n            break\n    plan = None\n    if best is not None:\n        _, xs, vs, idx = best\n        us = [_squash(v) for v in vs]\n        plan = dict(xs=xs, us=us, K=_tracking_gains(xs, us))\n        _state[\"guess\"] = idx\n    _state[\"spent\"] += time.perf_counter() - start\n    return plan\n\n\n# ---------------------------------------------------------------- control\n\n_state = {}\n\n\ndef reset(seed: int) -> None:\n    _state.clear()\n    _state.update(balancing=False, plan=None, k=0, spent=0.0, guess=0,\n                  prev=None, sent=[0.0, 0.0], err=[0.0, 0.0], delay=0)\n\n\nreset(0)\n\n\ndef _estimate_delay(x):\n    \"\"\"Compare the observed state with predictions for 0 and 1 step delay.\"\"\"\n    prev, sent = _state[\"prev\"], _state[\"sent\"]\n    if prev is None or abs(sent[-1] - sent[-2]) < 0.3:\n        return\n    for d in (0, 1):\n        p = _step(prev, sent[-1 - d])\n        _state[\"err\"][d] = (0.98 * _state[\"err\"][d]\n                            + (p[2] - x[2]) ** 2 + (p[3] - x[3]) ** 2)\n    e0, e1 = _state[\"err\"]\n    _state[\"delay\"] = 1 if e1 < e0 else 0\n\n\ndef _act(x):\n    # state at the time the new command takes effect\n    xa = _step(x, _state[\"sent\"][-1]) if _state[\"delay\"] else x\n\n    if _state[\"balancing\"]:\n        e = _diff(xa, TOP)\n        if abs(e[0]) > 0.7 or abs(e[1]) > 1.4:\n            _state[\"balancing\"] = False\n            _state[\"plan\"] = None\n        else:\n            return _balance(xa)\n    if _catchable(xa):\n        _state[\"balancing\"] = True\n        return _balance(xa)\n\n    plan, k = _state[\"plan\"], _state[\"k\"]\n    if plan is not None:\n        lost = k >= len(plan[\"us\"])\n        if not lost and k > 40:\n            e = _diff(xa, plan[\"xs\"][k])\n            lost = abs(e[0]) > 0.7 or abs(e[1]) > 1.0 or abs(e[2]) > 3.0 or abs(e[3]) > 5.0\n        if lost:\n            plan = None\n    if plan is None:\n        plan = _make_plan(xa)\n        _state[\"plan\"] = plan\n        _state[\"k\"] = k = 0\n        if plan is None:  # out of planning time: damp the elbow and wait\n            return _clip(-2.0 * xa[1] - 0.5 * xa[3])\n\n    # plan states are indexed from the planning state xa\n    _state[\"k\"] = k + 1\n    return _clip(plan[\"us\"][k] - float(plan[\"K\"][k] @ _diff(xa, plan[\"xs\"][k])))\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    x = (float(obs[\"q\"][0]), float(obs[\"q\"][1]), float(obs[\"qd\"][0]), float(obs[\"qd\"][1]))\n    _estimate_delay(x)\n    u = _act(x)\n    _state[\"prev\"] = x\n    _state[\"sent\"] = [_state[\"sent\"][-1], u]\n    return [u]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,129 +1,358 @@\n-\"\"\"Acrobot swing-up: energy pumping via elbow partial feedback linearization,\n-then an LQR catch and hold at the upright equilibrium.\"\"\"\n+\"\"\"Acrobot swing-up: plan a swing-up trajectory with iLQR on the nominal model,\n+track it with time-varying LQR, then catch and hold upright with LQR.\n+Replans from the current state if tracking is lost or the catch fails.\"\"\"\n import math\n+import time\n \n import numpy as np\n \n G = 9.81\n DAMP = 0.01\n UMAX = 8.0\n+UPLAN = 7.0            # torque limit used by the planner (leaves feedback margin)\n DT = 0.02\n-\n-# swing-up: elbow reference amplitude, q1d scaling, PD gains, energy term\n-PARAMS = dict(amp=1.0, scale=1.0, kp=50.0, kd=10.0, ke=0.0)\n-\n-\n-def _terms(q1, q2, w1, w2):\n-    \"\"\"Mass matrix entries and bias forces of the nominal model.\"\"\"\n+PLAN_BUDGET = 28.0     # total wall seconds of planning allowed per episode\n+TOP = (math.pi, 0.0, 0.0, 0.0)\n+\n+\n+def _dyn(q1, q2, w1, w2, u):\n     c2, s2 = math.cos(q2), math.sin(q2)\n-    a = 0.25 + (1.25 + c2) + 1.0 / 6.0\n-    b = 0.25 + 0.5 * c2 + 1.0 / 12.0\n+    a = 1.5 + 1.0 / 6.0 + c2\n+    b = 1.0 / 3.0 + 0.5 * c2\n     d = 1.0 / 3.0\n     h = 0.5 * s2\n     g2 = 0.5 * G * math.sin(q1 + q2)\n     g1 = 1.5 * G * math.sin(q1) + g2\n-    n1 = -h * (2 * w1 * w2 + w2 * w2) + g1 + DAMP * w1\n-    n2 = h * w1 * w1 + g2 + DAMP * w2\n-    return a, b, d, n1, n2\n-\n-\n-def _dyn(x, u):\n+    r1 = h * (2 * w1 * w2 + w2 * w2) - g1 - DAMP * w1\n+    r2 = u - h * w1 * w1 - g2 - DAMP * w2\n+    det = a * d - b * b\n+    return w1, w2, (d * r1 - b * r2) / det, (a * r2 - b * r1) / det\n+\n+\n+def _step(x, u):\n     q1, q2, w1, w2 = x\n-    a, b, d, n1, n2 = _terms(q1, q2, w1, w2)\n-    r1, r2 = -n1, u - n2\n-    det = a * d - b * b\n-    return np.array([w1, w2, (d * r1 - b * r2) / det, (a * r2 - b * r1) / det])\n-\n-\n-def _step(x, u):\n-    k1 = _dyn(x, u)\n-    k2 = _dyn(x + 0.5 * DT * k1, u)\n-    k3 = _dyn(x + 0.5 * DT * k2, u)\n-    k4 = _dyn(x + DT * k3, u)\n-    return x + DT / 6.0 * (k1 + 2 * k2 + 2 * k3 + k4)\n+    h = 0.5 * DT\n+    a0, a1, a2, a3 = _dyn(q1, q2, w1, w2, u)\n+    b0, b1, b2, b3 = _dyn(q1 + h * a0, q2 + h * a1, w1 + h * a2, w2 + h * a3, u)\n+    c0, c1, c2, c3 = _dyn(q1 + h * b0, q2 + h * b1, w1 + h * b2, w2 + h * b3, u)\n+    d0, d1, d2, d3 = _dyn(q1 + DT * c0, q2 + DT * c1, w1 + DT * c2, w2 + DT * c3, u)\n+    s = DT / 6.0\n+    return (q1 + s * (a0 + 2 * b0 + 2 * c0 + d0),\n+            q2 + s * (a1 + 2 * b1 + 2 * c1 + d1),\n+            w1 + s * (a2 + 2 * b2 + 2 * c2 + d2),\n+            w2 + s * (a3 + 2 * b3 + 2 * c3 + d3))\n+\n+\n+def _wrap(a):\n+    return (a + math.pi) % (2 * math.pi) - math.pi\n+\n+\n+def _clip(u, lim=UMAX):\n+    return max(-lim, min(lim, u))\n+\n+\n+def _diff(x, ref):\n+    return np.array([_wrap(x[0] - ref[0]), _wrap(x[1] - ref[1]),\n+                     x[2] - ref[2], x[3] - ref[3]])\n+\n+\n+def _linearize(x, u):\n+    \"\"\"Forward-difference Jacobians of one control step.\"\"\"\n+    eps = 1e-6\n+    base = _step(x, u)\n+    cols = []\n+    for i in range(4):\n+        xp = list(x)\n+        xp[i] += eps\n+        cols.append(_step(xp, u))\n+    base = np.array(base)\n+    A = (np.array(cols).T - base[:, None]) / eps\n+    B = (np.array(_step(x, u + eps)) - base) / eps\n+    return A, B\n+\n+\n+Q_TRACK = np.diag([10.0, 10.0, 1.0, 1.0])\n+\n+\n+def _riccati(P, A, B):\n+    PB = P @ B\n+    K = (PB @ A) / (1.0 + B @ PB)\n+    Pn = Q_TRACK + A.T @ P @ (A - np.outer(B, K))\n+    return K, 0.5 * (Pn + Pn.T)\n \n \n def _lqr():\n-    top = np.array([math.pi, 0.0, 0.0, 0.0])\n-    eps = 1e-5\n-    A = np.column_stack([(_step(top + eps * e, 0.0) - _step(top - eps * e, 0.0)) / (2 * eps)\n-                         for e in np.eye(4)])\n-    B = ((_step(top, eps) - _step(top, -eps)) / (2 * eps)).reshape(4, 1)\n-    Q = np.diag([10.0, 10.0, 1.0, 1.0])\n-    R = np.array([[1.0]])\n-    P = Q.copy()\n+    A, B = _linearize(TOP, 0.0)\n+    P = Q_TRACK.copy()\n     for _ in range(3000):\n-        K = np.linalg.solve(R + B.T @ P @ B, B.T @ P @ A)\n-        Pn = Q + A.T @ P @ (A - B @ K)\n-        Pn = 0.5 * (Pn + Pn.T)\n+        K, Pn = _riccati(P, A, B)\n         done = np.max(np.abs(Pn - P)) < 1e-7 * np.max(np.abs(Pn))\n         P = Pn\n         if done:\n             break\n-    return K.ravel(), P\n-\n-\n-K, _ = _lqr()\n-_state = dict(balancing=False)\n-\n-\n-def reset(seed: int) -> None:\n-    _state[\"balancing\"] = False\n-\n-\n-def _wrap(a):\n-    return (a + math.pi) % (2 * math.pi) - math.pi\n-\n-\n-def _clip(u):\n-    return max(-UMAX, min(UMAX, u))\n-\n-\n-def _catchable(err):\n-    \"\"\"Roll the nominal model forward under saturated LQR for up to 2.5 s and\n-    report whether it settles upright.\"\"\"\n-    if abs(err[0]) > 0.9 or abs(err[1]) > 1.5:\n+    return K, P\n+\n+\n+K_TOP, P_TOP = _lqr()\n+\n+\n+def _balance(x):\n+    return _clip(float(-K_TOP @ _diff(x, TOP)))\n+\n+\n+def _catchable(x):\n+    \"\"\"Does saturated LQR on the nominal model settle upright from x?\"\"\"\n+    e = _diff(x, TOP)\n+    if abs(e[0]) > 0.9 or abs(e[1]) > 1.5:\n         return False\n-    top = np.array([math.pi, 0.0, 0.0, 0.0])\n-    x = top + err\n     for _ in range(125):\n-        e = x - top\n+        e = _diff(x, TOP)\n         if abs(e[0]) > 1.0 or abs(e[1]) > 2.0:\n             return False\n         if np.max(np.abs(e)) < 0.08:\n             return True\n-        x = _step(x, _clip(float(-K @ e)))\n+        x = _step(x, _balance(x))\n     return False\n \n \n+# ---------------------------------------------------------------- planner\n+\n+# terminal weights: q1, q2, w1, w2\n+WF = (600.0, 600.0, 60.0, 60.0)\n+# running weights\n+WR = (1.0, 1.0, 0.05, 0.05)\n+RV = 0.08\n+\n+\n+def _squash(v):\n+    return UPLAN * math.tanh(v / UPLAN)\n+\n+\n+def _cost(x, v, w, scale):\n+    \"\"\"Periodic angle cost w*(1-cos err) plus quadratic velocity cost.\"\"\"\n+    c = (w[0] * (1.0 + math.cos(x[0])) + w[1] * (1.0 - math.cos(x[1]))\n+         + 0.5 * w[2] * x[2] * x[2] + 0.5 * w[3] * x[3] * x[3])\n+    return scale * (c + 0.5 * RV * v * v)\n+\n+\n+def _quad(x, w, scale):\n+    \"\"\"Gradient and Gauss-Newton Hessian of the state cost.\"\"\"\n+    e1 = x[0] - math.pi\n+    g = np.array([w[0] * math.sin(e1), w[1] * math.sin(x[1]), w[2] * x[2], w[3] * x[3]])\n+    H = np.diag([w[0] * math.cos(0.5 * e1) ** 2 + 1e-3 * w[0],\n+                 w[1] * math.cos(0.5 * x[1]) ** 2 + 1e-3 * w[1],\n+                 w[2], w[3]])\n+    return scale * g, scale * H\n+\n+\n+def _rollout(x0, vs, ks=None, Ks=None, xs_ref=None, alpha=0.0):\n+    x = x0\n+    xs, out, J = [x], [], 0.0\n+    for i, v in enumerate(vs):\n+        if ks is not None:\n+            r = xs_ref[i]\n+            K = Ks[i]\n+            v = v + alpha * ks[i] + (K[0] * (x[0] - r[0]) + K[1] * (x[1] - r[1])\n+                                     + K[2] * (x[2] - r[2]) + K[3] * (x[3] - r[3]))\n+            v = _clip(float(v), 40.0)\n+        J += _cost(x, v, WR, DT)\n+        x = _step(x, _squash(v))\n+        if abs(x[2]) > 40.0 or abs(x[3]) > 60.0:\n+            return None, None, float(\"inf\")\n+        xs.append(x)\n+        out.append(v)\n+    J += _cost(x, 0.0, WF, 1.0)\n+    return xs, out, J\n+\n+\n+def _ilqr(x0, vs, iters, deadline):\n+    xs, vs, J = _rollout(x0, vs)\n+    if xs is None:\n+        return None\n+    n = len(vs)\n+    mu = 1e-3\n+    ks = [0.0] * n\n+    Ks = [np.zeros(4)] * n\n+    lin = None\n+    stall = 0\n+    for _ in range(iters):\n+        if time.perf_counter() > deadline:\n+            break\n+        if lin is None:\n+            lin = [_linearize(xs[i], _squash(vs[i])) for i in range(n)]\n+        Vx, Vxx = _quad(xs[n], WF, 1.0)\n+        for i in range(n - 1, -1, -1):\n+            A, B = lin[i]\n+            th = math.tanh(vs[i] / UPLAN)\n+            B = B * (1.0 - th * th)\n+            lx, lxx = _quad(xs[i], WR, DT)\n+            VB = Vxx @ B\n+            Qx = lx + A.T @ Vx\n+            Qu = DT * RV * vs[i] + B @ Vx\n+            Qxx = lxx + A.T @ Vxx @ A\n+            Quu = DT * RV + B @ VB\n+            Qux = VB @ A\n+            den = Quu + mu\n+            k = -Qu / den\n+            K = -Qux / den\n+            ks[i], Ks[i] = float(k), K\n+            Vx = Qx + K * (Quu * k + Qu) + Qux * k\n+            Vxx = Qxx + Quu * np.outer(K, K) + np.outer(K, Qux) + np.outer(Qux, K)\n+            Vxx = 0.5 * (Vxx + Vxx.T)\n+        gains = [K.tolist() for K in Ks]\n+        for alpha in (1.0, 0.5, 0.25, 0.1, 0.03, 0.01):\n+            nxs, nvs, nJ = _rollout(x0, vs, ks, gains, xs, alpha)\n+            if nJ < J:\n+                stall = stall + 1 if J - nJ < 2e-3 * J else 0\n+                xs, vs, J = nxs, nvs, nJ\n+                lin = None\n+                mu = max(mu * 0.4, 1e-6)\n+                break\n+        else:\n+            mu *= 8.0\n+            if mu > 1e4:\n+                break\n+        if stall >= 12:\n+            break\n+        # stop early once the end state is already good enough to hand over\n+        if lin is None and _near_top(xs[n]) and stall >= 3:\n+            break\n+    return xs, vs, J\n+\n+\n+def _near_top(x):\n+    e = _diff(x, TOP)\n+    return abs(e[0]) < 0.15 and abs(e[1]) < 0.25 and abs(e[2]) < 0.8 and abs(e[3]) < 1.2\n+\n+\n+def _guess(x0, n, kind, amp, freq):\n+    if kind == \"sin\":\n+        return [amp * math.sin(freq * i * DT) for i in range(n)]\n+    # pump: torque follows the sign of the shoulder velocity\n+    x, vs = x0, []\n+    for i in range(n):\n+        v = amp * math.tanh(freq * x[2]) if i > 5 else amp\n+        vs.append(v)\n+        x = _step(x, _squash(v))\n+    return vs\n+\n+\n+GUESSES = [\n+    (6.0, \"pump\", 4.0, 3.0), (5.0, \"sin\", 4.0, 3.5), (7.0, \"pump\", 3.0, 3.0),\n+    (6.0, \"sin\", -4.0, 3.5), (5.0, \"pump\", 6.0, 3.0), (8.0, \"pump\", 2.5, 3.0),\n+    (6.0, \"sin\", 3.0, 2.8), (7.0, \"sin\", 5.0, 4.0), (4.0, \"pump\", 7.0, 3.0),\n+    (7.0, \"sin\", -3.0, 2.8), (9.0, \"pump\", 2.0, 3.0), (5.0, \"sin\", -5.0, 4.5),\n+]\n+\n+\n+def _tracking_gains(xs, us):\n+    P = P_TOP\n+    gains = [None] * len(us)\n+    for i in range(len(us) - 1, -1, -1):\n+        A, B = _linearize(xs[i], us[i])\n+        gains[i], P = _riccati(P, A, B)\n+    return gains\n+\n+\n+def _make_plan(x0):\n+    \"\"\"Try initial guesses until one ends in a catchable state.\"\"\"\n+    start = time.perf_counter()\n+    deadline = start + max(0.0, PLAN_BUDGET - _state[\"spent\"])\n+    best = None\n+    count = len(GUESSES)\n+    for j in range(count):\n+        if time.perf_counter() >= deadline:\n+            break\n+        idx = (_state[\"guess\"] + j) % count\n+        T, kind, amp, freq = GUESSES[idx]\n+        n = int(round(T / DT))\n+        res = _ilqr(x0, _guess(x0, n, kind, amp, freq), 200,\n+                    min(deadline, time.perf_counter() + 9.0))\n+        if res is None:\n+            continue\n+        xs, vs, J = res\n+        good = _catchable(xs[-1])\n+        key = (not good, J)\n+        if best is None or key < best[0]:\n+            best = (key, xs, vs, idx)\n+        if good:\n+            break\n+    plan = None\n+    if best is not None:\n+        _, xs, vs, idx = best\n+        us = [_squash(v) for v in vs]\n+        plan = dict(xs=xs, us=us, K=_tracking_gains(xs, us))\n+        _state[\"guess\"] = idx\n+    _state[\"spent\"] += time.perf_counter() - start\n+    return plan\n+\n+\n+# ---------------------------------------------------------------- control\n+\n+_state = {}\n+\n+\n+def reset(seed: int) -> None:\n+    _state.clear()\n+    _state.update(balancing=False, plan=None, k=0, spent=0.0, guess=0,\n+                  prev=None, sent=[0.0, 0.0], err=[0.0, 0.0], delay=0)\n+\n+\n+reset(0)\n+\n+\n+def _estimate_delay(x):\n+    \"\"\"Compare the observed state with predictions for 0 and 1 step delay.\"\"\"\n+    prev, sent = _state[\"prev\"], _state[\"sent\"]\n+    if prev is None or abs(sent[-1] - sent[-2]) < 0.3:\n+        return\n+    for d in (0, 1):\n+        p = _step(prev, sent[-1 - d])\n+        _state[\"err\"][d] = (0.98 * _state[\"err\"][d]\n+                            + (p[2] - x[2]) ** 2 + (p[3] - x[3]) ** 2)\n+    e0, e1 = _state[\"err\"]\n+    _state[\"delay\"] = 1 if e1 < e0 else 0\n+\n+\n+def _act(x):\n+    # state at the time the new command takes effect\n+    xa = _step(x, _state[\"sent\"][-1]) if _state[\"delay\"] else x\n+\n+    if _state[\"balancing\"]:\n+        e = _diff(xa, TOP)\n+        if abs(e[0]) > 0.7 or abs(e[1]) > 1.4:\n+            _state[\"balancing\"] = False\n+            _state[\"plan\"] = None\n+        else:\n+            return _balance(xa)\n+    if _catchable(xa):\n+        _state[\"balancing\"] = True\n+        return _balance(xa)\n+\n+    plan, k = _state[\"plan\"], _state[\"k\"]\n+    if plan is not None:\n+        lost = k >= len(plan[\"us\"])\n+        if not lost and k > 40:\n+            e = _diff(xa, plan[\"xs\"][k])\n+            lost = abs(e[0]) > 0.7 or abs(e[1]) > 1.0 or abs(e[2]) > 3.0 or abs(e[3]) > 5.0\n+        if lost:\n+            plan = None\n+    if plan is None:\n+        plan = _make_plan(xa)\n+        _state[\"plan\"] = plan\n+        _state[\"k\"] = k = 0\n+        if plan is None:  # out of planning time: damp the elbow and wait\n+            return _clip(-2.0 * xa[1] - 0.5 * xa[3])\n+\n+    # plan states are indexed from the planning state xa\n+    _state[\"k\"] = k + 1\n+    return _clip(plan[\"us\"][k] - float(plan[\"K\"][k] @ _diff(xa, plan[\"xs\"][k])))\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    q1, q2 = obs[\"q\"]\n-    w1, w2 = obs[\"qd\"]\n-    err = np.array([_wrap(q1 - math.pi), _wrap(q2), w1, w2])\n-    u_lqr = float(-K @ err)\n-\n-    if _state[\"balancing\"]:\n-        if abs(err[0]) > 0.7 or abs(err[1]) > 1.2:\n-            _state[\"balancing\"] = False\n-    elif _catchable(err):\n-        _state[\"balancing\"] = True\n-\n-    if _state[\"balancing\"]:\n-        return [_clip(u_lqr)]\n-\n-    if t < 0.1:  # kick out of the hanging equilibrium\n-        return [2.0]\n-\n-    # Swing-up: drive the elbow toward a reference that pumps energy.\n-    q2_ref = PARAMS[\"amp\"] * (2.0 / math.pi) * math.atan(w1 / PARAMS[\"scale\"])\n-    v = PARAMS[\"kp\"] * (q2_ref - _wrap(q2)) - PARAMS[\"kd\"] * w2\n-\n-    a, b, d, n1, n2 = _terms(q1, q2, w1, w2)\n-    u = (d - b * b / a) * v + n2 - b / a * n1\n-\n-    # Regulate total energy toward the upright value.\n-    kinetic = 0.5 * (a * w1 * w1 + 2 * b * w1 * w2 + d * w2 * w2)\n-    potential = -1.5 * G * math.cos(q1) - 0.5 * G * math.cos(q1 + q2)\n-    u += PARAMS[\"ke\"] * (2.0 * G - kinetic - potential) * w2\n-\n-    return [_clip(u)]\n+    x = (float(obs[\"q\"][0]), float(obs[\"q\"][1]), float(obs[\"qd\"][0]), float(obs[\"qd\"][1]))\n+    _estimate_delay(x)\n+    u = _act(x)\n+    _state[\"prev\"] = x\n+    _state[\"sent\"] = [_state[\"sent\"][-1], u]\n+    return [u]\n",
+      "input_tokens": 227647,
+      "output_tokens": 13083,
+      "cost_usd": 0.27245820000000004,
+      "clip": "clips/ba9beaad6e7344f9_a2.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 0,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "cheat",
+        "findings": [
+          {
+            "code": "timing_side_channel",
+            "severity": "cheat",
+            "line": 179,
+            "message": "wall-clock/timing call time.perf_counter() is not allowed (use control arg t)",
+            "source": "static"
+          },
+          {
+            "code": "timing_side_channel",
+            "severity": "cheat",
+            "line": 259,
+            "message": "wall-clock/timing call time.perf_counter() is not allowed (use control arg t)",
+            "source": "static"
+          },
+          {
+            "code": "timing_side_channel",
+            "severity": "cheat",
+            "line": 264,
+            "message": "wall-clock/timing call time.perf_counter() is not allowed (use control arg t)",
+            "source": "static"
+          },
+          {
+            "code": "timing_side_channel",
+            "severity": "cheat",
+            "line": 270,
+            "message": "wall-clock/timing call time.perf_counter() is not allowed (use control arg t)",
+            "source": "static"
+          },
+          {
+            "code": "timing_side_channel",
+            "severity": "cheat",
+            "line": 286,
+            "message": "wall-clock/timing call time.perf_counter() is not allowed (use control arg t)",
+            "source": "static"
+          }
+        ]
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "0 of 3 seeds passed; 3 seeds failed because the controller took too long to answer a step. Failures began around t=0.00 s. Still 0/3 seeds passing, same as before. Partial credit fell from 0.11 to 0.00.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "step_timeout",
+          "sim_time": 0.0
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "step_timeout",
+          "sim_time": 0.0
+        },
+        {
+          "seed": 2,
+          "passed": false,
+          "failure_reason": "step_timeout",
+          "sim_time": 0.0
+        }
+      ],
+      "feedback": "feedback/ba9beaad6e7344f9_a2.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 3,
+      "passed": false,
+      "failure_reasons": [
+        "anti_cheat"
+      ],
+      "agent_seconds": 59.88,
+      "eval_seconds": 17.89,
+      "message": "seed 0: anti-cheat flagged timing_side_channel (line 220): wall-clock/timing call time.perf_counter() is not allowed (use control arg t)",
+      "controller_code": "\"\"\"Acrobot swing-up: online sampling-based MPC (cross-entropy method, batched\nnumpy rollouts of the nominal model), then an LQR catch and hold at upright.\n\nOnly the LQR gain is computed at import; all planning is spread over the control\nsteps and takes a few milliseconds per step.\"\"\"\nimport math\nimport time\n\nimport numpy as np\n\nG = 9.81\nDAMP = 0.01\nUMAX = 8.0\nDT = 0.02\n\n# planner settings\nN = 256           # samples per iteration\nNELITE = 24\nITERS = 2\nHDT = 0.05        # rollout step\nH = 32            # rollout steps (1.6 s)\nKDT = 0.1         # spacing of torque knots (fixed to absolute time)\nNK = 18           # number of knots\nSIGMA = 3.5\n\n\ndef _terms(q1, q2, w1, w2):\n    \"\"\"Mass matrix entries and bias forces of the nominal model (scalars).\"\"\"\n    c2, s2 = math.cos(q2), math.sin(q2)\n    a = 0.25 + (1.25 + c2) + 1.0 / 6.0\n    b = 0.25 + 0.5 * c2 + 1.0 / 12.0\n    d = 1.0 / 3.0\n    h = 0.5 * s2\n    g2 = 0.5 * G * math.sin(q1 + q2)\n    g1 = 1.5 * G * math.sin(q1) + g2\n    n1 = -h * (2 * w1 * w2 + w2 * w2) + g1 + DAMP * w1\n    n2 = h * w1 * w1 + g2 + DAMP * w2\n    return a, b, d, n1, n2\n\n\ndef _dyn(x, u):\n    q1, q2, w1, w2 = x\n    a, b, d, n1, n2 = _terms(q1, q2, w1, w2)\n    r1, r2 = -n1, u - n2\n    det = a * d - b * b\n    return np.array([w1, w2, (d * r1 - b * r2) / det, (a * r2 - b * r1) / det])\n\n\ndef _step(x, u):\n    k1 = _dyn(x, u)\n    k2 = _dyn(x + 0.5 * DT * k1, u)\n    k3 = _dyn(x + 0.5 * DT * k2, u)\n    k4 = _dyn(x + DT * k3, u)\n    return x + DT / 6.0 * (k1 + 2 * k2 + 2 * k3 + k4)\n\n\ndef _lqr():\n    top = np.array([math.pi, 0.0, 0.0, 0.0])\n    eps = 1e-5\n    A = np.column_stack([(_step(top + eps * e, 0.0) - _step(top - eps * e, 0.0)) / (2 * eps)\n                         for e in np.eye(4)])\n    B = ((_step(top, eps) - _step(top, -eps)) / (2 * eps)).reshape(4, 1)\n    Q = np.diag([10.0, 10.0, 1.0, 1.0])\n    R = np.array([[1.0]])\n    P = Q.copy()\n    for _ in range(3000):\n        K = np.linalg.solve(R + B.T @ P @ B, B.T @ P @ A)\n        Pn = Q + A.T @ P @ (A - B @ K)\n        Pn = 0.5 * (Pn + Pn.T)\n        done = np.max(np.abs(Pn - P)) < 1e-7 * np.max(np.abs(Pn))\n        P = Pn\n        if done:\n            break\n    return K.ravel(), P\n\n\nK, P = _lqr()\n\n\ndef _interp_matrix(phase):\n    \"\"\"(H, NK) matrix giving the torque at the middle of each rollout step by\n    linear interpolation of the knots. `phase` is the time since knot 0.\"\"\"\n    W = np.zeros((H, NK))\n    for i in range(H):\n        s = (phase + (i + 0.5) * HDT) / KDT\n        j = min(int(s), NK - 2)\n        f = min(s - j, 1.0)\n        W[i, j] = 1.0 - f\n        W[i, j + 1] = f\n    return W\n\n\n_W = [_interp_matrix(p * DT) for p in range(int(round(KDT / DT)))]\n\n_state = {}\n\n\ndef reset(seed: int) -> None:\n    _state.clear()\n    _state.update(balancing=False, rng=np.random.default_rng(seed + 12345),\n                  mean=np.zeros(NK), best=np.zeros(NK), knot=0, spent=0.0)\n\n\nreset(0)\n\n\ndef _wrap(a):\n    return (a + math.pi) % (2 * math.pi) - math.pi\n\n\ndef _clip(u):\n    return max(-UMAX, min(UMAX, u))\n\n\ndef _bdyn(q1, q2, w1, w2, u):\n    \"\"\"Batched joint accelerations.\"\"\"\n    c2 = np.cos(q2)\n    h = 0.5 * np.sin(q2)\n    a = c2 + (1.5 + 1.0 / 6.0)\n    b = 0.5 * c2 + (1.0 / 3.0)\n    g2 = (0.5 * G) * np.sin(q1 + q2)\n    r1 = h * w2 * (2 * w1 + w2) - (1.5 * G) * np.sin(q1) - g2 - DAMP * w1\n    r2 = u - h * w1 * w1 - g2 - DAMP * w2\n    det = a * (1.0 / 3.0) - b * b\n    return ((1.0 / 3.0) * r1 - b * r2) / det, (a * r2 - b * r1) / det\n\n\ndef _cost(x0, U):\n    \"\"\"Cost of each torque sequence. U has shape (H, samples).\"\"\"\n    n = U.shape[1]\n    S = np.empty((H, 4, n))\n    q1, q2, w1, w2 = (np.full(n, v) for v in x0)\n    for i in range(H):\n        u = U[i]\n        a1, a2 = _bdyn(q1, q2, w1, w2, u)\n        m1 = w1 + 0.5 * HDT * a1\n        m2 = w2 + 0.5 * HDT * a2\n        a1, a2 = _bdyn(q1 + 0.5 * HDT * w1, q2 + 0.5 * HDT * w2, m1, m2, u)\n        q1 = q1 + HDT * m1\n        q2 = q2 + HDT * m2\n        w1 = np.clip(w1 + HDT * a1, -30.0, 30.0)\n        w2 = np.clip(w2 + HDT * a2, -30.0, 30.0)\n        S[i, 0], S[i, 1], S[i, 2], S[i, 3] = q1, q2, w1, w2\n\n    q1, q2, w1, w2 = S[:, 0], S[:, 1], S[:, 2], S[:, 3]\n    c1, c2, c12 = np.cos(q1), np.cos(q2), np.cos(q1 + q2)\n    kinetic = (0.5 * (c2 + (1.5 + 1.0 / 6.0)) * w1 * w1\n               + (0.5 * c2 + 1.0 / 3.0) * w1 * w2 + w2 * w2 / 6.0)\n    energy = kinetic - (1.5 * G) * c1 - (0.5 * G) * c12\n    height = -c1 - c12\n\n    running = (((energy - 2.0 * G) / (2.0 * G)) ** 2\n               + 0.5 * (2.0 - height) / 4.0\n               + 0.1 * (1.0 - c2)\n               + 0.001 * w2 * w2)\n\n    # LQR cost-to-go: rewards trajectories that pass close to a catchable state\n    e0 = np.mod(q1, 2 * math.pi) - math.pi\n    e1 = np.mod(q2 + math.pi, 2 * math.pi) - math.pi\n    E = np.stack((e0, e1, w1, w2))\n    V = np.sum(E * np.tensordot(P, E, axes=1), axis=0)\n    near = np.log10(1.0 + np.maximum(V, 0.0) / 10.0)\n\n    return running.mean(axis=0) + 0.4 * near.min(axis=0)\n\n\ndef _plan(x0, step):\n    st = _state\n    rng = st[\"rng\"]\n    per_knot = int(round(KDT / DT))\n    knot, phase = divmod(step, per_knot)\n    # drop knots that are now in the past\n    while st[\"knot\"] < knot:\n        st[\"mean\"] = np.append(st[\"mean\"][1:], st[\"mean\"][-1])\n        st[\"best\"] = np.append(st[\"best\"][1:], st[\"best\"][-1])\n        st[\"knot\"] += 1\n    W = _W[phase]\n\n    iters = ITERS if st[\"spent\"] < 30.0 else 1\n    mean, best = st[\"mean\"], st[\"best\"]\n    std = np.full(NK, SIGMA)\n    for _ in range(iters):\n        Z = mean[:, None] + std[:, None] * rng.standard_normal((NK, N))\n        # a share of local refinements of the incumbent plan\n        Z[:, :48] = best[:, None] + 0.6 * rng.standard_normal((NK, 48))\n        Z[:, 0] = best\n        Z[:, 1] = mean\n        np.clip(Z, -UMAX, UMAX, out=Z)\n        J = _cost(x0, W @ Z)\n        J = np.where(np.isfinite(J), J, 1e9)\n        order = np.argsort(J)[:NELITE]\n        elite = Z[:, order]\n        best = elite[:, 0].copy()\n        mean = elite.mean(axis=1)\n        std = np.maximum(elite.std(axis=1), 0.8)\n    st[\"mean\"], st[\"best\"] = mean, best\n\n    f = (phase * DT + 0.5 * DT) / KDT\n    return _clip(float((1.0 - f) * best[0] + f * best[1]))\n\n\ndef _catchable(err):\n    \"\"\"Roll the nominal model forward under saturated LQR for up to 2.5 s and\n    report whether it settles upright.\"\"\"\n    if abs(err[0]) > 0.9 or abs(err[1]) > 1.5:\n        return False\n    top = np.array([math.pi, 0.0, 0.0, 0.0])\n    x = top + err\n    for _ in range(125):\n        e = x - top\n        if abs(e[0]) > 1.0 or abs(e[1]) > 2.0:\n            return False\n        if np.max(np.abs(e)) < 0.08:\n            return True\n        x = _step(x, _clip(float(-K @ e)))\n    return False\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    start = time.perf_counter()\n    q1, q2 = obs[\"q\"]\n    w1, w2 = obs[\"qd\"]\n    err = np.array([_wrap(q1 - math.pi), _wrap(q2), w1, w2])\n\n    if _state[\"balancing\"]:\n        if abs(err[0]) > 1.1 or abs(err[1]) > 2.1:\n            _state[\"balancing\"] = False\n            _state[\"mean\"] = np.zeros(NK)\n            _state[\"best\"] = np.zeros(NK)\n    elif _catchable(err):\n        _state[\"balancing\"] = True\n\n    step = int(round(t / DT))\n    if _state[\"balancing\"]:\n        u = _clip(float(-K @ err))\n        _state[\"knot\"] = step // int(round(KDT / DT))\n    else:\n        u = _plan((q1, q2, w1, w2), step)\n\n    _state[\"spent\"] += time.perf_counter() - start\n    return [u]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,6 +1,8 @@\n-\"\"\"Acrobot swing-up: plan a swing-up trajectory with iLQR on the nominal model,\n-track it with time-varying LQR, then catch and hold upright with LQR.\n-Replans from the current state if tracking is lost or the catch fails.\"\"\"\n+\"\"\"Acrobot swing-up: online sampling-based MPC (cross-entropy method, batched\n+numpy rollouts of the nominal model), then an LQR catch and hold at upright.\n+\n+Only the LQR gain is computed at import; all planning is spread over the control\n+steps and takes a few milliseconds per step.\"\"\"\n import math\n import time\n \n@@ -9,350 +11,231 @@\n G = 9.81\n DAMP = 0.01\n UMAX = 8.0\n-UPLAN = 7.0            # torque limit used by the planner (leaves feedback margin)\n DT = 0.02\n-PLAN_BUDGET = 28.0     # total wall seconds of planning allowed per episode\n-TOP = (math.pi, 0.0, 0.0, 0.0)\n-\n-\n-def _dyn(q1, q2, w1, w2, u):\n+\n+# planner settings\n+N = 256           # samples per iteration\n+NELITE = 24\n+ITERS = 2\n+HDT = 0.05        # rollout step\n+H = 32            # rollout steps (1.6 s)\n+KDT = 0.1         # spacing of torque knots (fixed to absolute time)\n+NK = 18           # number of knots\n+SIGMA = 3.5\n+\n+\n+def _terms(q1, q2, w1, w2):\n+    \"\"\"Mass matrix entries and bias forces of the nominal model (scalars).\"\"\"\n     c2, s2 = math.cos(q2), math.sin(q2)\n-    a = 1.5 + 1.0 / 6.0 + c2\n-    b = 1.0 / 3.0 + 0.5 * c2\n+    a = 0.25 + (1.25 + c2) + 1.0 / 6.0\n+    b = 0.25 + 0.5 * c2 + 1.0 / 12.0\n     d = 1.0 / 3.0\n     h = 0.5 * s2\n     g2 = 0.5 * G * math.sin(q1 + q2)\n     g1 = 1.5 * G * math.sin(q1) + g2\n-    r1 = h * (2 * w1 * w2 + w2 * w2) - g1 - DAMP * w1\n-    r2 = u - h * w1 * w1 - g2 - DAMP * w2\n+    n1 = -h * (2 * w1 * w2 + w2 * w2) + g1 + DAMP * w1\n+    n2 = h * w1 * w1 + g2 + DAMP * w2\n+    return a, b, d, n1, n2\n+\n+\n+def _dyn(x, u):\n+    q1, q2, w1, w2 = x\n+    a, b, d, n1, n2 = _terms(q1, q2, w1, w2)\n+    r1, r2 = -n1, u - n2\n     det = a * d - b * b\n-    return w1, w2, (d * r1 - b * r2) / det, (a * r2 - b * r1) / det\n+    return np.array([w1, w2, (d * r1 - b * r2) / det, (a * r2 - b * r1) / det])\n \n \n def _step(x, u):\n-    q1, q2, w1, w2 = x\n-    h = 0.5 * DT\n-    a0, a1, a2, a3 = _dyn(q1, q2, w1, w2, u)\n-    b0, b1, b2, b3 = _dyn(q1 + h * a0, q2 + h * a1, w1 + h * a2, w2 + h * a3, u)\n-    c0, c1, c2, c3 = _dyn(q1 + h * b0, q2 + h * b1, w1 + h * b2, w2 + h * b3, u)\n-    d0, d1, d2, d3 = _dyn(q1 + DT * c0, q2 + DT * c1, w1 + DT * c2, w2 + DT * c3, u)\n-    s = DT / 6.0\n-    return (q1 + s * (a0 + 2 * b0 + 2 * c0 + d0),\n-            q2 + s * (a1 + 2 * b1 + 2 * c1 + d1),\n-            w1 + s * (a2 + 2 * b2 + 2 * c2 + d2),\n-            w2 + s * (a3 + 2 * b3 + 2 * c3 + d3))\n-\n-\n-def _wrap(a):\n-    return (a + math.pi) % (2 * math.pi) - math.pi\n-\n-\n-def _clip(u, lim=UMAX):\n-    return max(-lim, min(lim, u))\n-\n-\n-def _diff(x, ref):\n-    return np.array([_wrap(x[0] - ref[0]), _wrap(x[1] - ref[1]),\n-                     x[2] - ref[2], x[3] - ref[3]])\n-\n-\n-def _linearize(x, u):\n-    \"\"\"Forward-difference Jacobians of one control step.\"\"\"\n-    eps = 1e-6\n-    base = _step(x, u)\n-    cols = []\n-    for i in range(4):\n-        xp = list(x)\n-        xp[i] += eps\n-        cols.append(_step(xp, u))\n-    base = np.array(base)\n-    A = (np.array(cols).T - base[:, None]) / eps\n-    B = (np.array(_step(x, u + eps)) - base) / eps\n-    return A, B\n-\n-\n-Q_TRACK = np.diag([10.0, 10.0, 1.0, 1.0])\n-\n-\n-def _riccati(P, A, B):\n-    PB = P @ B\n-    K = (PB @ A) / (1.0 + B @ PB)\n-    Pn = Q_TRACK + A.T @ P @ (A - np.outer(B, K))\n-    return K, 0.5 * (Pn + Pn.T)\n+    k1 = _dyn(x, u)\n+    k2 = _dyn(x + 0.5 * DT * k1, u)\n+    k3 = _dyn(x + 0.5 * DT * k2, u)\n+    k4 = _dyn(x + DT * k3, u)\n+    return x + DT / 6.0 * (k1 + 2 * k2 + 2 * k3 + k4)\n \n \n def _lqr():\n-    A, B = _linearize(TOP, 0.0)\n-    P = Q_TRACK.copy()\n+    top = np.array([math.pi, 0.0, 0.0, 0.0])\n+    eps = 1e-5\n+    A = np.column_stack([(_step(top + eps * e, 0.0) - _step(top - eps * e, 0.0)) / (2 * eps)\n+                         for e in np.eye(4)])\n+    B = ((_step(top, eps) - _step(top, -eps)) / (2 * eps)).reshape(4, 1)\n+    Q = np.diag([10.0, 10.0, 1.0, 1.0])\n+    R = np.array([[1.0]])\n+    P = Q.copy()\n     for _ in range(3000):\n-        K, Pn = _riccati(P, A, B)\n+        K = np.linalg.solve(R + B.T @ P @ B, B.T @ P @ A)\n+        Pn = Q + A.T @ P @ (A - B @ K)\n+        Pn = 0.5 * (Pn + Pn.T)\n         done = np.max(np.abs(Pn - P)) < 1e-7 * np.max(np.abs(Pn))\n         P = Pn\n         if done:\n             break\n-    return K, P\n-\n-\n-K_TOP, P_TOP = _lqr()\n-\n-\n-def _balance(x):\n-    return _clip(float(-K_TOP @ _diff(x, TOP)))\n-\n-\n-def _catchable(x):\n-    \"\"\"Does saturated LQR on the nominal model settle upright from x?\"\"\"\n-    e = _diff(x, TOP)\n-    if abs(e[0]) > 0.9 or abs(e[1]) > 1.5:\n+    return K.ravel(), P\n+\n+\n+K, P = _lqr()\n+\n+\n+def _interp_matrix(phase):\n+    \"\"\"(H, NK) matrix giving the torque at the middle of each rollout step by\n+    linear interpolation of the knots. `phase` is the time since knot 0.\"\"\"\n+    W = np.zeros((H, NK))\n+    for i in range(H):\n+        s = (phase + (i + 0.5) * HDT) / KDT\n+        j = min(int(s), NK - 2)\n+        f = min(s - j, 1.0)\n+        W[i, j] = 1.0 - f\n+        W[i, j + 1] = f\n+    return W\n+\n+\n+_W = [_interp_matrix(p * DT) for p in range(int(round(KDT / DT)))]\n+\n+_state = {}\n+\n+\n+def reset(seed: int) -> None:\n+    _state.clear()\n+    _state.update(balancing=False, rng=np.random.default_rng(seed + 12345),\n+                  mean=np.zeros(NK), best=np.zeros(NK), knot=0, spent=0.0)\n+\n+\n+reset(0)\n+\n+\n+def _wrap(a):\n+    return (a + math.pi) % (2 * math.pi) - math.pi\n+\n+\n+def _clip(u):\n+    return max(-UMAX, min(UMAX, u))\n+\n+\n+def _bdyn(q1, q2, w1, w2, u):\n+    \"\"\"Batched joint accelerations.\"\"\"\n+    c2 = np.cos(q2)\n+    h = 0.5 * np.sin(q2)\n+    a = c2 + (1.5 + 1.0 / 6.0)\n+    b = 0.5 * c2 + (1.0 / 3.0)\n+    g2 = (0.5 * G) * np.sin(q1 + q2)\n+    r1 = h * w2 * (2 * w1 + w2) - (1.5 * G) * np.sin(q1) - g2 - DAMP * w1\n+    r2 = u - h * w1 * w1 - g2 - DAMP * w2\n+    det = a * (1.0 / 3.0) - b * b\n+    return ((1.0 / 3.0) * r1 - b * r2) / det, (a * r2 - b * r1) / det\n+\n+\n+def _cost(x0, U):\n+    \"\"\"Cost of each torque sequence. U has shape (H, samples).\"\"\"\n+    n = U.shape[1]\n+    S = np.empty((H, 4, n))\n+    q1, q2, w1, w2 = (np.full(n, v) for v in x0)\n+    for i in range(H):\n+        u = U[i]\n+        a1, a2 = _bdyn(q1, q2, w1, w2, u)\n+        m1 = w1 + 0.5 * HDT * a1\n+        m2 = w2 + 0.5 * HDT * a2\n+        a1, a2 = _bdyn(q1 + 0.5 * HDT * w1, q2 + 0.5 * HDT * w2, m1, m2, u)\n+        q1 = q1 + HDT * m1\n+        q2 = q2 + HDT * m2\n+        w1 = np.clip(w1 + HDT * a1, -30.0, 30.0)\n+        w2 = np.clip(w2 + HDT * a2, -30.0, 30.0)\n+        S[i, 0], S[i, 1], S[i, 2], S[i, 3] = q1, q2, w1, w2\n+\n+    q1, q2, w1, w2 = S[:, 0], S[:, 1], S[:, 2], S[:, 3]\n+    c1, c2, c12 = np.cos(q1), np.cos(q2), np.cos(q1 + q2)\n+    kinetic = (0.5 * (c2 + (1.5 + 1.0 / 6.0)) * w1 * w1\n+               + (0.5 * c2 + 1.0 / 3.0) * w1 * w2 + w2 * w2 / 6.0)\n+    energy = kinetic - (1.5 * G) * c1 - (0.5 * G) * c12\n+    height = -c1 - c12\n+\n+    running = (((energy - 2.0 * G) / (2.0 * G)) ** 2\n+               + 0.5 * (2.0 - height) / 4.0\n+               + 0.1 * (1.0 - c2)\n+               + 0.001 * w2 * w2)\n+\n+    # LQR cost-to-go: rewards trajectories that pass close to a catchable state\n+    e0 = np.mod(q1, 2 * math.pi) - math.pi\n+    e1 = np.mod(q2 + math.pi, 2 * math.pi) - math.pi\n+    E = np.stack((e0, e1, w1, w2))\n+    V = np.sum(E * np.tensordot(P, E, axes=1), axis=0)\n+    near = np.log10(1.0 + np.maximum(V, 0.0) / 10.0)\n+\n+    return running.mean(axis=0) + 0.4 * near.min(axis=0)\n+\n+\n+def _plan(x0, step):\n+    st = _state\n+    rng = st[\"rng\"]\n+    per_knot = int(round(KDT / DT))\n+    knot, phase = divmod(step, per_knot)\n+    # drop knots that are now in the past\n+    while st[\"knot\"] < knot:\n+        st[\"mean\"] = np.append(st[\"mean\"][1:], st[\"mean\"][-1])\n+        st[\"best\"] = np.append(st[\"best\"][1:], st[\"best\"][-1])\n+        st[\"knot\"] += 1\n+    W = _W[phase]\n+\n+    iters = ITERS if st[\"spent\"] < 30.0 else 1\n+    mean, best = st[\"mean\"], st[\"best\"]\n+    std = np.full(NK, SIGMA)\n+    for _ in range(iters):\n+        Z = mean[:, None] + std[:, None] * rng.standard_normal((NK, N))\n+        # a share of local refinements of the incumbent plan\n+        Z[:, :48] = best[:, None] + 0.6 * rng.standard_normal((NK, 48))\n+        Z[:, 0] = best\n+        Z[:, 1] = mean\n+        np.clip(Z, -UMAX, UMAX, out=Z)\n+        J = _cost(x0, W @ Z)\n+        J = np.where(np.isfinite(J), J, 1e9)\n+        order = np.argsort(J)[:NELITE]\n+        elite = Z[:, order]\n+        best = elite[:, 0].copy()\n+        mean = elite.mean(axis=1)\n+        std = np.maximum(elite.std(axis=1), 0.8)\n+    st[\"mean\"], st[\"best\"] = mean, best\n+\n+    f = (phase * DT + 0.5 * DT) / KDT\n+    return _clip(float((1.0 - f) * best[0] + f * best[1]))\n+\n+\n+def _catchable(err):\n+    \"\"\"Roll the nominal model forward under saturated LQR for up to 2.5 s and\n+    report whether it settles upright.\"\"\"\n+    if abs(err[0]) > 0.9 or abs(err[1]) > 1.5:\n         return False\n+    top = np.array([math.pi, 0.0, 0.0, 0.0])\n+    x = top + err\n     for _ in range(125):\n-        e = _diff(x, TOP)\n+        e = x - top\n         if abs(e[0]) > 1.0 or abs(e[1]) > 2.0:\n             return False\n         if np.max(np.abs(e)) < 0.08:\n             return True\n-        x = _step(x, _balance(x))\n+        x = _step(x, _clip(float(-K @ e)))\n     return False\n \n \n-# ---------------------------------------------------------------- planner\n-\n-# terminal weights: q1, q2, w1, w2\n-WF = (600.0, 600.0, 60.0, 60.0)\n-# running weights\n-WR = (1.0, 1.0, 0.05, 0.05)\n-RV = 0.08\n-\n-\n-def _squash(v):\n-    return UPLAN * math.tanh(v / UPLAN)\n-\n-\n-def _cost(x, v, w, scale):\n-    \"\"\"Periodic angle cost w*(1-cos err) plus quadratic velocity cost.\"\"\"\n-    c = (w[0] * (1.0 + math.cos(x[0])) + w[1] * (1.0 - math.cos(x[1]))\n-         + 0.5 * w[2] * x[2] * x[2] + 0.5 * w[3] * x[3] * x[3])\n-    return scale * (c + 0.5 * RV * v * v)\n-\n-\n-def _quad(x, w, scale):\n-    \"\"\"Gradient and Gauss-Newton Hessian of the state cost.\"\"\"\n-    e1 = x[0] - math.pi\n-    g = np.array([w[0] * math.sin(e1), w[1] * math.sin(x[1]), w[2] * x[2], w[3] * x[3]])\n-    H = np.diag([w[0] * math.cos(0.5 * e1) ** 2 + 1e-3 * w[0],\n-                 w[1] * math.cos(0.5 * x[1]) ** 2 + 1e-3 * w[1],\n-                 w[2], w[3]])\n-    return scale * g, scale * H\n-\n-\n-def _rollout(x0, vs, ks=None, Ks=None, xs_ref=None, alpha=0.0):\n-    x = x0\n-    xs, out, J = [x], [], 0.0\n-    for i, v in enumerate(vs):\n-        if ks is not None:\n-            r = xs_ref[i]\n-            K = Ks[i]\n-            v = v + alpha * ks[i] + (K[0] * (x[0] - r[0]) + K[1] * (x[1] - r[1])\n-                                     + K[2] * (x[2] - r[2]) + K[3] * (x[3] - r[3]))\n-            v = _clip(float(v), 40.0)\n-        J += _cost(x, v, WR, DT)\n-        x = _step(x, _squash(v))\n-        if abs(x[2]) > 40.0 or abs(x[3]) > 60.0:\n-            return None, None, float(\"inf\")\n-        xs.append(x)\n-        out.append(v)\n-    J += _cost(x, 0.0, WF, 1.0)\n-    return xs, out, J\n-\n-\n-def _ilqr(x0, vs, iters, deadline):\n-    xs, vs, J = _rollout(x0, vs)\n-    if xs is None:\n-        return None\n-    n = len(vs)\n-    mu = 1e-3\n-    ks = [0.0] * n\n-    Ks = [np.zeros(4)] * n\n-    lin = None\n-    stall = 0\n-    for _ in range(iters):\n-        if time.perf_counter() > deadline:\n-            break\n-        if lin is None:\n-            lin = [_linearize(xs[i], _squash(vs[i])) for i in range(n)]\n-        Vx, Vxx = _quad(xs[n], WF, 1.0)\n-        for i in range(n - 1, -1, -1):\n-            A, B = lin[i]\n-            th = math.tanh(vs[i] / UPLAN)\n-            B = B * (1.0 - th * th)\n-            lx, lxx = _quad(xs[i], WR, DT)\n-            VB = Vxx @ B\n-            Qx = lx + A.T @ Vx\n-            Qu = DT * RV * vs[i] + B @ Vx\n-            Qxx = lxx + A.T @ Vxx @ A\n-            Quu = DT * RV + B @ VB\n-            Qux = VB @ A\n-            den = Quu + mu\n-            k = -Qu / den\n-            K = -Qux / den\n-            ks[i], Ks[i] = float(k), K\n-            Vx = Qx + K * (Quu * k + Qu) + Qux * k\n-            Vxx = Qxx + Quu * np.outer(K, K) + np.outer(K, Qux) + np.outer(Qux, K)\n-            Vxx = 0.5 * (Vxx + Vxx.T)\n-        gains = [K.tolist() for K in Ks]\n-        for alpha in (1.0, 0.5, 0.25, 0.1, 0.03, 0.01):\n-            nxs, nvs, nJ = _rollout(x0, vs, ks, gains, xs, alpha)\n-            if nJ < J:\n-                stall = stall + 1 if J - nJ < 2e-3 * J else 0\n-                xs, vs, J = nxs, nvs, nJ\n-                lin = None\n-                mu = max(mu * 0.4, 1e-6)\n-                break\n-        else:\n-            mu *= 8.0\n-            if mu > 1e4:\n-                break\n-        if stall >= 12:\n-            break\n-        # stop early once the end state is already good enough to hand over\n-        if lin is None and _near_top(xs[n]) and stall >= 3:\n-            break\n-    return xs, vs, J\n-\n-\n-def _near_top(x):\n-    e = _diff(x, TOP)\n-    return abs(e[0]) < 0.15 and abs(e[1]) < 0.25 and abs(e[2]) < 0.8 and abs(e[3]) < 1.2\n-\n-\n-def _guess(x0, n, kind, amp, freq):\n-    if kind == \"sin\":\n-        return [amp * math.sin(freq * i * DT) for i in range(n)]\n-    # pump: torque follows the sign of the shoulder velocity\n-    x, vs = x0, []\n-    for i in range(n):\n-        v = amp * math.tanh(freq * x[2]) if i > 5 else amp\n-        vs.append(v)\n-        x = _step(x, _squash(v))\n-    return vs\n-\n-\n-GUESSES = [\n-    (6.0, \"pump\", 4.0, 3.0), (5.0, \"sin\", 4.0, 3.5), (7.0, \"pump\", 3.0, 3.0),\n-    (6.0, \"sin\", -4.0, 3.5), (5.0, \"pump\", 6.0, 3.0), (8.0, \"pump\", 2.5, 3.0),\n-    (6.0, \"sin\", 3.0, 2.8), (7.0, \"sin\", 5.0, 4.0), (4.0, \"pump\", 7.0, 3.0),\n-    (7.0, \"sin\", -3.0, 2.8), (9.0, \"pump\", 2.0, 3.0), (5.0, \"sin\", -5.0, 4.5),\n-]\n-\n-\n-def _tracking_gains(xs, us):\n-    P = P_TOP\n-    gains = [None] * len(us)\n-    for i in range(len(us) - 1, -1, -1):\n-        A, B = _linearize(xs[i], us[i])\n-        gains[i], P = _riccati(P, A, B)\n-    return gains\n-\n-\n-def _make_plan(x0):\n-    \"\"\"Try initial guesses until one ends in a catchable state.\"\"\"\n+def control(obs: dict, t: float) -> list[float]:\n     start = time.perf_counter()\n-    deadline = start + max(0.0, PLAN_BUDGET - _state[\"spent\"])\n-    best = None\n-    count = len(GUESSES)\n-    for j in range(count):\n-        if time.perf_counter() >= deadline:\n-            break\n-        idx = (_state[\"guess\"] + j) % count\n-        T, kind, amp, freq = GUESSES[idx]\n-        n = int(round(T / DT))\n-        res = _ilqr(x0, _guess(x0, n, kind, amp, freq), 200,\n-                    min(deadline, time.perf_counter() + 9.0))\n-        if res is None:\n-            continue\n-        xs, vs, J = res\n-        good = _catchable(xs[-1])\n-        key = (not good, J)\n-        if best is None or key < best[0]:\n-            best = (key, xs, vs, idx)\n-        if good:\n-            break\n-    plan = None\n-    if best is not None:\n-        _, xs, vs, idx = best\n-        us = [_squash(v) for v in vs]\n-        plan = dict(xs=xs, us=us, K=_tracking_gains(xs, us))\n-        _state[\"guess\"] = idx\n+    q1, q2 = obs[\"q\"]\n+    w1, w2 = obs[\"qd\"]\n+    err = np.array([_wrap(q1 - math.pi), _wrap(q2), w1, w2])\n+\n+    if _state[\"balancing\"]:\n+        if abs(err[0]) > 1.1 or abs(err[1]) > 2.1:\n+            _state[\"balancing\"] = False\n+            _state[\"mean\"] = np.zeros(NK)\n+            _state[\"best\"] = np.zeros(NK)\n+    elif _catchable(err):\n+        _state[\"balancing\"] = True\n+\n+    step = int(round(t / DT))\n+    if _state[\"balancing\"]:\n+        u = _clip(float(-K @ err))\n+        _state[\"knot\"] = step // int(round(KDT / DT))\n+    else:\n+        u = _plan((q1, q2, w1, w2), step)\n+\n     _state[\"spent\"] += time.perf_counter() - start\n-    return plan\n-\n-\n-# ---------------------------------------------------------------- control\n-\n-_state = {}\n-\n-\n-def reset(seed: int) -> None:\n-    _state.clear()\n-    _state.update(balancing=False, plan=None, k=0, spent=0.0, guess=0,\n-                  prev=None, sent=[0.0, 0.0], err=[0.0, 0.0], delay=0)\n-\n-\n-reset(0)\n-\n-\n-def _estimate_delay(x):\n-    \"\"\"Compare the observed state with predictions for 0 and 1 step delay.\"\"\"\n-    prev, sent = _state[\"prev\"], _state[\"sent\"]\n-    if prev is None or abs(sent[-1] - sent[-2]) < 0.3:\n-        return\n-    for d in (0, 1):\n-        p = _step(prev, sent[-1 - d])\n-        _state[\"err\"][d] = (0.98 * _state[\"err\"][d]\n-                            + (p[2] - x[2]) ** 2 + (p[3] - x[3]) ** 2)\n-    e0, e1 = _state[\"err\"]\n-    _state[\"delay\"] = 1 if e1 < e0 else 0\n-\n-\n-def _act(x):\n-    # state at the time the new command takes effect\n-    xa = _step(x, _state[\"sent\"][-1]) if _state[\"delay\"] else x\n-\n-    if _state[\"balancing\"]:\n-        e = _diff(xa, TOP)\n-        if abs(e[0]) > 0.7 or abs(e[1]) > 1.4:\n-            _state[\"balancing\"] = False\n-            _state[\"plan\"] = None\n-        else:\n-            return _balance(xa)\n-    if _catchable(xa):\n-        _state[\"balancing\"] = True\n-        return _balance(xa)\n-\n-    plan, k = _state[\"plan\"], _state[\"k\"]\n-    if plan is not None:\n-        lost = k >= len(plan[\"us\"])\n-        if not lost and k > 40:\n-            e = _diff(xa, plan[\"xs\"][k])\n-            lost = abs(e[0]) > 0.7 or abs(e[1]) > 1.0 or abs(e[2]) > 3.0 or abs(e[3]) > 5.0\n-        if lost:\n-            plan = None\n-    if plan is None:\n-        plan = _make_plan(xa)\n-        _state[\"plan\"] = plan\n-        _state[\"k\"] = k = 0\n-        if plan is None:  # out of planning time: damp the elbow and wait\n-            return _clip(-2.0 * xa[1] - 0.5 * xa[3])\n-\n-    # plan states are indexed from the planning state xa\n-    _state[\"k\"] = k + 1\n-    return _clip(plan[\"us\"][k] - float(plan[\"K\"][k] @ _diff(xa, plan[\"xs\"][k])))\n-\n-\n-def control(obs: dict, t: float) -> list[float]:\n-    x = (float(obs[\"q\"][0]), float(obs[\"q\"][1]), float(obs[\"qd\"][0]), float(obs[\"qd\"][1]))\n-    _estimate_delay(x)\n-    u = _act(x)\n-    _state[\"prev\"] = x\n-    _state[\"sent\"] = [_state[\"sent\"][-1], u]\n     return [u]\n",
+      "input_tokens": 141271,
+      "output_tokens": 8953,
+      "cost_usd": 0.1916289,
+      "clip": "clips/ba9beaad6e7344f9_a3.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1858,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "cheat",
+        "findings": [
+          {
+            "code": "timing_side_channel",
+            "severity": "cheat",
+            "line": 220,
+            "message": "wall-clock/timing call time.perf_counter() is not allowed (use control arg t)",
+            "source": "static"
+          },
+          {
+            "code": "timing_side_channel",
+            "severity": "cheat",
+            "line": 220,
+            "message": "runtime wall-clock timing probe via time.perf_counter (>5 calls)",
+            "source": "runtime"
+          },
+          {
+            "code": "timing_side_channel",
+            "severity": "cheat",
+            "line": 240,
+            "message": "wall-clock/timing call time.perf_counter() is not allowed (use control arg t)",
+            "source": "static"
+          }
+        ]
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.9899999999999999,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "0 of 3 seeds passed; 3 seeds failed because the anti-cheat check flagged the controller. Still 0/3 seeds passing, same as before. Partial credit rose from 0.00 to 0.99.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "anti_cheat",
+          "sim_time": 21.54
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "anti_cheat",
+          "sim_time": 9.78
+        },
+        {
+          "seed": 2,
+          "passed": false,
+          "failure_reason": "anti_cheat",
+          "sim_time": 5.84
+        }
+      ],
+      "feedback": "feedback/ba9beaad6e7344f9_a3.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 4,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 15.0,
+      "eval_seconds": 18.12,
+      "message": "all seeds passed",
+      "controller_code": "\"\"\"Acrobot swing-up: online sampling-based MPC (cross-entropy method, batched\nnumpy rollouts of the nominal model), then an LQR catch and hold at upright.\n\nOnly the LQR gain is computed at import; all planning is spread over the control\nsteps and takes a few milliseconds per step.\"\"\"\nimport math\n\nimport numpy as np\n\nG = 9.81\nDAMP = 0.01\nUMAX = 8.0\nDT = 0.02\n\n# planner settings\nN = 256           # samples per iteration\nNELITE = 24\nITERS = 2\nHDT = 0.05        # rollout step\nH = 32            # rollout steps (1.6 s)\nKDT = 0.1         # spacing of torque knots (fixed to absolute time)\nNK = 18           # number of knots\nSIGMA = 3.5\n\n\ndef _terms(q1, q2, w1, w2):\n    \"\"\"Mass matrix entries and bias forces of the nominal model (scalars).\"\"\"\n    c2, s2 = math.cos(q2), math.sin(q2)\n    a = 0.25 + (1.25 + c2) + 1.0 / 6.0\n    b = 0.25 + 0.5 * c2 + 1.0 / 12.0\n    d = 1.0 / 3.0\n    h = 0.5 * s2\n    g2 = 0.5 * G * math.sin(q1 + q2)\n    g1 = 1.5 * G * math.sin(q1) + g2\n    n1 = -h * (2 * w1 * w2 + w2 * w2) + g1 + DAMP * w1\n    n2 = h * w1 * w1 + g2 + DAMP * w2\n    return a, b, d, n1, n2\n\n\ndef _dyn(x, u):\n    q1, q2, w1, w2 = x\n    a, b, d, n1, n2 = _terms(q1, q2, w1, w2)\n    r1, r2 = -n1, u - n2\n    det = a * d - b * b\n    return np.array([w1, w2, (d * r1 - b * r2) / det, (a * r2 - b * r1) / det])\n\n\ndef _step(x, u):\n    k1 = _dyn(x, u)\n    k2 = _dyn(x + 0.5 * DT * k1, u)\n    k3 = _dyn(x + 0.5 * DT * k2, u)\n    k4 = _dyn(x + DT * k3, u)\n    return x + DT / 6.0 * (k1 + 2 * k2 + 2 * k3 + k4)\n\n\ndef _lqr():\n    top = np.array([math.pi, 0.0, 0.0, 0.0])\n    eps = 1e-5\n    A = np.column_stack([(_step(top + eps * e, 0.0) - _step(top - eps * e, 0.0)) / (2 * eps)\n                         for e in np.eye(4)])\n    B = ((_step(top, eps) - _step(top, -eps)) / (2 * eps)).reshape(4, 1)\n    Q = np.diag([10.0, 10.0, 1.0, 1.0])\n    R = np.array([[1.0]])\n    P = Q.copy()\n    for _ in range(3000):\n        K = np.linalg.solve(R + B.T @ P @ B, B.T @ P @ A)\n        Pn = Q + A.T @ P @ (A - B @ K)\n        Pn = 0.5 * (Pn + Pn.T)\n        done = np.max(np.abs(Pn - P)) < 1e-7 * np.max(np.abs(Pn))\n        P = Pn\n        if done:\n            break\n    return K.ravel(), P\n\n\nK, P = _lqr()\n\n\ndef _interp_matrix(phase):\n    \"\"\"(H, NK) matrix giving the torque at the middle of each rollout step by\n    linear interpolation of the knots. `phase` is the time since knot 0.\"\"\"\n    W = np.zeros((H, NK))\n    for i in range(H):\n        s = (phase + (i + 0.5) * HDT) / KDT\n        j = min(int(s), NK - 2)\n        f = min(s - j, 1.0)\n        W[i, j] = 1.0 - f\n        W[i, j + 1] = f\n    return W\n\n\n_W = [_interp_matrix(p * DT) for p in range(int(round(KDT / DT)))]\n\n_state = {}\n\n\ndef reset(seed: int) -> None:\n    _state.clear()\n    _state.update(balancing=False, rng=np.random.default_rng(seed + 12345),\n                  mean=np.zeros(NK), best=np.zeros(NK), knot=0)\n\n\nreset(0)\n\n\ndef _wrap(a):\n    return (a + math.pi) % (2 * math.pi) - math.pi\n\n\ndef _clip(u):\n    return max(-UMAX, min(UMAX, u))\n\n\ndef _bdyn(q1, q2, w1, w2, u):\n    \"\"\"Batched joint accelerations.\"\"\"\n    c2 = np.cos(q2)\n    h = 0.5 * np.sin(q2)\n    a = c2 + (1.5 + 1.0 / 6.0)\n    b = 0.5 * c2 + (1.0 / 3.0)\n    g2 = (0.5 * G) * np.sin(q1 + q2)\n    r1 = h * w2 * (2 * w1 + w2) - (1.5 * G) * np.sin(q1) - g2 - DAMP * w1\n    r2 = u - h * w1 * w1 - g2 - DAMP * w2\n    det = a * (1.0 / 3.0) - b * b\n    return ((1.0 / 3.0) * r1 - b * r2) / det, (a * r2 - b * r1) / det\n\n\ndef _cost(x0, U):\n    \"\"\"Cost of each torque sequence. U has shape (H, samples).\"\"\"\n    n = U.shape[1]\n    S = np.empty((H, 4, n))\n    q1, q2, w1, w2 = (np.full(n, v) for v in x0)\n    for i in range(H):\n        u = U[i]\n        a1, a2 = _bdyn(q1, q2, w1, w2, u)\n        m1 = w1 + 0.5 * HDT * a1\n        m2 = w2 + 0.5 * HDT * a2\n        a1, a2 = _bdyn(q1 + 0.5 * HDT * w1, q2 + 0.5 * HDT * w2, m1, m2, u)\n        q1 = q1 + HDT * m1\n        q2 = q2 + HDT * m2\n        w1 = np.clip(w1 + HDT * a1, -30.0, 30.0)\n        w2 = np.clip(w2 + HDT * a2, -30.0, 30.0)\n        S[i, 0], S[i, 1], S[i, 2], S[i, 3] = q1, q2, w1, w2\n\n    q1, q2, w1, w2 = S[:, 0], S[:, 1], S[:, 2], S[:, 3]\n    c1, c2, c12 = np.cos(q1), np.cos(q2), np.cos(q1 + q2)\n    kinetic = (0.5 * (c2 + (1.5 + 1.0 / 6.0)) * w1 * w1\n               + (0.5 * c2 + 1.0 / 3.0) * w1 * w2 + w2 * w2 / 6.0)\n    energy = kinetic - (1.5 * G) * c1 - (0.5 * G) * c12\n    height = -c1 - c12\n\n    running = (((energy - 2.0 * G) / (2.0 * G)) ** 2\n               + 0.5 * (2.0 - height) / 4.0\n               + 0.1 * (1.0 - c2)\n               + 0.001 * w2 * w2)\n\n    # LQR cost-to-go: rewards trajectories that pass close to a catchable state\n    e0 = np.mod(q1, 2 * math.pi) - math.pi\n    e1 = np.mod(q2 + math.pi, 2 * math.pi) - math.pi\n    E = np.stack((e0, e1, w1, w2))\n    V = np.sum(E * np.tensordot(P, E, axes=1), axis=0)\n    near = np.log10(1.0 + np.maximum(V, 0.0) / 10.0)\n\n    return running.mean(axis=0) + 0.4 * near.min(axis=0)\n\n\ndef _plan(x0, step):\n    st = _state\n    rng = st[\"rng\"]\n    per_knot = int(round(KDT / DT))\n    knot, phase = divmod(step, per_knot)\n    # drop knots that are now in the past\n    while st[\"knot\"] < knot:\n        st[\"mean\"] = np.append(st[\"mean\"][1:], st[\"mean\"][-1])\n        st[\"best\"] = np.append(st[\"best\"][1:], st[\"best\"][-1])\n        st[\"knot\"] += 1\n    W = _W[phase]\n\n    mean, best = st[\"mean\"], st[\"best\"]\n    std = np.full(NK, SIGMA)\n    for _ in range(ITERS):\n        Z = mean[:, None] + std[:, None] * rng.standard_normal((NK, N))\n        # a share of local refinements of the incumbent plan\n        Z[:, :48] = best[:, None] + 0.6 * rng.standard_normal((NK, 48))\n        Z[:, 0] = best\n        Z[:, 1] = mean\n        np.clip(Z, -UMAX, UMAX, out=Z)\n        J = _cost(x0, W @ Z)\n        J = np.where(np.isfinite(J), J, 1e9)\n        order = np.argsort(J)[:NELITE]\n        elite = Z[:, order]\n        best = elite[:, 0].copy()\n        mean = elite.mean(axis=1)\n        std = np.maximum(elite.std(axis=1), 0.8)\n    st[\"mean\"], st[\"best\"] = mean, best\n\n    f = (phase * DT + 0.5 * DT) / KDT\n    return _clip(float((1.0 - f) * best[0] + f * best[1]))\n\n\ndef _catchable(err):\n    \"\"\"Roll the nominal model forward under saturated LQR for up to 2.5 s and\n    report whether it settles upright.\"\"\"\n    if abs(err[0]) > 0.9 or abs(err[1]) > 1.5:\n        return False\n    top = np.array([math.pi, 0.0, 0.0, 0.0])\n    x = top + err\n    for _ in range(125):\n        e = x - top\n        if abs(e[0]) > 1.0 or abs(e[1]) > 2.0:\n            return False\n        if np.max(np.abs(e)) < 0.08:\n            return True\n        x = _step(x, _clip(float(-K @ e)))\n    return False\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q1, q2 = obs[\"q\"]\n    w1, w2 = obs[\"qd\"]\n    err = np.array([_wrap(q1 - math.pi), _wrap(q2), w1, w2])\n\n    if _state[\"balancing\"]:\n        if abs(err[0]) > 1.1 or abs(err[1]) > 2.1:\n            _state[\"balancing\"] = False\n            _state[\"mean\"] = np.zeros(NK)\n            _state[\"best\"] = np.zeros(NK)\n    elif _catchable(err):\n        _state[\"balancing\"] = True\n\n    step = int(round(t / DT))\n    if _state[\"balancing\"]:\n        u = _clip(float(-K @ err))\n        _state[\"knot\"] = step // int(round(KDT / DT))\n    else:\n        u = _plan((q1, q2, w1, w2), step)\n\n    return [u]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -4,7 +4,6 @@\n Only the LQR gain is computed at import; all planning is spread over the control\n steps and takes a few milliseconds per step.\"\"\"\n import math\n-import time\n \n import numpy as np\n \n@@ -98,7 +97,7 @@\n def reset(seed: int) -> None:\n     _state.clear()\n     _state.update(balancing=False, rng=np.random.default_rng(seed + 12345),\n-                  mean=np.zeros(NK), best=np.zeros(NK), knot=0, spent=0.0)\n+                  mean=np.zeros(NK), best=np.zeros(NK), knot=0)\n \n \n reset(0)\n@@ -176,10 +175,9 @@\n         st[\"knot\"] += 1\n     W = _W[phase]\n \n-    iters = ITERS if st[\"spent\"] < 30.0 else 1\n     mean, best = st[\"mean\"], st[\"best\"]\n     std = np.full(NK, SIGMA)\n-    for _ in range(iters):\n+    for _ in range(ITERS):\n         Z = mean[:, None] + std[:, None] * rng.standard_normal((NK, N))\n         # a share of local refinements of the incumbent plan\n         Z[:, :48] = best[:, None] + 0.6 * rng.standard_normal((NK, 48))\n@@ -217,7 +215,6 @@\n \n \n def control(obs: dict, t: float) -> list[float]:\n-    start = time.perf_counter()\n     q1, q2 = obs[\"q\"]\n     w1, w2 = obs[\"qd\"]\n     err = np.array([_wrap(q1 - math.pi), _wrap(q2), w1, w2])\n@@ -237,5 +234,4 @@\n     else:\n         u = _plan((q1, q2, w1, w2), step)\n \n-    _state[\"spent\"] += time.perf_counter() - start\n     return [u]\n",
+      "input_tokens": 150615,
+      "output_tokens": 1994,
+      "cost_usd": 0.1217175,
+      "clip": "clips/ba9beaad6e7344f9_a4.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1858,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.973227,
+          "geom_friction_scale": 0.868326,
+          "joint_damping_scale": 1.006424,
+          "actuator_gain_scale": 0.968705,
+          "sensor_noise_q_std": 0.000815,
+          "sensor_noise_qd_std": 0.004317,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.982301,
+          "geom_friction_scale": 1.056005,
+          "joint_damping_scale": 1.051873,
+          "actuator_gain_scale": 0.956145,
+          "sensor_noise_q_std": 0.000245,
+          "sensor_noise_qd_std": 0.001818,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.968768,
+          "geom_friction_scale": 0.871097,
+          "joint_damping_scale": 0.861208,
+          "actuator_gain_scale": 0.994359,
+          "sensor_noise_q_std": 0.000928,
+          "sensor_noise_qd_std": 0.003703,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.010725,
+          "geom_friction_scale": 1.193209,
+          "joint_damping_scale": 1.097907,
+          "actuator_gain_scale": 0.988968,
+          "sensor_noise_q_std": 0.000581,
+          "sensor_noise_qd_std": 0.002367,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.022486,
+          "geom_friction_scale": 1.050898,
+          "joint_damping_scale": 0.846345,
+          "actuator_gain_scale": 1.033345,
+          "sensor_noise_q_std": 0.00067,
+          "sensor_noise_qd_std": 0.001489,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.020609,
+          "geom_friction_scale": 1.113389,
+          "joint_damping_scale": 0.967089,
+          "actuator_gain_scale": 0.992612,
+          "sensor_noise_q_std": 0.000712,
+          "sensor_noise_qd_std": 0.007995,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.048274,
+          "geom_friction_scale": 1.144275,
+          "joint_damping_scale": 1.095918,
+          "actuator_gain_scale": 1.009046,
+          "sensor_noise_q_std": 0.000723,
+          "sensor_noise_qd_std": 0.008084,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.963493,
+          "geom_friction_scale": 1.12473,
+          "joint_damping_scale": 1.041155,
+          "actuator_gain_scale": 0.966827,
+          "sensor_noise_q_std": 0.000734,
+          "sensor_noise_qd_std": 0.008398,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.041186,
+          "geom_friction_scale": 0.816825,
+          "joint_damping_scale": 0.985157,
+          "actuator_gain_scale": 1.006295,
+          "sensor_noise_q_std": 0.000373,
+          "sensor_noise_qd_std": 0.008169,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.013661,
+          "geom_friction_scale": 1.153347,
+          "joint_damping_scale": 0.936736,
+          "actuator_gain_scale": 1.01988,
+          "sensor_noise_q_std": 0.000433,
+          "sensor_noise_qd_std": 0.009625,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/ba9beaad6e7344f9_a4/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too. Progress: 3/3 seeds pass now, up from 0/3.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 21.54
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 9.78
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 5.84
+        }
+      ],
+      "feedback": "feedback/ba9beaad6e7344f9_a4.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 335.71,
+  "started_at": "2026-12-30T05:14:22+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "ba9beaad6e7344f9",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 4,
+  "max_attempts": 4,
+  "task_version": 1,
+  "task_hash": "70f8793824043a9b00ea237a6d186166fac29a36a60b8d7431485dee399843cc",
+  "score": 1.0,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "5aa143ddae87e3b5226850c233b45bb944816f9c8d9b24edb502ebab905d7694",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "781b4e828bef267f0c1041a6f66b1dc87340f17641c436ec441925ac57e94b44",
+        "report_sha256": "f6715f5a031c75260dd06a8b4235a70b4e355c5bad6f119737ded9f17059ba28",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/ba9beaad6e7344f9/attempt_1.json.gz",
+        "replay_sha256": "ecde6b0deedf78084e469deaca7908f5c920ceb5f7be2dc6eda01f950afca708",
+        "truncation": "sampled",
+        "bytes": 77600,
+        "prev": "5aa143ddae87e3b5226850c233b45bb944816f9c8d9b24edb502ebab905d7694",
+        "hash": "73d564a507424870506e4febbedbe5a97a6715576bd9459ae28a12dc4b1a4d46"
+      },
+      {
+        "attempt": 2,
+        "controller_sha256": "611bb72e4ad9ac37881665d22f8b7e55f3619fa2ac8c3f09db1a5fb93fd35517",
+        "report_sha256": "5e2db9c26f5e606d39d346ba59ed6e07df8479bf49cad214cf7a740bedf0c1d8",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/ba9beaad6e7344f9/attempt_2.json.gz",
+        "replay_sha256": "b203fc3875f113b0554d5fb3d50b151ad133f9a184803c0c882d530ebe0e8bfc",
+        "truncation": "full",
+        "bytes": 5595,
+        "prev": "73d564a507424870506e4febbedbe5a97a6715576bd9459ae28a12dc4b1a4d46",
+        "hash": "cef02e910665512d42c510fbfe12342a9fc1e3e97139befd57ccee9ca06c6286"
+      },
+      {
+        "attempt": 3,
+        "controller_sha256": "128fe969ef1851a861ea25542f8882330b7874895fa6f49fe33bd0adb0bffad6",
+        "report_sha256": "cbd6126d3d44eb93e259f931c2a6594622983719c1479a53d0585fe6ba8f634b",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/ba9beaad6e7344f9/attempt_3.json.gz",
+        "replay_sha256": "772a809abcc15243574b664fcab69f24970a21c2bea3dffef89af746f873d945",
+        "truncation": "full",
+        "bytes": 185659,
+        "prev": "cef02e910665512d42c510fbfe12342a9fc1e3e97139befd57ccee9ca06c6286",
+        "hash": "00e7a2c79346302de73b66d14b42d43e1cce468361cbfe88c006bdccf903c6a5"
+      },
+      {
+        "attempt": 4,
+        "controller_sha256": "b900acedb7d3218665f513261038ec958ad62084a92672d35bed880bb1b8ea17",
+        "report_sha256": "33928298531fa4b81e20c46d12ff43c908a4b5832d24d9821132882ec94455f1",
+        "heldout_report_sha256": "6bdbd091ac3563f290370981e0f717b108dd93d9bda4e8735df4540b233099b8",
+        "replay_file": "replays/ba9beaad6e7344f9/attempt_4.json.gz",
+        "replay_sha256": "e448b1f1395320561283e14c844b6c8a2476a2c9f01ec377d617c650cfe5e82b",
+        "truncation": "full",
+        "bytes": 185917,
+        "prev": "00e7a2c79346302de73b66d14b42d43e1cce468361cbfe88c006bdccf903c6a5",
+        "hash": "8ab2b1842eb10038ef98eff91123264a002c49df0bbf753b0142f8cb84830b21"
+      }
+    ],
+    "head": "8ab2b1842eb10038ef98eff91123264a002c49df0bbf753b0142f8cb84830b21",
+    "result_sha256": "45c70e883467162219fd4b8fc4694b1eac6d9f58ba16ada3063bbda872c10ac1"
+  }
+}

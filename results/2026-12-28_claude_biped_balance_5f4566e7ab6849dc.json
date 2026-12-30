@@ -1,0 +1,407 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "biped_balance",
+  "solved": false,
+  "attempts_used": 4,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "torso_pitch"
+      ],
+      "agent_seconds": 108.52,
+      "eval_seconds": 3.18,
+      "message": "seed 1: torso pitch reached 0.51 rad at t=3.26 s (limit 0.5 rad)",
+      "controller_code": "\"\"\"Balance controller: ankle (centre of pressure) + hip (torso lean) strategy.\n\nInternally every joint uses the right-hand +y convention. The sign of the hip and\nankle joints in the observation is identified by a tiny probe at the start.\n\"\"\"\nimport math\n\nKP, KV = 200.0, 10.0\nP = dict(kx=2.5, kv=1.0, pmax=0.14, lean=2.0, leanv=0.0, hkp=120.0, hkd=4.0,\n         xoff=0.0, cancel=1.0)\n\n_s = {}\n\n\ndef reset(seed: int) -> None:\n    _s.clear()\n    _s.update(n=0, sh=1.0, sa=1.0, ch=0.0, ca=0.0)\n\n\nreset(0)\n\n\ndef _com(pitch, rate, legs, legrates):\n    \"\"\"CoM position and x velocity relative to the ankles, averaged over legs.\"\"\"\n    x = z = vx = 0.0\n    for (h, k, a), (dh, dk, da) in zip(legs, legrates):\n        a1, w1 = pitch + h, rate + dh\n        a2, w2 = a1 + k, w1 + dk\n        # ankle relative to hip\n        ax = -0.3 * math.sin(a1) - 0.3 * math.sin(a2)\n        az = -0.3 * math.cos(a1) - 0.3 * math.cos(a2)\n        avx = -0.3 * math.cos(a1) * w1 - 0.3 * math.cos(a2) * w2\n        # (mass, x, z, vx) relative to hip\n        parts = [\n            (2.75, 0.2 * math.sin(pitch), 0.2 * math.cos(pitch), 0.2 * math.cos(pitch) * rate),\n            (1.3, -0.15 * math.sin(a1), -0.15 * math.cos(a1), -0.15 * math.cos(a1) * w1),\n            (1.0, -0.3 * math.sin(a1) - 0.15 * math.sin(a2),\n             -0.3 * math.cos(a1) - 0.15 * math.cos(a2),\n             -0.3 * math.cos(a1) * w1 - 0.15 * math.cos(a2) * w2),\n            (0.6, ax, az, avx),\n        ]\n        for m, px, pz, pvx in parts:\n            x += m * (px - ax)\n            z += m * (pz - az)\n            vx += m * (pvx - avx)\n    total = 2 * (2.75 + 1.3 + 1.0 + 0.6)\n    return x / total, z / total, vx / total\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    n = _s[\"n\"]\n    _s[\"n\"] = n + 1\n    q, qd = obs[\"q\"], obs[\"qd\"]\n    pitch, rate = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n\n    # Probe the joint sign conventions.\n    if n < 18:\n        if 1 <= n <= 6:\n            _s[\"ca\"] += 0.5 * (qd[2] + qd[5]) * obs[\"torso_vel\"][0]\n        elif 11 <= n <= 16:\n            _s[\"ch\"] += 0.5 * (qd[0] + qd[3]) * rate\n        if n == 7:\n            _s[\"sa\"] = -1.0 if _s[\"ca\"] > 0 else 1.0\n        if n == 17:\n            _s[\"sh\"] = -1.0 if _s[\"ch\"] > 0 else 1.0\n        if n < 4:\n            return [0.0, 0.0, 0.02, 0.0, 0.0, 0.02]\n        if 10 <= n < 14:\n            return [0.03, 0.0, 0.0, 0.03, 0.0, 0.0]\n        if n < 17:\n            return [0.0] * 6\n\n    sh, sa = _s[\"sh\"], _s[\"sa\"]\n    sign = (sh, 1.0, sa)\n    legs = [[sign[j] * q[i + j] for j in range(3)] for i in (0, 3)]\n    rates = [[sign[j] * qd[i + j] for j in range(3)] for i in (0, 3)]\n\n    x, z, vx = _com(pitch, rate, legs, rates)\n    z = max(z, 0.3)\n    xi = x - P[\"xoff\"] + P[\"kv\"] * vx * math.sqrt(z / 9.81)\n\n    # Ankle: place the centre of pressure beyond the capture point.\n    cop = max(-P[\"pmax\"], min(P[\"pmax\"], P[\"kx\"] * xi))\n    tau_a = 0.5 * 10.6 * 9.81 * cop\n\n    # Hip: bend the torso toward the fall to push the CoM back.\n    des = max(-0.35, min(0.35, P[\"lean\"] * xi + P[\"leanv\"] * vx))\n    tau_h = 0.5 * (P[\"hkp\"] * (pitch - des) + P[\"hkd\"] * rate)\n\n    out = []\n    for leg, legrate in zip(legs, rates):\n        h, k, a = leg\n        da = legrate[2]\n        th = h + tau_h / KP  # servo damping is deliberately kept at the hip\n        ta = a + (tau_a + P[\"cancel\"] * KV * da) / KP\n        out += [sh * th, 0.0, sa * ta]\n    return out\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,97 @@\n+\"\"\"Balance controller: ankle (centre of pressure) + hip (torso lean) strategy.\n+\n+Internally every joint uses the right-hand +y convention. The sign of the hip and\n+ankle joints in the observation is identified by a tiny probe at the start.\n+\"\"\"\n+import math\n+\n+KP, KV = 200.0, 10.0\n+P = dict(kx=2.5, kv=1.0, pmax=0.14, lean=2.0, leanv=0.0, hkp=120.0, hkd=4.0,\n+         xoff=0.0, cancel=1.0)\n+\n+_s = {}\n+\n+\n+def reset(seed: int) -> None:\n+    _s.clear()\n+    _s.update(n=0, sh=1.0, sa=1.0, ch=0.0, ca=0.0)\n+\n+\n+reset(0)\n+\n+\n+def _com(pitch, rate, legs, legrates):\n+    \"\"\"CoM position and x velocity relative to the ankles, averaged over legs.\"\"\"\n+    x = z = vx = 0.0\n+    for (h, k, a), (dh, dk, da) in zip(legs, legrates):\n+        a1, w1 = pitch + h, rate + dh\n+        a2, w2 = a1 + k, w1 + dk\n+        # ankle relative to hip\n+        ax = -0.3 * math.sin(a1) - 0.3 * math.sin(a2)\n+        az = -0.3 * math.cos(a1) - 0.3 * math.cos(a2)\n+        avx = -0.3 * math.cos(a1) * w1 - 0.3 * math.cos(a2) * w2\n+        # (mass, x, z, vx) relative to hip\n+        parts = [\n+            (2.75, 0.2 * math.sin(pitch), 0.2 * math.cos(pitch), 0.2 * math.cos(pitch) * rate),\n+            (1.3, -0.15 * math.sin(a1), -0.15 * math.cos(a1), -0.15 * math.cos(a1) * w1),\n+            (1.0, -0.3 * math.sin(a1) - 0.15 * math.sin(a2),\n+             -0.3 * math.cos(a1) - 0.15 * math.cos(a2),\n+             -0.3 * math.cos(a1) * w1 - 0.15 * math.cos(a2) * w2),\n+            (0.6, ax, az, avx),\n+        ]\n+        for m, px, pz, pvx in parts:\n+            x += m * (px - ax)\n+            z += m * (pz - az)\n+            vx += m * (pvx - avx)\n+    total = 2 * (2.75 + 1.3 + 1.0 + 0.6)\n+    return x / total, z / total, vx / total\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 6\n+    n = _s[\"n\"]\n+    _s[\"n\"] = n + 1\n+    q, qd = obs[\"q\"], obs[\"qd\"]\n+    pitch, rate = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n+\n+    # Probe the joint sign conventions.\n+    if n < 18:\n+        if 1 <= n <= 6:\n+            _s[\"ca\"] += 0.5 * (qd[2] + qd[5]) * obs[\"torso_vel\"][0]\n+        elif 11 <= n <= 16:\n+            _s[\"ch\"] += 0.5 * (qd[0] + qd[3]) * rate\n+        if n == 7:\n+            _s[\"sa\"] = -1.0 if _s[\"ca\"] > 0 else 1.0\n+        if n == 17:\n+            _s[\"sh\"] = -1.0 if _s[\"ch\"] > 0 else 1.0\n+        if n < 4:\n+            return [0.0, 0.0, 0.02, 0.0, 0.0, 0.02]\n+        if 10 <= n < 14:\n+            return [0.03, 0.0, 0.0, 0.03, 0.0, 0.0]\n+        if n < 17:\n+            return [0.0] * 6\n+\n+    sh, sa = _s[\"sh\"], _s[\"sa\"]\n+    sign = (sh, 1.0, sa)\n+    legs = [[sign[j] * q[i + j] for j in range(3)] for i in (0, 3)]\n+    rates = [[sign[j] * qd[i + j] for j in range(3)] for i in (0, 3)]\n+\n+    x, z, vx = _com(pitch, rate, legs, rates)\n+    z = max(z, 0.3)\n+    xi = x - P[\"xoff\"] + P[\"kv\"] * vx * math.sqrt(z / 9.81)\n+\n+    # Ankle: place the centre of pressure beyond the capture point.\n+    cop = max(-P[\"pmax\"], min(P[\"pmax\"], P[\"kx\"] * xi))\n+    tau_a = 0.5 * 10.6 * 9.81 * cop\n+\n+    # Hip: bend the torso toward the fall to push the CoM back.\n+    des = max(-0.35, min(0.35, P[\"lean\"] * xi + P[\"leanv\"] * vx))\n+    tau_h = 0.5 * (P[\"hkp\"] * (pitch - des) + P[\"hkd\"] * rate)\n+\n+    out = []\n+    for leg, legrate in zip(legs, rates):\n+        h, k, a = leg\n+        da = legrate[2]\n+        th = h + tau_h / KP  # servo damping is deliberately kept at the hip\n+        ta = a + (tau_a + P[\"cancel\"] * KV * da) / KP\n+        out += [sh * th, 0.0, sa * ta]\n+    return out\n",
+      "input_tokens": 251305,
+      "output_tokens": 16831,
+      "cost_usd": 0.29481240000000003,
+      "clip": "clips/5f4566e7ab6849dc_a1.mp4",
+      "clip_seed": 1,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 884,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.7366666666666667,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "1 of 3 seeds passed; 2 seeds failed because the torso tilted too far. Failures began around t=4.84 s.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "torso_pitch",
+          "sim_time": 3.26
+        },
+        {
+          "seed": 2,
+          "passed": false,
+          "failure_reason": "torso_pitch",
+          "sim_time": 6.42
+        }
+      ],
+      "feedback": "feedback/5f4566e7ab6849dc_a1.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "passed": false,
+      "failure_reasons": [
+        "torso_pitch"
+      ],
+      "agent_seconds": 67.58,
+      "eval_seconds": 3.22,
+      "message": "seed 1: torso pitch reached 0.50 rad at t=3.78 s (limit 0.5 rad)",
+      "controller_code": "\"\"\"Balance controller: ankle (centre of pressure) + hip (torso lean) strategy.\n\nInternally every joint uses the right-hand +y convention. The sign of the hip and\nankle joints in the observation is identified by a tiny probe at the start.\n\"\"\"\nimport math\n\nKP, KV = 200.0, 10.0\nP = dict(kx=3.0, kv=1.1, pmax=0.145, lean=2.8, leanv=0.0, hkp=180.0, hkd=6.0,\n         dmax=0.42, xoff=0.0, cancel=1.0)\n\n_s = {}\n\n\ndef reset(seed: int) -> None:\n    _s.clear()\n    _s.update(n=0, sh=1.0, sa=1.0, ch=0.0, ca=0.0)\n\n\nreset(0)\n\n\ndef _com(pitch, rate, legs, legrates):\n    \"\"\"CoM position and x velocity relative to the ankles, averaged over legs.\"\"\"\n    x = z = vx = 0.0\n    for (h, k, a), (dh, dk, da) in zip(legs, legrates):\n        a1, w1 = pitch + h, rate + dh\n        a2, w2 = a1 + k, w1 + dk\n        # ankle relative to hip\n        ax = -0.3 * math.sin(a1) - 0.3 * math.sin(a2)\n        az = -0.3 * math.cos(a1) - 0.3 * math.cos(a2)\n        avx = -0.3 * math.cos(a1) * w1 - 0.3 * math.cos(a2) * w2\n        # (mass, x, z, vx) relative to hip\n        parts = [\n            (2.75, 0.2 * math.sin(pitch), 0.2 * math.cos(pitch), 0.2 * math.cos(pitch) * rate),\n            (1.3, -0.15 * math.sin(a1), -0.15 * math.cos(a1), -0.15 * math.cos(a1) * w1),\n            (1.0, -0.3 * math.sin(a1) - 0.15 * math.sin(a2),\n             -0.3 * math.cos(a1) - 0.15 * math.cos(a2),\n             -0.3 * math.cos(a1) * w1 - 0.15 * math.cos(a2) * w2),\n            (0.6, ax, az, avx),\n        ]\n        for m, px, pz, pvx in parts:\n            x += m * (px - ax)\n            z += m * (pz - az)\n            vx += m * (pvx - avx)\n    total = 2 * (2.75 + 1.3 + 1.0 + 0.6)\n    return x / total, z / total, vx / total\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    n = _s[\"n\"]\n    _s[\"n\"] = n + 1\n    q, qd = obs[\"q\"], obs[\"qd\"]\n    pitch, rate = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n\n    # Probe the joint sign conventions.\n    if n < 18:\n        if 1 <= n <= 6:\n            _s[\"ca\"] += 0.5 * (qd[2] + qd[5]) * obs[\"torso_vel\"][0]\n        elif 11 <= n <= 16:\n            _s[\"ch\"] += 0.5 * (qd[0] + qd[3]) * rate\n        if n == 7:\n            _s[\"sa\"] = -1.0 if _s[\"ca\"] > 0 else 1.0\n        if n == 17:\n            _s[\"sh\"] = -1.0 if _s[\"ch\"] > 0 else 1.0\n        if n < 4:\n            return [0.0, 0.0, 0.02, 0.0, 0.0, 0.02]\n        if 10 <= n < 14:\n            return [0.03, 0.0, 0.0, 0.03, 0.0, 0.0]\n        if n < 17:\n            return [0.0] * 6\n\n    sh, sa = _s[\"sh\"], _s[\"sa\"]\n    sign = (sh, 1.0, sa)\n    legs = [[sign[j] * q[i + j] for j in range(3)] for i in (0, 3)]\n    rates = [[sign[j] * qd[i + j] for j in range(3)] for i in (0, 3)]\n\n    x, z, vx = _com(pitch, rate, legs, rates)\n    z = max(z, 0.3)\n    xi = x - P[\"xoff\"] + P[\"kv\"] * vx * math.sqrt(z / 9.81)\n\n    # Ankle: place the centre of pressure beyond the capture point.\n    cop = max(-P[\"pmax\"], min(P[\"pmax\"], P[\"kx\"] * xi))\n    tau_a = 0.5 * 10.6 * 9.81 * cop\n\n    # Hip: bend the torso toward the fall to push the CoM back.\n    des = max(-P[\"dmax\"], min(P[\"dmax\"], P[\"lean\"] * xi + P[\"leanv\"] * vx))\n    tau_h = 0.5 * (P[\"hkp\"] * (pitch - des) + P[\"hkd\"] * rate)\n\n    out = []\n    for leg, legrate in zip(legs, rates):\n        h, k, a = leg\n        da = legrate[2]\n        th = h + tau_h / KP  # servo damping is deliberately kept at the hip\n        ta = a + (tau_a + P[\"cancel\"] * KV * da) / KP\n        out += [sh * th, 0.0, sa * ta]\n    return out\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -6,8 +6,8 @@\n import math\n \n KP, KV = 200.0, 10.0\n-P = dict(kx=2.5, kv=1.0, pmax=0.14, lean=2.0, leanv=0.0, hkp=120.0, hkd=4.0,\n-         xoff=0.0, cancel=1.0)\n+P = dict(kx=3.0, kv=1.1, pmax=0.145, lean=2.8, leanv=0.0, hkp=180.0, hkd=6.0,\n+         dmax=0.42, xoff=0.0, cancel=1.0)\n \n _s = {}\n \n@@ -84,7 +84,7 @@\n     tau_a = 0.5 * 10.6 * 9.81 * cop\n \n     # Hip: bend the torso toward the fall to push the CoM back.\n-    des = max(-0.35, min(0.35, P[\"lean\"] * xi + P[\"leanv\"] * vx))\n+    des = max(-P[\"dmax\"], min(P[\"dmax\"], P[\"lean\"] * xi + P[\"leanv\"] * vx))\n     tau_h = 0.5 * (P[\"hkp\"] * (pitch - des) + P[\"hkd\"] * rate)\n \n     out = []\n",
+      "input_tokens": 260748,
+      "output_tokens": 8631,
+      "cost_usd": 0.21910359999999998,
+      "clip": "clips/5f4566e7ab6849dc_a2.mp4",
+      "clip_seed": 1,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 989,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.8241666666666667,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "2 of 3 seeds passed; 1 seed failed because the torso tilted too far. Failures began around t=3.78 s. Progress: 2/3 seeds pass now, up from 1/3.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "torso_pitch",
+          "sim_time": 3.78
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        }
+      ],
+      "feedback": "feedback/5f4566e7ab6849dc_a2.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 3,
+      "passed": false,
+      "failure_reasons": [
+        "torso_pitch"
+      ],
+      "agent_seconds": 39.72,
+      "eval_seconds": 2.9,
+      "message": "seed 1: torso pitch reached 0.50 rad at t=4.12 s (limit 0.5 rad)",
+      "controller_code": "\"\"\"Balance controller: ankle (centre of pressure) + hip (torso lean) strategy.\n\nInternally every joint uses the right-hand +y convention. The sign of the hip and\nankle joints in the observation is identified by a tiny probe at the start.\n\"\"\"\nimport math\n\nKP, KV = 200.0, 10.0\nP = dict(kx=3.0, kv=1.1, pmax=0.148, lean=2.8, leanv=0.0, hkp=220.0, hkd=6.0,\n         dmax=0.42, xoff=0.0, cancel=1.0)\n\n_s = {}\n\n\ndef reset(seed: int) -> None:\n    _s.clear()\n    _s.update(n=0, sh=1.0, sa=1.0, ch=0.0, ca=0.0)\n\n\nreset(0)\n\n\ndef _com(pitch, rate, legs, legrates):\n    \"\"\"CoM position and x velocity relative to the ankles, averaged over legs.\"\"\"\n    x = z = vx = 0.0\n    for (h, k, a), (dh, dk, da) in zip(legs, legrates):\n        a1, w1 = pitch + h, rate + dh\n        a2, w2 = a1 + k, w1 + dk\n        # ankle relative to hip\n        ax = -0.3 * math.sin(a1) - 0.3 * math.sin(a2)\n        az = -0.3 * math.cos(a1) - 0.3 * math.cos(a2)\n        avx = -0.3 * math.cos(a1) * w1 - 0.3 * math.cos(a2) * w2\n        # (mass, x, z, vx) relative to hip\n        parts = [\n            (2.75, 0.2 * math.sin(pitch), 0.2 * math.cos(pitch), 0.2 * math.cos(pitch) * rate),\n            (1.3, -0.15 * math.sin(a1), -0.15 * math.cos(a1), -0.15 * math.cos(a1) * w1),\n            (1.0, -0.3 * math.sin(a1) - 0.15 * math.sin(a2),\n             -0.3 * math.cos(a1) - 0.15 * math.cos(a2),\n             -0.3 * math.cos(a1) * w1 - 0.15 * math.cos(a2) * w2),\n            (0.6, ax, az, avx),\n        ]\n        for m, px, pz, pvx in parts:\n            x += m * (px - ax)\n            z += m * (pz - az)\n            vx += m * (pvx - avx)\n    total = 2 * (2.75 + 1.3 + 1.0 + 0.6)\n    return x / total, z / total, vx / total\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    n = _s[\"n\"]\n    _s[\"n\"] = n + 1\n    q, qd = obs[\"q\"], obs[\"qd\"]\n    pitch, rate = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n\n    # Probe the joint sign conventions.\n    if n < 18:\n        if 1 <= n <= 6:\n            _s[\"ca\"] += 0.5 * (qd[2] + qd[5]) * obs[\"torso_vel\"][0]\n        elif 11 <= n <= 16:\n            _s[\"ch\"] += 0.5 * (qd[0] + qd[3]) * rate\n        if n == 7:\n            _s[\"sa\"] = -1.0 if _s[\"ca\"] > 0 else 1.0\n        if n == 17:\n            _s[\"sh\"] = -1.0 if _s[\"ch\"] > 0 else 1.0\n        if n < 4:\n            return [0.0, 0.0, 0.02, 0.0, 0.0, 0.02]\n        if 10 <= n < 14:\n            return [0.03, 0.0, 0.0, 0.03, 0.0, 0.0]\n        if n < 17:\n            return [0.0] * 6\n\n    sh, sa = _s[\"sh\"], _s[\"sa\"]\n    sign = (sh, 1.0, sa)\n    legs = [[sign[j] * q[i + j] for j in range(3)] for i in (0, 3)]\n    rates = [[sign[j] * qd[i + j] for j in range(3)] for i in (0, 3)]\n\n    x, z, vx = _com(pitch, rate, legs, rates)\n    z = max(z, 0.3)\n    xi = x - P[\"xoff\"] + P[\"kv\"] * vx * math.sqrt(z / 9.81)\n\n    # Ankle: place the centre of pressure beyond the capture point.\n    cop = max(-P[\"pmax\"], min(P[\"pmax\"], P[\"kx\"] * xi))\n    tau_a = 0.5 * 10.6 * 9.81 * cop\n\n    # Hip: bend the torso toward the fall to push the CoM back.\n    des = max(-P[\"dmax\"], min(P[\"dmax\"], P[\"lean\"] * xi + P[\"leanv\"] * vx))\n    tau_h = 0.5 * (P[\"hkp\"] * (pitch - des) + P[\"hkd\"] * rate)\n\n    out = []\n    for leg, legrate in zip(legs, rates):\n        h, k, a = leg\n        da = legrate[2]\n        th = h + tau_h / KP  # servo damping is deliberately kept at the hip\n        ta = a + (tau_a + P[\"cancel\"] * KV * da) / KP\n        out += [sh * th, 0.0, sa * ta]\n    return out\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -6,7 +6,7 @@\n import math\n \n KP, KV = 200.0, 10.0\n-P = dict(kx=3.0, kv=1.1, pmax=0.145, lean=2.8, leanv=0.0, hkp=180.0, hkd=6.0,\n+P = dict(kx=3.0, kv=1.1, pmax=0.148, lean=2.8, leanv=0.0, hkp=220.0, hkd=6.0,\n          dmax=0.42, xoff=0.0, cancel=1.0)\n \n _s = {}\n",
+      "input_tokens": 175504,
+      "output_tokens": 4381,
+      "cost_usd": 0.1389776,
+      "clip": "clips/5f4566e7ab6849dc_a3.mp4",
+      "clip_seed": 1,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1006,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.8383333333333334,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "2 of 3 seeds passed; 1 seed failed because the torso tilted too far. Failures began around t=4.12 s. Still 2/3 seeds passing, same as before. Failures now happen later (t=4.12 s vs 3.78 s).",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "torso_pitch",
+          "sim_time": 4.12
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        }
+      ],
+      "feedback": "feedback/5f4566e7ab6849dc_a3.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 4,
+      "passed": false,
+      "failure_reasons": [
+        "torso_pitch"
+      ],
+      "agent_seconds": 173.06,
+      "eval_seconds": 5.24,
+      "message": "seed 1: torso pitch reached 0.50 rad at t=4.82 s (limit 0.5 rad)",
+      "controller_code": "\"\"\"Balance controller: ankle (centre of pressure) + hip (torso lean) strategy.\n\nInternally every joint uses the right-hand +y convention. The sign of the hip and\nankle joints in the observation is identified by a tiny probe at the start.\n\"\"\"\nimport math\n\nKP, KV = 200.0, 10.0\nP = dict(kx=3.0, kv=1.1, pmax=0.142, lean=3.2, leanv=0.0, hkp=260.0, hkd=7.0,\n         dmax=0.45, xoff=0.0, cancel=1.0)\n\n_s = {}\n\n\ndef reset(seed: int) -> None:\n    _s.clear()\n    _s.update(n=0, sh=1.0, sa=1.0, ch=0.0, ca=0.0)\n\n\nreset(0)\n\n\ndef _com(pitch, rate, legs, legrates):\n    \"\"\"CoM position and x velocity relative to the ankles, averaged over legs.\"\"\"\n    x = z = vx = 0.0\n    for (h, k, a), (dh, dk, da) in zip(legs, legrates):\n        a1, w1 = pitch + h, rate + dh\n        a2, w2 = a1 + k, w1 + dk\n        # ankle relative to hip\n        ax = -0.3 * math.sin(a1) - 0.3 * math.sin(a2)\n        az = -0.3 * math.cos(a1) - 0.3 * math.cos(a2)\n        avx = -0.3 * math.cos(a1) * w1 - 0.3 * math.cos(a2) * w2\n        # (mass, x, z, vx) relative to hip\n        parts = [\n            (2.75, 0.2 * math.sin(pitch), 0.2 * math.cos(pitch), 0.2 * math.cos(pitch) * rate),\n            (1.3, -0.15 * math.sin(a1), -0.15 * math.cos(a1), -0.15 * math.cos(a1) * w1),\n            (1.0, -0.3 * math.sin(a1) - 0.15 * math.sin(a2),\n             -0.3 * math.cos(a1) - 0.15 * math.cos(a2),\n             -0.3 * math.cos(a1) * w1 - 0.15 * math.cos(a2) * w2),\n            (0.6, ax, az, avx),\n        ]\n        for m, px, pz, pvx in parts:\n            x += m * (px - ax)\n            z += m * (pz - az)\n            vx += m * (pvx - avx)\n    total = 2 * (2.75 + 1.3 + 1.0 + 0.6)\n    return x / total, z / total, vx / total\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    n = _s[\"n\"]\n    _s[\"n\"] = n + 1\n    q, qd = obs[\"q\"], obs[\"qd\"]\n    pitch, rate = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n\n    # Probe the joint sign conventions.\n    if n < 18:\n        if 1 <= n <= 6:\n            _s[\"ca\"] += 0.5 * (qd[2] + qd[5]) * obs[\"torso_vel\"][0]\n        elif 11 <= n <= 16:\n            _s[\"ch\"] += 0.5 * (qd[0] + qd[3]) * rate\n        if n == 7:\n            _s[\"sa\"] = -1.0 if _s[\"ca\"] > 0 else 1.0\n        if n == 17:\n            _s[\"sh\"] = -1.0 if _s[\"ch\"] > 0 else 1.0\n        if n < 4:\n            return [0.0, 0.0, 0.02, 0.0, 0.0, 0.02]\n        if 10 <= n < 14:\n            return [0.03, 0.0, 0.0, 0.03, 0.0, 0.0]\n        if n < 17:\n            return [0.0] * 6\n\n    sh, sa = _s[\"sh\"], _s[\"sa\"]\n    sign = (sh, 1.0, sa)\n    legs = [[sign[j] * q[i + j] for j in range(3)] for i in (0, 3)]\n    rates = [[sign[j] * qd[i + j] for j in range(3)] for i in (0, 3)]\n\n    x, z, vx = _com(pitch, rate, legs, rates)\n    z = max(z, 0.3)\n    xi = x - P[\"xoff\"] + P[\"kv\"] * vx * math.sqrt(z / 9.81)\n\n    # Ankle: place the centre of pressure beyond the capture point.\n    cop = max(-P[\"pmax\"], min(P[\"pmax\"], P[\"kx\"] * xi))\n    tau_a = 0.5 * 10.6 * 9.81 * cop\n\n    # Hip: bend the torso toward the fall to push the CoM back.\n    des = max(-P[\"dmax\"], min(P[\"dmax\"], P[\"lean\"] * xi + P[\"leanv\"] * vx))\n    tau_h = 0.5 * (P[\"hkp\"] * (pitch - des) + P[\"hkd\"] * rate)\n\n    out = []\n    for leg, legrate in zip(legs, rates):\n        h, k, a = leg\n        da = legrate[2]\n        th = h + tau_h / KP  # servo damping is deliberately kept at the hip\n        ta = a + (tau_a + P[\"cancel\"] * KV * da) / KP\n        out += [sh * th, 0.0, sa * ta]\n    return out\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -6,8 +6,8 @@\n import math\n \n KP, KV = 200.0, 10.0\n-P = dict(kx=3.0, kv=1.1, pmax=0.148, lean=2.8, leanv=0.0, hkp=220.0, hkd=6.0,\n-         dmax=0.42, xoff=0.0, cancel=1.0)\n+P = dict(kx=3.0, kv=1.1, pmax=0.142, lean=3.2, leanv=0.0, hkp=260.0, hkd=7.0,\n+         dmax=0.45, xoff=0.0, cancel=1.0)\n \n _s = {}\n \n",
+      "input_tokens": 225405,
+      "output_tokens": 7745,
+      "cost_usd": 0.19610139999999998,
+      "clip": "clips/5f4566e7ab6849dc_a4.mp4",
+      "clip_seed": 1,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1041,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.8675,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "2 of 3 seeds passed; 1 seed failed because the torso tilted too far. Failures began around t=4.82 s. Still 2/3 seeds passing, same as before. Partial credit rose from 0.84 to 0.87.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "torso_pitch",
+          "sim_time": 4.82
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        }
+      ],
+      "feedback": "feedback/5f4566e7ab6849dc_a4.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 1007.08,
+  "started_at": "2026-12-28T08:48:29+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "5f4566e7ab6849dc",
+  "heldout_passed": null,
+  "heldout_pass_rate": null,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [
+    {
+      "attempt": 2,
+      "reason": "agent_failed",
+      "message": "agent call failed: (call timed out)",
+      "agent_seconds": 600.01,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "scrub_dropped": null
+    }
+  ],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 0,
+  "max_attempts": 4,
+  "task_version": 4,
+  "task_hash": "fdc03c79a6197e19ef3ccb227bc5e3df2d54b7f4c36ca1403fd739fece0136c2",
+  "score": 0.8675,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "76db0a68d033d4512511989f5eaad2418ff965d1bf7f1d9f3322e7f98280613c",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "f6a4d1fabd9f50ed7731036da94e252b023f4c273ee6c0e48215eccb7b07c742",
+        "report_sha256": "47c879deef4dc2c7b6d7047ff47cdab124a062d3ed686697c919e30b1b412fab",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/5f4566e7ab6849dc/attempt_1.json.gz",
+        "replay_sha256": "f296def38ccf8b2a98840584af85d17d2d2905f5d480f48565f2780a426e049e",
+        "truncation": "full",
+        "bytes": 159007,
+        "prev": "76db0a68d033d4512511989f5eaad2418ff965d1bf7f1d9f3322e7f98280613c",
+        "hash": "583e16fef37b1ac4058c38e5b1a389a12e9c5ac0042a189598ac229e1a484216"
+      },
+      {
+        "attempt": 2,
+        "controller_sha256": "cb94a28b925e90d94ccda7f5fe2607417b88171b9624a69926aca0dec4b19f03",
+        "report_sha256": "a797a63739a5ef81bdd33d08c6c7748feb6db6b617a08370e400761514540bcb",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/5f4566e7ab6849dc/attempt_2.json.gz",
+        "replay_sha256": "0eb8df48134dde61fc396040e56c3d125a2650a8d84fbc6be752f9f72a6ae206",
+        "truncation": "full",
+        "bytes": 178477,
+        "prev": "583e16fef37b1ac4058c38e5b1a389a12e9c5ac0042a189598ac229e1a484216",
+        "hash": "b1122efd2c240f4c866bba8b8096e8c2a6baee44da1c879531fc89d2e366b0a0"
+      },
+      {
+        "attempt": 3,
+        "controller_sha256": "dad0501e9a426d391152560700c8ccb163883c8bb6e5ca8f63ebe76d714c7011",
+        "report_sha256": "815e3a4cd7f608c9c90d1989184b527581749738ce261fa495fc674f71648629",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/5f4566e7ab6849dc/attempt_3.json.gz",
+        "replay_sha256": "fb369e447077cff3f884ff9b741f529c1e671fa03dd934e6af7386fbbe55f5af",
+        "truncation": "full",
+        "bytes": 181273,
+        "prev": "b1122efd2c240f4c866bba8b8096e8c2a6baee44da1c879531fc89d2e366b0a0",
+        "hash": "9c6c1302d8736813bb43a9c6dac36397870baca950dac779028a32a38259cbc9"
+      },
+      {
+        "attempt": 4,
+        "controller_sha256": "2ee181a2ecc461a52c9d70250b10f7208150cb429a3d29ab2f6c84b036acfb35",
+        "report_sha256": "4e1aabe61fe9950cae021778925855ef364b5369d8c8e40d54f54ff2f4f59a29",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/5f4566e7ab6849dc/attempt_4.json.gz",
+        "replay_sha256": "86c54204c49a7197d262949aea54963e6844186a08273a97a18f0496d29e0e04",
+        "truncation": "full",
+        "bytes": 187121,
+        "prev": "9c6c1302d8736813bb43a9c6dac36397870baca950dac779028a32a38259cbc9",
+        "hash": "2e2450105e1969dad061fcb7f482c1d448091f14ebd63cfdf700ebd48071c44f"
+      }
+    ],
+    "head": "2e2450105e1969dad061fcb7f482c1d448091f14ebd63cfdf700ebd48071c44f",
+    "result_sha256": "534011e5ac0d28fe29e94732cc6eeaef79193a6d85f1acd926a56519eba9a88b"
+  }
+}

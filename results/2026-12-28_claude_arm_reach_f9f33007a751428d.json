@@ -1,0 +1,242 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "arm_reach",
+  "solved": true,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 110.44,
+      "eval_seconds": 2.37,
+      "message": "all seeds passed",
+      "controller_code": "\"\"\"Inverse kinematics plus computed-torque control for the planar 2-link arm.\"\"\"\nimport math\n\nimport numpy as np\n\nL1, L2 = 0.5, 0.4\nM1, M2 = 1.0, 0.8\nLC1, LC2 = L1 / 2, L2 / 2\nI1, I2 = M1 * L1**2 / 12, M2 * L2**2 / 12\nG, DAMPING, DT = 9.81, 0.5, 0.02\nKP, KD, KI = 64.0, 16.0, 60.0\n\n_integral = np.zeros(2)\n_goal = None\n\n\ndef reset(seed: int) -> None:\n    global _goal\n    _goal = None\n    _integral[:] = 0.0\n\n\ndef _ik(target, q):\n    \"\"\"Joint angles reaching target, using the in-limit solution closest to q.\"\"\"\n    x, z = target\n    c2 = (x * x + z * z - L1**2 - L2**2) / (2 * L1 * L2)\n    elbow = math.acos(max(-1.0, min(1.0, c2)))\n    solutions = []\n    for q2 in (elbow, -elbow):\n        q1 = math.atan2(z, x) - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n        # express the shoulder angle on the branch nearest the current one\n        q1 = q[0] + math.remainder(q1 - q[0], 2 * math.pi)\n        solutions.append(np.array([q1, max(-2.6, min(2.6, q2))]))\n    return min(solutions, key=lambda s: float(np.sum((s - q) ** 2)))\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    global _goal\n    q = np.array(obs[\"q\"], dtype=float)\n    qd = np.array(obs[\"qd\"], dtype=float)\n    if _goal is None or t == 0.0:\n        _goal = _ik(obs[\"target\"], q)\n        _integral[:] = 0.0\n    err = _goal - q\n\n    # integrate only near the goal to remove residual offset without windup\n    if np.max(np.abs(err)) < 0.15:\n        _integral[:] = np.clip(_integral + err * DT, -0.05, 0.05)\n\n    c2 = math.cos(q[1])\n    m11 = I1 + I2 + M1 * LC1**2 + M2 * (L1**2 + LC2**2 + 2 * L1 * LC2 * c2)\n    m12 = I2 + M2 * (LC2**2 + L1 * LC2 * c2)\n    m22 = I2 + M2 * LC2**2\n    mass = np.array([[m11, m12], [m12, m22]])\n\n    h = -M2 * L1 * LC2 * math.sin(q[1])\n    coriolis = np.array([h * (2 * qd[0] * qd[1] + qd[1] ** 2), -h * qd[0] ** 2])\n\n    g2 = M2 * LC2 * G * math.cos(q[0] + q[1])\n    g1 = (M1 * LC1 + M2 * L1) * G * math.cos(q[0]) + g2\n\n    accel = KP * err - KD * qd + KI * _integral\n    tau = mass @ accel + coriolis + np.array([g1, g2]) + DAMPING * qd\n    return [float(max(-15.0, min(15.0, u))) for u in tau]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,64 @@\n+\"\"\"Inverse kinematics plus computed-torque control for the planar 2-link arm.\"\"\"\n+import math\n+\n+import numpy as np\n+\n+L1, L2 = 0.5, 0.4\n+M1, M2 = 1.0, 0.8\n+LC1, LC2 = L1 / 2, L2 / 2\n+I1, I2 = M1 * L1**2 / 12, M2 * L2**2 / 12\n+G, DAMPING, DT = 9.81, 0.5, 0.02\n+KP, KD, KI = 64.0, 16.0, 60.0\n+\n+_integral = np.zeros(2)\n+_goal = None\n+\n+\n+def reset(seed: int) -> None:\n+    global _goal\n+    _goal = None\n+    _integral[:] = 0.0\n+\n+\n+def _ik(target, q):\n+    \"\"\"Joint angles reaching target, using the in-limit solution closest to q.\"\"\"\n+    x, z = target\n+    c2 = (x * x + z * z - L1**2 - L2**2) / (2 * L1 * L2)\n+    elbow = math.acos(max(-1.0, min(1.0, c2)))\n+    solutions = []\n+    for q2 in (elbow, -elbow):\n+        q1 = math.atan2(z, x) - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n+        # express the shoulder angle on the branch nearest the current one\n+        q1 = q[0] + math.remainder(q1 - q[0], 2 * math.pi)\n+        solutions.append(np.array([q1, max(-2.6, min(2.6, q2))]))\n+    return min(solutions, key=lambda s: float(np.sum((s - q) ** 2)))\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 2\n+    global _goal\n+    q = np.array(obs[\"q\"], dtype=float)\n+    qd = np.array(obs[\"qd\"], dtype=float)\n+    if _goal is None or t == 0.0:\n+        _goal = _ik(obs[\"target\"], q)\n+        _integral[:] = 0.0\n+    err = _goal - q\n+\n+    # integrate only near the goal to remove residual offset without windup\n+    if np.max(np.abs(err)) < 0.15:\n+        _integral[:] = np.clip(_integral + err * DT, -0.05, 0.05)\n+\n+    c2 = math.cos(q[1])\n+    m11 = I1 + I2 + M1 * LC1**2 + M2 * (L1**2 + LC2**2 + 2 * L1 * LC2 * c2)\n+    m12 = I2 + M2 * (LC2**2 + L1 * LC2 * c2)\n+    m22 = I2 + M2 * LC2**2\n+    mass = np.array([[m11, m12], [m12, m22]])\n+\n+    h = -M2 * L1 * LC2 * math.sin(q[1])\n+    coriolis = np.array([h * (2 * qd[0] * qd[1] + qd[1] ** 2), -h * qd[0] ** 2])\n+\n+    g2 = M2 * LC2 * G * math.cos(q[0] + q[1])\n+    g1 = (M1 * LC1 + M2 * L1) * G * math.cos(q[0]) + g2\n+\n+    accel = KP * err - KD * qd + KI * _integral\n+    tau = mass @ accel + coriolis + np.array([g1, g2]) + DAMPING * qd\n+    return [float(max(-15.0, min(15.0, u))) for u in tau]\n",
+      "input_tokens": 118066,
+      "output_tokens": 3549,
+      "cost_usd": 0.09482540000000002,
+      "clip": "clips/f9f33007a751428d_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 209,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 209,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.922089,
+          "geom_friction_scale": 1.052046,
+          "joint_damping_scale": 0.98983,
+          "actuator_gain_scale": 1.0956,
+          "sensor_noise_q_std": 0.000771,
+          "sensor_noise_qd_std": 0.00834,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.095395,
+          "geom_friction_scale": 0.841277,
+          "joint_damping_scale": 0.966553,
+          "actuator_gain_scale": 1.07379,
+          "sensor_noise_q_std": 0.000801,
+          "sensor_noise_qd_std": 0.005434,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.04434,
+          "geom_friction_scale": 1.068573,
+          "joint_damping_scale": 1.026366,
+          "actuator_gain_scale": 0.970372,
+          "sensor_noise_q_std": 0.00011,
+          "sensor_noise_qd_std": 0.001505,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.963998,
+          "geom_friction_scale": 1.087435,
+          "joint_damping_scale": 1.023281,
+          "actuator_gain_scale": 1.052017,
+          "sensor_noise_q_std": 0.00056,
+          "sensor_noise_qd_std": 0.001894,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.924349,
+          "geom_friction_scale": 0.998202,
+          "joint_damping_scale": 0.99653,
+          "actuator_gain_scale": 0.992417,
+          "sensor_noise_q_std": 0.000875,
+          "sensor_noise_qd_std": 0.002809,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.90523,
+          "geom_friction_scale": 1.184236,
+          "joint_damping_scale": 1.003205,
+          "actuator_gain_scale": 1.00612,
+          "sensor_noise_q_std": 0.000467,
+          "sensor_noise_qd_std": 0.002266,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.084607,
+          "geom_friction_scale": 1.09574,
+          "joint_damping_scale": 1.089472,
+          "actuator_gain_scale": 0.929597,
+          "sensor_noise_q_std": 0.000231,
+          "sensor_noise_qd_std": 0.000922,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.020051,
+          "geom_friction_scale": 0.952782,
+          "joint_damping_scale": 1.113385,
+          "actuator_gain_scale": 0.932673,
+          "sensor_noise_q_std": 0.00036,
+          "sensor_noise_qd_std": 0.000504,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.072833,
+          "geom_friction_scale": 0.806911,
+          "joint_damping_scale": 1.138776,
+          "actuator_gain_scale": 1.043458,
+          "sensor_noise_q_std": 0.000318,
+          "sensor_noise_qd_std": 0.004634,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.061604,
+          "geom_friction_scale": 1.035007,
+          "joint_damping_scale": 0.978374,
+          "actuator_gain_scale": 0.936656,
+          "sensor_noise_q_std": 0.000325,
+          "sensor_noise_qd_std": 0.003431,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/f9f33007a751428d_a1/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.48
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.28
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.42
+        }
+      ],
+      "feedback": "feedback/f9f33007a751428d_a1.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 116.17,
+  "started_at": "2026-12-28T08:05:07+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "f9f33007a751428d",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 4,
+  "max_attempts": 4,
+  "task_version": 3,
+  "task_hash": "d1e29a5efea04fd7142d5b2d1eb02098c599facdf6971cf82cbf7b66112becf2",
+  "score": 1.0,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "0062ed1709e269e8c919771318917898e56f48ce24fc4032a051f297c46bdcf4",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "34ccf63be1f16345c1c8a9052d0536739ff9a50eb30cb4042bbd1b3e699f73c3",
+        "report_sha256": "3e827430f16f153469b9a0b3acaed55750e6bb0247ff21463f29a0539408890d",
+        "heldout_report_sha256": "be86c01657d1e3138cb9b7c5e7630905d8e325f2392f0fbec446ea80d1a276fa",
+        "replay_file": "replays/f9f33007a751428d/attempt_1.json.gz",
+        "replay_sha256": "cbaeece9e0642572f282939a272d060e53ae8748b0e19996de0bec7651046b99",
+        "truncation": "full",
+        "bytes": 27637,
+        "prev": "0062ed1709e269e8c919771318917898e56f48ce24fc4032a051f297c46bdcf4",
+        "hash": "02abcd73ad6156698120f546ad8fca6584f78f312c67b666a2249c0368cc57bb"
+      }
+    ],
+    "head": "02abcd73ad6156698120f546ad8fca6584f78f312c67b666a2249c0368cc57bb",
+    "result_sha256": "5ba49e958f7afe86836fcaf55b51106b3e3b996d0fe0f1ed120bf4145befb5d9"
+  }
+}

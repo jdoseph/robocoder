@@ -1,0 +1,477 @@
+{
+  "agent": "agy",
+  "model": "gemini-4-neon-high",
+  "task": "so101_reach",
+  "solved": true,
+  "attempts_used": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "heldout_failed"
+      ],
+      "agent_seconds": 284.16,
+      "eval_seconds": 11.33,
+      "message": "This controller passed the visible seeds but failed 1 of 10 held-out seeds.",
+      "controller_code": "import math\nimport numpy as np\n\n# MJCF joint limits in radians for the 5 arm joints:\n# shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll\nLO_RAD = np.array([-1.91986, -1.74533, -1.69, -1.658063, -2.743847], dtype=float)\nHI_RAD = np.array([1.91986, 1.74533, 1.69, 1.658063, 2.841206], dtype=float)\nRANGE_RAD = HI_RAD - LO_RAD\nRAD_PER_NORM = RANGE_RAD / 200.0\n\n# Soft joint bounds in radians (corresponding to [-99, 99] normalized)\nQ_MIN_RAD = LO_RAD + 0.005 * RANGE_RAD\nQ_MAX_RAD = HI_RAD - 0.005 * RANGE_RAD\n\n# Base mobility weights for weighted DLS (slightly lower on wrist_roll)\nBASE_WEIGHTS = np.array([1.0, 1.0, 1.0, 1.0, 0.4], dtype=float)\n\n# Module-level episode state\n_state = None\n\n\ndef reset(seed: int) -> None:\n    global _state\n    _state = None\n\n\ndef _norm_to_rad(q_norm: np.ndarray) -> np.ndarray:\n    return LO_RAD + (q_norm + 100.0) / 200.0 * RANGE_RAD\n\n\ndef _solve_weighted_dls(\n    J: np.ndarray,\n    v_des: np.ndarray,\n    qd_null: np.ndarray,\n    w: np.ndarray,\n) -> np.ndarray:\n    s = np.sqrt(np.maximum(w, 0.0))\n    J_w = J * s[None, :]\n\n    # Adaptive damping based on smallest singular value of weighted Jacobian\n    sv = np.linalg.svd(J_w, compute_uv=False)\n    s_min = float(sv[-1]) if sv.size > 0 else 0.0\n    lam_min = 0.015\n    lam_max = 0.065\n    s_thresh = 0.045\n    if s_min >= s_thresh:\n        lam = lam_min\n    else:\n        ratio = 1.0 - s_min / s_thresh\n        lam = math.sqrt(\n            lam_min * lam_min + (lam_max * lam_max - lam_min * lam_min) * ratio * ratio\n        )\n\n    A = J_w @ J_w.T + (lam * lam) * np.eye(3)\n    J_pinv_w = np.linalg.solve(A, J_w).T * s[:, None]\n\n    qd_task = J_pinv_w @ v_des\n    qd_ns = qd_null - J_pinv_w @ (J @ qd_null)\n    return qd_task + qd_ns\n\n\ndef _init_state(obs: dict, t: float) -> dict:\n    q_rad = np.asarray(obs[\"q_rad\"][:5], dtype=float).copy()\n    ee = np.asarray(obs[\"ee\"], dtype=float)\n    target = np.asarray(obs[\"target\"], dtype=float)\n    dist = float(np.linalg.norm(target - ee))\n    return {\n        \"q_ref_rad\": q_rad,\n        \"v_prev\": np.zeros(5, dtype=float),\n        \"gripper_hold\": float(np.clip(obs[\"q\"][5], 0.0, 100.0)),\n        \"prev_t\": float(t),\n        \"best_dist\": dist,\n        \"last_progress_t\": float(t),\n        \"recovery_until\": -1.0,\n        \"was_in_recovery\": False,\n        \"recovery_count\": 0,\n        \"recovery_target_rad\": _norm_to_rad(np.zeros(5, dtype=float)),\n        \"post_recovery_bias_until\": -1.0,\n        \"post_recovery_bias_norm\": np.zeros(5, dtype=float),\n    }\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    global _state\n\n    t = float(t)\n    if _state is None or t <= 1e-9 or t < _state[\"prev_t\"] - 1e-9:\n        _state = _init_state(obs, t)\n        dt = 0.02\n    else:\n        dt = float(np.clip(t - _state[\"prev_t\"], 0.005, 0.05))\n    _state[\"prev_t\"] = t\n\n    q_norm = np.asarray(obs[\"q\"][:5], dtype=float)\n    q_rad = np.asarray(obs[\"q_rad\"][:5], dtype=float)\n    qd = np.asarray(obs[\"qd\"][:5], dtype=float)\n    ee = np.asarray(obs[\"ee\"], dtype=float)\n    ee_vel = np.asarray(obs[\"ee_vel\"], dtype=float)\n    target = np.asarray(obs[\"target\"], dtype=float)\n    J = np.asarray(obs[\"ee_jac\"], dtype=float).reshape(3, 5)\n\n    e = target - ee\n    dist = float(np.linalg.norm(e))\n    ee_speed = float(np.linalg.norm(ee_vel))\n\n    q_ref_rad = _state[\"q_ref_rad\"]\n    v_prev = _state[\"v_prev\"]\n\n    # Check if recovery finished (either by timeout or by reaching recovery pose)\n    in_recovery = t < _state[\"recovery_until\"]\n    if in_recovery:\n        err_rec = _state[\"recovery_target_rad\"] - q_rad\n        if float(np.linalg.norm(err_rec)) < 0.15:\n            in_recovery = False\n            _state[\"recovery_until\"] = -1.0\n    if _state[\"was_in_recovery\"] and not in_recovery:\n        _state[\"best_dist\"] = dist\n        _state[\"last_progress_t\"] = t\n\n    # Progress tracking and stall detection when approaching\n    if not in_recovery:\n        if dist < _state[\"best_dist\"] - 0.005:\n            _state[\"best_dist\"] = dist\n            _state[\"last_progress_t\"] = t\n        elif dist > 0.018 and (t - _state[\"last_progress_t\"]) > 0.70 and t < 4.4:\n            _state[\"recovery_count\"] += 1\n            rc = _state[\"recovery_count\"]\n            candidates = [\n                np.array([0.4 * q_norm[0], 0.0, 0.0, 0.0, 0.0], dtype=float),\n                np.array([0.0, -25.0, 30.0, -25.0, 0.0], dtype=float),\n                np.array([0.0, 25.0, -30.0, 25.0, 0.0], dtype=float),\n            ]\n            # Pick a recovery posture distinct from current pose\n            idx = (rc - 1) % len(candidates)\n            rec_norm = candidates[idx]\n            if float(np.linalg.norm(q_norm - rec_norm)) < 20.0:\n                idx = (idx + 1) % len(candidates)\n                rec_norm = candidates[idx]\n            _state[\"recovery_target_rad\"] = _norm_to_rad(rec_norm)\n            _state[\"recovery_until\"] = t + 0.55\n            _state[\"post_recovery_bias_norm\"] = rec_norm\n            _state[\"post_recovery_bias_until\"] = t + 1.35\n            _state[\"best_dist\"] = dist\n            _state[\"last_progress_t\"] = t\n            in_recovery = True\n\n    _state[\"was_in_recovery\"] = in_recovery\n\n    if in_recovery:\n        qd_des = 3.0 * (_state[\"recovery_target_rad\"] - q_rad)\n    else:\n        # Deadband when accurately settled inside target sphere\n        if dist < 0.002 and ee_speed < 0.01:\n            qd_des = np.zeros(5, dtype=float)\n        else:\n            # Task-space PD velocity command\n            kp_ee = 6.0\n            kd_ee = 0.15\n            v_ee_des = kp_ee * e - kd_ee * ee_vel\n\n            # Gentle floor-clearance lift if moving far while very low\n            if dist > 0.03 and ee[2] < 0.05 and v_ee_des[2] < 0.08:\n                v_ee_des[2] = 0.08\n\n            v_ee_norm = float(np.linalg.norm(v_ee_des))\n            v_ee_max = 0.40\n            if v_ee_norm > v_ee_max:\n                v_ee_des = v_ee_des * (v_ee_max / v_ee_norm)\n\n            # Nullspace posture centering (fades smoothly to 0 inside 0.012 m)\n            alpha_null = float(np.clip((dist - 0.012) / (0.030 - 0.012), 0.0, 1.0))\n            if t < _state[\"post_recovery_bias_until\"] and dist > 0.03:\n                q_bias_norm = _state[\"post_recovery_bias_norm\"]\n            else:\n                q_bias_norm = np.zeros(5, dtype=float)\n            q_err_n = (q_norm - q_bias_norm) / 100.0\n            qd_null = -0.55 * alpha_null * q_err_n * (1.0 + 3.0 * (q_err_n ** 2))\n\n            # Active-set weighted DLS to avoid pushing into joint limits\n            w_eff = BASE_WEIGHTS.copy()\n            qd_des = np.zeros(5, dtype=float)\n            for _ in range(3):\n                qd_des = _solve_weighted_dls(J, v_ee_des, qd_null, w_eff)\n                changed = False\n                for i in range(5):\n                    if q_norm[i] > 84.0 and qd_des[i] > 0.0:\n                        factor = max(0.0, (96.0 - q_norm[i]) / 12.0) ** 2\n                        new_w = BASE_WEIGHTS[i] * factor\n                        if new_w < w_eff[i] - 1e-9:\n                            w_eff[i] = new_w\n                            changed = True\n                    elif q_norm[i] < -84.0 and qd_des[i] < 0.0:\n                        factor = max(0.0, (96.0 + q_norm[i]) / 12.0) ** 2\n                        new_w = BASE_WEIGHTS[i] * factor\n                        if new_w < w_eff[i] - 1e-9:\n                            w_eff[i] = new_w\n                            changed = True\n                if not changed:\n                    break\n\n    # Uniformly cap joint velocity to preserve task direction and stay well below 5 rad/s\n    v_max = 1.9\n    max_qd = float(np.max(np.abs(qd_des)))\n    if max_qd > v_max:\n        qd_des = qd_des * (v_max / max_qd)\n\n    # Smooth acceleration limit\n    a_max = 15.0\n    max_dv = a_max * dt\n    dv = np.clip(qd_des - v_prev, -max_dv, max_dv)\n    qd_cmd = v_prev + dv\n    _state[\"v_prev\"] = qd_cmd\n\n    # Integrate position reference with anti-windup lead clamp\n    q_ref_rad = q_ref_rad + qd_cmd * dt\n    q_ref_rad = np.clip(q_ref_rad, Q_MIN_RAD, Q_MAX_RAD)\n    q_ref_rad = np.clip(q_ref_rad, q_rad - 0.055, q_rad + 0.055)\n    _state[\"q_ref_rad\"] = q_ref_rad\n\n    # Active joint-speed guard well below the 5.0 rad/s safety trip\n    q_cmd_rad = q_ref_rad.copy()\n    for i in range(5):\n        speed = abs(float(qd[i]))\n        if speed > 2.6:\n            brake = min(1.0, (speed - 2.6) / 1.0)\n            lead = q_cmd_rad[i] - q_rad[i]\n            if lead * qd[i] > 0.0:\n                q_cmd_rad[i] = q_rad[i] + lead * (1.0 - brake)\n            if speed > 3.6:\n                q_cmd_rad[i] = q_rad[i] - math.copysign(\n                    min(0.015, 0.01 * (speed - 3.6)), float(qd[i])\n                )\n                _state[\"q_ref_rad\"][i] = q_rad[i]\n                _state[\"v_prev\"][i] = 0.0\n\n    # Convert back to normalized space anchored at obs[\"q\"]\n    arm_norm = q_norm + (q_cmd_rad - q_rad) / RAD_PER_NORM\n    arm_norm = np.clip(arm_norm, q_norm - 12.0, q_norm + 12.0)\n    arm_norm = np.clip(arm_norm, -100.0, 100.0)\n\n    return [\n        float(arm_norm[0]),\n        float(arm_norm[1]),\n        float(arm_norm[2]),\n        float(arm_norm[3]),\n        float(arm_norm[4]),\n        float(_state[\"gripper_hold\"]),\n    ]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,248 @@\n+import math\n+import numpy as np\n+\n+# MJCF joint limits in radians for the 5 arm joints:\n+# shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll\n+LO_RAD = np.array([-1.91986, -1.74533, -1.69, -1.658063, -2.743847], dtype=float)\n+HI_RAD = np.array([1.91986, 1.74533, 1.69, 1.658063, 2.841206], dtype=float)\n+RANGE_RAD = HI_RAD - LO_RAD\n+RAD_PER_NORM = RANGE_RAD / 200.0\n+\n+# Soft joint bounds in radians (corresponding to [-99, 99] normalized)\n+Q_MIN_RAD = LO_RAD + 0.005 * RANGE_RAD\n+Q_MAX_RAD = HI_RAD - 0.005 * RANGE_RAD\n+\n+# Base mobility weights for weighted DLS (slightly lower on wrist_roll)\n+BASE_WEIGHTS = np.array([1.0, 1.0, 1.0, 1.0, 0.4], dtype=float)\n+\n+# Module-level episode state\n+_state = None\n+\n+\n+def reset(seed: int) -> None:\n+    global _state\n+    _state = None\n+\n+\n+def _norm_to_rad(q_norm: np.ndarray) -> np.ndarray:\n+    return LO_RAD + (q_norm + 100.0) / 200.0 * RANGE_RAD\n+\n+\n+def _solve_weighted_dls(\n+    J: np.ndarray,\n+    v_des: np.ndarray,\n+    qd_null: np.ndarray,\n+    w: np.ndarray,\n+) -> np.ndarray:\n+    s = np.sqrt(np.maximum(w, 0.0))\n+    J_w = J * s[None, :]\n+\n+    # Adaptive damping based on smallest singular value of weighted Jacobian\n+    sv = np.linalg.svd(J_w, compute_uv=False)\n+    s_min = float(sv[-1]) if sv.size > 0 else 0.0\n+    lam_min = 0.015\n+    lam_max = 0.065\n+    s_thresh = 0.045\n+    if s_min >= s_thresh:\n+        lam = lam_min\n+    else:\n+        ratio = 1.0 - s_min / s_thresh\n+        lam = math.sqrt(\n+            lam_min * lam_min + (lam_max * lam_max - lam_min * lam_min) * ratio * ratio\n+        )\n+\n+    A = J_w @ J_w.T + (lam * lam) * np.eye(3)\n+    J_pinv_w = np.linalg.solve(A, J_w).T * s[:, None]\n+\n+    qd_task = J_pinv_w @ v_des\n+    qd_ns = qd_null - J_pinv_w @ (J @ qd_null)\n+    return qd_task + qd_ns\n+\n+\n+def _init_state(obs: dict, t: float) -> dict:\n+    q_rad = np.asarray(obs[\"q_rad\"][:5], dtype=float).copy()\n+    ee = np.asarray(obs[\"ee\"], dtype=float)\n+    target = np.asarray(obs[\"target\"], dtype=float)\n+    dist = float(np.linalg.norm(target - ee))\n+    return {\n+        \"q_ref_rad\": q_rad,\n+        \"v_prev\": np.zeros(5, dtype=float),\n+        \"gripper_hold\": float(np.clip(obs[\"q\"][5], 0.0, 100.0)),\n+        \"prev_t\": float(t),\n+        \"best_dist\": dist,\n+        \"last_progress_t\": float(t),\n+        \"recovery_until\": -1.0,\n+        \"was_in_recovery\": False,\n+        \"recovery_count\": 0,\n+        \"recovery_target_rad\": _norm_to_rad(np.zeros(5, dtype=float)),\n+        \"post_recovery_bias_until\": -1.0,\n+        \"post_recovery_bias_norm\": np.zeros(5, dtype=float),\n+    }\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 6\n+    global _state\n+\n+    t = float(t)\n+    if _state is None or t <= 1e-9 or t < _state[\"prev_t\"] - 1e-9:\n+        _state = _init_state(obs, t)\n+        dt = 0.02\n+    else:\n+        dt = float(np.clip(t - _state[\"prev_t\"], 0.005, 0.05))\n+    _state[\"prev_t\"] = t\n+\n+    q_norm = np.asarray(obs[\"q\"][:5], dtype=float)\n+    q_rad = np.asarray(obs[\"q_rad\"][:5], dtype=float)\n+    qd = np.asarray(obs[\"qd\"][:5], dtype=float)\n+    ee = np.asarray(obs[\"ee\"], dtype=float)\n+    ee_vel = np.asarray(obs[\"ee_vel\"], dtype=float)\n+    target = np.asarray(obs[\"target\"], dtype=float)\n+    J = np.asarray(obs[\"ee_jac\"], dtype=float).reshape(3, 5)\n+\n+    e = target - ee\n+    dist = float(np.linalg.norm(e))\n+    ee_speed = float(np.linalg.norm(ee_vel))\n+\n+    q_ref_rad = _state[\"q_ref_rad\"]\n+    v_prev = _state[\"v_prev\"]\n+\n+    # Check if recovery finished (either by timeout or by reaching recovery pose)\n+    in_recovery = t < _state[\"recovery_until\"]\n+    if in_recovery:\n+        err_rec = _state[\"recovery_target_rad\"] - q_rad\n+        if float(np.linalg.norm(err_rec)) < 0.15:\n+            in_recovery = False\n+            _state[\"recovery_until\"] = -1.0\n+    if _state[\"was_in_recovery\"] and not in_recovery:\n+        _state[\"best_dist\"] = dist\n+        _state[\"last_progress_t\"] = t\n+\n+    # Progress tracking and stall detection when approaching\n+    if not in_recovery:\n+        if dist < _state[\"best_dist\"] - 0.005:\n+            _state[\"best_dist\"] = dist\n+            _state[\"last_progress_t\"] = t\n+        elif dist > 0.018 and (t - _state[\"last_progress_t\"]) > 0.70 and t < 4.4:\n+            _state[\"recovery_count\"] += 1\n+            rc = _state[\"recovery_count\"]\n+            candidates = [\n+                np.array([0.4 * q_norm[0], 0.0, 0.0, 0.0, 0.0], dtype=float),\n+                np.array([0.0, -25.0, 30.0, -25.0, 0.0], dtype=float),\n+                np.array([0.0, 25.0, -30.0, 25.0, 0.0], dtype=float),\n+            ]\n+            # Pick a recovery posture distinct from current pose\n+            idx = (rc - 1) % len(candidates)\n+            rec_norm = candidates[idx]\n+            if float(np.linalg.norm(q_norm - rec_norm)) < 20.0:\n+                idx = (idx + 1) % len(candidates)\n+                rec_norm = candidates[idx]\n+            _state[\"recovery_target_rad\"] = _norm_to_rad(rec_norm)\n+            _state[\"recovery_until\"] = t + 0.55\n+            _state[\"post_recovery_bias_norm\"] = rec_norm\n+            _state[\"post_recovery_bias_until\"] = t + 1.35\n+            _state[\"best_dist\"] = dist\n+            _state[\"last_progress_t\"] = t\n+            in_recovery = True\n+\n+    _state[\"was_in_recovery\"] = in_recovery\n+\n+    if in_recovery:\n+        qd_des = 3.0 * (_state[\"recovery_target_rad\"] - q_rad)\n+    else:\n+        # Deadband when accurately settled inside target sphere\n+        if dist < 0.002 and ee_speed < 0.01:\n+            qd_des = np.zeros(5, dtype=float)\n+        else:\n+            # Task-space PD velocity command\n+            kp_ee = 6.0\n+            kd_ee = 0.15\n+            v_ee_des = kp_ee * e - kd_ee * ee_vel\n+\n+            # Gentle floor-clearance lift if moving far while very low\n+            if dist > 0.03 and ee[2] < 0.05 and v_ee_des[2] < 0.08:\n+                v_ee_des[2] = 0.08\n+\n+            v_ee_norm = float(np.linalg.norm(v_ee_des))\n+            v_ee_max = 0.40\n+            if v_ee_norm > v_ee_max:\n+                v_ee_des = v_ee_des * (v_ee_max / v_ee_norm)\n+\n+            # Nullspace posture centering (fades smoothly to 0 inside 0.012 m)\n+            alpha_null = float(np.clip((dist - 0.012) / (0.030 - 0.012), 0.0, 1.0))\n+            if t < _state[\"post_recovery_bias_until\"] and dist > 0.03:\n+                q_bias_norm = _state[\"post_recovery_bias_norm\"]\n+            else:\n+                q_bias_norm = np.zeros(5, dtype=float)\n+            q_err_n = (q_norm - q_bias_norm) / 100.0\n+            qd_null = -0.55 * alpha_null * q_err_n * (1.0 + 3.0 * (q_err_n ** 2))\n+\n+            # Active-set weighted DLS to avoid pushing into joint limits\n+            w_eff = BASE_WEIGHTS.copy()\n+            qd_des = np.zeros(5, dtype=float)\n+            for _ in range(3):\n+                qd_des = _solve_weighted_dls(J, v_ee_des, qd_null, w_eff)\n+                changed = False\n+                for i in range(5):\n+                    if q_norm[i] > 84.0 and qd_des[i] > 0.0:\n+                        factor = max(0.0, (96.0 - q_norm[i]) / 12.0) ** 2\n+                        new_w = BASE_WEIGHTS[i] * factor\n+                        if new_w < w_eff[i] - 1e-9:\n+                            w_eff[i] = new_w\n+                            changed = True\n+                    elif q_norm[i] < -84.0 and qd_des[i] < 0.0:\n+                        factor = max(0.0, (96.0 + q_norm[i]) / 12.0) ** 2\n+                        new_w = BASE_WEIGHTS[i] * factor\n+                        if new_w < w_eff[i] - 1e-9:\n+                            w_eff[i] = new_w\n+                            changed = True\n+                if not changed:\n+                    break\n+\n+    # Uniformly cap joint velocity to preserve task direction and stay well below 5 rad/s\n+    v_max = 1.9\n+    max_qd = float(np.max(np.abs(qd_des)))\n+    if max_qd > v_max:\n+        qd_des = qd_des * (v_max / max_qd)\n+\n+    # Smooth acceleration limit\n+    a_max = 15.0\n+    max_dv = a_max * dt\n+    dv = np.clip(qd_des - v_prev, -max_dv, max_dv)\n+    qd_cmd = v_prev + dv\n+    _state[\"v_prev\"] = qd_cmd\n+\n+    # Integrate position reference with anti-windup lead clamp\n+    q_ref_rad = q_ref_rad + qd_cmd * dt\n+    q_ref_rad = np.clip(q_ref_rad, Q_MIN_RAD, Q_MAX_RAD)\n+    q_ref_rad = np.clip(q_ref_rad, q_rad - 0.055, q_rad + 0.055)\n+    _state[\"q_ref_rad\"] = q_ref_rad\n+\n+    # Active joint-speed guard well below the 5.0 rad/s safety trip\n+    q_cmd_rad = q_ref_rad.copy()\n+    for i in range(5):\n+        speed = abs(float(qd[i]))\n+        if speed > 2.6:\n+            brake = min(1.0, (speed - 2.6) / 1.0)\n+            lead = q_cmd_rad[i] - q_rad[i]\n+            if lead * qd[i] > 0.0:\n+                q_cmd_rad[i] = q_rad[i] + lead * (1.0 - brake)\n+            if speed > 3.6:\n+                q_cmd_rad[i] = q_rad[i] - math.copysign(\n+                    min(0.015, 0.01 * (speed - 3.6)), float(qd[i])\n+                )\n+                _state[\"q_ref_rad\"][i] = q_rad[i]\n+                _state[\"v_prev\"][i] = 0.0\n+\n+    # Convert back to normalized space anchored at obs[\"q\"]\n+    arm_norm = q_norm + (q_cmd_rad - q_rad) / RAD_PER_NORM\n+    arm_norm = np.clip(arm_norm, q_norm - 12.0, q_norm + 12.0)\n+    arm_norm = np.clip(arm_norm, -100.0, 100.0)\n+\n+    return [\n+        float(arm_norm[0]),\n+        float(arm_norm[1]),\n+        float(arm_norm[2]),\n+        float(arm_norm[3]),\n+        float(arm_norm[4]),\n+        float(_state[\"gripper_hold\"]),\n+    ]\n",
+      "input_tokens": 79576,
+      "output_tokens": 37926,
+      "cost_usd": null,
+      "clip": "clips/3e7188f13b894aa1_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": false,
+      "heldout_pass_rate": 0.9,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 254,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 254,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.913956,
+          "geom_friction_scale": 1.070552,
+          "joint_damping_scale": 1.020266,
+          "actuator_gain_scale": 0.925334,
+          "sensor_noise_q_std": 0.000253,
+          "sensor_noise_qd_std": 0.003052,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.90983,
+          "geom_friction_scale": 0.810576,
+          "joint_damping_scale": 0.857709,
+          "actuator_gain_scale": 0.964075,
+          "sensor_noise_q_std": 5.3e-05,
+          "sensor_noise_qd_std": 0.00237,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.971565,
+          "geom_friction_scale": 0.904865,
+          "joint_damping_scale": 1.045448,
+          "actuator_gain_scale": 1.048729,
+          "sensor_noise_q_std": 0.000244,
+          "sensor_noise_qd_std": 0.009934,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.901869,
+          "geom_friction_scale": 0.961297,
+          "joint_damping_scale": 1.176411,
+          "actuator_gain_scale": 0.906904,
+          "sensor_noise_q_std": 4.1e-05,
+          "sensor_noise_qd_std": 0.00851,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.939652,
+          "geom_friction_scale": 1.139033,
+          "joint_damping_scale": 0.892722,
+          "actuator_gain_scale": 0.941678,
+          "sensor_noise_q_std": 0.000236,
+          "sensor_noise_qd_std": 0.003636,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.070799,
+          "geom_friction_scale": 1.106082,
+          "joint_damping_scale": 1.009722,
+          "actuator_gain_scale": 0.913707,
+          "sensor_noise_q_std": 9.1e-05,
+          "sensor_noise_qd_std": 0.007222,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.083088,
+          "geom_friction_scale": 1.174554,
+          "joint_damping_scale": 0.927364,
+          "actuator_gain_scale": 1.0375,
+          "sensor_noise_q_std": 9.1e-05,
+          "sensor_noise_qd_std": 0.003296,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.083862,
+          "geom_friction_scale": 0.882891,
+          "joint_damping_scale": 1.154581,
+          "actuator_gain_scale": 0.934171,
+          "sensor_noise_q_std": 0.000214,
+          "sensor_noise_qd_std": 0.008521,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.020615,
+          "geom_friction_scale": 1.151154,
+          "joint_damping_scale": 0.87005,
+          "actuator_gain_scale": 0.907975,
+          "sensor_noise_q_std": 0.000261,
+          "sensor_noise_qd_std": 0.001867,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.945074,
+          "geom_friction_scale": 0.807005,
+          "joint_damping_scale": 1.071902,
+          "actuator_gain_scale": 1.069657,
+          "sensor_noise_q_std": 0.000189,
+          "sensor_noise_qd_std": 0.002283,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/3e7188f13b894aa1_a1/report.json",
+      "score": 0.980856138278824,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 visible seeds passed, but 1 of 10 hidden seeds failed, so the controller does not generalise yet.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 2.26
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.64
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.18
+        }
+      ],
+      "feedback": "feedback/3e7188f13b894aa1_a1.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 510.21,
+      "eval_seconds": 9.22,
+      "message": "all seeds passed",
+      "controller_code": "import math\nimport numpy as np\n\n# MJCF joint limits in radians for the 5 arm joints:\n# shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll\nLO_RAD = np.array([-1.91986, -1.74533, -1.69, -1.658063, -2.743847], dtype=float)\nHI_RAD = np.array([1.91986, 1.74533, 1.69, 1.658063, 2.841206], dtype=float)\nRANGE_RAD = HI_RAD - LO_RAD\nRAD_PER_NORM = RANGE_RAD / 200.0\n\n# Soft joint bounds in radians (corresponding to [-98.5, 98.5] normalized)\nQ_MIN_RAD = LO_RAD + 0.0075 * RANGE_RAD\nQ_MAX_RAD = HI_RAD - 0.0075 * RANGE_RAD\n\n# Base mobility weights for weighted DLS (keep wrist_roll helpful near overhead singularities)\nBASE_WEIGHTS = np.array([1.0, 1.0, 1.0, 1.0, 0.8], dtype=float)\n\n# Module-level episode state\n_state = None\n\n\ndef reset(seed: int) -> None:\n    global _state\n    _state = None\n\n\ndef _wrap_pi(angle: float) -> float:\n    return (angle + math.pi) % (2.0 * math.pi) - math.pi\n\n\ndef _norm_to_rad(q_norm: np.ndarray) -> np.ndarray:\n    return LO_RAD + (q_norm + 100.0) / 200.0 * RANGE_RAD\n\n\ndef _rad_to_norm_i(rad: float, idx: int) -> float:\n    return 200.0 * (rad - LO_RAD[idx]) / RANGE_RAD[idx] - 100.0\n\n\ndef _solve_weighted_dls_svd(\n    J: np.ndarray,\n    v_des: np.ndarray,\n    qd_null: np.ndarray,\n    w: np.ndarray,\n) -> np.ndarray:\n    \"\"\"Weighted damped least-squares via SVD with exact orthogonal nullspace projection.\n\n    Using exact right-singular-vector projection (I - V_r^T V_r) ensures that qd_null\n    NEVER leaks into task space even near singularities where damping is active.\n    \"\"\"\n    s_w = np.sqrt(np.maximum(w, 0.0))\n    J_w = J * s_w[None, :]\n\n    U, sv, Vt = np.linalg.svd(J_w, full_matrices=False)\n    s_min = float(sv[-1]) if sv.size > 0 else 0.0\n\n    # Gentle adaptive damping: protects exact singularities without stalling near overhead\n    lam_min = 0.008\n    lam_max = 0.022\n    s_thresh = 0.032\n    if s_min >= s_thresh:\n        lam = lam_min\n    else:\n        ratio = 1.0 - s_min / s_thresh\n        lam = math.sqrt(\n            lam_min * lam_min + (lam_max * lam_max - lam_min * lam_min) * ratio * ratio\n        )\n\n    # Damped pseudoinverse solution in weighted coordinates\n    ut_v = U.T @ v_des\n    gains = sv / (sv * sv + lam * lam)\n    y_task = Vt.T @ (gains * ut_v)\n    qd_task = s_w * y_task\n\n    # Exact orthogonal nullspace projection in weighted coordinates\n    y_null = np.zeros(5, dtype=float)\n    nz = s_w > 1e-6\n    y_null[nz] = qd_null[nz] / s_w[nz]\n\n    active = sv > 1e-4\n    if np.any(active):\n        Vt_act = Vt[active, :]\n        y_ns = y_null - Vt_act.T @ (Vt_act @ y_null)\n    else:\n        y_ns = y_null\n    qd_ns = s_w * y_ns\n\n    return qd_task + qd_ns\n\n\ndef _estimate_pan_geometry(obs: dict) -> dict:\n    \"\"\"Infer exact shoulder_pan axis (x_pan, y_pan), rotation sign, and target pan angles.\"\"\"\n    q_rad = np.asarray(obs[\"q_rad\"][:5], dtype=float)\n    ee = np.asarray(obs[\"ee\"], dtype=float)\n    target = np.asarray(obs[\"target\"], dtype=float)\n    J = np.asarray(obs[\"ee_jac\"], dtype=float).reshape(3, 5)\n\n    j0 = J[:, 0]\n    j0_xy = math.hypot(float(j0[0]), float(j0[1]))\n    valid = j0_xy > 0.05 and abs(float(j0[2])) < 0.05\n\n    if valid:\n        # At t=0 the arm starts near q=0 (extended forward, ee[0] - x_pan > 0)\n        # J[:, 0] = (0, 0, s_z) x (ee - p_pan) = (-s_z*(ee[1]-y_pan), s_z*(ee[0]-x_pan), 0)\n        s_z = 1.0 if float(j0[1]) >= 0.0 else -1.0\n        x_pan = float(ee[0]) - s_z * float(j0[1])\n        y_pan = float(ee[1]) + s_z * float(j0[0])\n        phi_e0 = math.atan2(float(ee[1]) - y_pan, float(ee[0]) - x_pan)\n        phi_zero = _wrap_pi(phi_e0 - s_z * float(q_rad[0]))\n        if abs(phi_zero) > 0.30:\n            phi_zero = 0.0\n    else:\n        s_z = -1.0\n        x_pan = 0.038\n        y_pan = 0.0\n        phi_zero = 0.0\n\n    dx_t = float(target[0]) - x_pan\n    dy_t = float(target[1]) - y_pan\n    r_t = math.hypot(dx_t, dy_t)\n    phi_t = math.atan2(dy_t, dx_t)\n\n    q_pan_fwd = _wrap_pi(s_z * (phi_t - phi_zero))\n    q_pan_back = _wrap_pi(s_z * (phi_t + math.pi - phi_zero))\n\n    # Choose the natural branch (smaller pan angle)\n    use_back = (dx_t < -0.015 and r_t > 0.015 and float(target[2]) > 0.20) or (\n        abs(q_pan_fwd) > 1.50 and r_t > 0.015 and float(target[2]) > 0.20\n    )\n    q_pan_pref = q_pan_back if abs(q_pan_back) < abs(q_pan_fwd) else q_pan_fwd\n\n    return {\n        \"x_pan\": x_pan,\n        \"y_pan\": y_pan,\n        \"dx_t\": dx_t,\n        \"dy_t\": dy_t,\n        \"r_t\": r_t,\n        \"q_pan_fwd\": q_pan_fwd,\n        \"q_pan_back\": q_pan_back,\n        \"q_pan_pref\": q_pan_pref,\n        \"use_back\": use_back,\n    }\n\n\ndef _init_state(obs: dict, t: float) -> dict:\n    q_rad = np.asarray(obs[\"q_rad\"][:5], dtype=float).copy()\n    ee = np.asarray(obs[\"ee\"], dtype=float)\n    target = np.asarray(obs[\"target\"], dtype=float)\n    dist = float(np.linalg.norm(target - ee))\n    geom = _estimate_pan_geometry(obs)\n\n    pan_back_norm = float(np.clip(_rad_to_norm_i(geom[\"q_pan_back\"], 0), -75.0, 75.0))\n    stage_target_norm = np.array([pan_back_norm, -44.0, -36.0, -20.0, 0.0], dtype=float)\n\n    return {\n        \"q_ref_rad\": q_rad,\n        \"v_prev\": np.zeros(5, dtype=float),\n        \"gripper_ref\": float(np.clip(obs[\"q\"][5], 0.0, 100.0)),\n        \"prev_t\": float(t),\n        \"geom\": geom,\n        \"in_stage\": bool(geom[\"use_back\"] and dist > 0.08),\n        \"used_back_stage\": bool(geom[\"use_back\"] and dist > 0.08),\n        \"stage_target_rad\": _norm_to_rad(stage_target_norm),\n        \"stage_until\": float(t) + 0.85,\n        \"best_dist\": dist,\n        \"last_progress_t\": float(t),\n        \"jam_time\": 0.0,\n        \"in_recovery\": False,\n        \"recovery_until\": -1.0,\n        \"recovery_count\": 0,\n        \"recovery_target_rad\": _norm_to_rad(np.zeros(5, dtype=float)),\n        \"post_recovery_bias_until\": -1.0,\n        \"post_recovery_bias_norm\": np.zeros(5, dtype=float),\n        \"holding\": False,\n    }\n\n\ndef _build_recovery_candidates(geom: dict, used_back_stage: bool) -> list[np.ndarray]:\n    pan_fwd_n = float(np.clip(_rad_to_norm_i(geom[\"q_pan_fwd\"], 0), -82.0, 82.0))\n    pan_back_n = float(np.clip(_rad_to_norm_i(geom[\"q_pan_back\"], 0), -75.0, 75.0))\n\n    cand_back_1 = np.array([pan_back_n, -46.0, -40.0, -22.0, 0.0], dtype=float)\n    cand_back_2 = np.array([pan_back_n, -62.0, -20.0, -35.0, 0.0], dtype=float)\n    cand_back_3 = np.array([pan_back_n, -25.0, -58.0, -15.0, 0.0], dtype=float)\n    cand_fwd_high = np.array([pan_fwd_n, -25.0, 15.0, 10.0, 0.0], dtype=float)\n    cand_fwd_tuck = np.array([pan_fwd_n, -42.0, 52.0, -15.0, 0.0], dtype=float)\n    cand_fwd_low = np.array([pan_fwd_n, 22.0, -42.0, 22.0, 0.0], dtype=float)\n\n    # Strictly behind pan axis: forward pan is unreachable, explore backward-branch postures\n    if abs(geom[\"q_pan_fwd\"]) > 1.75:\n        if used_back_stage:\n            return [cand_back_2, cand_back_3, cand_back_1, cand_fwd_high]\n        return [cand_back_1, cand_back_2, cand_back_3, cand_fwd_high]\n\n    if used_back_stage:\n        return [cand_fwd_high, cand_back_2, cand_fwd_tuck, cand_fwd_low]\n\n    if geom[\"use_back\"] or abs(geom[\"q_pan_fwd\"]) > 1.45:\n        return [cand_back_1, cand_fwd_high, cand_fwd_tuck, cand_fwd_low]\n    return [cand_fwd_high, cand_fwd_tuck, cand_back_1, cand_fwd_low]\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    global _state\n\n    t = float(t)\n    if _state is None or t <= 1e-9 or t < _state[\"prev_t\"] - 1e-9:\n        _state = _init_state(obs, t)\n        dt = 0.02\n    else:\n        dt = float(np.clip(t - _state[\"prev_t\"], 0.005, 0.05))\n    _state[\"prev_t\"] = t\n\n    q_norm = np.asarray(obs[\"q\"][:5], dtype=float)\n    q_rad = np.asarray(obs[\"q_rad\"][:5], dtype=float)\n    qd = np.asarray(obs[\"qd\"][:5], dtype=float)\n    ee = np.asarray(obs[\"ee\"], dtype=float)\n    ee_vel = np.asarray(obs[\"ee_vel\"], dtype=float)\n    target = np.asarray(obs[\"target\"], dtype=float)\n    J = np.asarray(obs[\"ee_jac\"], dtype=float).reshape(3, 5)\n\n    e = target - ee\n    dist = float(np.linalg.norm(e))\n    ee_speed = float(np.linalg.norm(ee_vel))\n    geom = _state[\"geom\"]\n\n    q_ref_rad = _state[\"q_ref_rad\"]\n    v_prev = _state[\"v_prev\"]\n\n    # 1. Check initial backward-branch staging completion\n    if _state[\"in_stage\"]:\n        pan_err = abs(float(q_rad[0]) - float(_state[\"stage_target_rad\"][0]))\n        if (\n            t >= _state[\"stage_until\"]\n            or dist < 0.06\n            or (pan_err < 0.22 and q_norm[1] < -25.0 and q_norm[2] < -15.0)\n        ):\n            _state[\"in_stage\"] = False\n            _state[\"best_dist\"] = dist\n            _state[\"last_progress_t\"] = t\n            _state[\"jam_time\"] = 0.0\n\n    # 2. Check active recovery completion\n    if _state[\"in_recovery\"]:\n        err_rec = _state[\"recovery_target_rad\"] - q_rad\n        if t >= _state[\"recovery_until\"] or float(np.linalg.norm(err_rec)) < 0.18:\n            _state[\"in_recovery\"] = False\n            _state[\"best_dist\"] = dist\n            _state[\"last_progress_t\"] = t\n            _state[\"jam_time\"] = 0.0\n\n    # 3. Progress tracking, physical-jam detection, and recovery trigger\n    if not _state[\"in_stage\"] and not _state[\"in_recovery\"]:\n        if dist < _state[\"best_dist\"] - 0.004:\n            _state[\"best_dist\"] = dist\n            _state[\"last_progress_t\"] = t\n            _state[\"jam_time\"] = 0.0\n        else:\n            lead_norm = float(np.linalg.norm(q_ref_rad - q_rad))\n            qd_norm = float(np.linalg.norm(qd))\n            if dist > 0.018 and lead_norm > 0.040 and qd_norm < 0.12:\n                _state[\"jam_time\"] += dt\n            else:\n                _state[\"jam_time\"] = max(0.0, _state[\"jam_time\"] - dt)\n\n            stalled = (t - _state[\"last_progress_t\"]) > 0.52\n            jammed = _state[\"jam_time\"] > 0.28\n            if dist > 0.018 and (stalled or jammed) and t < 4.75:\n                _state[\"recovery_count\"] += 1\n                cands = _build_recovery_candidates(geom, _state[\"used_back_stage\"])\n                idx = (_state[\"recovery_count\"] - 1) % len(cands)\n                rec_norm = cands[idx]\n                if float(np.linalg.norm(q_norm - rec_norm)) < 25.0:\n                    idx = (idx + 1) % len(cands)\n                    rec_norm = cands[idx]\n                _state[\"recovery_target_rad\"] = _norm_to_rad(rec_norm)\n                _state[\"recovery_until\"] = t + 0.60\n                _state[\"post_recovery_bias_norm\"] = rec_norm\n                _state[\"post_recovery_bias_until\"] = t + 1.40\n                _state[\"in_recovery\"] = True\n                _state[\"holding\"] = False\n                _state[\"best_dist\"] = dist\n                _state[\"last_progress_t\"] = t\n                _state[\"jam_time\"] = 0.0\n\n    # 4. Compute desired joint velocities\n    if _state[\"in_stage\"]:\n        qd_des = 3.2 * (_state[\"stage_target_rad\"] - q_rad)\n    elif _state[\"in_recovery\"]:\n        qd_des = 3.2 * (_state[\"recovery_target_rad\"] - q_rad)\n    else:\n        # Hysteresis hold inside tight target sphere for rock-steady 0.5 s settle\n        if _state[\"holding\"]:\n            if dist > 0.008:\n                _state[\"holding\"] = False\n        else:\n            if dist < 0.0035 and ee_speed < 0.02:\n                _state[\"holding\"] = True\n\n        if _state[\"holding\"]:\n            qd_des = np.zeros(5, dtype=float)\n        else:\n            # Pure proportional task-space velocity (avoid high-freq ee_vel feedback at 50 Hz)\n            kp_ee = 7.5\n            v_ee_des = kp_ee * e\n\n            # Smooth floor-clearance lift during longer transits when gripper is low\n            alpha_floor = float(np.clip((dist - 0.035) / 0.035, 0.0, 1.0))\n            if alpha_floor > 0.0 and ee[2] < 0.095:\n                v_floor = alpha_floor * 0.14 * (0.095 - float(ee[2])) / 0.045\n                if v_ee_des[2] < v_floor:\n                    v_ee_des[2] = v_floor\n\n            # Gentle upward arc if transiting low across the workspace\n            alpha_arc = float(np.clip((dist - 0.14) / 0.08, 0.0, 1.0))\n            if alpha_arc > 0.0 and ee[2] < 0.16 and target[2] < 0.16:\n                v_arc = 0.12 * alpha_arc\n                if v_ee_des[2] < v_arc:\n                    v_ee_des[2] = v_arc\n\n            v_ee_norm = float(np.linalg.norm(v_ee_des))\n            v_ee_max = 0.48\n            if v_ee_norm > v_ee_max:\n                v_ee_des = v_ee_des * (v_ee_max / v_ee_norm)\n\n            # Nullspace posture centering (completely off inside 0.035 m)\n            alpha_null = float(np.clip((dist - 0.035) / (0.080 - 0.035), 0.0, 1.0))\n            if t < _state[\"post_recovery_bias_until\"] and dist > 0.04:\n                q_bias_norm = _state[\"post_recovery_bias_norm\"]\n            else:\n                q_bias_norm = np.zeros(5, dtype=float)\n                if geom[\"r_t\"] > 0.035:\n                    pan_pref_n = float(\n                        np.clip(_rad_to_norm_i(geom[\"q_pan_pref\"], 0), -65.0, 65.0)\n                    )\n                    q_bias_norm[0] = pan_pref_n\n\n            q_err_n = (q_norm - q_bias_norm) / 100.0\n            qd_null = -0.65 * alpha_null * q_err_n * (1.0 + 3.0 * (q_err_n * q_err_n))\n\n            # Active-set weighted DLS to stay comfortably away from joint limits\n            w_eff = BASE_WEIGHTS.copy()\n            qd_des = np.zeros(5, dtype=float)\n            for _ in range(3):\n                qd_des = _solve_weighted_dls_svd(J, v_ee_des, qd_null, w_eff)\n                changed = False\n                for i in range(5):\n                    if q_norm[i] > 76.0 and qd_des[i] > 0.0:\n                        factor = max(0.0, (96.0 - float(q_norm[i])) / 20.0) ** 2\n                        new_w = float(BASE_WEIGHTS[i]) * factor\n                        if new_w < w_eff[i] - 1e-9:\n                            w_eff[i] = new_w\n                            changed = True\n                    elif q_norm[i] < -76.0 and qd_des[i] < 0.0:\n                        factor = max(0.0, (96.0 + float(q_norm[i])) / 20.0) ** 2\n                        new_w = float(BASE_WEIGHTS[i]) * factor\n                        if new_w < w_eff[i] - 1e-9:\n                            w_eff[i] = new_w\n                            changed = True\n                if not changed:\n                    break\n\n    # 5. Uniformly cap joint velocity to preserve task direction and stay well below 5 rad/s\n    v_max = 2.2\n    max_qd = float(np.max(np.abs(qd_des)))\n    if max_qd > v_max:\n        qd_des = qd_des * (v_max / max_qd)\n\n    # Smooth acceleration limit\n    a_max = 16.0\n    max_dv = a_max * dt\n    dv = np.clip(qd_des - v_prev, -max_dv, max_dv)\n    qd_cmd = v_prev + dv\n    _state[\"v_prev\"] = qd_cmd\n\n    # 6. Integrate position reference with anti-windup lead clamp\n    if not _state[\"holding\"]:\n        q_ref_rad = q_ref_rad + qd_cmd * dt\n        q_ref_rad = np.clip(q_ref_rad, Q_MIN_RAD, Q_MAX_RAD)\n        q_ref_rad = np.clip(q_ref_rad, q_rad - 0.050, q_rad + 0.050)\n        _state[\"q_ref_rad\"] = q_ref_rad\n\n    # Active joint-speed guard well below the 5.0 rad/s safety trip\n    q_cmd_rad = q_ref_rad.copy()\n    for i in range(5):\n        speed = abs(float(qd[i]))\n        if speed > 2.8:\n            brake = min(1.0, (speed - 2.8) / 0.9)\n            lead = float(q_cmd_rad[i] - q_rad[i])\n            if lead * float(qd[i]) > 0.0:\n                q_cmd_rad[i] = q_rad[i] + lead * (1.0 - brake)\n            if speed > 3.7:\n                q_cmd_rad[i] = q_rad[i] - math.copysign(\n                    min(0.015, 0.01 * (speed - 3.7)), float(qd[i])\n                )\n                _state[\"q_ref_rad\"][i] = q_rad[i]\n                _state[\"v_prev\"][i] = 0.0\n\n    # Smoothly narrow gripper toward 12 (avoid jaw-on-jaw hard stop at 0) while approaching,\n    # and freeze once near target so settling is completely undisturbed.\n    grip_q = float(np.clip(obs[\"q\"][5], 0.0, 100.0))\n    grip_qd = float(obs[\"qd\"][5])\n    if dist > 0.06 and not _state[\"holding\"] and abs(grip_qd) < 2.5:\n        if _state[\"gripper_ref\"] > 12.0:\n            _state[\"gripper_ref\"] = max(12.0, _state[\"gripper_ref\"] - 0.8)\n        _state[\"gripper_ref\"] = float(\n            np.clip(_state[\"gripper_ref\"], grip_q - 4.0, grip_q + 4.0)\n        )\n    elif abs(grip_qd) >= 2.5:\n        _state[\"gripper_ref\"] = grip_q\n\n    # Convert back to normalized space anchored at obs[\"q\"]\n    arm_norm = q_norm + (q_cmd_rad - q_rad) / RAD_PER_NORM\n    arm_norm = np.clip(arm_norm, q_norm - 12.0, q_norm + 12.0)\n    arm_norm = np.clip(arm_norm, -100.0, 100.0)\n\n    return [\n        float(arm_norm[0]),\n        float(arm_norm[1]),\n        float(arm_norm[2]),\n        float(arm_norm[3]),\n        float(arm_norm[4]),\n        float(np.clip(_state[\"gripper_ref\"], 0.0, 100.0)),\n    ]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -8,12 +8,12 @@\n RANGE_RAD = HI_RAD - LO_RAD\n RAD_PER_NORM = RANGE_RAD / 200.0\n \n-# Soft joint bounds in radians (corresponding to [-99, 99] normalized)\n-Q_MIN_RAD = LO_RAD + 0.005 * RANGE_RAD\n-Q_MAX_RAD = HI_RAD - 0.005 * RANGE_RAD\n-\n-# Base mobility weights for weighted DLS (slightly lower on wrist_roll)\n-BASE_WEIGHTS = np.array([1.0, 1.0, 1.0, 1.0, 0.4], dtype=float)\n+# Soft joint bounds in radians (corresponding to [-98.5, 98.5] normalized)\n+Q_MIN_RAD = LO_RAD + 0.0075 * RANGE_RAD\n+Q_MAX_RAD = HI_RAD - 0.0075 * RANGE_RAD\n+\n+# Base mobility weights for weighted DLS (keep wrist_roll helpful near overhead singularities)\n+BASE_WEIGHTS = np.array([1.0, 1.0, 1.0, 1.0, 0.8], dtype=float)\n \n # Module-level episode state\n _state = None\n@@ -24,25 +24,39 @@\n     _state = None\n \n \n+def _wrap_pi(angle: float) -> float:\n+    return (angle + math.pi) % (2.0 * math.pi) - math.pi\n+\n+\n def _norm_to_rad(q_norm: np.ndarray) -> np.ndarray:\n     return LO_RAD + (q_norm + 100.0) / 200.0 * RANGE_RAD\n \n \n-def _solve_weighted_dls(\n+def _rad_to_norm_i(rad: float, idx: int) -> float:\n+    return 200.0 * (rad - LO_RAD[idx]) / RANGE_RAD[idx] - 100.0\n+\n+\n+def _solve_weighted_dls_svd(\n     J: np.ndarray,\n     v_des: np.ndarray,\n     qd_null: np.ndarray,\n     w: np.ndarray,\n ) -> np.ndarray:\n-    s = np.sqrt(np.maximum(w, 0.0))\n-    J_w = J * s[None, :]\n-\n-    # Adaptive damping based on smallest singular value of weighted Jacobian\n-    sv = np.linalg.svd(J_w, compute_uv=False)\n+    \"\"\"Weighted damped least-squares via SVD with exact orthogonal nullspace projection.\n+\n+    Using exact right-singular-vector projection (I - V_r^T V_r) ensures that qd_null\n+    NEVER leaks into task space even near singularities where damping is active.\n+    \"\"\"\n+    s_w = np.sqrt(np.maximum(w, 0.0))\n+    J_w = J * s_w[None, :]\n+\n+    U, sv, Vt = np.linalg.svd(J_w, full_matrices=False)\n     s_min = float(sv[-1]) if sv.size > 0 else 0.0\n-    lam_min = 0.015\n-    lam_max = 0.065\n-    s_thresh = 0.045\n+\n+    # Gentle adaptive damping: protects exact singularities without stalling near overhead\n+    lam_min = 0.008\n+    lam_max = 0.022\n+    s_thresh = 0.032\n     if s_min >= s_thresh:\n         lam = lam_min\n     else:\n@@ -51,12 +65,80 @@\n             lam_min * lam_min + (lam_max * lam_max - lam_min * lam_min) * ratio * ratio\n         )\n \n-    A = J_w @ J_w.T + (lam * lam) * np.eye(3)\n-    J_pinv_w = np.linalg.solve(A, J_w).T * s[:, None]\n-\n-    qd_task = J_pinv_w @ v_des\n-    qd_ns = qd_null - J_pinv_w @ (J @ qd_null)\n+    # Damped pseudoinverse solution in weighted coordinates\n+    ut_v = U.T @ v_des\n+    gains = sv / (sv * sv + lam * lam)\n+    y_task = Vt.T @ (gains * ut_v)\n+    qd_task = s_w * y_task\n+\n+    # Exact orthogonal nullspace projection in weighted coordinates\n+    y_null = np.zeros(5, dtype=float)\n+    nz = s_w > 1e-6\n+    y_null[nz] = qd_null[nz] / s_w[nz]\n+\n+    active = sv > 1e-4\n+    if np.any(active):\n+        Vt_act = Vt[active, :]\n+        y_ns = y_null - Vt_act.T @ (Vt_act @ y_null)\n+    else:\n+        y_ns = y_null\n+    qd_ns = s_w * y_ns\n+\n     return qd_task + qd_ns\n+\n+\n+def _estimate_pan_geometry(obs: dict) -> dict:\n+    \"\"\"Infer exact shoulder_pan axis (x_pan, y_pan), rotation sign, and target pan angles.\"\"\"\n+    q_rad = np.asarray(obs[\"q_rad\"][:5], dtype=float)\n+    ee = np.asarray(obs[\"ee\"], dtype=float)\n+    target = np.asarray(obs[\"target\"], dtype=float)\n+    J = np.asarray(obs[\"ee_jac\"], dtype=float).reshape(3, 5)\n+\n+    j0 = J[:, 0]\n+    j0_xy = math.hypot(float(j0[0]), float(j0[1]))\n+    valid = j0_xy > 0.05 and abs(float(j0[2])) < 0.05\n+\n+    if valid:\n+        # At t=0 the arm starts near q=0 (extended forward, ee[0] - x_pan > 0)\n+        # J[:, 0] = (0, 0, s_z) x (ee - p_pan) = (-s_z*(ee[1]-y_pan), s_z*(ee[0]-x_pan), 0)\n+        s_z = 1.0 if float(j0[1]) >= 0.0 else -1.0\n+        x_pan = float(ee[0]) - s_z * float(j0[1])\n+        y_pan = float(ee[1]) + s_z * float(j0[0])\n+        phi_e0 = math.atan2(float(ee[1]) - y_pan, float(ee[0]) - x_pan)\n+        phi_zero = _wrap_pi(phi_e0 - s_z * float(q_rad[0]))\n+        if abs(phi_zero) > 0.30:\n+            phi_zero = 0.0\n+    else:\n+        s_z = -1.0\n+        x_pan = 0.038\n+        y_pan = 0.0\n+        phi_zero = 0.0\n+\n+    dx_t = float(target[0]) - x_pan\n+    dy_t = float(target[1]) - y_pan\n+    r_t = math.hypot(dx_t, dy_t)\n+    phi_t = math.atan2(dy_t, dx_t)\n+\n+    q_pan_fwd = _wrap_pi(s_z * (phi_t - phi_zero))\n+    q_pan_back = _wrap_pi(s_z * (phi_t + math.pi - phi_zero))\n+\n+    # Choose the natural branch (smaller pan angle)\n+    use_back = (dx_t < -0.015 and r_t > 0.015 and float(target[2]) > 0.20) or (\n+        abs(q_pan_fwd) > 1.50 and r_t > 0.015 and float(target[2]) > 0.20\n+    )\n+    q_pan_pref = q_pan_back if abs(q_pan_back) < abs(q_pan_fwd) else q_pan_fwd\n+\n+    return {\n+        \"x_pan\": x_pan,\n+        \"y_pan\": y_pan,\n+        \"dx_t\": dx_t,\n+        \"dy_t\": dy_t,\n+        \"r_t\": r_t,\n+        \"q_pan_fwd\": q_pan_fwd,\n+        \"q_pan_back\": q_pan_back,\n+        \"q_pan_pref\": q_pan_pref,\n+        \"use_back\": use_back,\n+    }\n \n \n def _init_state(obs: dict, t: float) -> dict:\n@@ -64,20 +146,57 @@\n     ee = np.asarray(obs[\"ee\"], dtype=float)\n     target = np.asarray(obs[\"target\"], dtype=float)\n     dist = float(np.linalg.norm(target - ee))\n+    geom = _estimate_pan_geometry(obs)\n+\n+    pan_back_norm = float(np.clip(_rad_to_norm_i(geom[\"q_pan_back\"], 0), -75.0, 75.0))\n+    stage_target_norm = np.array([pan_back_norm, -44.0, -36.0, -20.0, 0.0], dtype=float)\n+\n     return {\n         \"q_ref_rad\": q_rad,\n         \"v_prev\": np.zeros(5, dtype=float),\n-        \"gripper_hold\": float(np.clip(obs[\"q\"][5], 0.0, 100.0)),\n+        \"gripper_ref\": float(np.clip(obs[\"q\"][5], 0.0, 100.0)),\n         \"prev_t\": float(t),\n+        \"geom\": geom,\n+        \"in_stage\": bool(geom[\"use_back\"] and dist > 0.08),\n+        \"used_back_stage\": bool(geom[\"use_back\"] and dist > 0.08),\n+        \"stage_target_rad\": _norm_to_rad(stage_target_norm),\n+        \"stage_until\": float(t) + 0.85,\n         \"best_dist\": dist,\n         \"last_progress_t\": float(t),\n+        \"jam_time\": 0.0,\n+        \"in_recovery\": False,\n         \"recovery_until\": -1.0,\n-        \"was_in_recovery\": False,\n         \"recovery_count\": 0,\n         \"recovery_target_rad\": _norm_to_rad(np.zeros(5, dtype=float)),\n         \"post_recovery_bias_until\": -1.0,\n         \"post_recovery_bias_norm\": np.zeros(5, dtype=float),\n+        \"holding\": False,\n     }\n+\n+\n+def _build_recovery_candidates(geom: dict, used_back_stage: bool) -> list[np.ndarray]:\n+    pan_fwd_n = float(np.clip(_rad_to_norm_i(geom[\"q_pan_fwd\"], 0), -82.0, 82.0))\n+    pan_back_n = float(np.clip(_rad_to_norm_i(geom[\"q_pan_back\"], 0), -75.0, 75.0))\n+\n+    cand_back_1 = np.array([pan_back_n, -46.0, -40.0, -22.0, 0.0], dtype=float)\n+    cand_back_2 = np.array([pan_back_n, -62.0, -20.0, -35.0, 0.0], dtype=float)\n+    cand_back_3 = np.array([pan_back_n, -25.0, -58.0, -15.0, 0.0], dtype=float)\n+    cand_fwd_high = np.array([pan_fwd_n, -25.0, 15.0, 10.0, 0.0], dtype=float)\n+    cand_fwd_tuck = np.array([pan_fwd_n, -42.0, 52.0, -15.0, 0.0], dtype=float)\n+    cand_fwd_low = np.array([pan_fwd_n, 22.0, -42.0, 22.0, 0.0], dtype=float)\n+\n+    # Strictly behind pan axis: forward pan is unreachable, explore backward-branch postures\n+    if abs(geom[\"q_pan_fwd\"]) > 1.75:\n+        if used_back_stage:\n+            return [cand_back_2, cand_back_3, cand_back_1, cand_fwd_high]\n+        return [cand_back_1, cand_back_2, cand_back_3, cand_fwd_high]\n+\n+    if used_back_stage:\n+        return [cand_fwd_high, cand_back_2, cand_fwd_tuck, cand_fwd_low]\n+\n+    if geom[\"use_back\"] or abs(geom[\"q_pan_fwd\"]) > 1.45:\n+        return [cand_back_1, cand_fwd_high, cand_fwd_tuck, cand_fwd_low]\n+    return [cand_fwd_high, cand_fwd_tuck, cand_back_1, cand_fwd_low]\n \n \n def control(obs: dict, t: float) -> list[float]:\n@@ -102,136 +221,192 @@\n     e = target - ee\n     dist = float(np.linalg.norm(e))\n     ee_speed = float(np.linalg.norm(ee_vel))\n+    geom = _state[\"geom\"]\n \n     q_ref_rad = _state[\"q_ref_rad\"]\n     v_prev = _state[\"v_prev\"]\n \n-    # Check if recovery finished (either by timeout or by reaching recovery pose)\n-    in_recovery = t < _state[\"recovery_until\"]\n-    if in_recovery:\n-        err_rec = _state[\"recovery_target_rad\"] - q_rad\n-        if float(np.linalg.norm(err_rec)) < 0.15:\n-            in_recovery = False\n-            _state[\"recovery_until\"] = -1.0\n-    if _state[\"was_in_recovery\"] and not in_recovery:\n-        _state[\"best_dist\"] = dist\n-        _state[\"last_progress_t\"] = t\n-\n-    # Progress tracking and stall detection when approaching\n-    if not in_recovery:\n-        if dist < _state[\"best_dist\"] - 0.005:\n+    # 1. Check initial backward-branch staging completion\n+    if _state[\"in_stage\"]:\n+        pan_err = abs(float(q_rad[0]) - float(_state[\"stage_target_rad\"][0]))\n+        if (\n+            t >= _state[\"stage_until\"]\n+            or dist < 0.06\n+            or (pan_err < 0.22 and q_norm[1] < -25.0 and q_norm[2] < -15.0)\n+        ):\n+            _state[\"in_stage\"] = False\n             _state[\"best_dist\"] = dist\n             _state[\"last_progress_t\"] = t\n-        elif dist > 0.018 and (t - _state[\"last_progress_t\"]) > 0.70 and t < 4.4:\n-            _state[\"recovery_count\"] += 1\n-            rc = _state[\"recovery_count\"]\n-            candidates = [\n-                np.array([0.4 * q_norm[0], 0.0, 0.0, 0.0, 0.0], dtype=float),\n-                np.array([0.0, -25.0, 30.0, -25.0, 0.0], dtype=float),\n-                np.array([0.0, 25.0, -30.0, 25.0, 0.0], dtype=float),\n-            ]\n-            # Pick a recovery posture distinct from current pose\n-            idx = (rc - 1) % len(candidates)\n-            rec_norm = candidates[idx]\n-            if float(np.linalg.norm(q_norm - rec_norm)) < 20.0:\n-                idx = (idx + 1) % len(candidates)\n-                rec_norm = candidates[idx]\n-            _state[\"recovery_target_rad\"] = _norm_to_rad(rec_norm)\n-            _state[\"recovery_until\"] = t + 0.55\n-            _state[\"post_recovery_bias_norm\"] = rec_norm\n-            _state[\"post_recovery_bias_until\"] = t + 1.35\n+            _state[\"jam_time\"] = 0.0\n+\n+    # 2. Check active recovery completion\n+    if _state[\"in_recovery\"]:\n+        err_rec = _state[\"recovery_target_rad\"] - q_rad\n+        if t >= _state[\"recovery_until\"] or float(np.linalg.norm(err_rec)) < 0.18:\n+            _state[\"in_recovery\"] = False\n             _state[\"best_dist\"] = dist\n             _state[\"last_progress_t\"] = t\n-            in_recovery = True\n-\n-    _state[\"was_in_recovery\"] = in_recovery\n-\n-    if in_recovery:\n-        qd_des = 3.0 * (_state[\"recovery_target_rad\"] - q_rad)\n+            _state[\"jam_time\"] = 0.0\n+\n+    # 3. Progress tracking, physical-jam detection, and recovery trigger\n+    if not _state[\"in_stage\"] and not _state[\"in_recovery\"]:\n+        if dist < _state[\"best_dist\"] - 0.004:\n+            _state[\"best_dist\"] = dist\n+            _state[\"last_progress_t\"] = t\n+            _state[\"jam_time\"] = 0.0\n+        else:\n+            lead_norm = float(np.linalg.norm(q_ref_rad - q_rad))\n+            qd_norm = float(np.linalg.norm(qd))\n+            if dist > 0.018 and lead_norm > 0.040 and qd_norm < 0.12:\n+                _state[\"jam_time\"] += dt\n+            else:\n+                _state[\"jam_time\"] = max(0.0, _state[\"jam_time\"] - dt)\n+\n+            stalled = (t - _state[\"last_progress_t\"]) > 0.52\n+            jammed = _state[\"jam_time\"] > 0.28\n+            if dist > 0.018 and (stalled or jammed) and t < 4.75:\n+                _state[\"recovery_count\"] += 1\n+                cands = _build_recovery_candidates(geom, _state[\"used_back_stage\"])\n+                idx = (_state[\"recovery_count\"] - 1) % len(cands)\n+                rec_norm = cands[idx]\n+                if float(np.linalg.norm(q_norm - rec_norm)) < 25.0:\n+                    idx = (idx + 1) % len(cands)\n+                    rec_norm = cands[idx]\n+                _state[\"recovery_target_rad\"] = _norm_to_rad(rec_norm)\n+                _state[\"recovery_until\"] = t + 0.60\n+                _state[\"post_recovery_bias_norm\"] = rec_norm\n+                _state[\"post_recovery_bias_until\"] = t + 1.40\n+                _state[\"in_recovery\"] = True\n+                _state[\"holding\"] = False\n+                _state[\"best_dist\"] = dist\n+                _state[\"last_progress_t\"] = t\n+                _state[\"jam_time\"] = 0.0\n+\n+    # 4. Compute desired joint velocities\n+    if _state[\"in_stage\"]:\n+        qd_des = 3.2 * (_state[\"stage_target_rad\"] - q_rad)\n+    elif _state[\"in_recovery\"]:\n+        qd_des = 3.2 * (_state[\"recovery_target_rad\"] - q_rad)\n     else:\n-        # Deadband when accurately settled inside target sphere\n-        if dist < 0.002 and ee_speed < 0.01:\n+        # Hysteresis hold inside tight target sphere for rock-steady 0.5 s settle\n+        if _state[\"holding\"]:\n+            if dist > 0.008:\n+                _state[\"holding\"] = False\n+        else:\n+            if dist < 0.0035 and ee_speed < 0.02:\n+                _state[\"holding\"] = True\n+\n+        if _state[\"holding\"]:\n             qd_des = np.zeros(5, dtype=float)\n         else:\n-            # Task-space PD velocity command\n-            kp_ee = 6.0\n-            kd_ee = 0.15\n-            v_ee_des = kp_ee * e - kd_ee * ee_vel\n-\n-            # Gentle floor-clearance lift if moving far while very low\n-            if dist > 0.03 and ee[2] < 0.05 and v_ee_des[2] < 0.08:\n-                v_ee_des[2] = 0.08\n+            # Pure proportional task-space velocity (avoid high-freq ee_vel feedback at 50 Hz)\n+            kp_ee = 7.5\n+            v_ee_des = kp_ee * e\n+\n+            # Smooth floor-clearance lift during longer transits when gripper is low\n+            alpha_floor = float(np.clip((dist - 0.035) / 0.035, 0.0, 1.0))\n+            if alpha_floor > 0.0 and ee[2] < 0.095:\n+                v_floor = alpha_floor * 0.14 * (0.095 - float(ee[2])) / 0.045\n+                if v_ee_des[2] < v_floor:\n+                    v_ee_des[2] = v_floor\n+\n+            # Gentle upward arc if transiting low across the workspace\n+            alpha_arc = float(np.clip((dist - 0.14) / 0.08, 0.0, 1.0))\n+            if alpha_arc > 0.0 and ee[2] < 0.16 and target[2] < 0.16:\n+                v_arc = 0.12 * alpha_arc\n+                if v_ee_des[2] < v_arc:\n+                    v_ee_des[2] = v_arc\n \n             v_ee_norm = float(np.linalg.norm(v_ee_des))\n-            v_ee_max = 0.40\n+            v_ee_max = 0.48\n             if v_ee_norm > v_ee_max:\n                 v_ee_des = v_ee_des * (v_ee_max / v_ee_norm)\n \n-            # Nullspace posture centering (fades smoothly to 0 inside 0.012 m)\n-            alpha_null = float(np.clip((dist - 0.012) / (0.030 - 0.012), 0.0, 1.0))\n-            if t < _state[\"post_recovery_bias_until\"] and dist > 0.03:\n+            # Nullspace posture centering (completely off inside 0.035 m)\n+            alpha_null = float(np.clip((dist - 0.035) / (0.080 - 0.035), 0.0, 1.0))\n+            if t < _state[\"post_recovery_bias_until\"] and dist > 0.04:\n                 q_bias_norm = _state[\"post_recovery_bias_norm\"]\n             else:\n                 q_bias_norm = np.zeros(5, dtype=float)\n+                if geom[\"r_t\"] > 0.035:\n+                    pan_pref_n = float(\n+                        np.clip(_rad_to_norm_i(geom[\"q_pan_pref\"], 0), -65.0, 65.0)\n+                    )\n+                    q_bias_norm[0] = pan_pref_n\n+\n             q_err_n = (q_norm - q_bias_norm) / 100.0\n-            qd_null = -0.55 * alpha_null * q_err_n * (1.0 + 3.0 * (q_err_n ** 2))\n-\n-            # Active-set weighted DLS to avoid pushing into joint limits\n+            qd_null = -0.65 * alpha_null * q_err_n * (1.0 + 3.0 * (q_err_n * q_err_n))\n+\n+            # Active-set weighted DLS to stay comfortably away from joint limits\n             w_eff = BASE_WEIGHTS.copy()\n             qd_des = np.zeros(5, dtype=float)\n             for _ in range(3):\n-                qd_des = _solve_weighted_dls(J, v_ee_des, qd_null, w_eff)\n+                qd_des = _solve_weighted_dls_svd(J, v_ee_des, qd_null, w_eff)\n                 changed = False\n                 for i in range(5):\n-                    if q_norm[i] > 84.0 and qd_des[i] > 0.0:\n-                        factor = max(0.0, (96.0 - q_norm[i]) / 12.0) ** 2\n-                        new_w = BASE_WEIGHTS[i] * factor\n+                    if q_norm[i] > 76.0 and qd_des[i] > 0.0:\n+                        factor = max(0.0, (96.0 - float(q_norm[i])) / 20.0) ** 2\n+                        new_w = float(BASE_WEIGHTS[i]) * factor\n                         if new_w < w_eff[i] - 1e-9:\n                             w_eff[i] = new_w\n                             changed = True\n-                    elif q_norm[i] < -84.0 and qd_des[i] < 0.0:\n-                        factor = max(0.0, (96.0 + q_norm[i]) / 12.0) ** 2\n-                        new_w = BASE_WEIGHTS[i] * factor\n+                    elif q_norm[i] < -76.0 and qd_des[i] < 0.0:\n+                        factor = max(0.0, (96.0 + float(q_norm[i])) / 20.0) ** 2\n+                        new_w = float(BASE_WEIGHTS[i]) * factor\n                         if new_w < w_eff[i] - 1e-9:\n                             w_eff[i] = new_w\n                             changed = True\n                 if not changed:\n                     break\n \n-    # Uniformly cap joint velocity to preserve task direction and stay well below 5 rad/s\n-    v_max = 1.9\n+    # 5. Uniformly cap joint velocity to preserve task direction and stay well below 5 rad/s\n+    v_max = 2.2\n     max_qd = float(np.max(np.abs(qd_des)))\n     if max_qd > v_max:\n         qd_des = qd_des * (v_max / max_qd)\n \n     # Smooth acceleration limit\n-    a_max = 15.0\n+    a_max = 16.0\n     max_dv = a_max * dt\n     dv = np.clip(qd_des - v_prev, -max_dv, max_dv)\n     qd_cmd = v_prev + dv\n     _state[\"v_prev\"] = qd_cmd\n \n-    # Integrate position reference with anti-windup lead clamp\n-    q_ref_rad = q_ref_rad + qd_cmd * dt\n-    q_ref_rad = np.clip(q_ref_rad, Q_MIN_RAD, Q_MAX_RAD)\n-    q_ref_rad = np.clip(q_ref_rad, q_rad - 0.055, q_rad + 0.055)\n-    _state[\"q_ref_rad\"] = q_ref_rad\n+    # 6. Integrate position reference with anti-windup lead clamp\n+    if not _state[\"holding\"]:\n+        q_ref_rad = q_ref_rad + qd_cmd * dt\n+        q_ref_rad = np.clip(q_ref_rad, Q_MIN_RAD, Q_MAX_RAD)\n+        q_ref_rad = np.clip(q_ref_rad, q_rad - 0.050, q_rad + 0.050)\n+        _state[\"q_ref_rad\"] = q_ref_rad\n \n     # Active joint-speed guard well below the 5.0 rad/s safety trip\n     q_cmd_rad = q_ref_rad.copy()\n     for i in range(5):\n         speed = abs(float(qd[i]))\n-        if speed > 2.6:\n-            brake = min(1.0, (speed - 2.6) / 1.0)\n-            lead = q_cmd_rad[i] - q_rad[i]\n-            if lead * qd[i] > 0.0:\n+        if speed > 2.8:\n+            brake = min(1.0, (speed - 2.8) / 0.9)\n+            lead = float(q_cmd_rad[i] - q_rad[i])\n+            if lead * float(qd[i]) > 0.0:\n                 q_cmd_rad[i] = q_rad[i] + lead * (1.0 - brake)\n-            if speed > 3.6:\n+            if speed > 3.7:\n                 q_cmd_rad[i] = q_rad[i] - math.copysign(\n-                    min(0.015, 0.01 * (speed - 3.6)), float(qd[i])\n+                    min(0.015, 0.01 * (speed - 3.7)), float(qd[i])\n                 )\n                 _state[\"q_ref_rad\"][i] = q_rad[i]\n                 _state[\"v_prev\"][i] = 0.0\n+\n+    # Smoothly narrow gripper toward 12 (avoid jaw-on-jaw hard stop at 0) while approaching,\n+    # and freeze once near target so settling is completely undisturbed.\n+    grip_q = float(np.clip(obs[\"q\"][5], 0.0, 100.0))\n+    grip_qd = float(obs[\"qd\"][5])\n+    if dist > 0.06 and not _state[\"holding\"] and abs(grip_qd) < 2.5:\n+        if _state[\"gripper_ref\"] > 12.0:\n+            _state[\"gripper_ref\"] = max(12.0, _state[\"gripper_ref\"] - 0.8)\n+        _state[\"gripper_ref\"] = float(\n+            np.clip(_state[\"gripper_ref\"], grip_q - 4.0, grip_q + 4.0)\n+        )\n+    elif abs(grip_qd) >= 2.5:\n+        _state[\"gripper_ref\"] = grip_q\n \n     # Convert back to normalized space anchored at obs[\"q\"]\n     arm_norm = q_norm + (q_cmd_rad - q_rad) / RAD_PER_NORM\n@@ -244,5 +419,5 @@\n         float(arm_norm[2]),\n         float(arm_norm[3]),\n         float(arm_norm[4]),\n-        float(_state[\"gripper_hold\"]),\n+        float(np.clip(_state[\"gripper_ref\"], 0.0, 100.0)),\n     ]\n",
+      "input_tokens": 106989,
+      "output_tokens": 70416,
+      "cost_usd": null,
+      "clip": "clips/3e7188f13b894aa1_a2.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 226,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 226,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.913956,
+          "geom_friction_scale": 1.070552,
+          "joint_damping_scale": 1.020266,
+          "actuator_gain_scale": 0.925334,
+          "sensor_noise_q_std": 0.000253,
+          "sensor_noise_qd_std": 0.003052,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.90983,
+          "geom_friction_scale": 0.810576,
+          "joint_damping_scale": 0.857709,
+          "actuator_gain_scale": 0.964075,
+          "sensor_noise_q_std": 5.3e-05,
+          "sensor_noise_qd_std": 0.00237,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.971565,
+          "geom_friction_scale": 0.904865,
+          "joint_damping_scale": 1.045448,
+          "actuator_gain_scale": 1.048729,
+          "sensor_noise_q_std": 0.000244,
+          "sensor_noise_qd_std": 0.009934,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.901869,
+          "geom_friction_scale": 0.961297,
+          "joint_damping_scale": 1.176411,
+          "actuator_gain_scale": 0.906904,
+          "sensor_noise_q_std": 4.1e-05,
+          "sensor_noise_qd_std": 0.00851,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.939652,
+          "geom_friction_scale": 1.139033,
+          "joint_damping_scale": 0.892722,
+          "actuator_gain_scale": 0.941678,
+          "sensor_noise_q_std": 0.000236,
+          "sensor_noise_qd_std": 0.003636,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.070799,
+          "geom_friction_scale": 1.106082,
+          "joint_damping_scale": 1.009722,
+          "actuator_gain_scale": 0.913707,
+          "sensor_noise_q_std": 9.1e-05,
+          "sensor_noise_qd_std": 0.007222,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.083088,
+          "geom_friction_scale": 1.174554,
+          "joint_damping_scale": 0.927364,
+          "actuator_gain_scale": 1.0375,
+          "sensor_noise_q_std": 9.1e-05,
+          "sensor_noise_qd_std": 0.003296,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.083862,
+          "geom_friction_scale": 0.882891,
+          "joint_damping_scale": 1.154581,
+          "actuator_gain_scale": 0.934171,
+          "sensor_noise_q_std": 0.000214,
+          "sensor_noise_qd_std": 0.008521,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.020615,
+          "geom_friction_scale": 1.151154,
+          "joint_damping_scale": 0.87005,
+          "actuator_gain_scale": 0.907975,
+          "sensor_noise_q_std": 0.000261,
+          "sensor_noise_qd_std": 0.001867,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.945074,
+          "geom_friction_scale": 0.807005,
+          "joint_damping_scale": 1.071902,
+          "actuator_gain_scale": 1.069657,
+          "sensor_noise_q_std": 0.000189,
+          "sensor_noise_qd_std": 0.002283,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/3e7188f13b894aa1_a2/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too. Still 3/3 seeds passing, same as before.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 2.08
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.38
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.06
+        }
+      ],
+      "feedback": "feedback/3e7188f13b894aa1_a2.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 2639.75,
+  "started_at": "2026-12-29T09:58:07+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "3e7188f13b894aa1",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [
+    {
+      "attempt": 1,
+      "reason": "agent_failed",
+      "message": "agent call failed: (call timed out)",
+      "agent_seconds": 617.23,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 1,
+      "reason": "agent_failed",
+      "message": "agent call failed: (call timed out)",
+      "agent_seconds": 600.02,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "reason": "agent_failed",
+      "message": "agent call failed: root agent idle; waiting for 1 background task(s) to finish\n(call timed out)",
+      "agent_seconds": 600.01,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "scrub_dropped": null
+    }
+  ],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 3,
+  "max_attempts": 4,
+  "task_version": 4,
+  "task_hash": "ccf638acee3cb6b054bbd1b39c6ea6ef3bd37314f5a3b5b954377404ff0fd4f8",
+  "score": 1.0,
+  "regrades": [],
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "gemini-4-neon-high",
+    "model_source": "configured",
+    "model_configured": "gemini-4-neon-high",
+    "cli_name": "agy",
+    "cli_version": "1.6.4",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "accounts.google.com",
+        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "generativelanguage.googleapis.com",
+        "oauth2.googleapis.com",
+        "www.googleapis.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "9e0a238a933a677d835ae3837851e95408d66af1db761cbca3940cb96895ece8",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "c4ce097cc49c46b0dc457a7ab376e22737fa5f56d2e6edf5e1bac37d1f752688",
+        "report_sha256": "9922b8784d4f2f84878b0687de14ac597ca35083000796d28d3f6f065f4625a9",
+        "heldout_report_sha256": "b4fc5cbabb232539b4f18d35d25692acad8a40f83de864bd44f9e4652e9b79a4",
+        "replay_file": "replays/3e7188f13b894aa1/attempt_1.json.gz",
+        "replay_sha256": "5a1cc5786ffa067be6e9a00a8d7b59ba655573616caf4a8711bdf3c5792154fa",
+        "truncation": "full",
+        "bytes": 117603,
+        "prev": "9e0a238a933a677d835ae3837851e95408d66af1db761cbca3940cb96895ece8",
+        "hash": "3876f38e2baa0b646790b551246cb74d9e9fc27715b95e4d92b302c48529e923"
+      },
+      {
+        "attempt": 2,
+        "controller_sha256": "32c80b12f26ae908d1eecad6bc047a36559e8b5e548bb66c004a27a40824a02b",
+        "report_sha256": "903577c4d48ca05f4490bb93eb3a98beacef4b081731d1cc4ee8fc0f91006305",
+        "heldout_report_sha256": "7198dfbd8a4e09e645fdf12df3cba75a17128061e50204ff5f36bc5f9df8a617",
+        "replay_file": "replays/3e7188f13b894aa1/attempt_2.json.gz",
+        "replay_sha256": "fe8904994b01868b69c9dd5ea0bad0f79444354c370a7cad9a6c279b6e9dd64e",
+        "truncation": "full",
+        "bytes": 106810,
+        "prev": "3876f38e2baa0b646790b551246cb74d9e9fc27715b95e4d92b302c48529e923",
+        "hash": "98fe02b4cf371a3991146926c2aa8ee2e2446d198f9db9936cfa9a993fb43fa9"
+      }
+    ],
+    "head": "98fe02b4cf371a3991146926c2aa8ee2e2446d198f9db9936cfa9a993fb43fa9",
+    "result_sha256": "c465abf5f6e3095232f6354992d4d5f5d1a3ebabac4e8710d9e4d4723eda0179"
+  }
+}

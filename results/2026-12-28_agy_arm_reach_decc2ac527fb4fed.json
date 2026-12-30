@@ -1,0 +1,214 @@
+{
+  "agent": "agy",
+  "model": "gemini-4-neon-high",
+  "task": "arm_reach",
+  "solved": false,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "safety_workspace"
+      ],
+      "agent_seconds": 269.54,
+      "eval_seconds": 1.91,
+      "message": "seed 0: ee measured pose at (0.888, 0.000, 0.109) m left the workspace box at t=0.14 s (at t=0.14 s)",
+      "controller_code": "import math\nimport numpy as np\n\nL1 = 0.5\nL2 = 0.4\nM1 = 1.0\nM2 = 0.8\nLC1 = 0.5 * L1\nLC2 = 0.5 * L2\nI1 = (1.0 / 12.0) * M1 * L1 * L1\nI2 = (1.0 / 12.0) * M2 * L2 * L2\nA1 = I1 + M1 * LC1 * LC1 + M2 * L1 * L1\nA2 = I2 + M2 * LC2 * LC2\nA3 = M2 * L1 * LC2\nG = 9.81\nB_DAMP = 0.5\nQ2_LIMIT = 2.6\nTAU_LIMIT = 15.0\nDT_NOMINAL = 0.02\n\n_state = {\n    \"target\": None,\n    \"q_des\": None,\n    \"int_e\": np.zeros(2),\n    \"last_t\": None,\n}\n\n\ndef reset(seed: int) -> None:\n    _state[\"target\"] = None\n    _state[\"q_des\"] = None\n    _state[\"int_e\"] = np.zeros(2)\n    _state[\"last_t\"] = None\n\n\ndef _wrap_angle(a: float) -> float:\n    return (a + math.pi) % (2.0 * math.pi) - math.pi\n\n\ndef _solve_ik(target: np.ndarray, q_curr: np.ndarray) -> np.ndarray:\n    tx, tz = float(target[0]), float(target[1])\n    r2 = tx * tx + tz * tz\n    cos_q2 = (r2 - L1 * L1 - L2 * L2) / (2.0 * L1 * L2)\n    cos_q2 = max(-1.0, min(1.0, cos_q2))\n    q2_mag = min(math.acos(cos_q2), Q2_LIMIT - 0.02)\n\n    phi = math.atan2(tz, tx)\n    best_q = None\n    best_cost = float(\"inf\")\n    for sign in (1.0, -1.0):\n        q2_cand = sign * q2_mag\n        q1_cand = phi - math.atan2(L2 * math.sin(q2_cand), L1 + L2 * math.cos(q2_cand))\n        dq1 = _wrap_angle(q1_cand - float(q_curr[0]))\n        dq2 = q2_cand - float(q_curr[1])\n        cost = 2.0 * dq1 * dq1 + dq2 * dq2\n        if cost < best_cost:\n            best_cost = cost\n            best_q = np.array([q1_cand, q2_cand], dtype=float)\n    return best_q\n\n\ndef _jacobian(q: np.ndarray) -> np.ndarray:\n    q1, q2 = float(q[0]), float(q[1])\n    s1 = math.sin(q1)\n    c1 = math.cos(q1)\n    s12 = math.sin(q1 + q2)\n    c12 = math.cos(q1 + q2)\n    return np.array([\n        [-L1 * s1 - L2 * s12, -L2 * s12],\n        [L1 * c1 + L2 * c12, L2 * c12],\n    ], dtype=float)\n\n\ndef _dynamics(q: np.ndarray, qd: np.ndarray):\n    q1, q2 = float(q[0]), float(q[1])\n    qd1, qd2 = float(qd[0]), float(qd[1])\n    c2 = math.cos(q2)\n    s2 = math.sin(q2)\n\n    M = np.array([\n        [A1 + A2 + 2.0 * A3 * c2, A2 + A3 * c2],\n        [A2 + A3 * c2, A2],\n    ], dtype=float)\n    Cqd = np.array([\n        -A3 * s2 * (2.0 * qd1 * qd2 + qd2 * qd2),\n        A3 * s2 * (qd1 * qd1),\n    ], dtype=float)\n    grav = np.array([\n        (M1 * LC1 + M2 * L1) * G * math.cos(q1) + M2 * LC2 * G * math.cos(q1 + q2),\n        M2 * LC2 * G * math.cos(q1 + q2),\n    ], dtype=float)\n    return M, Cqd, grav\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q = np.asarray(obs[\"q\"], dtype=float)\n    qd = np.asarray(obs[\"qd\"], dtype=float)\n    ee = np.asarray(obs[\"ee\"], dtype=float)\n    target = np.asarray(obs[\"target\"], dtype=float)\n\n    # Detect episode reset or target change\n    last_t = _state[\"last_t\"]\n    if (\n        _state[\"target\"] is None\n        or last_t is None\n        or t < last_t - 1e-9\n        or np.linalg.norm(target - _state[\"target\"]) > 1e-6\n    ):\n        _state[\"target\"] = target.copy()\n        _state[\"q_des\"] = _solve_ik(target, q)\n        _state[\"int_e\"] = np.zeros(2)\n        dt = DT_NOMINAL\n    else:\n        dt = max(1e-4, min(0.1, t - last_t))\n    _state[\"last_t\"] = t\n\n    q_des = _state[\"q_des\"]\n\n    # Joint error (wrap shoulder angle only; elbow is bounded)\n    e = np.array([\n        _wrap_angle(float(q_des[0] - q[0])),\n        float(q_des[1] - q[1]),\n    ], dtype=float)\n\n    # Velocity-clamped critically damped PD in acceleration space\n    wn = 9.0\n    zeta = 1.05\n    kv = 2.0 * zeta * wn\n    kp_v = wn / (2.0 * zeta)\n    v_max = np.array([4.0, 5.0], dtype=float)\n\n    qd_des = np.clip(kp_v * e, -v_max, v_max)\n    qdd_pd = kv * (qd_des - qd)\n\n    # Conditional integral action using exact Cartesian error mapped to joint space\n    ee_err = target - ee\n    ee_dist = float(np.linalg.norm(ee_err))\n    candidate_int_e = _state[\"int_e\"]\n    if ee_dist < 0.12 and float(np.linalg.norm(qd)) < 1.5:\n        J = _jacobian(q)\n        # Damped least-squares inverse for safety near singularities\n        JJt = J @ J.T + 1e-4 * np.eye(2)\n        e_cart_q = J.T @ np.linalg.solve(JJt, ee_err)\n        candidate_int_e = np.clip(_state[\"int_e\"] + dt * e_cart_q, -0.35, 0.35)\n\n    ki = 60.0\n    qdd_cmd = qdd_pd + ki * candidate_int_e\n\n    # Computed torque: tau = M * qdd_cmd + C(q, qd)*qd + B*qd + G(q)\n    M, Cqd, grav = _dynamics(q, qd)\n    tau = M @ qdd_cmd + Cqd + B_DAMP * qd + grav\n\n    # Anti-windup: commit integral update only when actuator is not saturated\n    tau_clipped = np.clip(tau, -TAU_LIMIT, TAU_LIMIT)\n    if np.all(np.abs(tau) < TAU_LIMIT - 1e-6):\n        _state[\"int_e\"] = candidate_int_e\n\n    return [float(tau_clipped[0]), float(tau_clipped[1])]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,158 @@\n+import math\n+import numpy as np\n+\n+L1 = 0.5\n+L2 = 0.4\n+M1 = 1.0\n+M2 = 0.8\n+LC1 = 0.5 * L1\n+LC2 = 0.5 * L2\n+I1 = (1.0 / 12.0) * M1 * L1 * L1\n+I2 = (1.0 / 12.0) * M2 * L2 * L2\n+A1 = I1 + M1 * LC1 * LC1 + M2 * L1 * L1\n+A2 = I2 + M2 * LC2 * LC2\n+A3 = M2 * L1 * LC2\n+G = 9.81\n+B_DAMP = 0.5\n+Q2_LIMIT = 2.6\n+TAU_LIMIT = 15.0\n+DT_NOMINAL = 0.02\n+\n+_state = {\n+    \"target\": None,\n+    \"q_des\": None,\n+    \"int_e\": np.zeros(2),\n+    \"last_t\": None,\n+}\n+\n+\n+def reset(seed: int) -> None:\n+    _state[\"target\"] = None\n+    _state[\"q_des\"] = None\n+    _state[\"int_e\"] = np.zeros(2)\n+    _state[\"last_t\"] = None\n+\n+\n+def _wrap_angle(a: float) -> float:\n+    return (a + math.pi) % (2.0 * math.pi) - math.pi\n+\n+\n+def _solve_ik(target: np.ndarray, q_curr: np.ndarray) -> np.ndarray:\n+    tx, tz = float(target[0]), float(target[1])\n+    r2 = tx * tx + tz * tz\n+    cos_q2 = (r2 - L1 * L1 - L2 * L2) / (2.0 * L1 * L2)\n+    cos_q2 = max(-1.0, min(1.0, cos_q2))\n+    q2_mag = min(math.acos(cos_q2), Q2_LIMIT - 0.02)\n+\n+    phi = math.atan2(tz, tx)\n+    best_q = None\n+    best_cost = float(\"inf\")\n+    for sign in (1.0, -1.0):\n+        q2_cand = sign * q2_mag\n+        q1_cand = phi - math.atan2(L2 * math.sin(q2_cand), L1 + L2 * math.cos(q2_cand))\n+        dq1 = _wrap_angle(q1_cand - float(q_curr[0]))\n+        dq2 = q2_cand - float(q_curr[1])\n+        cost = 2.0 * dq1 * dq1 + dq2 * dq2\n+        if cost < best_cost:\n+            best_cost = cost\n+            best_q = np.array([q1_cand, q2_cand], dtype=float)\n+    return best_q\n+\n+\n+def _jacobian(q: np.ndarray) -> np.ndarray:\n+    q1, q2 = float(q[0]), float(q[1])\n+    s1 = math.sin(q1)\n+    c1 = math.cos(q1)\n+    s12 = math.sin(q1 + q2)\n+    c12 = math.cos(q1 + q2)\n+    return np.array([\n+        [-L1 * s1 - L2 * s12, -L2 * s12],\n+        [L1 * c1 + L2 * c12, L2 * c12],\n+    ], dtype=float)\n+\n+\n+def _dynamics(q: np.ndarray, qd: np.ndarray):\n+    q1, q2 = float(q[0]), float(q[1])\n+    qd1, qd2 = float(qd[0]), float(qd[1])\n+    c2 = math.cos(q2)\n+    s2 = math.sin(q2)\n+\n+    M = np.array([\n+        [A1 + A2 + 2.0 * A3 * c2, A2 + A3 * c2],\n+        [A2 + A3 * c2, A2],\n+    ], dtype=float)\n+    Cqd = np.array([\n+        -A3 * s2 * (2.0 * qd1 * qd2 + qd2 * qd2),\n+        A3 * s2 * (qd1 * qd1),\n+    ], dtype=float)\n+    grav = np.array([\n+        (M1 * LC1 + M2 * L1) * G * math.cos(q1) + M2 * LC2 * G * math.cos(q1 + q2),\n+        M2 * LC2 * G * math.cos(q1 + q2),\n+    ], dtype=float)\n+    return M, Cqd, grav\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 2\n+    q = np.asarray(obs[\"q\"], dtype=float)\n+    qd = np.asarray(obs[\"qd\"], dtype=float)\n+    ee = np.asarray(obs[\"ee\"], dtype=float)\n+    target = np.asarray(obs[\"target\"], dtype=float)\n+\n+    # Detect episode reset or target change\n+    last_t = _state[\"last_t\"]\n+    if (\n+        _state[\"target\"] is None\n+        or last_t is None\n+        or t < last_t - 1e-9\n+        or np.linalg.norm(target - _state[\"target\"]) > 1e-6\n+    ):\n+        _state[\"target\"] = target.copy()\n+        _state[\"q_des\"] = _solve_ik(target, q)\n+        _state[\"int_e\"] = np.zeros(2)\n+        dt = DT_NOMINAL\n+    else:\n+        dt = max(1e-4, min(0.1, t - last_t))\n+    _state[\"last_t\"] = t\n+\n+    q_des = _state[\"q_des\"]\n+\n+    # Joint error (wrap shoulder angle only; elbow is bounded)\n+    e = np.array([\n+        _wrap_angle(float(q_des[0] - q[0])),\n+        float(q_des[1] - q[1]),\n+    ], dtype=float)\n+\n+    # Velocity-clamped critically damped PD in acceleration space\n+    wn = 9.0\n+    zeta = 1.05\n+    kv = 2.0 * zeta * wn\n+    kp_v = wn / (2.0 * zeta)\n+    v_max = np.array([4.0, 5.0], dtype=float)\n+\n+    qd_des = np.clip(kp_v * e, -v_max, v_max)\n+    qdd_pd = kv * (qd_des - qd)\n+\n+    # Conditional integral action using exact Cartesian error mapped to joint space\n+    ee_err = target - ee\n+    ee_dist = float(np.linalg.norm(ee_err))\n+    candidate_int_e = _state[\"int_e\"]\n+    if ee_dist < 0.12 and float(np.linalg.norm(qd)) < 1.5:\n+        J = _jacobian(q)\n+        # Damped least-squares inverse for safety near singularities\n+        JJt = J @ J.T + 1e-4 * np.eye(2)\n+        e_cart_q = J.T @ np.linalg.solve(JJt, ee_err)\n+        candidate_int_e = np.clip(_state[\"int_e\"] + dt * e_cart_q, -0.35, 0.35)\n+\n+    ki = 60.0\n+    qdd_cmd = qdd_pd + ki * candidate_int_e\n+\n+    # Computed torque: tau = M * qdd_cmd + C(q, qd)*qd + B*qd + G(q)\n+    M, Cqd, grav = _dynamics(q, qd)\n+    tau = M @ qdd_cmd + Cqd + B_DAMP * qd + grav\n+\n+    # Anti-windup: commit integral update only when actuator is not saturated\n+    tau_clipped = np.clip(tau, -TAU_LIMIT, TAU_LIMIT)\n+    if np.all(np.abs(tau) < TAU_LIMIT - 1e-6):\n+        _state[\"int_e\"] = candidate_int_e\n+\n+    return [float(tau_clipped[0]), float(tau_clipped[1])]\n",
+      "input_tokens": 62087,
+      "output_tokens": 22221,
+      "cost_usd": null,
+      "clip": "clips/decc2ac527fb4fed_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": {
+        "total_steps": 140,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": [
+          "safety_workspace"
+        ]
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 140,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.6666666666666666,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "2 of 3 seeds passed; 1 seed failed because the end effector left the allowed workspace. Failures began around t=0.14 s.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "safety_workspace",
+          "sim_time": 0.14
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.26
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.4
+        }
+      ],
+      "feedback": "feedback/decc2ac527fb4fed_a1.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 2072.45,
+  "started_at": "2026-12-28T18:35:10+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "decc2ac527fb4fed",
+  "heldout_passed": null,
+  "heldout_pass_rate": null,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [
+    {
+      "attempt": 2,
+      "reason": "agent_failed",
+      "message": "agent call failed: (call timed out)",
+      "agent_seconds": 600.01,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "reason": "agent_failed",
+      "message": "agent call failed: root agent idle; waiting for 1 background task(s) to finish\n(call timed out)",
+      "agent_seconds": 600.02,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "reason": "agent_failed",
+      "message": "agent call failed: (call timed out)",
+      "agent_seconds": 600.01,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "scrub_dropped": null
+    }
+  ],
+  "stopped_reason": "agent_error",
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 2,
+  "max_attempts": 4,
+  "task_version": 3,
+  "task_hash": "d1e29a5efea04fd7142d5b2d1eb02098c599facdf6971cf82cbf7b66112becf2",
+  "score": 0.6666666666666666,
+  "regrades": [],
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "gemini-4-neon-high",
+    "model_source": "configured",
+    "model_configured": "gemini-4-neon-high",
+    "cli_name": "agy",
+    "cli_version": "1.6.4",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "accounts.google.com",
+        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "generativelanguage.googleapis.com",
+        "oauth2.googleapis.com",
+        "www.googleapis.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "4c982d87fc5d9ab315a68ce7b6533237f38da3cd0c6e38c0b079f9e04a4899f0",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "f7e1dd1c98c7de20778984b5fa047e16b194f3cda26c8ff237a3d73f387be7a2",
+        "report_sha256": "ae26406fa7f08e0433729c1ae6dfb914acf7fa27a96e8aad4d887032ee00e14a",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/decc2ac527fb4fed/attempt_1.json.gz",
+        "replay_sha256": "631bbf5ecdec5bf226446c03e20309233faaaea95630abced6c3ff6b0a1f5ace",
+        "truncation": "full",
+        "bytes": 20409,
+        "prev": "4c982d87fc5d9ab315a68ce7b6533237f38da3cd0c6e38c0b079f9e04a4899f0",
+        "hash": "18a3369c96a7b05c0be338aa996d2cbb07e66cea3e7eb7d55895dbd0922b16d3"
+      }
+    ],
+    "head": "18a3369c96a7b05c0be338aa996d2cbb07e66cea3e7eb7d55895dbd0922b16d3",
+    "result_sha256": "ecf4893349e4ecc6e777617dfb70a6fd2b79246176f79fe94dbf3850a1e5ed83"
+  }
+}

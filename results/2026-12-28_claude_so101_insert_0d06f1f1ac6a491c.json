@@ -1,0 +1,76 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "so101_insert",
+  "solved": false,
+  "attempts_used": 0,
+  "attempts": [],
+  "total_wall_seconds": 2.66,
+  "started_at": "2026-12-28T16:48:29+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "0d06f1f1ac6a491c",
+  "heldout_passed": null,
+  "heldout_pass_rate": null,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [
+    {
+      "attempt": 1,
+      "reason": "agent_limit",
+      "message": "agent stopped due to usage/rate limit (rate limit)",
+      "agent_seconds": 2.28,
+      "input_tokens": 21275,
+      "output_tokens": 97,
+      "cost_usd": 0.0333458,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "scrub_dropped": null
+    }
+  ],
+  "stopped_reason": "agent_limit",
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 0,
+  "max_attempts": 4,
+  "task_version": 1,
+  "task_hash": "e3ecaf928c4d7d051c9c588a7c1f5f25ad1e011ffb214909740caa7d7b41e480",
+  "score": null,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  }
+}

@@ -1,0 +1,246 @@
+{
+  "agent": "agy",
+  "model": "gemini-4-neon-high",
+  "task": "arm_reach",
+  "solved": true,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 208.82,
+      "eval_seconds": 2.34,
+      "message": "all seeds passed",
+      "controller_code": "import math\nimport numpy as np\n\n# Physical parameters from TASK.md\nL1 = 0.5\nL2 = 0.4\nM1 = 1.0\nM2 = 0.8\nLC1 = 0.5 * L1\nLC2 = 0.5 * L2\nI1 = (1.0 / 12.0) * M1 * L1 * L1\nI2 = (1.0 / 12.0) * M2 * L2 * L2\nG = 9.81\nDAMPING = 0.5\nELBOW_LIMIT = 2.6\nTORQUE_LIMIT = 15.0\n\n# Precomputed inertia constants\nA1 = M1 * LC1 * LC1 + I1 + M2 * L1 * L1 + M2 * LC2 * LC2 + I2\nA2 = M2 * L1 * LC2\nA3 = M2 * LC2 * LC2 + I2\nG_C1 = (M1 * LC1 + M2 * L1) * G\nG_C2 = M2 * LC2 * G\n\n# Control tuning\nWN = 12.0\nZETA = 1.05\nKP = WN * WN\nKD = 2.0 * ZETA * WN\nVMAX = 5.0\nDAMP_COMP = 0.7\nKI_TAU = np.array([15.0, 5.0], dtype=float)\nINT_CLAMP = 0.3\n\n# Episode state\n_int_e = np.zeros(2, dtype=float)\n_last_t = None\n_last_target = None\n_elbow_sign = None\n_fk_offset = np.zeros(2, dtype=float)\n\n\ndef reset(seed: int) -> None:\n    global _int_e, _last_t, _last_target, _elbow_sign, _fk_offset\n    _int_e = np.zeros(2, dtype=float)\n    _last_t = None\n    _last_target = None\n    _elbow_sign = None\n    _fk_offset = np.zeros(2, dtype=float)\n\n\ndef _fk(q: np.ndarray) -> np.ndarray:\n    q1 = float(q[0])\n    q12 = q1 + float(q[1])\n    return np.array(\n        [\n            L1 * math.cos(q1) + L2 * math.cos(q12),\n            L1 * math.sin(q1) + L2 * math.sin(q12),\n        ],\n        dtype=float,\n    )\n\n\ndef _wrap_near(angle: float, ref: float) -> float:\n    return ref + ((angle - ref + math.pi) % (2.0 * math.pi) - math.pi)\n\n\ndef _solve_ik(target: np.ndarray, q_cur: np.ndarray, elbow_sign: float | None) -> tuple[np.ndarray, float]:\n    tx = float(target[0])\n    tz = float(target[1])\n    r2 = tx * tx + tz * tz\n    c2 = (r2 - L1 * L1 - L2 * L2) / (2.0 * L1 * L2)\n    c2 = max(-1.0, min(1.0, c2))\n    q2_abs = min(math.acos(c2), ELBOW_LIMIT - 0.01)\n    phi = math.atan2(tz, tx)\n\n    if elbow_sign is not None:\n        signs = (elbow_sign,)\n    else:\n        signs = (1.0, -1.0)\n\n    best_q = None\n    best_sign = 1.0\n    best_cost = float(\"inf\")\n    for sgn in signs:\n        q2 = sgn * q2_abs\n        q1_raw = phi - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n        q1 = _wrap_near(q1_raw, float(q_cur[0]))\n        dq1 = q1 - float(q_cur[0])\n        dq2 = q2 - float(q_cur[1])\n        cost = dq1 * dq1 + dq2 * dq2\n        if cost < best_cost:\n            best_cost = cost\n            best_q = np.array([q1, q2], dtype=float)\n            best_sign = sgn\n\n    return best_q, best_sign\n\n\ndef _dynamics(q: np.ndarray, qd: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:\n    q1 = float(q[0])\n    q2 = float(q[1])\n    dq1 = float(qd[0])\n    dq2 = float(qd[1])\n\n    c2 = math.cos(q2)\n    s2 = math.sin(q2)\n    m11 = A1 + 2.0 * A2 * c2\n    m12 = A3 + A2 * c2\n    m22 = A3\n    M = np.array([[m11, m12], [m12, m22]], dtype=float)\n\n    h = -A2 * s2\n    Cqd = np.array([h * (2.0 * dq1 * dq2 + dq2 * dq2), -h * dq1 * dq1], dtype=float)\n\n    c1 = math.cos(q1)\n    c12 = math.cos(q1 + q2)\n    G_vec = np.array([G_C1 * c1 + G_C2 * c12, G_C2 * c12], dtype=float)\n\n    return M, Cqd, G_vec\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    global _int_e, _last_t, _last_target, _elbow_sign, _fk_offset\n\n    if _last_t is None or t < _last_t:\n        _int_e = np.zeros(2, dtype=float)\n        _last_target = None\n        _elbow_sign = None\n        _fk_offset = np.zeros(2, dtype=float)\n        dt = 0.02\n    else:\n        dt = float(t - _last_t)\n        if dt <= 0.0 or dt > 0.1:\n            dt = 0.02\n    _last_t = float(t)\n\n    q = np.asarray(obs[\"q\"], dtype=float)\n    qd = np.asarray(obs[\"qd\"], dtype=float)\n    ee = np.asarray(obs[\"ee\"], dtype=float)\n    target = np.asarray(obs[\"target\"], dtype=float)\n\n    # Reset branch selection and integrator if target changes\n    if _last_target is None or float(np.linalg.norm(target - _last_target)) > 1e-6:\n        _elbow_sign = None\n        _int_e = np.zeros(2, dtype=float)\n        _last_target = target.copy()\n\n    # Compensate any small kinematic discrepancy between obs[\"ee\"] and analytical FK\n    fk_err = ee - _fk(q)\n    fk_err_norm = float(np.linalg.norm(fk_err))\n    if fk_err_norm > 1e-4:\n        if fk_err_norm > 0.1:\n            fk_err = fk_err * (0.1 / fk_err_norm)\n        _fk_offset = 0.7 * _fk_offset + 0.3 * fk_err\n    else:\n        _fk_offset = np.zeros(2, dtype=float)\n\n    eff_target = target - _fk_offset\n    q_ref, chosen_sign = _solve_ik(eff_target, q, _elbow_sign)\n    if _elbow_sign is None:\n        _elbow_sign = chosen_sign\n\n    # Joint error (handle shoulder angle wrap)\n    e = np.array(\n        [\n            _wrap_near(float(q_ref[0]), float(q[0])) - float(q[0]),\n            float(q_ref[1]) - float(q[1]),\n        ],\n        dtype=float,\n    )\n\n    # Velocity-clamped critically-damped desired acceleration\n    qd_des = np.clip((KP / KD) * e, -VMAX, VMAX)\n    qdd_des = KD * (qd_des - qd)\n\n    # Inverse dynamics (computed torque) + partial damping compensation\n    M, Cqd, G_vec = _dynamics(q, qd)\n    tau_ff_pd = M @ qdd_des + Cqd + G_vec + (DAMP_COMP * DAMPING) * qd\n\n    # Conditional integral action with anti-windup to eliminate any steady-state bias\n    e_norm = float(np.linalg.norm(e))\n    qd_norm = float(np.linalg.norm(qd))\n    if e_norm < 0.25 and qd_norm < 1.2:\n        tau_trial = tau_ff_pd + KI_TAU * _int_e\n        for i in range(2):\n            if abs(tau_trial[i]) < TORQUE_LIMIT - 0.5 or (tau_trial[i] * e[i] < 0.0):\n                _int_e[i] = max(-INT_CLAMP, min(INT_CLAMP, float(_int_e[i] + e[i] * dt)))\n\n    tau = tau_ff_pd + KI_TAU * _int_e\n    tau = np.clip(tau, -TORQUE_LIMIT, TORQUE_LIMIT)\n\n    out = [float(tau[0]), float(tau[1])]\n    if not (math.isfinite(out[0]) and math.isfinite(out[1])):\n        return [0.0, 0.0]\n    return out\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,196 @@\n+import math\n+import numpy as np\n+\n+# Physical parameters from TASK.md\n+L1 = 0.5\n+L2 = 0.4\n+M1 = 1.0\n+M2 = 0.8\n+LC1 = 0.5 * L1\n+LC2 = 0.5 * L2\n+I1 = (1.0 / 12.0) * M1 * L1 * L1\n+I2 = (1.0 / 12.0) * M2 * L2 * L2\n+G = 9.81\n+DAMPING = 0.5\n+ELBOW_LIMIT = 2.6\n+TORQUE_LIMIT = 15.0\n+\n+# Precomputed inertia constants\n+A1 = M1 * LC1 * LC1 + I1 + M2 * L1 * L1 + M2 * LC2 * LC2 + I2\n+A2 = M2 * L1 * LC2\n+A3 = M2 * LC2 * LC2 + I2\n+G_C1 = (M1 * LC1 + M2 * L1) * G\n+G_C2 = M2 * LC2 * G\n+\n+# Control tuning\n+WN = 12.0\n+ZETA = 1.05\n+KP = WN * WN\n+KD = 2.0 * ZETA * WN\n+VMAX = 5.0\n+DAMP_COMP = 0.7\n+KI_TAU = np.array([15.0, 5.0], dtype=float)\n+INT_CLAMP = 0.3\n+\n+# Episode state\n+_int_e = np.zeros(2, dtype=float)\n+_last_t = None\n+_last_target = None\n+_elbow_sign = None\n+_fk_offset = np.zeros(2, dtype=float)\n+\n+\n+def reset(seed: int) -> None:\n+    global _int_e, _last_t, _last_target, _elbow_sign, _fk_offset\n+    _int_e = np.zeros(2, dtype=float)\n+    _last_t = None\n+    _last_target = None\n+    _elbow_sign = None\n+    _fk_offset = np.zeros(2, dtype=float)\n+\n+\n+def _fk(q: np.ndarray) -> np.ndarray:\n+    q1 = float(q[0])\n+    q12 = q1 + float(q[1])\n+    return np.array(\n+        [\n+            L1 * math.cos(q1) + L2 * math.cos(q12),\n+            L1 * math.sin(q1) + L2 * math.sin(q12),\n+        ],\n+        dtype=float,\n+    )\n+\n+\n+def _wrap_near(angle: float, ref: float) -> float:\n+    return ref + ((angle - ref + math.pi) % (2.0 * math.pi) - math.pi)\n+\n+\n+def _solve_ik(target: np.ndarray, q_cur: np.ndarray, elbow_sign: float | None) -> tuple[np.ndarray, float]:\n+    tx = float(target[0])\n+    tz = float(target[1])\n+    r2 = tx * tx + tz * tz\n+    c2 = (r2 - L1 * L1 - L2 * L2) / (2.0 * L1 * L2)\n+    c2 = max(-1.0, min(1.0, c2))\n+    q2_abs = min(math.acos(c2), ELBOW_LIMIT - 0.01)\n+    phi = math.atan2(tz, tx)\n+\n+    if elbow_sign is not None:\n+        signs = (elbow_sign,)\n+    else:\n+        signs = (1.0, -1.0)\n+\n+    best_q = None\n+    best_sign = 1.0\n+    best_cost = float(\"inf\")\n+    for sgn in signs:\n+        q2 = sgn * q2_abs\n+        q1_raw = phi - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n+        q1 = _wrap_near(q1_raw, float(q_cur[0]))\n+        dq1 = q1 - float(q_cur[0])\n+        dq2 = q2 - float(q_cur[1])\n+        cost = dq1 * dq1 + dq2 * dq2\n+        if cost < best_cost:\n+            best_cost = cost\n+            best_q = np.array([q1, q2], dtype=float)\n+            best_sign = sgn\n+\n+    return best_q, best_sign\n+\n+\n+def _dynamics(q: np.ndarray, qd: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:\n+    q1 = float(q[0])\n+    q2 = float(q[1])\n+    dq1 = float(qd[0])\n+    dq2 = float(qd[1])\n+\n+    c2 = math.cos(q2)\n+    s2 = math.sin(q2)\n+    m11 = A1 + 2.0 * A2 * c2\n+    m12 = A3 + A2 * c2\n+    m22 = A3\n+    M = np.array([[m11, m12], [m12, m22]], dtype=float)\n+\n+    h = -A2 * s2\n+    Cqd = np.array([h * (2.0 * dq1 * dq2 + dq2 * dq2), -h * dq1 * dq1], dtype=float)\n+\n+    c1 = math.cos(q1)\n+    c12 = math.cos(q1 + q2)\n+    G_vec = np.array([G_C1 * c1 + G_C2 * c12, G_C2 * c12], dtype=float)\n+\n+    return M, Cqd, G_vec\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 2\n+    global _int_e, _last_t, _last_target, _elbow_sign, _fk_offset\n+\n+    if _last_t is None or t < _last_t:\n+        _int_e = np.zeros(2, dtype=float)\n+        _last_target = None\n+        _elbow_sign = None\n+        _fk_offset = np.zeros(2, dtype=float)\n+        dt = 0.02\n+    else:\n+        dt = float(t - _last_t)\n+        if dt <= 0.0 or dt > 0.1:\n+            dt = 0.02\n+    _last_t = float(t)\n+\n+    q = np.asarray(obs[\"q\"], dtype=float)\n+    qd = np.asarray(obs[\"qd\"], dtype=float)\n+    ee = np.asarray(obs[\"ee\"], dtype=float)\n+    target = np.asarray(obs[\"target\"], dtype=float)\n+\n+    # Reset branch selection and integrator if target changes\n+    if _last_target is None or float(np.linalg.norm(target - _last_target)) > 1e-6:\n+        _elbow_sign = None\n+        _int_e = np.zeros(2, dtype=float)\n+        _last_target = target.copy()\n+\n+    # Compensate any small kinematic discrepancy between obs[\"ee\"] and analytical FK\n+    fk_err = ee - _fk(q)\n+    fk_err_norm = float(np.linalg.norm(fk_err))\n+    if fk_err_norm > 1e-4:\n+        if fk_err_norm > 0.1:\n+            fk_err = fk_err * (0.1 / fk_err_norm)\n+        _fk_offset = 0.7 * _fk_offset + 0.3 * fk_err\n+    else:\n+        _fk_offset = np.zeros(2, dtype=float)\n+\n+    eff_target = target - _fk_offset\n+    q_ref, chosen_sign = _solve_ik(eff_target, q, _elbow_sign)\n+    if _elbow_sign is None:\n+        _elbow_sign = chosen_sign\n+\n+    # Joint error (handle shoulder angle wrap)\n+    e = np.array(\n+        [\n+            _wrap_near(float(q_ref[0]), float(q[0])) - float(q[0]),\n+            float(q_ref[1]) - float(q[1]),\n+        ],\n+        dtype=float,\n+    )\n+\n+    # Velocity-clamped critically-damped desired acceleration\n+    qd_des = np.clip((KP / KD) * e, -VMAX, VMAX)\n+    qdd_des = KD * (qd_des - qd)\n+\n+    # Inverse dynamics (computed torque) + partial damping compensation\n+    M, Cqd, G_vec = _dynamics(q, qd)\n+    tau_ff_pd = M @ qdd_des + Cqd + G_vec + (DAMP_COMP * DAMPING) * qd\n+\n+    # Conditional integral action with anti-windup to eliminate any steady-state bias\n+    e_norm = float(np.linalg.norm(e))\n+    qd_norm = float(np.linalg.norm(qd))\n+    if e_norm < 0.25 and qd_norm < 1.2:\n+        tau_trial = tau_ff_pd + KI_TAU * _int_e\n+        for i in range(2):\n+            if abs(tau_trial[i]) < TORQUE_LIMIT - 0.5 or (tau_trial[i] * e[i] < 0.0):\n+                _int_e[i] = max(-INT_CLAMP, min(INT_CLAMP, float(_int_e[i] + e[i] * dt)))\n+\n+    tau = tau_ff_pd + KI_TAU * _int_e\n+    tau = np.clip(tau, -TORQUE_LIMIT, TORQUE_LIMIT)\n+\n+    out = [float(tau[0]), float(tau[1])]\n+    if not (math.isfinite(out[0]) and math.isfinite(out[1])):\n+        return [0.0, 0.0]\n+    return out\n",
+      "input_tokens": 57712,
+      "output_tokens": 25264,
+      "cost_usd": null,
+      "clip": "clips/a8ff2cb6d96d43d4_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 201,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 201,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.922089,
+          "geom_friction_scale": 1.052046,
+          "joint_damping_scale": 0.98983,
+          "actuator_gain_scale": 1.0956,
+          "sensor_noise_q_std": 0.000771,
+          "sensor_noise_qd_std": 0.00834,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.095395,
+          "geom_friction_scale": 0.841277,
+          "joint_damping_scale": 0.966553,
+          "actuator_gain_scale": 1.07379,
+          "sensor_noise_q_std": 0.000801,
+          "sensor_noise_qd_std": 0.005434,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.04434,
+          "geom_friction_scale": 1.068573,
+          "joint_damping_scale": 1.026366,
+          "actuator_gain_scale": 0.970372,
+          "sensor_noise_q_std": 0.00011,
+          "sensor_noise_qd_std": 0.001505,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.963998,
+          "geom_friction_scale": 1.087435,
+          "joint_damping_scale": 1.023281,
+          "actuator_gain_scale": 1.052017,
+          "sensor_noise_q_std": 0.00056,
+          "sensor_noise_qd_std": 0.001894,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.924349,
+          "geom_friction_scale": 0.998202,
+          "joint_damping_scale": 0.99653,
+          "actuator_gain_scale": 0.992417,
+          "sensor_noise_q_std": 0.000875,
+          "sensor_noise_qd_std": 0.002809,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.90523,
+          "geom_friction_scale": 1.184236,
+          "joint_damping_scale": 1.003205,
+          "actuator_gain_scale": 1.00612,
+          "sensor_noise_q_std": 0.000467,
+          "sensor_noise_qd_std": 0.002266,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.084607,
+          "geom_friction_scale": 1.09574,
+          "joint_damping_scale": 1.089472,
+          "actuator_gain_scale": 0.929597,
+          "sensor_noise_q_std": 0.000231,
+          "sensor_noise_qd_std": 0.000922,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.020051,
+          "geom_friction_scale": 0.952782,
+          "joint_damping_scale": 1.113385,
+          "actuator_gain_scale": 0.932673,
+          "sensor_noise_q_std": 0.00036,
+          "sensor_noise_qd_std": 0.000504,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.072833,
+          "geom_friction_scale": 0.806911,
+          "joint_damping_scale": 1.138776,
+          "actuator_gain_scale": 1.043458,
+          "sensor_noise_q_std": 0.000318,
+          "sensor_noise_qd_std": 0.004634,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.061604,
+          "geom_friction_scale": 1.035007,
+          "joint_damping_scale": 0.978374,
+          "actuator_gain_scale": 0.936656,
+          "sensor_noise_q_std": 0.000325,
+          "sensor_noise_qd_std": 0.003431,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/a8ff2cb6d96d43d4_a1/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.48
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.26
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.28
+        }
+      ],
+      "feedback": "feedback/a8ff2cb6d96d43d4_a1.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 213.35,
+  "started_at": "2026-12-28T18:31:37+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "a8ff2cb6d96d43d4",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 1,
+  "max_attempts": 4,
+  "task_version": 3,
+  "task_hash": "d1e29a5efea04fd7142d5b2d1eb02098c599facdf6971cf82cbf7b66112becf2",
+  "score": 1.0,
+  "regrades": [],
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "gemini-4-neon-high",
+    "model_source": "configured",
+    "model_configured": "gemini-4-neon-high",
+    "cli_name": "agy",
+    "cli_version": "1.6.4",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "accounts.google.com",
+        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "generativelanguage.googleapis.com",
+        "oauth2.googleapis.com",
+        "www.googleapis.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "b064ee2c8b2a9545ad028de2dd6de7d08bbc1765e6f2e28f42aa895f60c10d97",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "7db1063febff75af376d26011e9953a63ee1c3f87b22b96b4e9eb98fcf2e7c9f",
+        "report_sha256": "1e9a125b6ee118d2ce532ea8cb56d11ae34234e8e92d642f684829a9807119ca",
+        "heldout_report_sha256": "643c0d5facf9966277a5da9c0053f05d88d8d683b053a4a5fd74630425769f31",
+        "replay_file": "replays/a8ff2cb6d96d43d4/attempt_1.json.gz",
+        "replay_sha256": "4d10ac09e48931f67f9aa1f6af47e638a7fd81cf1f68a61d5632b70303cfb003",
+        "truncation": "full",
+        "bytes": 27887,
+        "prev": "b064ee2c8b2a9545ad028de2dd6de7d08bbc1765e6f2e28f42aa895f60c10d97",
+        "hash": "f065d04b697d1ad89a8c034f252aac65cc5e895e972f02cbea3efbcc2920a1a8"
+      }
+    ],
+    "head": "f065d04b697d1ad89a8c034f252aac65cc5e895e972f02cbea3efbcc2920a1a8",
+    "result_sha256": "b7a296c28dbbba63dc4b0c77f2f7f8a391c8862277fc264beec7da7631e9ea9a"
+  }
+}

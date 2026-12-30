@@ -1,0 +1,241 @@
+{
+  "agent": "agy",
+  "model": "gemini-4-neon-high",
+  "task": "pick_place",
+  "solved": true,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 263.71,
+      "eval_seconds": 4.19,
+      "message": "all seeds passed",
+      "controller_code": "import math\n\n# Actuator bounds (meters)\nX_MIN, X_MAX = -0.85, 0.85\nZ_MIN, Z_MAX = 0.04, 0.60\nCLOSE_MIN, CLOSE_MAX = 0.0, 0.04\n\n# Nominal heights (meters)\nZ_SAFE = 0.25\nZ_CARRY = 0.25\n\n# Module-level episode state\n_initialized = False\n_state = \"APPROACH_ABOVE\"\n_state_t = 0.0\n_last_t = 0.0\n\n_x_cmd = 0.0\n_z_cmd = 0.30\n_vx_cmd = 0.0\n_vz_cmd = 0.0\n_close_cmd = 0.0\n\n_rest_box_z = 0.03\n_grasp_x = 0.0\n_grasp_z = 0.045\n_dx_offset = 0.0\n_place_x = 0.0\n_place_z = 0.045\n\n\ndef reset(seed: int) -> None:\n    \"\"\"Reset module-level state at the start of each episode.\"\"\"\n    global _initialized, _state, _state_t, _last_t\n    global _x_cmd, _z_cmd, _vx_cmd, _vz_cmd, _close_cmd\n    global _rest_box_z, _grasp_x, _grasp_z, _dx_offset, _place_x, _place_z\n\n    _initialized = False\n    _state = \"APPROACH_ABOVE\"\n    _state_t = 0.0\n    _last_t = 0.0\n\n    _x_cmd = 0.0\n    _z_cmd = 0.30\n    _vx_cmd = 0.0\n    _vz_cmd = 0.0\n    _close_cmd = 0.0\n\n    _rest_box_z = 0.03\n    _grasp_x = 0.0\n    _grasp_z = 0.045\n    _dx_offset = 0.0\n    _place_x = 0.0\n    _place_z = 0.045\n\n\ndef _clamp(val: float, lo: float, hi: float) -> float:\n    return lo if val < lo else (hi if val > hi else val)\n\n\ndef _step_axis(\n    pos: float,\n    vel: float,\n    target: float,\n    v_max: float,\n    a_max: float,\n    dt: float,\n) -> tuple[float, float]:\n    \"\"\"Advance a 1D command setpoint smoothly toward target with bounded velocity and acceleration.\"\"\"\n    err = target - pos\n    dist = abs(err)\n    a_dt = a_max * dt\n\n    if dist <= 1e-6 and abs(vel) <= a_dt:\n        return target, 0.0\n\n    # Conservative discrete-time braking speed for pos_next = pos + vel_next * dt\n    v_brake = -a_dt + math.sqrt(a_dt * a_dt + 2.0 * a_max * dist)\n    v_des_mag = min(v_max, v_brake, dist / dt)\n    v_des = math.copysign(v_des_mag, err) if dist > 1e-9 else 0.0\n\n    dv = v_des - vel\n    if abs(dv) <= a_dt:\n        vel_next = v_des\n    else:\n        vel_next = vel + math.copysign(a_dt, dv)\n\n    pos_next = pos + vel_next * dt\n    if (target - pos) * (target - pos_next) <= 0.0 and abs(vel) <= a_dt:\n        return target, 0.0\n\n    return pos_next, vel_next\n\n\ndef _step_linear(val: float, target: float, rate: float, dt: float) -> float:\n    \"\"\"Move a scalar linearly toward target at at most `rate` units per second.\"\"\"\n    step = rate * dt\n    diff = target - val\n    if abs(diff) <= step:\n        return target\n    return val + math.copysign(step, diff)\n\n\ndef _enter(new_state: str, t: float) -> None:\n    global _state, _state_t\n    _state = new_state\n    _state_t = t\n\n\ndef _box_dropped(gx: float, gz: float, box_x: float, box_z: float, gap: float) -> bool:\n    \"\"\"Detect whether the box has slipped out of the gripper.\"\"\"\n    if gap < 0.054:\n        return True\n    if abs(box_x - gx) > 0.04:\n        return True\n    if (gz - box_z) > 0.06:\n        return True\n    return False\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    global _initialized, _state_t, _last_t\n    global _x_cmd, _z_cmd, _vx_cmd, _vz_cmd, _close_cmd\n    global _rest_box_z, _grasp_x, _grasp_z, _dx_offset, _place_x, _place_z\n\n    gx = float(obs[\"gripper\"][0])\n    gz = float(obs[\"gripper\"][1])\n    gvx = float(obs[\"gripper_vel\"][0])\n    gvz = float(obs[\"gripper_vel\"][1])\n    finger_close = float(obs[\"finger_close\"])\n    gap = float(obs[\"gap\"])\n    box_x = float(obs[\"box\"][0])\n    box_z = float(obs[\"box\"][1])\n    box_vx = float(obs[\"box_vel\"][0])\n    box_vz = float(obs[\"box_vel\"][1])\n    pad_x = float(obs[\"pad_x\"])\n    t = float(t)\n\n    box_speed = math.hypot(box_vx, box_vz)\n\n    # Initialize on first step of an episode (or if reset wasn't called)\n    if (not _initialized) or (t < _last_t - 1e-9):\n        reset(0)\n        _initialized = True\n        _last_t = t\n        _state_t = t\n        _x_cmd = _clamp(gx, X_MIN, X_MAX)\n        _z_cmd = _clamp(gz, Z_MIN, Z_MAX)\n        _vx_cmd = 0.0\n        _vz_cmd = 0.0\n        _close_cmd = _clamp(finger_close, CLOSE_MIN, CLOSE_MAX)\n        if box_z < 0.04:\n            _rest_box_z = box_z\n\n    dt = t - _last_t\n    if dt <= 1e-6 or dt > 0.1:\n        dt = 0.02\n    _last_t = t\n\n    if _state == \"APPROACH_ABOVE\":\n        # Open fingers first\n        _close_cmd = _step_linear(_close_cmd, 0.0, 0.12, dt)\n\n        # If low and horizontally away from the box, lift to safe clearance first\n        if gz < 0.22 and abs(gx - box_x) > 0.04:\n            x_goal = _x_cmd\n        else:\n            x_goal = _clamp(box_x, X_MIN, X_MAX)\n\n        _x_cmd, _vx_cmd = _step_axis(_x_cmd, _vx_cmd, x_goal, v_max=0.65, a_max=1.8, dt=dt)\n        _z_cmd, _vz_cmd = _step_axis(_z_cmd, _vz_cmd, Z_SAFE, v_max=0.45, a_max=1.5, dt=dt)\n\n        if box_z < 0.036 and box_speed < 0.02:\n            _rest_box_z = box_z\n\n        if (\n            abs(gx - box_x) < 0.005\n            and abs(gvx) < 0.02\n            and gap > 0.115\n            and gz > box_z + 0.12\n        ):\n            _enter(\"DESCEND\", t)\n\n    elif _state == \"DESCEND\":\n        _close_cmd = _step_linear(_close_cmd, 0.0, 0.12, dt)\n\n        if box_z < 0.036 and box_speed < 0.02:\n            _rest_box_z = box_z\n\n        z_grasp = _clamp(max(0.044, _rest_box_z + 0.015), Z_MIN, Z_MAX)\n        x_goal = _clamp(box_x, X_MIN, X_MAX)\n\n        # Gentle vertical speed near the box\n        v_z_max = 0.30 if gz > 0.11 else 0.12\n        _x_cmd, _vx_cmd = _step_axis(_x_cmd, _vx_cmd, x_goal, v_max=0.25, a_max=1.0, dt=dt)\n        _z_cmd, _vz_cmd = _step_axis(_z_cmd, _vz_cmd, z_grasp, v_max=v_z_max, a_max=1.0, dt=dt)\n\n        if abs(gx - box_x) > 0.025:\n            _enter(\"APPROACH_ABOVE\", t)\n        elif (\n            abs(gz - z_grasp) < 0.004\n            and abs(gvz) < 0.015\n            and abs(gx - box_x) < 0.006\n            and abs(gvx) < 0.015\n        ):\n            _grasp_x = _clamp(box_x, X_MIN, X_MAX)\n            _grasp_z = z_grasp\n            _enter(\"CLOSE\", t)\n\n    elif _state == \"CLOSE\":\n        _x_cmd, _vx_cmd = _step_axis(_x_cmd, _vx_cmd, _grasp_x, v_max=0.10, a_max=0.5, dt=dt)\n        _z_cmd, _vz_cmd = _step_axis(_z_cmd, _vz_cmd, _grasp_z, v_max=0.10, a_max=0.5, dt=dt)\n        _close_cmd = _step_linear(_close_cmd, CLOSE_MAX, 0.08, dt)\n\n        elapsed = t - _state_t\n        if _close_cmd >= CLOSE_MAX - 1e-5 and elapsed >= 0.65:\n            if 0.054 <= gap <= 0.066 and abs(box_x - gx) < 0.025:\n                _enter(\"LIFT\", t)\n            elif elapsed >= 0.85:\n                _enter(\"RECOVER\", t)\n\n    elif _state == \"LIFT\":\n        _close_cmd = CLOSE_MAX\n        _x_cmd, _vx_cmd = _step_axis(_x_cmd, _vx_cmd, _grasp_x, v_max=0.15, a_max=0.5, dt=dt)\n        _z_cmd, _vz_cmd = _step_axis(_z_cmd, _vz_cmd, Z_CARRY, v_max=0.28, a_max=0.7, dt=dt)\n\n        if gz > 0.07 and _box_dropped(gx, gz, box_x, box_z, gap):\n            _enter(\"RECOVER\", t)\n        elif gz >= Z_CARRY - 0.015 and box_z >= 0.18 and abs(gvz) < 0.03:\n            _dx_offset = _clamp(box_x - gx, -0.02, 0.02)\n            _enter(\"CARRY\", t)\n\n    elif _state == \"CARRY\":\n        _close_cmd = CLOSE_MAX\n\n        if _box_dropped(gx, gz, box_x, box_z, gap):\n            _enter(\"RECOVER\", t)\n        else:\n            # Smoothly track any tiny box offset in gripper\n            measured_dx = _clamp(box_x - gx, -0.02, 0.02)\n            _dx_offset = 0.9 * _dx_offset + 0.1 * measured_dx\n\n            x_goal = _clamp(pad_x - _dx_offset, X_MIN, X_MAX)\n            _x_cmd, _vx_cmd = _step_axis(_x_cmd, _vx_cmd, x_goal, v_max=0.40, a_max=0.80, dt=dt)\n            _z_cmd, _vz_cmd = _step_axis(_z_cmd, _vz_cmd, Z_CARRY, v_max=0.25, a_max=0.7, dt=dt)\n\n            if (\n                abs(box_x - pad_x) < 0.005\n                and abs(gx - x_goal) < 0.005\n                and abs(gvx) < 0.015\n                and abs(box_vx) < 0.015\n            ):\n                _place_x = _clamp(pad_x - _clamp(box_x - gx, -0.02, 0.02), X_MIN, X_MAX)\n                _enter(\"LOWER\", t)\n\n    elif _state == \"LOWER\":\n        _close_cmd = CLOSE_MAX\n\n        if box_z > 0.05 and _box_dropped(gx, gz, box_x, box_z, gap):\n            _enter(\"RECOVER\", t)\n        else:\n            # Tiny horizontal correction only while safely above the table\n            if box_z > 0.06:\n                _place_x = _clamp(pad_x - _clamp(box_x - gx, -0.02, 0.02), X_MIN, X_MAX)\n\n            # Smoothly taper descent speed as box nears the table\n            clearance = max(0.0, box_z - _rest_box_z)\n            v_z_max = _clamp(clearance * 4.0, 0.035, 0.25)\n\n            _x_cmd, _vx_cmd = _step_axis(_x_cmd, _vx_cmd, _place_x, v_max=0.12, a_max=0.5, dt=dt)\n            _z_cmd, _vz_cmd = _step_axis(_z_cmd, _vz_cmd, Z_MIN, v_max=v_z_max, a_max=0.7, dt=dt)\n\n            # Stop descending as soon as the box reaches ~1 mm above resting height\n            if box_z <= _rest_box_z + 0.0012 or gz <= Z_MIN + 0.002:\n                _place_x = _clamp(gx, X_MIN, X_MAX)\n                _place_z = _clamp(gz, Z_MIN, Z_MAX)\n                _x_cmd = _place_x\n                _z_cmd = _place_z\n                _vx_cmd = 0.0\n                _vz_cmd = 0.0\n                _enter(\"SETTLE_BEFORE_RELEASE\", t)\n\n    elif _state == \"SETTLE_BEFORE_RELEASE\":\n        _x_cmd = _place_x\n        _z_cmd = _place_z\n        _vx_cmd = 0.0\n        _vz_cmd = 0.0\n        _close_cmd = CLOSE_MAX\n\n        elapsed = t - _state_t\n        if (elapsed >= 0.12 and box_speed < 0.015 and abs(gvx) < 0.015 and abs(gvz) < 0.015) or elapsed >= 0.35:\n            _enter(\"OPEN\", t)\n\n    elif _state == \"OPEN\":\n        _x_cmd = _place_x\n        _z_cmd = _place_z\n        _vx_cmd = 0.0\n        _vz_cmd = 0.0\n        _close_cmd = _step_linear(_close_cmd, 0.0, 0.12, dt)\n\n        if _close_cmd <= 1e-5 and gap > 0.11:\n            _enter(\"HOLD\", t)\n\n    elif _state == \"HOLD\":\n        _x_cmd = _place_x\n        _z_cmd = _place_z\n        _vx_cmd = 0.0\n        _vz_cmd = 0.0\n        _close_cmd = 0.0\n\n        # If box somehow settled outside safe target margin, retry while time remains\n        if (\n            (t - _state_t) > 0.7\n            and box_z < 0.035\n            and box_speed < 0.02\n            and abs(box_x - pad_x) > 0.025\n            and t < 15.0\n        ):\n            _enter(\"RECOVER\", t)\n\n    elif _state == \"RECOVER\":\n        _close_cmd = _step_linear(_close_cmd, 0.0, 0.15, dt)\n\n        # Smoothly brake horizontal motion, and lift once fingers are clear\n        _x_cmd, _vx_cmd = _step_axis(_x_cmd, _vx_cmd, _x_cmd, v_max=0.2, a_max=1.5, dt=dt)\n        if gap > 0.10:\n            _z_cmd, _vz_cmd = _step_axis(_z_cmd, _vz_cmd, Z_SAFE, v_max=0.45, a_max=1.5, dt=dt)\n        else:\n            _z_cmd, _vz_cmd = _step_axis(_z_cmd, _vz_cmd, _z_cmd, v_max=0.2, a_max=1.5, dt=dt)\n\n        if gap > 0.11 and gz > 0.22:\n            if abs(box_x - pad_x) < 0.025 and box_z < 0.035 and box_speed < 0.02:\n                _place_x = _clamp(gx, X_MIN, X_MAX)\n                _place_z = _clamp(gz, Z_MIN, Z_MAX)\n                _enter(\"HOLD\", t)\n            else:\n                _enter(\"APPROACH_ABOVE\", t)\n\n    return [\n        float(_clamp(_x_cmd, X_MIN, X_MAX)),\n        float(_clamp(_z_cmd, Z_MIN, Z_MAX)),\n        float(_clamp(_close_cmd, CLOSE_MIN, CLOSE_MAX)),\n    ]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,343 @@\n+import math\n+\n+# Actuator bounds (meters)\n+X_MIN, X_MAX = -0.85, 0.85\n+Z_MIN, Z_MAX = 0.04, 0.60\n+CLOSE_MIN, CLOSE_MAX = 0.0, 0.04\n+\n+# Nominal heights (meters)\n+Z_SAFE = 0.25\n+Z_CARRY = 0.25\n+\n+# Module-level episode state\n+_initialized = False\n+_state = \"APPROACH_ABOVE\"\n+_state_t = 0.0\n+_last_t = 0.0\n+\n+_x_cmd = 0.0\n+_z_cmd = 0.30\n+_vx_cmd = 0.0\n+_vz_cmd = 0.0\n+_close_cmd = 0.0\n+\n+_rest_box_z = 0.03\n+_grasp_x = 0.0\n+_grasp_z = 0.045\n+_dx_offset = 0.0\n+_place_x = 0.0\n+_place_z = 0.045\n+\n+\n+def reset(seed: int) -> None:\n+    \"\"\"Reset module-level state at the start of each episode.\"\"\"\n+    global _initialized, _state, _state_t, _last_t\n+    global _x_cmd, _z_cmd, _vx_cmd, _vz_cmd, _close_cmd\n+    global _rest_box_z, _grasp_x, _grasp_z, _dx_offset, _place_x, _place_z\n+\n+    _initialized = False\n+    _state = \"APPROACH_ABOVE\"\n+    _state_t = 0.0\n+    _last_t = 0.0\n+\n+    _x_cmd = 0.0\n+    _z_cmd = 0.30\n+    _vx_cmd = 0.0\n+    _vz_cmd = 0.0\n+    _close_cmd = 0.0\n+\n+    _rest_box_z = 0.03\n+    _grasp_x = 0.0\n+    _grasp_z = 0.045\n+    _dx_offset = 0.0\n+    _place_x = 0.0\n+    _place_z = 0.045\n+\n+\n+def _clamp(val: float, lo: float, hi: float) -> float:\n+    return lo if val < lo else (hi if val > hi else val)\n+\n+\n+def _step_axis(\n+    pos: float,\n+    vel: float,\n+    target: float,\n+    v_max: float,\n+    a_max: float,\n+    dt: float,\n+) -> tuple[float, float]:\n+    \"\"\"Advance a 1D command setpoint smoothly toward target with bounded velocity and acceleration.\"\"\"\n+    err = target - pos\n+    dist = abs(err)\n+    a_dt = a_max * dt\n+\n+    if dist <= 1e-6 and abs(vel) <= a_dt:\n+        return target, 0.0\n+\n+    # Conservative discrete-time braking speed for pos_next = pos + vel_next * dt\n+    v_brake = -a_dt + math.sqrt(a_dt * a_dt + 2.0 * a_max * dist)\n+    v_des_mag = min(v_max, v_brake, dist / dt)\n+    v_des = math.copysign(v_des_mag, err) if dist > 1e-9 else 0.0\n+\n+    dv = v_des - vel\n+    if abs(dv) <= a_dt:\n+        vel_next = v_des\n+    else:\n+        vel_next = vel + math.copysign(a_dt, dv)\n+\n+    pos_next = pos + vel_next * dt\n+    if (target - pos) * (target - pos_next) <= 0.0 and abs(vel) <= a_dt:\n+        return target, 0.0\n+\n+    return pos_next, vel_next\n+\n+\n+def _step_linear(val: float, target: float, rate: float, dt: float) -> float:\n+    \"\"\"Move a scalar linearly toward target at at most `rate` units per second.\"\"\"\n+    step = rate * dt\n+    diff = target - val\n+    if abs(diff) <= step:\n+        return target\n+    return val + math.copysign(step, diff)\n+\n+\n+def _enter(new_state: str, t: float) -> None:\n+    global _state, _state_t\n+    _state = new_state\n+    _state_t = t\n+\n+\n+def _box_dropped(gx: float, gz: float, box_x: float, box_z: float, gap: float) -> bool:\n+    \"\"\"Detect whether the box has slipped out of the gripper.\"\"\"\n+    if gap < 0.054:\n+        return True\n+    if abs(box_x - gx) > 0.04:\n+        return True\n+    if (gz - box_z) > 0.06:\n+        return True\n+    return False\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 3\n+    global _initialized, _state_t, _last_t\n+    global _x_cmd, _z_cmd, _vx_cmd, _vz_cmd, _close_cmd\n+    global _rest_box_z, _grasp_x, _grasp_z, _dx_offset, _place_x, _place_z\n+\n+    gx = float(obs[\"gripper\"][0])\n+    gz = float(obs[\"gripper\"][1])\n+    gvx = float(obs[\"gripper_vel\"][0])\n+    gvz = float(obs[\"gripper_vel\"][1])\n+    finger_close = float(obs[\"finger_close\"])\n+    gap = float(obs[\"gap\"])\n+    box_x = float(obs[\"box\"][0])\n+    box_z = float(obs[\"box\"][1])\n+    box_vx = float(obs[\"box_vel\"][0])\n+    box_vz = float(obs[\"box_vel\"][1])\n+    pad_x = float(obs[\"pad_x\"])\n+    t = float(t)\n+\n+    box_speed = math.hypot(box_vx, box_vz)\n+\n+    # Initialize on first step of an episode (or if reset wasn't called)\n+    if (not _initialized) or (t < _last_t - 1e-9):\n+        reset(0)\n+        _initialized = True\n+        _last_t = t\n+        _state_t = t\n+        _x_cmd = _clamp(gx, X_MIN, X_MAX)\n+        _z_cmd = _clamp(gz, Z_MIN, Z_MAX)\n+        _vx_cmd = 0.0\n+        _vz_cmd = 0.0\n+        _close_cmd = _clamp(finger_close, CLOSE_MIN, CLOSE_MAX)\n+        if box_z < 0.04:\n+            _rest_box_z = box_z\n+\n+    dt = t - _last_t\n+    if dt <= 1e-6 or dt > 0.1:\n+        dt = 0.02\n+    _last_t = t\n+\n+    if _state == \"APPROACH_ABOVE\":\n+        # Open fingers first\n+        _close_cmd = _step_linear(_close_cmd, 0.0, 0.12, dt)\n+\n+        # If low and horizontally away from the box, lift to safe clearance first\n+        if gz < 0.22 and abs(gx - box_x) > 0.04:\n+            x_goal = _x_cmd\n+        else:\n+            x_goal = _clamp(box_x, X_MIN, X_MAX)\n+\n+        _x_cmd, _vx_cmd = _step_axis(_x_cmd, _vx_cmd, x_goal, v_max=0.65, a_max=1.8, dt=dt)\n+        _z_cmd, _vz_cmd = _step_axis(_z_cmd, _vz_cmd, Z_SAFE, v_max=0.45, a_max=1.5, dt=dt)\n+\n+        if box_z < 0.036 and box_speed < 0.02:\n+            _rest_box_z = box_z\n+\n+        if (\n+            abs(gx - box_x) < 0.005\n+            and abs(gvx) < 0.02\n+            and gap > 0.115\n+            and gz > box_z + 0.12\n+        ):\n+            _enter(\"DESCEND\", t)\n+\n+    elif _state == \"DESCEND\":\n+        _close_cmd = _step_linear(_close_cmd, 0.0, 0.12, dt)\n+\n+        if box_z < 0.036 and box_speed < 0.02:\n+            _rest_box_z = box_z\n+\n+        z_grasp = _clamp(max(0.044, _rest_box_z + 0.015), Z_MIN, Z_MAX)\n+        x_goal = _clamp(box_x, X_MIN, X_MAX)\n+\n+        # Gentle vertical speed near the box\n+        v_z_max = 0.30 if gz > 0.11 else 0.12\n+        _x_cmd, _vx_cmd = _step_axis(_x_cmd, _vx_cmd, x_goal, v_max=0.25, a_max=1.0, dt=dt)\n+        _z_cmd, _vz_cmd = _step_axis(_z_cmd, _vz_cmd, z_grasp, v_max=v_z_max, a_max=1.0, dt=dt)\n+\n+        if abs(gx - box_x) > 0.025:\n+            _enter(\"APPROACH_ABOVE\", t)\n+        elif (\n+            abs(gz - z_grasp) < 0.004\n+            and abs(gvz) < 0.015\n+            and abs(gx - box_x) < 0.006\n+            and abs(gvx) < 0.015\n+        ):\n+            _grasp_x = _clamp(box_x, X_MIN, X_MAX)\n+            _grasp_z = z_grasp\n+            _enter(\"CLOSE\", t)\n+\n+    elif _state == \"CLOSE\":\n+        _x_cmd, _vx_cmd = _step_axis(_x_cmd, _vx_cmd, _grasp_x, v_max=0.10, a_max=0.5, dt=dt)\n+        _z_cmd, _vz_cmd = _step_axis(_z_cmd, _vz_cmd, _grasp_z, v_max=0.10, a_max=0.5, dt=dt)\n+        _close_cmd = _step_linear(_close_cmd, CLOSE_MAX, 0.08, dt)\n+\n+        elapsed = t - _state_t\n+        if _close_cmd >= CLOSE_MAX - 1e-5 and elapsed >= 0.65:\n+            if 0.054 <= gap <= 0.066 and abs(box_x - gx) < 0.025:\n+                _enter(\"LIFT\", t)\n+            elif elapsed >= 0.85:\n+                _enter(\"RECOVER\", t)\n+\n+    elif _state == \"LIFT\":\n+        _close_cmd = CLOSE_MAX\n+        _x_cmd, _vx_cmd = _step_axis(_x_cmd, _vx_cmd, _grasp_x, v_max=0.15, a_max=0.5, dt=dt)\n+        _z_cmd, _vz_cmd = _step_axis(_z_cmd, _vz_cmd, Z_CARRY, v_max=0.28, a_max=0.7, dt=dt)\n+\n+        if gz > 0.07 and _box_dropped(gx, gz, box_x, box_z, gap):\n+            _enter(\"RECOVER\", t)\n+        elif gz >= Z_CARRY - 0.015 and box_z >= 0.18 and abs(gvz) < 0.03:\n+            _dx_offset = _clamp(box_x - gx, -0.02, 0.02)\n+            _enter(\"CARRY\", t)\n+\n+    elif _state == \"CARRY\":\n+        _close_cmd = CLOSE_MAX\n+\n+        if _box_dropped(gx, gz, box_x, box_z, gap):\n+            _enter(\"RECOVER\", t)\n+        else:\n+            # Smoothly track any tiny box offset in gripper\n+            measured_dx = _clamp(box_x - gx, -0.02, 0.02)\n+            _dx_offset = 0.9 * _dx_offset + 0.1 * measured_dx\n+\n+            x_goal = _clamp(pad_x - _dx_offset, X_MIN, X_MAX)\n+            _x_cmd, _vx_cmd = _step_axis(_x_cmd, _vx_cmd, x_goal, v_max=0.40, a_max=0.80, dt=dt)\n+            _z_cmd, _vz_cmd = _step_axis(_z_cmd, _vz_cmd, Z_CARRY, v_max=0.25, a_max=0.7, dt=dt)\n+\n+            if (\n+                abs(box_x - pad_x) < 0.005\n+                and abs(gx - x_goal) < 0.005\n+                and abs(gvx) < 0.015\n+                and abs(box_vx) < 0.015\n+            ):\n+                _place_x = _clamp(pad_x - _clamp(box_x - gx, -0.02, 0.02), X_MIN, X_MAX)\n+                _enter(\"LOWER\", t)\n+\n+    elif _state == \"LOWER\":\n+        _close_cmd = CLOSE_MAX\n+\n+        if box_z > 0.05 and _box_dropped(gx, gz, box_x, box_z, gap):\n+            _enter(\"RECOVER\", t)\n+        else:\n+            # Tiny horizontal correction only while safely above the table\n+            if box_z > 0.06:\n+                _place_x = _clamp(pad_x - _clamp(box_x - gx, -0.02, 0.02), X_MIN, X_MAX)\n+\n+            # Smoothly taper descent speed as box nears the table\n+            clearance = max(0.0, box_z - _rest_box_z)\n+            v_z_max = _clamp(clearance * 4.0, 0.035, 0.25)\n+\n+            _x_cmd, _vx_cmd = _step_axis(_x_cmd, _vx_cmd, _place_x, v_max=0.12, a_max=0.5, dt=dt)\n+            _z_cmd, _vz_cmd = _step_axis(_z_cmd, _vz_cmd, Z_MIN, v_max=v_z_max, a_max=0.7, dt=dt)\n+\n+            # Stop descending as soon as the box reaches ~1 mm above resting height\n+            if box_z <= _rest_box_z + 0.0012 or gz <= Z_MIN + 0.002:\n+                _place_x = _clamp(gx, X_MIN, X_MAX)\n+                _place_z = _clamp(gz, Z_MIN, Z_MAX)\n+                _x_cmd = _place_x\n+                _z_cmd = _place_z\n+                _vx_cmd = 0.0\n+                _vz_cmd = 0.0\n+                _enter(\"SETTLE_BEFORE_RELEASE\", t)\n+\n+    elif _state == \"SETTLE_BEFORE_RELEASE\":\n+        _x_cmd = _place_x\n+        _z_cmd = _place_z\n+        _vx_cmd = 0.0\n+        _vz_cmd = 0.0\n+        _close_cmd = CLOSE_MAX\n+\n+        elapsed = t - _state_t\n+        if (elapsed >= 0.12 and box_speed < 0.015 and abs(gvx) < 0.015 and abs(gvz) < 0.015) or elapsed >= 0.35:\n+            _enter(\"OPEN\", t)\n+\n+    elif _state == \"OPEN\":\n+        _x_cmd = _place_x\n+        _z_cmd = _place_z\n+        _vx_cmd = 0.0\n+        _vz_cmd = 0.0\n+        _close_cmd = _step_linear(_close_cmd, 0.0, 0.12, dt)\n+\n+        if _close_cmd <= 1e-5 and gap > 0.11:\n+            _enter(\"HOLD\", t)\n+\n+    elif _state == \"HOLD\":\n+        _x_cmd = _place_x\n+        _z_cmd = _place_z\n+        _vx_cmd = 0.0\n+        _vz_cmd = 0.0\n+        _close_cmd = 0.0\n+\n+        # If box somehow settled outside safe target margin, retry while time remains\n+        if (\n+            (t - _state_t) > 0.7\n+            and box_z < 0.035\n+            and box_speed < 0.02\n+            and abs(box_x - pad_x) > 0.025\n+            and t < 15.0\n+        ):\n+            _enter(\"RECOVER\", t)\n+\n+    elif _state == \"RECOVER\":\n+        _close_cmd = _step_linear(_close_cmd, 0.0, 0.15, dt)\n+\n+        # Smoothly brake horizontal motion, and lift once fingers are clear\n+        _x_cmd, _vx_cmd = _step_axis(_x_cmd, _vx_cmd, _x_cmd, v_max=0.2, a_max=1.5, dt=dt)\n+        if gap > 0.10:\n+            _z_cmd, _vz_cmd = _step_axis(_z_cmd, _vz_cmd, Z_SAFE, v_max=0.45, a_max=1.5, dt=dt)\n+        else:\n+            _z_cmd, _vz_cmd = _step_axis(_z_cmd, _vz_cmd, _z_cmd, v_max=0.2, a_max=1.5, dt=dt)\n+\n+        if gap > 0.11 and gz > 0.22:\n+            if abs(box_x - pad_x) < 0.025 and box_z < 0.035 and box_speed < 0.02:\n+                _place_x = _clamp(gx, X_MIN, X_MAX)\n+                _place_z = _clamp(gz, Z_MIN, Z_MAX)\n+                _enter(\"HOLD\", t)\n+            else:\n+                _enter(\"APPROACH_ABOVE\", t)\n+\n+    return [\n+        float(_clamp(_x_cmd, X_MIN, X_MAX)),\n+        float(_clamp(_z_cmd, Z_MIN, Z_MAX)),\n+        float(_clamp(_close_cmd, CLOSE_MIN, CLOSE_MAX)),\n+    ]\n",
+      "input_tokens": 58293,
+      "output_tokens": 35776,
+      "cost_usd": null,
+      "clip": "clips/ca46b72888084945_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1346,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.937535,
+          "geom_friction_scale": 0.836263,
+          "joint_damping_scale": 0.899518,
+          "actuator_gain_scale": 1.01248,
+          "sensor_noise_q_std": 0.000459,
+          "sensor_noise_qd_std": 0.009822,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.043096,
+          "geom_friction_scale": 0.895785,
+          "joint_damping_scale": 0.975524,
+          "actuator_gain_scale": 0.961809,
+          "sensor_noise_q_std": 0.000806,
+          "sensor_noise_qd_std": 0.003737,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.911962,
+          "geom_friction_scale": 0.853332,
+          "joint_damping_scale": 0.802348,
+          "actuator_gain_scale": 0.988149,
+          "sensor_noise_q_std": 0.000198,
+          "sensor_noise_qd_std": 0.008309,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.901094,
+          "geom_friction_scale": 0.859957,
+          "joint_damping_scale": 0.8512,
+          "actuator_gain_scale": 0.977521,
+          "sensor_noise_q_std": 0.000999,
+          "sensor_noise_qd_std": 0.005675,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.090468,
+          "geom_friction_scale": 0.831175,
+          "joint_damping_scale": 1.063216,
+          "actuator_gain_scale": 0.975937,
+          "sensor_noise_q_std": 0.000941,
+          "sensor_noise_qd_std": 0.006157,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.993798,
+          "geom_friction_scale": 1.172563,
+          "joint_damping_scale": 1.176118,
+          "actuator_gain_scale": 1.078979,
+          "sensor_noise_q_std": 0.000987,
+          "sensor_noise_qd_std": 0.005561,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.928459,
+          "geom_friction_scale": 0.962569,
+          "joint_damping_scale": 0.81066,
+          "actuator_gain_scale": 0.958545,
+          "sensor_noise_q_std": 2.8e-05,
+          "sensor_noise_qd_std": 0.004089,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.930043,
+          "geom_friction_scale": 1.096607,
+          "joint_damping_scale": 1.056632,
+          "actuator_gain_scale": 1.081457,
+          "sensor_noise_q_std": 0.00027,
+          "sensor_noise_qd_std": 0.004766,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.979561,
+          "geom_friction_scale": 0.836651,
+          "joint_damping_scale": 1.049605,
+          "actuator_gain_scale": 0.973225,
+          "sensor_noise_q_std": 0.000629,
+          "sensor_noise_qd_std": 0.002404,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.991209,
+          "geom_friction_scale": 0.956681,
+          "joint_damping_scale": 0.938024,
+          "actuator_gain_scale": 1.007744,
+          "sensor_noise_q_std": 0.00088,
+          "sensor_noise_qd_std": 0.004975,
+          "latency_steps": 1
+        }
+      ],
+      "heldout_report": "r20261228/ca46b72888084945_a1/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.4
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 9.14
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 9.38
+        }
+      ],
+      "feedback": "feedback/ca46b72888084945_a1.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 271.44,
+  "started_at": "2026-12-29T00:16:11+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "ca46b72888084945",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 2,
+  "max_attempts": 4,
+  "task_version": 4,
+  "task_hash": "9b001e6b9beea1da752e0867fb3691eceeb2dfe50f1791700d0f26a40604f738",
+  "score": 1.0,
+  "regrades": [],
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "gemini-4-neon-high",
+    "model_source": "configured",
+    "model_configured": "gemini-4-neon-high",
+    "cli_name": "agy",
+    "cli_version": "1.6.4",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "accounts.google.com",
+        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "generativelanguage.googleapis.com",
+        "oauth2.googleapis.com",
+        "www.googleapis.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "6d5a1f3b4debf62af9d5c98833d7aee0ee30205cb151bba6d5a182a77b31bd94",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "86e340b87e3ed22fd6c53371b31bd4250fc425ceb41d07acdaf6a6b7df1f2ee3",
+        "report_sha256": "b04f441be4c851e30bb2406cd3dbbc127cd7df91ea43df8b4f506dfaf00dc93a",
+        "heldout_report_sha256": "159a3432e0712f9aa626c0224da1dca6e7883d774519600d49600d200aef2c5e",
+        "replay_file": "replays/ca46b72888084945/attempt_1.json.gz",
+        "replay_sha256": "addeb3ec1ea26c31c7b074bda6dd92ab26275298c1ed832753c61eb49ceef748",
+        "truncation": "full",
+        "bytes": 148875,
+        "prev": "6d5a1f3b4debf62af9d5c98833d7aee0ee30205cb151bba6d5a182a77b31bd94",
+        "hash": "ef5beb2350120326c94a4345a4986824669013b45ff6d1e70be8016d50cfa5b7"
+      }
+    ],
+    "head": "ef5beb2350120326c94a4345a4986824669013b45ff6d1e70be8016d50cfa5b7",
+    "result_sha256": "41c034ba62c2dc7f43dc51e9a9fc5f0e7a08231271ee093f659136870401693f"
+  }
+}

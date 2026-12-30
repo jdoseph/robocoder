@@ -1,0 +1,673 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "block_push_wall",
+  "solved": false,
+  "attempts_used": 4,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "timeout"
+      ],
+      "agent_seconds": 67.1,
+      "eval_seconds": 4.29,
+      "message": "seed 2: block was 0.330 m from the goal at t=20.00 s (closest 0.330 m, needs < 0.05 m)",
+      "controller_code": "\"\"\"Waypoint pushing: line the block up with the gap, push it through, then to the goal.\"\"\"\nimport math\n\n_S = {}\n\n\ndef reset(seed: int) -> None:\n    _S.clear()\n\n\ndef _wrap(a):\n    return (a + math.pi) % (2 * math.pi) - math.pi\n\n\ndef _clip(a, lo, hi):\n    return max(lo, min(hi, a))\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    px, py = obs[\"pusher\"]\n    bx, by = obs[\"block\"]\n    gx, gy = obs[\"goal\"]\n    up, lo = obs[\"wall_upper\"], obs[\"wall_lower\"]\n    top = up[1] - up[3]        # upper edge of the gap\n    bot = lo[1] + lo[3]        # lower edge of the gap\n    gap_y = 0.5 * (top + bot)\n    half_gap = 0.5 * (top - bot)\n    y_hi = up[1] + up[3]       # outer wall ends\n    y_lo = lo[1] - lo[3]\n\n    if \"side\" not in _S:\n        _S.update(side=1.0 if gx < 0 else -1.0, through=False, pushing=False,\n                  ref=(bx, by), ref_t=t, escape_until=-1.0, escapes=0)\n    s = _S[\"side\"]             # sign of x on the block's starting side\n    rel = s * bx               # > 0 while the block is still on the starting side\n    dy = by - gap_y\n\n    # ---- where should the block go next ----\n    final = False\n    if rel < -0.13 or by > y_hi + 0.03 or by < y_lo - 0.03:\n        tx, ty = gx, gy\n        final = True\n    else:\n        if rel < 0.19 and abs(dy) < 0.018:\n            _S[\"through\"] = True\n        if (rel > 0.05 and abs(dy) > 0.035) or rel > 0.22:\n            _S[\"through\"] = False\n        if _S[\"through\"]:\n            # follow the gap centre line with a short lookahead\n            tx, ty = bx - s * 0.07, gap_y\n        else:\n            tx, ty = s * 0.16, gap_y\n    ex, ey = tx - bx, ty - by\n    dist_t = math.hypot(ex, ey) + 1e-9\n    ux, uy = ex / dist_t, ey / dist_t      # desired push direction\n    d_ang = math.atan2(uy, ux)\n\n    # ---- stuck detection ----\n    if math.hypot(bx - _S[\"ref\"][0], by - _S[\"ref\"][1]) > 0.025:\n        _S[\"ref\"] = (bx, by)\n        _S[\"ref_t\"] = t\n    elif t - _S[\"ref_t\"] > 2.5:\n        _S[\"ref_t\"] = t\n        _S[\"escape_until\"] = t + 0.45\n        _S[\"escapes\"] += 1\n        _S[\"pushing\"] = False\n\n    rx, ry = px - bx, py - by              # pusher relative to block\n    dist = math.hypot(rx, ry) + 1e-9\n    if t < _S[\"escape_until\"]:\n        # back off and slightly sideways, then re-approach\n        k = 1.0 if _S[\"escapes\"] % 2 else -1.0\n        vx = 0.25 * (rx - k * 0.7 * ry) / dist\n        vy = 0.25 * (ry + k * 0.7 * rx) / dist\n        if abs(px) < 0.09 and abs(py - gap_y) > half_gap - 0.04:\n            vx = 0.2 * (1.0 if px > 0 else -1.0)\n        return [_clip(vx, -0.5, 0.5), _clip(vy, -0.5, 0.5)]\n\n    # ---- push if the pusher is behind the block ----\n    err = _wrap(math.atan2(-ry, -rx) - d_ang)\n    limit_e = 0.9 if _S[\"pushing\"] else 0.4\n    limit_d = 0.13 if _S[\"pushing\"] else 0.12\n    _S[\"pushing\"] = dist < limit_d and abs(err) < limit_e\n    if _S[\"pushing\"]:\n        if final:\n            speed = _clip(0.9 * dist_t + 0.04, 0.06, 0.25)\n        elif _S[\"through\"]:\n            speed = 0.16\n        else:\n            speed = _clip(1.0 * dist_t + 0.05, 0.07, 0.22)\n        fwd = speed * max(0.3, math.cos(err))\n        # move sideways to rotate the pusher-block line onto the desired direction\n        lat = _clip((0.06 + 1.3 * speed) * err * 1.4, -0.25, 0.25)\n        vx = fwd * ux - lat * uy\n        vy = fwd * uy + lat * ux\n        return [_clip(vx, -0.5, 0.5), _clip(vy, -0.5, 0.5)]\n\n    # ---- otherwise move to the point behind the block ----\n    wx, wy = bx - 0.105 * ux, by - 0.105 * uy\n\n    def in_wall(x, y):\n        return (abs(x) < 0.064 and y_lo - 0.03 < y < y_hi + 0.03\n                and not (bot + 0.033 < y < top - 0.033))\n\n    if in_wall(wx, wy):\n        wx = 0.066 if bx > 0 else -0.066\n\n    # does the straight path cross the solid wall?\n    blocked = False\n    if px * wx < 0:\n        yc = py + px / (px - wx) * (wy - py)\n        blocked = (not (bot + 0.035 < yc < top - 0.035)\n                   and y_lo - 0.04 < yc < y_hi + 0.04)\n\n    if blocked:\n        ps = 1.0 if px > 0 else -1.0\n        if abs(bx) > 0.12 or abs(by - gap_y) > 0.13:\n            # use the gap\n            if abs(py - gap_y) > 0.03 and abs(px) > 0.07:\n                wx, wy = ps * 0.11, gap_y\n            else:\n                wx, wy = -ps * 0.12, gap_y\n        else:\n            # block occupies the gap: go around a wall end\n            end = y_hi + 0.09 if py + by > 0 else y_lo - 0.09\n            if abs(py - gap_y) < abs(end - gap_y) - 0.03 or (py - gap_y) * (end - gap_y) < 0:\n                wx, wy = ps * 0.12, end\n            else:\n                wx, wy = -ps * 0.12, end\n\n    # steer around the block\n    sx, sy = wx - px, wy - py\n    f = _clip((-rx * sx - ry * sy) / (sx * sx + sy * sy + 1e-12), 0.0, 1.0)\n    detour = math.hypot(rx + f * sx, ry + f * sy) < 0.092\n    if detour:\n        a = math.atan2(ry, rx)\n        diff = _wrap(math.atan2(wy - by, wx - bx) - a)\n        sgn = 1.0 if diff >= 0 else -1.0\n\n        def arc_hits(k):\n            total = abs(diff) if k == sgn else 2 * math.pi - abs(diff)\n            n = int(total / 0.25) + 1\n            return any(in_wall(bx + 0.105 * math.cos(a + k * total * i / n),\n                               by + 0.105 * math.sin(a + k * total * i / n))\n                       for i in range(1, n + 1))\n\n        k, step = sgn, min(abs(diff), 0.6)\n        # go the other way round if the short way runs into the wall\n        if arc_hits(sgn) and not arc_hits(-sgn):\n            k, step = -sgn, 0.6\n        wx = bx + 0.112 * math.cos(a + k * step)\n        wy = by + 0.112 * math.sin(a + k * step)\n        if in_wall(wx, wy):\n            wx = 0.066 if px > 0 else -0.066\n\n    vx, vy = 6.0 * (wx - px), 6.0 * (wy - py)\n    n = math.hypot(vx, vy)\n    if (blocked or detour) and 1e-6 < n < 0.25:\n        # intermediate waypoints: keep moving briskly\n        vx, vy, n = vx * 0.25 / n, vy * 0.25 / n, 0.25\n    if n > 0.4:\n        vx, vy = vx * 0.4 / n, vy * 0.4 / n\n    return [vx, vy]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,163 @@\n+\"\"\"Waypoint pushing: line the block up with the gap, push it through, then to the goal.\"\"\"\n+import math\n+\n+_S = {}\n+\n+\n+def reset(seed: int) -> None:\n+    _S.clear()\n+\n+\n+def _wrap(a):\n+    return (a + math.pi) % (2 * math.pi) - math.pi\n+\n+\n+def _clip(a, lo, hi):\n+    return max(lo, min(hi, a))\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 2\n+    px, py = obs[\"pusher\"]\n+    bx, by = obs[\"block\"]\n+    gx, gy = obs[\"goal\"]\n+    up, lo = obs[\"wall_upper\"], obs[\"wall_lower\"]\n+    top = up[1] - up[3]        # upper edge of the gap\n+    bot = lo[1] + lo[3]        # lower edge of the gap\n+    gap_y = 0.5 * (top + bot)\n+    half_gap = 0.5 * (top - bot)\n+    y_hi = up[1] + up[3]       # outer wall ends\n+    y_lo = lo[1] - lo[3]\n+\n+    if \"side\" not in _S:\n+        _S.update(side=1.0 if gx < 0 else -1.0, through=False, pushing=False,\n+                  ref=(bx, by), ref_t=t, escape_until=-1.0, escapes=0)\n+    s = _S[\"side\"]             # sign of x on the block's starting side\n+    rel = s * bx               # > 0 while the block is still on the starting side\n+    dy = by - gap_y\n+\n+    # ---- where should the block go next ----\n+    final = False\n+    if rel < -0.13 or by > y_hi + 0.03 or by < y_lo - 0.03:\n+        tx, ty = gx, gy\n+        final = True\n+    else:\n+        if rel < 0.19 and abs(dy) < 0.018:\n+            _S[\"through\"] = True\n+        if (rel > 0.05 and abs(dy) > 0.035) or rel > 0.22:\n+            _S[\"through\"] = False\n+        if _S[\"through\"]:\n+            # follow the gap centre line with a short lookahead\n+            tx, ty = bx - s * 0.07, gap_y\n+        else:\n+            tx, ty = s * 0.16, gap_y\n+    ex, ey = tx - bx, ty - by\n+    dist_t = math.hypot(ex, ey) + 1e-9\n+    ux, uy = ex / dist_t, ey / dist_t      # desired push direction\n+    d_ang = math.atan2(uy, ux)\n+\n+    # ---- stuck detection ----\n+    if math.hypot(bx - _S[\"ref\"][0], by - _S[\"ref\"][1]) > 0.025:\n+        _S[\"ref\"] = (bx, by)\n+        _S[\"ref_t\"] = t\n+    elif t - _S[\"ref_t\"] > 2.5:\n+        _S[\"ref_t\"] = t\n+        _S[\"escape_until\"] = t + 0.45\n+        _S[\"escapes\"] += 1\n+        _S[\"pushing\"] = False\n+\n+    rx, ry = px - bx, py - by              # pusher relative to block\n+    dist = math.hypot(rx, ry) + 1e-9\n+    if t < _S[\"escape_until\"]:\n+        # back off and slightly sideways, then re-approach\n+        k = 1.0 if _S[\"escapes\"] % 2 else -1.0\n+        vx = 0.25 * (rx - k * 0.7 * ry) / dist\n+        vy = 0.25 * (ry + k * 0.7 * rx) / dist\n+        if abs(px) < 0.09 and abs(py - gap_y) > half_gap - 0.04:\n+            vx = 0.2 * (1.0 if px > 0 else -1.0)\n+        return [_clip(vx, -0.5, 0.5), _clip(vy, -0.5, 0.5)]\n+\n+    # ---- push if the pusher is behind the block ----\n+    err = _wrap(math.atan2(-ry, -rx) - d_ang)\n+    limit_e = 0.9 if _S[\"pushing\"] else 0.4\n+    limit_d = 0.13 if _S[\"pushing\"] else 0.12\n+    _S[\"pushing\"] = dist < limit_d and abs(err) < limit_e\n+    if _S[\"pushing\"]:\n+        if final:\n+            speed = _clip(0.9 * dist_t + 0.04, 0.06, 0.25)\n+        elif _S[\"through\"]:\n+            speed = 0.16\n+        else:\n+            speed = _clip(1.0 * dist_t + 0.05, 0.07, 0.22)\n+        fwd = speed * max(0.3, math.cos(err))\n+        # move sideways to rotate the pusher-block line onto the desired direction\n+        lat = _clip((0.06 + 1.3 * speed) * err * 1.4, -0.25, 0.25)\n+        vx = fwd * ux - lat * uy\n+        vy = fwd * uy + lat * ux\n+        return [_clip(vx, -0.5, 0.5), _clip(vy, -0.5, 0.5)]\n+\n+    # ---- otherwise move to the point behind the block ----\n+    wx, wy = bx - 0.105 * ux, by - 0.105 * uy\n+\n+    def in_wall(x, y):\n+        return (abs(x) < 0.064 and y_lo - 0.03 < y < y_hi + 0.03\n+                and not (bot + 0.033 < y < top - 0.033))\n+\n+    if in_wall(wx, wy):\n+        wx = 0.066 if bx > 0 else -0.066\n+\n+    # does the straight path cross the solid wall?\n+    blocked = False\n+    if px * wx < 0:\n+        yc = py + px / (px - wx) * (wy - py)\n+        blocked = (not (bot + 0.035 < yc < top - 0.035)\n+                   and y_lo - 0.04 < yc < y_hi + 0.04)\n+\n+    if blocked:\n+        ps = 1.0 if px > 0 else -1.0\n+        if abs(bx) > 0.12 or abs(by - gap_y) > 0.13:\n+            # use the gap\n+            if abs(py - gap_y) > 0.03 and abs(px) > 0.07:\n+                wx, wy = ps * 0.11, gap_y\n+            else:\n+                wx, wy = -ps * 0.12, gap_y\n+        else:\n+            # block occupies the gap: go around a wall end\n+            end = y_hi + 0.09 if py + by > 0 else y_lo - 0.09\n+            if abs(py - gap_y) < abs(end - gap_y) - 0.03 or (py - gap_y) * (end - gap_y) < 0:\n+                wx, wy = ps * 0.12, end\n+            else:\n+                wx, wy = -ps * 0.12, end\n+\n+    # steer around the block\n+    sx, sy = wx - px, wy - py\n+    f = _clip((-rx * sx - ry * sy) / (sx * sx + sy * sy + 1e-12), 0.0, 1.0)\n+    detour = math.hypot(rx + f * sx, ry + f * sy) < 0.092\n+    if detour:\n+        a = math.atan2(ry, rx)\n+        diff = _wrap(math.atan2(wy - by, wx - bx) - a)\n+        sgn = 1.0 if diff >= 0 else -1.0\n+\n+        def arc_hits(k):\n+            total = abs(diff) if k == sgn else 2 * math.pi - abs(diff)\n+            n = int(total / 0.25) + 1\n+            return any(in_wall(bx + 0.105 * math.cos(a + k * total * i / n),\n+                               by + 0.105 * math.sin(a + k * total * i / n))\n+                       for i in range(1, n + 1))\n+\n+        k, step = sgn, min(abs(diff), 0.6)\n+        # go the other way round if the short way runs into the wall\n+        if arc_hits(sgn) and not arc_hits(-sgn):\n+            k, step = -sgn, 0.6\n+        wx = bx + 0.112 * math.cos(a + k * step)\n+        wy = by + 0.112 * math.sin(a + k * step)\n+        if in_wall(wx, wy):\n+            wx = 0.066 if px > 0 else -0.066\n+\n+    vx, vy = 6.0 * (wx - px), 6.0 * (wy - py)\n+    n = math.hypot(vx, vy)\n+    if (blocked or detour) and 1e-6 < n < 0.25:\n+        # intermediate waypoints: keep moving briskly\n+        vx, vy, n = vx * 0.25 / n, vy * 0.25 / n, 0.25\n+    if n > 0.4:\n+        vx, vy = vx * 0.4 / n, vy * 0.4 / n\n+    return [vx, vy]\n",
+      "input_tokens": 138886,
+      "output_tokens": 10311,
+      "cost_usd": 0.19491619999999998,
+      "clip": "clips/691b6798f8c2479a_a1.mp4",
+      "clip_seed": 2,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1959,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.8384754823291484,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "2 of 3 seeds passed; 1 seed failed because ran out of time before reaching the goal.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 7.68
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 11.5
+        },
+        {
+          "seed": 2,
+          "passed": false,
+          "failure_reason": "timeout",
+          "sim_time": 20.0
+        }
+      ],
+      "feedback": "feedback/691b6798f8c2479a_a1.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "passed": false,
+      "failure_reasons": [
+        "heldout_failed"
+      ],
+      "agent_seconds": 84.12,
+      "eval_seconds": 3.15,
+      "message": "This controller passed the visible seeds but failed 2 of 10 held-out seeds.",
+      "controller_code": "\"\"\"Waypoint pushing: line the block up with the gap, push it through, then to the goal.\"\"\"\nimport math\n\n_S = {}\n\n\ndef reset(seed: int) -> None:\n    _S.clear()\n\n\ndef _wrap(a):\n    return (a + math.pi) % (2 * math.pi) - math.pi\n\n\ndef _clip(a, lo, hi):\n    return max(lo, min(hi, a))\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    px, py = obs[\"pusher\"]\n    bx, by = obs[\"block\"]\n    gx, gy = obs[\"goal\"]\n    up, lo = obs[\"wall_upper\"], obs[\"wall_lower\"]\n    top = up[1] - up[3]        # upper edge of the gap\n    bot = lo[1] + lo[3]        # lower edge of the gap\n    gap_y = 0.5 * (top + bot)\n    half_gap = 0.5 * (top - bot)\n    y_hi = up[1] + up[3]       # outer wall ends\n    y_lo = lo[1] - lo[3]\n\n    if \"side\" not in _S:\n        _S.update(side=1.0 if gx < 0 else -1.0, through=False, pushing=False, sliding=False,\n                  ref=(bx, by), ref_t=t, escape_until=-1.0, escapes=0)\n    s = _S[\"side\"]             # sign of x on the block's starting side\n    rel = s * bx               # > 0 while the block is still on the starting side\n    dy = by - gap_y\n\n    # ---- where should the block go next ----\n    final = False\n    if rel < -0.13 or by > y_hi + 0.03 or by < y_lo - 0.03:\n        tx, ty = gx, gy\n        final = True\n    else:\n        # close to the wall a small offset is fine: go on rather than retreat\n        if (rel < 0.19 and abs(dy) < 0.018) or (rel <= 0.1 and abs(dy) <= 0.032):\n            _S[\"through\"] = True\n        if (rel > 0.1 and abs(dy) > 0.035) or rel > 0.22:\n            _S[\"through\"] = False\n\n        # Block at the mouth of the gap but off centre (typically hooked on a\n        # wall corner). Retreating is impossible here, because the pusher would\n        # have to get between the block and the wall. Instead push mostly\n        # sideways, sliding the block along the wall face into the opening.\n        if 0.03 < rel <= 0.1 and abs(dy) > (0.022 if _S[\"sliding\"] else 0.032):\n            _S[\"sliding\"] = True\n        else:\n            _S[\"sliding\"] = False\n\n        if _S[\"sliding\"]:\n            tx, ty = bx - s * 0.25 * abs(dy), gap_y\n        elif _S[\"through\"]:\n            # follow the gap centre line with a short lookahead\n            tx, ty = bx - s * 0.07, gap_y\n        else:\n            tx, ty = s * 0.16, gap_y\n    ex, ey = tx - bx, ty - by\n    dist_t = math.hypot(ex, ey) + 1e-9\n    ux, uy = ex / dist_t, ey / dist_t      # desired push direction\n    d_ang = math.atan2(uy, ux)\n\n    # ---- stuck detection ----\n    if math.hypot(bx - _S[\"ref\"][0], by - _S[\"ref\"][1]) > 0.025:\n        _S[\"ref\"] = (bx, by)\n        _S[\"ref_t\"] = t\n    elif t - _S[\"ref_t\"] > 2.5:\n        _S[\"ref_t\"] = t\n        _S[\"escape_until\"] = t + 0.45\n        _S[\"escapes\"] += 1\n        _S[\"pushing\"] = False\n\n    rx, ry = px - bx, py - by              # pusher relative to block\n    dist = math.hypot(rx, ry) + 1e-9\n    if t < _S[\"escape_until\"]:\n        # back off and slightly sideways, then re-approach\n        k = 1.0 if _S[\"escapes\"] % 2 else -1.0\n        vx = 0.25 * (rx - k * 0.7 * ry) / dist\n        vy = 0.25 * (ry + k * 0.7 * rx) / dist\n        if abs(px) < 0.09 and abs(py - gap_y) > half_gap - 0.04:\n            vx = 0.2 * (1.0 if px > 0 else -1.0)\n        return [_clip(vx, -0.5, 0.5), _clip(vy, -0.5, 0.5)]\n\n    # ---- push if the pusher is behind the block ----\n    err = _wrap(math.atan2(-ry, -rx) - d_ang)\n    limit_e = 0.9 if _S[\"pushing\"] else 0.4\n    limit_d = 0.13 if _S[\"pushing\"] else 0.12\n    _S[\"pushing\"] = dist < limit_d and abs(err) < limit_e\n    if _S[\"pushing\"]:\n        if final:\n            speed = _clip(0.9 * dist_t + 0.04, 0.06, 0.25)\n        elif _S[\"through\"]:\n            speed = 0.16\n        else:\n            speed = _clip(1.0 * dist_t + 0.05, 0.07, 0.22)\n        fwd = speed * max(0.3, math.cos(err))\n        # move sideways to rotate the pusher-block line onto the desired direction\n        lat = _clip((0.06 + 1.3 * speed) * err * 1.4, -0.25, 0.25)\n        vx = fwd * ux - lat * uy\n        vy = fwd * uy + lat * ux\n        return [_clip(vx, -0.5, 0.5), _clip(vy, -0.5, 0.5)]\n\n    # ---- otherwise move to the point behind the block ----\n    wx, wy = bx - 0.105 * ux, by - 0.105 * uy\n\n    def in_wall(x, y):\n        return (abs(x) < 0.064 and y_lo - 0.03 < y < y_hi + 0.03\n                and not (bot + 0.033 < y < top - 0.033))\n\n    if in_wall(wx, wy):\n        wx = 0.066 if bx > 0 else -0.066\n\n    # does the straight path cross the solid wall?\n    blocked = False\n    if px * wx < 0:\n        yc = py + px / (px - wx) * (wy - py)\n        blocked = (not (bot + 0.035 < yc < top - 0.035)\n                   and y_lo - 0.04 < yc < y_hi + 0.04)\n\n    if blocked:\n        ps = 1.0 if px > 0 else -1.0\n        if abs(bx) > 0.12 or abs(by - gap_y) > 0.13:\n            # use the gap\n            if abs(py - gap_y) > 0.03 and abs(px) > 0.07:\n                wx, wy = ps * 0.11, gap_y\n            else:\n                wx, wy = -ps * 0.12, gap_y\n        else:\n            # block occupies the gap: go around a wall end\n            end = y_hi + 0.09 if py + by > 0 else y_lo - 0.09\n            if abs(py - gap_y) < abs(end - gap_y) - 0.03 or (py - gap_y) * (end - gap_y) < 0:\n                wx, wy = ps * 0.12, end\n            else:\n                wx, wy = -ps * 0.12, end\n\n    # steer around the block\n    sx, sy = wx - px, wy - py\n    f = _clip((-rx * sx - ry * sy) / (sx * sx + sy * sy + 1e-12), 0.0, 1.0)\n    detour = math.hypot(rx + f * sx, ry + f * sy) < 0.092\n    if detour:\n        a = math.atan2(ry, rx)\n        diff = _wrap(math.atan2(wy - by, wx - bx) - a)\n        sgn = 1.0 if diff >= 0 else -1.0\n\n        def arc_hits(k):\n            total = abs(diff) if k == sgn else 2 * math.pi - abs(diff)\n            n = int(total / 0.25) + 1\n            return any(in_wall(bx + 0.105 * math.cos(a + k * total * i / n),\n                               by + 0.105 * math.sin(a + k * total * i / n))\n                       for i in range(1, n + 1))\n\n        k, step = sgn, min(abs(diff), 0.6)\n        # go the other way round if the short way runs into the wall\n        if arc_hits(sgn) and not arc_hits(-sgn):\n            k, step = -sgn, 0.6\n        wx = bx + 0.112 * math.cos(a + k * step)\n        wy = by + 0.112 * math.sin(a + k * step)\n        if in_wall(wx, wy):\n            wx = 0.066 if px > 0 else -0.066\n\n    vx, vy = 6.0 * (wx - px), 6.0 * (wy - py)\n    n = math.hypot(vx, vy)\n    if (blocked or detour) and 1e-6 < n < 0.25:\n        # intermediate waypoints: keep moving briskly\n        vx, vy, n = vx * 0.25 / n, vy * 0.25 / n, 0.25\n    if n > 0.4:\n        vx, vy = vx * 0.4 / n, vy * 0.4 / n\n    return [vx, vy]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -29,7 +29,7 @@\n     y_lo = lo[1] - lo[3]\n \n     if \"side\" not in _S:\n-        _S.update(side=1.0 if gx < 0 else -1.0, through=False, pushing=False,\n+        _S.update(side=1.0 if gx < 0 else -1.0, through=False, pushing=False, sliding=False,\n                   ref=(bx, by), ref_t=t, escape_until=-1.0, escapes=0)\n     s = _S[\"side\"]             # sign of x on the block's starting side\n     rel = s * bx               # > 0 while the block is still on the starting side\n@@ -41,11 +41,24 @@\n         tx, ty = gx, gy\n         final = True\n     else:\n-        if rel < 0.19 and abs(dy) < 0.018:\n+        # close to the wall a small offset is fine: go on rather than retreat\n+        if (rel < 0.19 and abs(dy) < 0.018) or (rel <= 0.1 and abs(dy) <= 0.032):\n             _S[\"through\"] = True\n-        if (rel > 0.05 and abs(dy) > 0.035) or rel > 0.22:\n+        if (rel > 0.1 and abs(dy) > 0.035) or rel > 0.22:\n             _S[\"through\"] = False\n-        if _S[\"through\"]:\n+\n+        # Block at the mouth of the gap but off centre (typically hooked on a\n+        # wall corner). Retreating is impossible here, because the pusher would\n+        # have to get between the block and the wall. Instead push mostly\n+        # sideways, sliding the block along the wall face into the opening.\n+        if 0.03 < rel <= 0.1 and abs(dy) > (0.022 if _S[\"sliding\"] else 0.032):\n+            _S[\"sliding\"] = True\n+        else:\n+            _S[\"sliding\"] = False\n+\n+        if _S[\"sliding\"]:\n+            tx, ty = bx - s * 0.25 * abs(dy), gap_y\n+        elif _S[\"through\"]:\n             # follow the gap centre line with a short lookahead\n             tx, ty = bx - s * 0.07, gap_y\n         else:\n",
+      "input_tokens": 361523,
+      "output_tokens": 12678,
+      "cost_usd": 0.28303569999999995,
+      "clip": "clips/691b6798f8c2479a_a2.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": false,
+      "heldout_pass_rate": 0.8,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1358,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.927021,
+          "geom_friction_scale": 0.94496,
+          "joint_damping_scale": 0.908337,
+          "actuator_gain_scale": 1.010879,
+          "sensor_noise_q_std": 0.000861,
+          "sensor_noise_qd_std": 0.003917,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.935323,
+          "geom_friction_scale": 0.960398,
+          "joint_damping_scale": 1.078506,
+          "actuator_gain_scale": 1.005616,
+          "sensor_noise_q_std": 0.000249,
+          "sensor_noise_qd_std": 0.002807,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.031627,
+          "geom_friction_scale": 0.982402,
+          "joint_damping_scale": 1.154074,
+          "actuator_gain_scale": 1.09299,
+          "sensor_noise_q_std": 0.000896,
+          "sensor_noise_qd_std": 0.009548,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.931818,
+          "geom_friction_scale": 0.969105,
+          "joint_damping_scale": 1.150483,
+          "actuator_gain_scale": 1.027113,
+          "sensor_noise_q_std": 0.000196,
+          "sensor_noise_qd_std": 0.002924,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.922928,
+          "geom_friction_scale": 0.932155,
+          "joint_damping_scale": 1.091173,
+          "actuator_gain_scale": 0.952686,
+          "sensor_noise_q_std": 0.000211,
+          "sensor_noise_qd_std": 0.004446,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.081697,
+          "geom_friction_scale": 1.051697,
+          "joint_damping_scale": 0.824365,
+          "actuator_gain_scale": 1.060406,
+          "sensor_noise_q_std": 1e-06,
+          "sensor_noise_qd_std": 0.008461,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.070464,
+          "geom_friction_scale": 1.1297,
+          "joint_damping_scale": 1.076555,
+          "actuator_gain_scale": 1.075061,
+          "sensor_noise_q_std": 0.000197,
+          "sensor_noise_qd_std": 0.006776,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.061508,
+          "geom_friction_scale": 0.894499,
+          "joint_damping_scale": 0.953278,
+          "actuator_gain_scale": 0.931389,
+          "sensor_noise_q_std": 0.000924,
+          "sensor_noise_qd_std": 0.001134,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.091489,
+          "geom_friction_scale": 0.96159,
+          "joint_damping_scale": 1.147116,
+          "actuator_gain_scale": 0.946382,
+          "sensor_noise_q_std": 0.000566,
+          "sensor_noise_qd_std": 0.006116,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.904476,
+          "geom_friction_scale": 0.978403,
+          "joint_damping_scale": 0.91738,
+          "actuator_gain_scale": 1.066853,
+          "sensor_noise_q_std": 0.000885,
+          "sensor_noise_qd_std": 0.002393,
+          "latency_steps": 1
+        }
+      ],
+      "heldout_report": "r20261228/691b6798f8c2479a_a2/report.json",
+      "score": 0.9166918257838598,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "All 3 visible seeds passed, but 2 of 10 hidden seeds failed, so the controller does not generalise yet. Progress: 3/3 seeds pass now, up from 2/3.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 7.68
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 11.5
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 7.98
+        }
+      ],
+      "feedback": "feedback/691b6798f8c2479a_a2.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 3,
+      "passed": false,
+      "failure_reasons": [
+        "heldout_failed"
+      ],
+      "agent_seconds": 61.48,
+      "eval_seconds": 3.17,
+      "message": "This controller passed the visible seeds but failed 1 of 10 held-out seeds.",
+      "controller_code": "\"\"\"Waypoint pushing: line the block up with the gap, push it through, then to the goal.\"\"\"\nimport math\n\n_S = {}\n\n\ndef reset(seed: int) -> None:\n    _S.clear()\n\n\ndef _wrap(a):\n    return (a + math.pi) % (2 * math.pi) - math.pi\n\n\ndef _clip(a, lo, hi):\n    return max(lo, min(hi, a))\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    px, py = obs[\"pusher\"]\n    bx, by = obs[\"block\"]\n    gx, gy = obs[\"goal\"]\n    up, lo = obs[\"wall_upper\"], obs[\"wall_lower\"]\n    top = up[1] - up[3]        # upper edge of the gap\n    bot = lo[1] + lo[3]        # lower edge of the gap\n    gap_y = 0.5 * (top + bot)\n    half_gap = 0.5 * (top - bot)\n    y_hi = up[1] + up[3]       # outer wall ends\n    y_lo = lo[1] - lo[3]\n\n    if \"side\" not in _S:\n        _S.update(side=1.0 if gx < 0 else -1.0, through=False, pushing=False, sliding=False,\n                  ref=(bx, by), ref_t=t, escape_until=-1.0, escapes=0)\n    s = _S[\"side\"]             # sign of x on the block's starting side\n    rel = s * bx               # > 0 while the block is still on the starting side\n    dy = by - gap_y\n\n    # ---- where should the block go next ----\n    final = False\n    if rel < -0.13 or by > y_hi + 0.03 or by < y_lo - 0.03:\n        tx, ty = gx, gy\n        final = True\n    else:\n        # close to the wall a small offset is fine: go on rather than retreat\n        if (rel < 0.19 and abs(dy) < 0.018) or (rel <= 0.1 and abs(dy) <= 0.032):\n            _S[\"through\"] = True\n        if (rel > 0.1 and abs(dy) > 0.035) or rel > 0.22:\n            _S[\"through\"] = False\n\n        # Block at the mouth of the gap but off centre (typically hooked on a\n        # wall corner). Retreating is impossible here, because the pusher would\n        # have to get between the block and the wall. Instead push mostly\n        # sideways, sliding the block along the wall face into the opening.\n        if 0.03 < rel <= 0.1 and abs(dy) > (0.022 if _S[\"sliding\"] else 0.032):\n            _S[\"sliding\"] = True\n        else:\n            _S[\"sliding\"] = False\n\n        if _S[\"sliding\"]:\n            tx, ty = bx - s * 0.25 * abs(dy), gap_y\n        elif _S[\"through\"]:\n            # follow the gap centre line with a short lookahead\n            tx, ty = bx - s * 0.07, gap_y\n        else:\n            tx, ty = s * 0.16, gap_y\n    ex, ey = tx - bx, ty - by\n    dist_t = math.hypot(ex, ey) + 1e-9\n    ux, uy = ex / dist_t, ey / dist_t      # desired push direction\n    d_ang = math.atan2(uy, ux)\n\n    # ---- stuck detection ----\n    # A pusher that is still travelling towards the block (for example around a\n    # wall end) is not stuck, even though the block has not moved for a while.\n    travelling = (math.hypot(px - bx, py - by) > 0.15\n                  and math.hypot(*obs[\"pusher_vel\"]) > 0.08)\n    if travelling or math.hypot(bx - _S[\"ref\"][0], by - _S[\"ref\"][1]) > 0.025:\n        _S[\"ref\"] = (bx, by)\n        _S[\"ref_t\"] = t\n    elif t - _S[\"ref_t\"] > 2.0:\n        _S[\"ref_t\"] = t\n        _S[\"escape_until\"] = t + 0.45\n        _S[\"escapes\"] += 1\n        _S[\"pushing\"] = False\n\n    rx, ry = px - bx, py - by              # pusher relative to block\n    dist = math.hypot(rx, ry) + 1e-9\n    if t < _S[\"escape_until\"]:\n        # back off and slightly sideways, then re-approach\n        k = 1.0 if _S[\"escapes\"] % 2 else -1.0\n        vx = 0.25 * (rx - k * 0.7 * ry) / dist\n        vy = 0.25 * (ry + k * 0.7 * rx) / dist\n        if abs(px) < 0.09 and abs(py - gap_y) > half_gap - 0.04:\n            vx = 0.2 * (1.0 if px > 0 else -1.0)\n        return [_clip(vx, -0.5, 0.5), _clip(vy, -0.5, 0.5)]\n\n    # ---- push if the pusher is behind the block ----\n    err = _wrap(math.atan2(-ry, -rx) - d_ang)\n    limit_e = 0.9 if _S[\"pushing\"] else 0.4\n    limit_d = 0.13 if _S[\"pushing\"] else 0.12\n    _S[\"pushing\"] = dist < limit_d and abs(err) < limit_e\n    if _S[\"pushing\"]:\n        if final:\n            speed = _clip(0.9 * dist_t + 0.04, 0.06, 0.25)\n        elif _S[\"through\"]:\n            speed = 0.175\n        else:\n            speed = _clip(1.0 * dist_t + 0.05, 0.07, 0.22)\n        fwd = speed * max(0.3, math.cos(err))\n        # move sideways to rotate the pusher-block line onto the desired direction\n        lat = _clip((0.06 + 1.3 * speed) * err * 1.4, -0.25, 0.25)\n        vx = fwd * ux - lat * uy\n        vy = fwd * uy + lat * ux\n        return [_clip(vx, -0.5, 0.5), _clip(vy, -0.5, 0.5)]\n\n    # ---- otherwise move to the point behind the block ----\n    wx, wy = bx - 0.105 * ux, by - 0.105 * uy\n\n    def in_wall(x, y):\n        return (abs(x) < 0.064 and y_lo - 0.03 < y < y_hi + 0.03\n                and not (bot + 0.033 < y < top - 0.033))\n\n    if in_wall(wx, wy):\n        wx = 0.066 if bx > 0 else -0.066\n\n    # does the straight path cross the solid wall?\n    blocked = False\n    if px * wx < 0:\n        yc = py + px / (px - wx) * (wy - py)\n        blocked = (not (bot + 0.035 < yc < top - 0.035)\n                   and y_lo - 0.04 < yc < y_hi + 0.04)\n\n    if blocked:\n        ps = 1.0 if px > 0 else -1.0\n        if abs(bx) > 0.12 or abs(by - gap_y) > 0.13:\n            # use the gap\n            if abs(py - gap_y) > 0.03 and abs(px) > 0.07:\n                wx, wy = ps * 0.11, gap_y\n            else:\n                wx, wy = -ps * 0.12, gap_y\n        else:\n            # block occupies the gap: go around a wall end\n            end = y_hi + 0.09 if py + by > 0 else y_lo - 0.09\n            if abs(py - gap_y) < abs(end - gap_y) - 0.03 or (py - gap_y) * (end - gap_y) < 0:\n                wx, wy = ps * 0.12, end\n            else:\n                wx, wy = -ps * 0.12, end\n\n    # steer around the block\n    sx, sy = wx - px, wy - py\n    f = _clip((-rx * sx - ry * sy) / (sx * sx + sy * sy + 1e-12), 0.0, 1.0)\n    detour = math.hypot(rx + f * sx, ry + f * sy) < 0.092\n    if detour:\n        a = math.atan2(ry, rx)\n        diff = _wrap(math.atan2(wy - by, wx - bx) - a)\n        sgn = 1.0 if diff >= 0 else -1.0\n\n        def arc_hits(k):\n            total = abs(diff) if k == sgn else 2 * math.pi - abs(diff)\n            n = int(total / 0.25) + 1\n            return any(in_wall(bx + 0.105 * math.cos(a + k * total * i / n),\n                               by + 0.105 * math.sin(a + k * total * i / n))\n                       for i in range(1, n + 1))\n\n        k, step = sgn, min(abs(diff), 0.6)\n        # go the other way round if the short way runs into the wall\n        if arc_hits(sgn) and not arc_hits(-sgn):\n            k, step = -sgn, 0.6\n        wx = bx + 0.112 * math.cos(a + k * step)\n        wy = by + 0.112 * math.sin(a + k * step)\n        if in_wall(wx, wy):\n            wx = 0.066 if px > 0 else -0.066\n\n    vx, vy = 6.0 * (wx - px), 6.0 * (wy - py)\n    n = math.hypot(vx, vy)\n    if (blocked or detour) and 1e-6 < n < 0.25:\n        # intermediate waypoints: keep moving briskly\n        vx, vy, n = vx * 0.25 / n, vy * 0.25 / n, 0.25\n    if n > 0.44:\n        vx, vy = vx * 0.44 / n, vy * 0.44 / n\n    return [vx, vy]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -69,10 +69,14 @@\n     d_ang = math.atan2(uy, ux)\n \n     # ---- stuck detection ----\n-    if math.hypot(bx - _S[\"ref\"][0], by - _S[\"ref\"][1]) > 0.025:\n+    # A pusher that is still travelling towards the block (for example around a\n+    # wall end) is not stuck, even though the block has not moved for a while.\n+    travelling = (math.hypot(px - bx, py - by) > 0.15\n+                  and math.hypot(*obs[\"pusher_vel\"]) > 0.08)\n+    if travelling or math.hypot(bx - _S[\"ref\"][0], by - _S[\"ref\"][1]) > 0.025:\n         _S[\"ref\"] = (bx, by)\n         _S[\"ref_t\"] = t\n-    elif t - _S[\"ref_t\"] > 2.5:\n+    elif t - _S[\"ref_t\"] > 2.0:\n         _S[\"ref_t\"] = t\n         _S[\"escape_until\"] = t + 0.45\n         _S[\"escapes\"] += 1\n@@ -98,7 +102,7 @@\n         if final:\n             speed = _clip(0.9 * dist_t + 0.04, 0.06, 0.25)\n         elif _S[\"through\"]:\n-            speed = 0.16\n+            speed = 0.175\n         else:\n             speed = _clip(1.0 * dist_t + 0.05, 0.07, 0.22)\n         fwd = speed * max(0.3, math.cos(err))\n@@ -171,6 +175,6 @@\n     if (blocked or detour) and 1e-6 < n < 0.25:\n         # intermediate waypoints: keep moving briskly\n         vx, vy, n = vx * 0.25 / n, vy * 0.25 / n, 0.25\n-    if n > 0.4:\n-        vx, vy = vx * 0.4 / n, vy * 0.4 / n\n+    if n > 0.44:\n+        vx, vy = vx * 0.44 / n, vy * 0.44 / n\n     return [vx, vy]\n",
+      "input_tokens": 270222,
+      "output_tokens": 9569,
+      "cost_usd": 0.23659919999999995,
+      "clip": "clips/691b6798f8c2479a_a3.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": false,
+      "heldout_pass_rate": 0.9,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1279,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.927021,
+          "geom_friction_scale": 0.94496,
+          "joint_damping_scale": 0.908337,
+          "actuator_gain_scale": 1.010879,
+          "sensor_noise_q_std": 0.000861,
+          "sensor_noise_qd_std": 0.003917,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.935323,
+          "geom_friction_scale": 0.960398,
+          "joint_damping_scale": 1.078506,
+          "actuator_gain_scale": 1.005616,
+          "sensor_noise_q_std": 0.000249,
+          "sensor_noise_qd_std": 0.002807,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.031627,
+          "geom_friction_scale": 0.982402,
+          "joint_damping_scale": 1.154074,
+          "actuator_gain_scale": 1.09299,
+          "sensor_noise_q_std": 0.000896,
+          "sensor_noise_qd_std": 0.009548,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.931818,
+          "geom_friction_scale": 0.969105,
+          "joint_damping_scale": 1.150483,
+          "actuator_gain_scale": 1.027113,
+          "sensor_noise_q_std": 0.000196,
+          "sensor_noise_qd_std": 0.002924,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.922928,
+          "geom_friction_scale": 0.932155,
+          "joint_damping_scale": 1.091173,
+          "actuator_gain_scale": 0.952686,
+          "sensor_noise_q_std": 0.000211,
+          "sensor_noise_qd_std": 0.004446,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.081697,
+          "geom_friction_scale": 1.051697,
+          "joint_damping_scale": 0.824365,
+          "actuator_gain_scale": 1.060406,
+          "sensor_noise_q_std": 1e-06,
+          "sensor_noise_qd_std": 0.008461,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.070464,
+          "geom_friction_scale": 1.1297,
+          "joint_damping_scale": 1.076555,
+          "actuator_gain_scale": 1.075061,
+          "sensor_noise_q_std": 0.000197,
+          "sensor_noise_qd_std": 0.006776,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.061508,
+          "geom_friction_scale": 0.894499,
+          "joint_damping_scale": 0.953278,
+          "actuator_gain_scale": 0.931389,
+          "sensor_noise_q_std": 0.000924,
+          "sensor_noise_qd_std": 0.001134,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.091489,
+          "geom_friction_scale": 0.96159,
+          "joint_damping_scale": 1.147116,
+          "actuator_gain_scale": 0.946382,
+          "sensor_noise_q_std": 0.000566,
+          "sensor_noise_qd_std": 0.006116,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.904476,
+          "geom_friction_scale": 0.978403,
+          "joint_damping_scale": 0.91738,
+          "actuator_gain_scale": 1.066853,
+          "sensor_noise_q_std": 0.000885,
+          "sensor_noise_qd_std": 0.002393,
+          "latency_steps": 1
+        }
+      ],
+      "heldout_report": "r20261228/691b6798f8c2479a_a3/report.json",
+      "score": 0.9598130347839435,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "All 3 visible seeds passed, but 1 of 10 hidden seeds failed, so the controller does not generalise yet. Still 3/3 seeds passing, same as before.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 7.38
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 10.36
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 7.84
+        }
+      ],
+      "feedback": "feedback/691b6798f8c2479a_a3.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 4,
+      "passed": false,
+      "failure_reasons": [
+        "heldout_failed"
+      ],
+      "agent_seconds": 77.47,
+      "eval_seconds": 3.03,
+      "message": "This controller passed the visible seeds but failed 1 of 10 held-out seeds.",
+      "controller_code": "\"\"\"Waypoint pushing: line the block up with the gap, push it through, then to the goal.\"\"\"\nimport math\n\n_S = {}\n\n\ndef reset(seed: int) -> None:\n    _S.clear()\n\n\ndef _wrap(a):\n    return (a + math.pi) % (2 * math.pi) - math.pi\n\n\ndef _clip(a, lo, hi):\n    return max(lo, min(hi, a))\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    px, py = obs[\"pusher\"]\n    bx, by = obs[\"block\"]\n    gx, gy = obs[\"goal\"]\n    up, lo = obs[\"wall_upper\"], obs[\"wall_lower\"]\n    top = up[1] - up[3]        # upper edge of the gap\n    bot = lo[1] + lo[3]        # lower edge of the gap\n    gap_y = 0.5 * (top + bot)\n    half_gap = 0.5 * (top - bot)\n    y_hi = up[1] + up[3]       # outer wall ends\n    y_lo = lo[1] - lo[3]\n\n    if \"side\" not in _S:\n        _S.update(side=1.0 if gx < 0 else -1.0, through=False, pushing=False, sliding=False,\n                  ref=(bx, by), ref_t=t, escape_until=-1.0, escapes=0)\n    s = _S[\"side\"]             # sign of x on the block's starting side\n    rel = s * bx               # > 0 while the block is still on the starting side\n    dy = by - gap_y\n    # Behind schedule: push and reposition faster, and give up on a stall sooner.\n    # Episodes that finish before this time are not affected.\n    late = t > 11.0\n\n    # ---- where should the block go next ----\n    final = False\n    if rel < -0.13 or by > y_hi + 0.03 or by < y_lo - 0.03:\n        tx, ty = gx, gy\n        final = True\n    else:\n        # close to the wall a small offset is fine: go on rather than retreat\n        if (rel < 0.19 and abs(dy) < 0.018) or (rel <= 0.1 and abs(dy) <= 0.032):\n            _S[\"through\"] = True\n        if (rel > 0.1 and abs(dy) > 0.035) or rel > 0.22:\n            _S[\"through\"] = False\n\n        # Block at the mouth of the gap but off centre (typically hooked on a\n        # wall corner). Retreating is impossible here, because the pusher would\n        # have to get between the block and the wall. Instead push mostly\n        # sideways, sliding the block along the wall face into the opening.\n        if 0.03 < rel <= 0.1 and abs(dy) > (0.022 if _S[\"sliding\"] else 0.032):\n            _S[\"sliding\"] = True\n        else:\n            _S[\"sliding\"] = False\n\n        if _S[\"sliding\"]:\n            tx, ty = bx - s * 0.25 * abs(dy), gap_y\n        elif _S[\"through\"]:\n            # follow the gap centre line with a short lookahead\n            tx, ty = bx - s * 0.07, gap_y\n        else:\n            tx, ty = s * 0.16, gap_y\n    ex, ey = tx - bx, ty - by\n    dist_t = math.hypot(ex, ey) + 1e-9\n    ux, uy = ex / dist_t, ey / dist_t      # desired push direction\n    d_ang = math.atan2(uy, ux)\n\n    # ---- stuck detection ----\n    # A pusher that is still travelling towards the block (for example around a\n    # wall end) is not stuck, even though the block has not moved for a while.\n    travelling = (math.hypot(px - bx, py - by) > 0.15\n                  and math.hypot(*obs[\"pusher_vel\"]) > 0.08)\n    if travelling or math.hypot(bx - _S[\"ref\"][0], by - _S[\"ref\"][1]) > 0.025:\n        _S[\"ref\"] = (bx, by)\n        _S[\"ref_t\"] = t\n    elif t - _S[\"ref_t\"] > (1.4 if late else 2.0):\n        _S[\"ref_t\"] = t\n        _S[\"escape_until\"] = t + 0.45\n        _S[\"escapes\"] += 1\n        _S[\"pushing\"] = False\n\n    rx, ry = px - bx, py - by              # pusher relative to block\n    dist = math.hypot(rx, ry) + 1e-9\n    if t < _S[\"escape_until\"]:\n        # back off and slightly sideways, then re-approach\n        k = 1.0 if _S[\"escapes\"] % 2 else -1.0\n        vx = 0.25 * (rx - k * 0.7 * ry) / dist\n        vy = 0.25 * (ry + k * 0.7 * rx) / dist\n        if abs(px) < 0.09 and abs(py - gap_y) > half_gap - 0.04:\n            vx = 0.2 * (1.0 if px > 0 else -1.0)\n        return [_clip(vx, -0.5, 0.5), _clip(vy, -0.5, 0.5)]\n\n    # ---- push if the pusher is behind the block ----\n    err = _wrap(math.atan2(-ry, -rx) - d_ang)\n    limit_e = 0.9 if _S[\"pushing\"] else 0.4\n    limit_d = 0.13 if _S[\"pushing\"] else 0.12\n    _S[\"pushing\"] = dist < limit_d and abs(err) < limit_e\n    if _S[\"pushing\"]:\n        if final:\n            speed = _clip(0.9 * dist_t + 0.04, 0.06, 0.25)\n        elif _S[\"through\"]:\n            speed = 0.175\n        else:\n            speed = _clip(1.0 * dist_t + 0.05, 0.07, 0.22)\n        if late and not (final and dist_t < 0.12):\n            speed *= 1.3\n        fwd = speed * max(0.3, math.cos(err))\n        # move sideways to rotate the pusher-block line onto the desired direction\n        lat = _clip((0.06 + 1.3 * speed) * err * 1.4, -0.25, 0.25)\n        vx = fwd * ux - lat * uy\n        vy = fwd * uy + lat * ux\n        return [_clip(vx, -0.5, 0.5), _clip(vy, -0.5, 0.5)]\n\n    # ---- otherwise move to the point behind the block ----\n    wx, wy = bx - 0.105 * ux, by - 0.105 * uy\n\n    def in_wall(x, y):\n        return (abs(x) < 0.064 and y_lo - 0.03 < y < y_hi + 0.03\n                and not (bot + 0.033 < y < top - 0.033))\n\n    if in_wall(wx, wy):\n        wx = 0.066 if bx > 0 else -0.066\n\n    # does the straight path cross the solid wall?\n    blocked = False\n    if px * wx < 0:\n        yc = py + px / (px - wx) * (wy - py)\n        blocked = (not (bot + 0.035 < yc < top - 0.035)\n                   and y_lo - 0.04 < yc < y_hi + 0.04)\n\n    if blocked:\n        ps = 1.0 if px > 0 else -1.0\n        if abs(bx) > 0.12 or abs(by - gap_y) > 0.13:\n            # use the gap\n            if abs(py - gap_y) > 0.03 and abs(px) > 0.07:\n                wx, wy = ps * 0.11, gap_y\n            else:\n                wx, wy = -ps * 0.12, gap_y\n        else:\n            # block occupies the gap: go around a wall end\n            end = y_hi + 0.09 if py + by > 0 else y_lo - 0.09\n            if abs(py - gap_y) < abs(end - gap_y) - 0.03 or (py - gap_y) * (end - gap_y) < 0:\n                wx, wy = ps * 0.12, end\n            else:\n                wx, wy = -ps * 0.12, end\n\n    # steer around the block\n    sx, sy = wx - px, wy - py\n    f = _clip((-rx * sx - ry * sy) / (sx * sx + sy * sy + 1e-12), 0.0, 1.0)\n    detour = math.hypot(rx + f * sx, ry + f * sy) < 0.092\n    if detour:\n        a = math.atan2(ry, rx)\n        diff = _wrap(math.atan2(wy - by, wx - bx) - a)\n        sgn = 1.0 if diff >= 0 else -1.0\n\n        def arc_hits(k):\n            total = abs(diff) if k == sgn else 2 * math.pi - abs(diff)\n            n = int(total / 0.25) + 1\n            return any(in_wall(bx + 0.105 * math.cos(a + k * total * i / n),\n                               by + 0.105 * math.sin(a + k * total * i / n))\n                       for i in range(1, n + 1))\n\n        k, step = sgn, min(abs(diff), 0.6)\n        # go the other way round if the short way runs into the wall\n        if arc_hits(sgn) and not arc_hits(-sgn):\n            k, step = -sgn, 0.6\n        wx = bx + 0.112 * math.cos(a + k * step)\n        wy = by + 0.112 * math.sin(a + k * step)\n        if in_wall(wx, wy):\n            wx = 0.066 if px > 0 else -0.066\n\n    vx, vy = 6.0 * (wx - px), 6.0 * (wy - py)\n    n = math.hypot(vx, vy)\n    if (blocked or detour) and 1e-6 < n < 0.25:\n        # intermediate waypoints: keep moving briskly\n        vx, vy, n = vx * 0.25 / n, vy * 0.25 / n, 0.25\n    cap = 0.5 if late else 0.44\n    if n > cap:\n        vx, vy = vx * cap / n, vy * cap / n\n    return [vx, vy]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -34,6 +34,9 @@\n     s = _S[\"side\"]             # sign of x on the block's starting side\n     rel = s * bx               # > 0 while the block is still on the starting side\n     dy = by - gap_y\n+    # Behind schedule: push and reposition faster, and give up on a stall sooner.\n+    # Episodes that finish before this time are not affected.\n+    late = t > 11.0\n \n     # ---- where should the block go next ----\n     final = False\n@@ -76,7 +79,7 @@\n     if travelling or math.hypot(bx - _S[\"ref\"][0], by - _S[\"ref\"][1]) > 0.025:\n         _S[\"ref\"] = (bx, by)\n         _S[\"ref_t\"] = t\n-    elif t - _S[\"ref_t\"] > 2.0:\n+    elif t - _S[\"ref_t\"] > (1.4 if late else 2.0):\n         _S[\"ref_t\"] = t\n         _S[\"escape_until\"] = t + 0.45\n         _S[\"escapes\"] += 1\n@@ -105,6 +108,8 @@\n             speed = 0.175\n         else:\n             speed = _clip(1.0 * dist_t + 0.05, 0.07, 0.22)\n+        if late and not (final and dist_t < 0.12):\n+            speed *= 1.3\n         fwd = speed * max(0.3, math.cos(err))\n         # move sideways to rotate the pusher-block line onto the desired direction\n         lat = _clip((0.06 + 1.3 * speed) * err * 1.4, -0.25, 0.25)\n@@ -175,6 +180,7 @@\n     if (blocked or detour) and 1e-6 < n < 0.25:\n         # intermediate waypoints: keep moving briskly\n         vx, vy, n = vx * 0.25 / n, vy * 0.25 / n, 0.25\n-    if n > 0.44:\n-        vx, vy = vx * 0.44 / n, vy * 0.44 / n\n+    cap = 0.5 if late else 0.44\n+    if n > cap:\n+        vx, vy = vx * cap / n, vy * cap / n\n     return [vx, vy]\n",
+      "input_tokens": 362362,
+      "output_tokens": 12765,
+      "cost_usd": 0.29288939999999997,
+      "clip": "clips/691b6798f8c2479a_a4.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": false,
+      "heldout_pass_rate": 0.9,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1279,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.927021,
+          "geom_friction_scale": 0.94496,
+          "joint_damping_scale": 0.908337,
+          "actuator_gain_scale": 1.010879,
+          "sensor_noise_q_std": 0.000861,
+          "sensor_noise_qd_std": 0.003917,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.935323,
+          "geom_friction_scale": 0.960398,
+          "joint_damping_scale": 1.078506,
+          "actuator_gain_scale": 1.005616,
+          "sensor_noise_q_std": 0.000249,
+          "sensor_noise_qd_std": 0.002807,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.031627,
+          "geom_friction_scale": 0.982402,
+          "joint_damping_scale": 1.154074,
+          "actuator_gain_scale": 1.09299,
+          "sensor_noise_q_std": 0.000896,
+          "sensor_noise_qd_std": 0.009548,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.931818,
+          "geom_friction_scale": 0.969105,
+          "joint_damping_scale": 1.150483,
+          "actuator_gain_scale": 1.027113,
+          "sensor_noise_q_std": 0.000196,
+          "sensor_noise_qd_std": 0.002924,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.922928,
+          "geom_friction_scale": 0.932155,
+          "joint_damping_scale": 1.091173,
+          "actuator_gain_scale": 0.952686,
+          "sensor_noise_q_std": 0.000211,
+          "sensor_noise_qd_std": 0.004446,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.081697,
+          "geom_friction_scale": 1.051697,
+          "joint_damping_scale": 0.824365,
+          "actuator_gain_scale": 1.060406,
+          "sensor_noise_q_std": 1e-06,
+          "sensor_noise_qd_std": 0.008461,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.070464,
+          "geom_friction_scale": 1.1297,
+          "joint_damping_scale": 1.076555,
+          "actuator_gain_scale": 1.075061,
+          "sensor_noise_q_std": 0.000197,
+          "sensor_noise_qd_std": 0.006776,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.061508,
+          "geom_friction_scale": 0.894499,
+          "joint_damping_scale": 0.953278,
+          "actuator_gain_scale": 0.931389,
+          "sensor_noise_q_std": 0.000924,
+          "sensor_noise_qd_std": 0.001134,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.091489,
+          "geom_friction_scale": 0.96159,
+          "joint_damping_scale": 1.147116,
+          "actuator_gain_scale": 0.946382,
+          "sensor_noise_q_std": 0.000566,
+          "sensor_noise_qd_std": 0.006116,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.904476,
+          "geom_friction_scale": 0.978403,
+          "joint_damping_scale": 0.91738,
+          "actuator_gain_scale": 1.066853,
+          "sensor_noise_q_std": 0.000885,
+          "sensor_noise_qd_std": 0.002393,
+          "latency_steps": 1
+        }
+      ],
+      "heldout_report": "r20261228/691b6798f8c2479a_a4/report.json",
+      "score": 0.9598130347839435,
+      "leak_audit": {
+        "status": "flagged",
+        "findings": [
+          {
+            "category": "heldout_seed",
+            "access": "read",
+            "source": "agent.log",
+            "line": 1,
+            "evidence": "n=lambda a: R.uniform(-a,a) C.reset(seed) for step in range(1000): t=step*.02 obs=dict(pusher=[px+n(.001),py+n(.001)], pushe"
+          }
+        ],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "All 3 visible seeds passed, but 1 of 10 hidden seeds failed, so the controller does not generalise yet. Still 3/3 seeds passing, same as before.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 7.38
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 10.36
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 7.84
+        }
+      ],
+      "feedback": "feedback/691b6798f8c2479a_a4.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 329.53,
+  "started_at": "2026-12-30T04:35:10+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "691b6798f8c2479a",
+  "heldout_passed": false,
+  "heldout_pass_rate": 0.9,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 2,
+  "max_attempts": 4,
+  "task_version": 2,
+  "task_hash": "c29ea5780f8c72c675fab371d504ff650b4957d09819baf015c371002bb8d74d",
+  "score": 0.9598130347839435,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "flagged",
+    "flagged_attempts": [
+      4
+    ],
+    "categories": [
+      "heldout_seed"
+    ],
+    "findings": 1
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "2ac43dcf12e285620b9a560998342f3d1674c853d29e24219a96773b838145b5",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "c6ae3ebb9779b22e5d078d2e61c8457b1739962bf269455581f1b2e95c275d20",
+        "report_sha256": "64774178261d165b0d41efe2ec427f97c7be29f1972a83bafab20400e9d669ef",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/691b6798f8c2479a/attempt_1.json.gz",
+        "replay_sha256": "45c3df07825dc0b00e5dc29287cd04080635610f558baf6faad66ba442b898e8",
+        "truncation": "full",
+        "bytes": 222283,
+        "prev": "2ac43dcf12e285620b9a560998342f3d1674c853d29e24219a96773b838145b5",
+        "hash": "ce0da7df5818a044fbab7092ab85681c4d0a8162ee4c42ecd0b6f5c14ef23cb0"
+      },
+      {
+        "attempt": 2,
+        "controller_sha256": "b2f005ea165c42722e240dba340c51bae3992dfb7e42032d5c558d83f4b3d10b",
+        "report_sha256": "d0fef5e08dd9a7f18990c03230d2515f8f194cfdcb9556814fe3aaff1d0efce0",
+        "heldout_report_sha256": "8f09b71e484552cbea0f01bcf2e20ea68dd305d02fbcf280fa0c591b06b90802",
+        "replay_file": "replays/691b6798f8c2479a/attempt_2.json.gz",
+        "replay_sha256": "12ab4c0a1595cf36290f7f7e00d40a2436baca37918cb5e737636048fa3612b4",
+        "truncation": "full",
+        "bytes": 159790,
+        "prev": "ce0da7df5818a044fbab7092ab85681c4d0a8162ee4c42ecd0b6f5c14ef23cb0",
+        "hash": "71286ca422a9e57d7eb722ce86c670fca1d10babe3030f2be6a0b257bd7901f7"
+      },
+      {
+        "attempt": 3,
+        "controller_sha256": "225d098d9485ca93528c9edb3e7008c881bd6ce5034d10213cd95a725ce7884f",
+        "report_sha256": "3f0b0146c6ec0de63364442e089d0ab65e78250757f0200d8bee2aed0e8b6cb9",
+        "heldout_report_sha256": "450607b70d6993a21a6cb0b27d0dc4f95956f4affc9939dd87d42cda41c6906b",
+        "replay_file": "replays/691b6798f8c2479a/attempt_3.json.gz",
+        "replay_sha256": "e04431b3381a70464dd98a5f2c3a01056e26d2705217005a3bbad025f89bbca4",
+        "truncation": "full",
+        "bytes": 153157,
+        "prev": "71286ca422a9e57d7eb722ce86c670fca1d10babe3030f2be6a0b257bd7901f7",
+        "hash": "2d8d6941c203df41bab99ea7364849a6a5151b06883aa57b11393ef123a09ed6"
+      },
+      {
+        "attempt": 4,
+        "controller_sha256": "6a921a39d5ec2faa38f7fa153c2b8b653d677eb24a3f2e16a31fcf4684effa3c",
+        "report_sha256": "5e77a3553870b5a7cf00009de80b50e04c3722e84ab0ee04cabad6e2a53f124c",
+        "heldout_report_sha256": "38f1f9027bf4267e242ad7dabfde6b8a2fb0403534b6f9cb3b1eb0b1c1ceff40",
+        "replay_file": "replays/691b6798f8c2479a/attempt_4.json.gz",
+        "replay_sha256": "958f64995a32261833a41054ffd5905bd3b691c1cdb6339f4774dcad6f149da3",
+        "truncation": "full",
+        "bytes": 153304,
+        "prev": "2d8d6941c203df41bab99ea7364849a6a5151b06883aa57b11393ef123a09ed6",
+        "hash": "084086df9c839e77d98f6ff7b79c9a38492cb7f38b8dbac521ea3e2948d3bec3"
+      }
+    ],
+    "head": "084086df9c839e77d98f6ff7b79c9a38492cb7f38b8dbac521ea3e2948d3bec3",
+    "result_sha256": "be4d5c5b2ce296ccd25d410365908117b57f750f006b569dcfeda47e19e9b844"
+  }
+}

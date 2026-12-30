@@ -1,0 +1,681 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "so101_stack_three",
+  "solved": false,
+  "attempts_used": 4,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "heldout_failed"
+      ],
+      "agent_seconds": 145.41,
+      "eval_seconds": 18.14,
+      "message": "This controller passed the visible seeds but failed 4 of 10 held-out seeds.",
+      "controller_code": "import math\nimport numpy as np\n\n\ndef _quat(w, x, y, z):\n    n = math.sqrt(w * w + x * x + y * y + z * z)\n    w, x, y, z = w / n, x / n, y / n, z / n\n    return np.array([\n        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],\n        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],\n        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])\n\n\n# SO-101 kinematic chain (MJCF body offsets), all joints about local z\n_CHAIN = [(np.array(p), _quat(*q)) for p, q in [\n    ((0.0388353, 0.0, 0.0624), (0, 0, 1, 0)),\n    ((-0.0303992, -0.0182778, -0.0542), (0.5, -0.5, -0.5, -0.5)),\n    ((-0.11257, -0.028, 0.0), (0.707107, 0, 0, 0.707107)),\n    ((-0.1349, 0.0052, 0.0), (0.707107, 0, 0, -0.707107)),\n    ((0.0, -0.0611, 0.0181), (0.0172091, -0.0172091, 0.706897, 0.706897))]]\n_SITE = np.array([-0.0079, -0.000218121, -0.0981274])\n_LO = np.array([-1.91986, -1.74533, -1.69, -1.65806, -2.74385])\n_HI = np.array([1.91986, 1.74533, 1.69, 1.65806, 2.84121])\n\n\ndef fk(q):\n    p = np.zeros(3)\n    R = np.eye(3)\n    for (t, Rb), a in zip(_CHAIN, q):\n        p = p + R @ t\n        c, s = math.cos(a), math.sin(a)\n        R = R @ Rb @ np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])\n    return p + R @ _SITE, R\n\n\ndef ik(target, pitch, yaw, seed, iters=12):\n    \"\"\"Put the fixed-jaw tip at target; approach axis tilted `pitch` outward\n    from straight down; jaw closing axis (gripper x) along heading `yaw`.\"\"\"\n    q = np.array(seed, dtype=float)\n    rx, ry = target[0] - 0.0388, target[1]\n    n = math.hypot(rx, ry)\n    rx, ry = rx / n, ry / n\n    d = np.array([math.sin(pitch) * rx, math.sin(pitch) * ry, -math.cos(pitch)])\n    x = np.array([math.cos(yaw), math.sin(yaw), 0.0])\n    x = x - d * (x @ d)\n    x /= np.linalg.norm(x)\n\n    def res(q):\n        p, R = fk(q)\n        return np.concatenate([target - p, 0.05 * (d + R[:, 2]), 0.025 * (x - R[:, 0])])\n\n    for _ in range(iters):\n        r = res(q)\n        if np.linalg.norm(r) < 2e-4:\n            break\n        J = np.zeros((9, 5))\n        for i in range(5):\n            dq = q.copy()\n            dq[i] += 1e-5\n            J[:, i] = (res(dq) - r) / 1e-5\n        step = np.linalg.solve(J.T @ J + 1e-5 * np.eye(5), -J.T @ r)\n        m = np.max(np.abs(step))\n        if m > 0.25:\n            step *= 0.25 / m\n        q = np.clip(q + step, _LO, _HI)\n    return q, res(q)\n\n\n_MID = 0.5 * (_LO + _HI)\n_HALF = 0.5 * (_HI - _LO)\n_AXIS_X = 0.0388\n_OPEN = 38.0\n_DT = 0.02\n\nS = {}\n\n\ndef reset(seed: int) -> None:\n    S.clear()\n\n\ndef _wrap(a, period=2 * math.pi):\n    return (a + period / 2) % period - period / 2\n\n\ndef _cyl(p):\n    return math.hypot(p[0] - _AXIS_X, p[1]), math.atan2(p[1], p[0] - _AXIS_X)\n\n\ndef _cube_yaw(q):\n    w, x, y, z = q\n    return math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))\n\n\ndef _move(sp, goal, step):\n    \"\"\"Advance the setpoint towards goal along a cylindrical path.\"\"\"\n    r0, a0 = _cyl(sp)\n    r1, a1 = _cyl(goal)\n    dr, da, dz = r1 - r0, _wrap(a1 - a0), goal[2] - sp[2]\n    dist = math.sqrt(dr * dr + (0.5 * (r0 + r1) * da) ** 2 + dz * dz)\n    if dist <= step:\n        return np.array(goal, dtype=float), True\n    f = step / dist\n    r, a = r0 + f * dr, a0 + f * da\n    return np.array([_AXIS_X + r * math.cos(a), r * math.sin(a), sp[2] + f * dz]), False\n\n\ndef _stacked(obs, top, bottom):\n    d = np.array(obs[top]) - np.array(obs[bottom])\n    return math.hypot(d[0], d[1]) < 0.012 and abs(d[2] - 0.025) < 0.004\n\n\ndef _next_task(obs):\n    if not _stacked(obs, \"cube_b\", \"cube_c\"):\n        return (\"cube_b\", \"cube_c\")\n    if not _stacked(obs, \"cube_a\", \"cube_b\"):\n        return (\"cube_a\", \"cube_b\")\n    return None\n\n\ndef _go(stage):\n    S[\"stage\"] = stage\n    S[\"n\"] = 0\n    S[\"arrived\"] = 0\n\n\ndef _start_pick(obs, task):\n    cube = task[0]\n    S[\"task\"] = task\n    az = _cyl(obs[cube])[1]\n    cy = _cube_yaw(obs[cube + \"_quat\"])\n    S[\"grasp_yaw\"] = az + _wrap(cy - az, math.pi / 2)\n    _go(\"hover\")\n\n\ndef _grasp_tip(obs):\n    \"\"\"Tip position that puts the cube just beside the fixed jaw's inner face.\"\"\"\n    cube = np.array(obs[S[\"task\"][0]], dtype=float)\n    x = np.array([math.cos(S[\"grasp_yaw\"]), math.sin(S[\"grasp_yaw\"]), 0.0])\n    return cube - 0.0150 * x + np.array([0.0, 0.0, -0.004])\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q_meas = np.array(obs[\"q\"], dtype=float)\n    ee = np.array(obs[\"ee\"], dtype=float)\n\n    if not S:\n        _start_pick(obs, (\"cube_b\", \"cube_c\"))\n        _go(\"start\")\n        S[\"grip\"] = _OPEN\n        S[\"bias\"] = np.zeros(3)\n        S[\"cmd\"] = q_meas[:5].copy()\n        goal = _grasp_tip(obs)\n        goal[2] = 0.07\n        az = _cyl(goal)[1]\n        sol = np.array([-az, -0.3, 0.3, 1.4, 0.0])\n        for _ in range(4):\n            sol, _r = ik(goal, 0.0, S[\"grasp_yaw\"], sol, 30)\n        S[\"sol\"] = sol\n        S[\"sp\"] = goal\n        S[\"goal\"] = goal\n        S[\"yaw\"] = S[\"grasp_yaw\"]\n\n    S[\"n\"] += 1\n    stage, n = S[\"stage\"], S[\"n\"]\n    cube_name, sup_name = S[\"task\"]\n    cube = np.array(obs[cube_name], dtype=float)\n    sup = np.array(obs[sup_name], dtype=float)\n    contacts = obs[cube_name + \"_contacts\"]\n    touch_sup = obs[\"cube_ab_contact\" if cube_name == \"cube_a\" else \"cube_bc_contact\"]\n\n    if stage == \"start\":\n        cmd_goal = (S[\"sol\"] - _MID) / _HALF * 100.0\n        if np.max(np.abs(cmd_goal - q_meas[:5])) < 4.0 or n > 100:\n            S[\"sp\"] = ee.copy()\n            _go(\"hover\")\n        return _output(cmd_goal, q_meas)\n\n    goal = S[\"goal\"]\n    speed = 0.08\n    yaw_goal = S[\"yaw\"]\n    moving = True\n\n    if stage == \"hover\":\n        goal = _grasp_tip(obs)\n        goal[2] = 0.055\n        yaw_goal = S[\"grasp_yaw\"]\n        S[\"grip\"] = _OPEN\n        speed = 0.18\n    elif stage == \"descend\":\n        if not any(contacts):\n            goal = _grasp_tip(obs)\n        yaw_goal = S[\"grasp_yaw\"]\n        speed = 0.06\n    elif stage == \"close\":\n        S[\"grip\"] = max(0.0, S[\"grip\"] - 1.5)\n        moving = False\n    elif stage == \"lift\":\n        speed = 0.09\n    elif stage in (\"carry\", \"align\", \"lower\"):\n        yaw_goal = S[\"place_yaw\"]\n        z = sup[2] + 0.025 + (0.0005 if stage == \"lower\" else 0.020)\n        S[\"offset\"] += 0.3 * (ee - cube - S[\"offset\"])\n        goal = np.array([sup[0], sup[1], z]) + S[\"offset\"]\n        speed = {\"carry\": 0.16, \"align\": 0.05, \"lower\": 0.03}[stage]\n    elif stage == \"open\":\n        S[\"grip\"] = min(_OPEN, S[\"grip\"] + 1.2)\n        moving = False\n    elif stage == \"slide\":\n        speed = 0.02\n\n    reached = True\n    if moving:\n        S[\"sp\"], reached = _move(S[\"sp\"], goal, speed * _DT)\n        dy = _wrap(yaw_goal - S[\"yaw\"])\n        S[\"yaw\"] += max(-0.04, min(0.04, dy))\n        reached = reached and abs(dy) < 0.05\n    S[\"arrived\"] = S[\"arrived\"] + 1 if reached else 0\n\n    # integral correction of sag / model error using the measured tip\n    if stage not in (\"open\", \"close\") and not (stage == \"lower\" and touch_sup):\n        gain = 0.06 if reached else 0.015\n        S[\"bias\"] = np.clip(S[\"bias\"] + gain * (S[\"sp\"] - ee), -0.035, 0.035)\n\n    err = np.linalg.norm(goal - ee)\n    arrived = S[\"arrived\"]\n\n    if stage == \"hover\":\n        S[\"goal\"] = goal\n        if (arrived > 5 and err < 0.004) or arrived > 50:\n            _go(\"descend\")\n    elif stage == \"descend\":\n        S[\"goal\"] = goal\n        if (arrived > 6 and err < 0.0035) or arrived > 45:\n            _go(\"close\")\n    elif stage == \"close\":\n        if n > 40:\n            _go(\"lift\")\n            top = 0.090 if cube_name == \"cube_a\" else 0.072\n            S[\"goal\"] = np.array([S[\"sp\"][0], S[\"sp\"][1], top])\n    elif stage == \"lift\":\n        if arrived > 15:\n            if cube[2] > 0.045 and contacts[0] > 0 and contacts[1] > 0:\n                _go(\"carry\")\n                S[\"offset\"] = ee - cube\n                sy = _cube_yaw(obs[sup_name + \"_quat\"])\n                cy = _cube_yaw(obs[cube_name + \"_quat\"])\n                S[\"place_yaw\"] = S[\"yaw\"] + _wrap(sy - cy, math.pi / 2)\n            else:\n                _start_pick(obs, S[\"task\"])\n    elif stage in (\"carry\", \"align\", \"lower\"):\n        dropped = not contacts[0] and not contacts[1] and np.linalg.norm(cube - ee) > 0.035\n        if dropped:\n            _start_pick(obs, _next_task(obs) or S[\"task\"])\n            S[\"sp\"] = ee + np.array([0.0, 0.0, 0.02])\n        elif stage == \"carry\":\n            if arrived > 3 or n > 150:\n                _go(\"align\")\n                S[\"good\"] = 0\n        elif stage == \"align\":\n            xy = math.hypot(cube[0] - sup[0], cube[1] - sup[1])\n            S[\"good\"] = S[\"good\"] + 1 if xy < 0.003 else 0\n            if S[\"good\"] > 8 or n > 90:\n                S[\"touch\"] = 0\n                _go(\"lower\")\n        else:\n            S[\"touch\"] = S[\"touch\"] + 1 if touch_sup else 0\n            resting = touch_sup and cube[2] - sup[2] < 0.0265\n            if (resting and S[\"touch\"] > 4) or S[\"touch\"] > 15 or arrived > 60:\n                _go(\"open\")\n    elif stage == \"open\":\n        if n > 40:\n            # move the fixed jaw away from the cube before lifting\n            _go(\"slide\")\n            x = np.array([math.cos(S[\"yaw\"]), math.sin(S[\"yaw\"]), 0.0])\n            S[\"goal\"] = S[\"sp\"] - 0.005 * x + np.array([0.0, 0.0, 0.002])\n    elif stage == \"slide\":\n        if arrived > 5:\n            _go(\"retreat\")\n            S[\"goal\"] = np.array([S[\"sp\"][0], S[\"sp\"][1], sup[2] + 0.078])\n    elif stage == \"retreat\":\n        if (arrived > 3 and ee[2] > sup[2] + 0.065) or arrived > 30:\n            task = _next_task(obs)\n            if task is None:\n                _go(\"done\")\n            else:\n                _start_pick(obs, task)\n    elif stage == \"done\":\n        if n > 100:\n            task = _next_task(obs)\n            if task is not None:\n                _start_pick(obs, task)\n\n    S[\"sol\"], _r = ik(S[\"sp\"] + S[\"bias\"], 0.0, S[\"yaw\"], S[\"sol\"], 6)\n    return _output((S[\"sol\"] - _MID) / _HALF * 100.0, q_meas)\n\n\ndef _output(cmd_goal, q_meas):\n    cmd = S[\"cmd\"] + np.clip(cmd_goal - S[\"cmd\"], -2.5, 2.5)\n    cmd = np.clip(cmd, q_meas[:5] - 12.0, q_meas[:5] + 12.0)\n    cmd = np.clip(cmd, -100.0, 100.0)\n    S[\"cmd\"] = cmd\n    grip = min(100.0, max(0.0, S[\"grip\"], q_meas[5] - 12.0))\n    return [float(v) for v in cmd] + [float(grip)]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,304 @@\n+import math\n+import numpy as np\n+\n+\n+def _quat(w, x, y, z):\n+    n = math.sqrt(w * w + x * x + y * y + z * z)\n+    w, x, y, z = w / n, x / n, y / n, z / n\n+    return np.array([\n+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],\n+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],\n+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])\n+\n+\n+# SO-101 kinematic chain (MJCF body offsets), all joints about local z\n+_CHAIN = [(np.array(p), _quat(*q)) for p, q in [\n+    ((0.0388353, 0.0, 0.0624), (0, 0, 1, 0)),\n+    ((-0.0303992, -0.0182778, -0.0542), (0.5, -0.5, -0.5, -0.5)),\n+    ((-0.11257, -0.028, 0.0), (0.707107, 0, 0, 0.707107)),\n+    ((-0.1349, 0.0052, 0.0), (0.707107, 0, 0, -0.707107)),\n+    ((0.0, -0.0611, 0.0181), (0.0172091, -0.0172091, 0.706897, 0.706897))]]\n+_SITE = np.array([-0.0079, -0.000218121, -0.0981274])\n+_LO = np.array([-1.91986, -1.74533, -1.69, -1.65806, -2.74385])\n+_HI = np.array([1.91986, 1.74533, 1.69, 1.65806, 2.84121])\n+\n+\n+def fk(q):\n+    p = np.zeros(3)\n+    R = np.eye(3)\n+    for (t, Rb), a in zip(_CHAIN, q):\n+        p = p + R @ t\n+        c, s = math.cos(a), math.sin(a)\n+        R = R @ Rb @ np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])\n+    return p + R @ _SITE, R\n+\n+\n+def ik(target, pitch, yaw, seed, iters=12):\n+    \"\"\"Put the fixed-jaw tip at target; approach axis tilted `pitch` outward\n+    from straight down; jaw closing axis (gripper x) along heading `yaw`.\"\"\"\n+    q = np.array(seed, dtype=float)\n+    rx, ry = target[0] - 0.0388, target[1]\n+    n = math.hypot(rx, ry)\n+    rx, ry = rx / n, ry / n\n+    d = np.array([math.sin(pitch) * rx, math.sin(pitch) * ry, -math.cos(pitch)])\n+    x = np.array([math.cos(yaw), math.sin(yaw), 0.0])\n+    x = x - d * (x @ d)\n+    x /= np.linalg.norm(x)\n+\n+    def res(q):\n+        p, R = fk(q)\n+        return np.concatenate([target - p, 0.05 * (d + R[:, 2]), 0.025 * (x - R[:, 0])])\n+\n+    for _ in range(iters):\n+        r = res(q)\n+        if np.linalg.norm(r) < 2e-4:\n+            break\n+        J = np.zeros((9, 5))\n+        for i in range(5):\n+            dq = q.copy()\n+            dq[i] += 1e-5\n+            J[:, i] = (res(dq) - r) / 1e-5\n+        step = np.linalg.solve(J.T @ J + 1e-5 * np.eye(5), -J.T @ r)\n+        m = np.max(np.abs(step))\n+        if m > 0.25:\n+            step *= 0.25 / m\n+        q = np.clip(q + step, _LO, _HI)\n+    return q, res(q)\n+\n+\n+_MID = 0.5 * (_LO + _HI)\n+_HALF = 0.5 * (_HI - _LO)\n+_AXIS_X = 0.0388\n+_OPEN = 38.0\n+_DT = 0.02\n+\n+S = {}\n+\n+\n+def reset(seed: int) -> None:\n+    S.clear()\n+\n+\n+def _wrap(a, period=2 * math.pi):\n+    return (a + period / 2) % period - period / 2\n+\n+\n+def _cyl(p):\n+    return math.hypot(p[0] - _AXIS_X, p[1]), math.atan2(p[1], p[0] - _AXIS_X)\n+\n+\n+def _cube_yaw(q):\n+    w, x, y, z = q\n+    return math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))\n+\n+\n+def _move(sp, goal, step):\n+    \"\"\"Advance the setpoint towards goal along a cylindrical path.\"\"\"\n+    r0, a0 = _cyl(sp)\n+    r1, a1 = _cyl(goal)\n+    dr, da, dz = r1 - r0, _wrap(a1 - a0), goal[2] - sp[2]\n+    dist = math.sqrt(dr * dr + (0.5 * (r0 + r1) * da) ** 2 + dz * dz)\n+    if dist <= step:\n+        return np.array(goal, dtype=float), True\n+    f = step / dist\n+    r, a = r0 + f * dr, a0 + f * da\n+    return np.array([_AXIS_X + r * math.cos(a), r * math.sin(a), sp[2] + f * dz]), False\n+\n+\n+def _stacked(obs, top, bottom):\n+    d = np.array(obs[top]) - np.array(obs[bottom])\n+    return math.hypot(d[0], d[1]) < 0.012 and abs(d[2] - 0.025) < 0.004\n+\n+\n+def _next_task(obs):\n+    if not _stacked(obs, \"cube_b\", \"cube_c\"):\n+        return (\"cube_b\", \"cube_c\")\n+    if not _stacked(obs, \"cube_a\", \"cube_b\"):\n+        return (\"cube_a\", \"cube_b\")\n+    return None\n+\n+\n+def _go(stage):\n+    S[\"stage\"] = stage\n+    S[\"n\"] = 0\n+    S[\"arrived\"] = 0\n+\n+\n+def _start_pick(obs, task):\n+    cube = task[0]\n+    S[\"task\"] = task\n+    az = _cyl(obs[cube])[1]\n+    cy = _cube_yaw(obs[cube + \"_quat\"])\n+    S[\"grasp_yaw\"] = az + _wrap(cy - az, math.pi / 2)\n+    _go(\"hover\")\n+\n+\n+def _grasp_tip(obs):\n+    \"\"\"Tip position that puts the cube just beside the fixed jaw's inner face.\"\"\"\n+    cube = np.array(obs[S[\"task\"][0]], dtype=float)\n+    x = np.array([math.cos(S[\"grasp_yaw\"]), math.sin(S[\"grasp_yaw\"]), 0.0])\n+    return cube - 0.0150 * x + np.array([0.0, 0.0, -0.004])\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 6\n+    q_meas = np.array(obs[\"q\"], dtype=float)\n+    ee = np.array(obs[\"ee\"], dtype=float)\n+\n+    if not S:\n+        _start_pick(obs, (\"cube_b\", \"cube_c\"))\n+        _go(\"start\")\n+        S[\"grip\"] = _OPEN\n+        S[\"bias\"] = np.zeros(3)\n+        S[\"cmd\"] = q_meas[:5].copy()\n+        goal = _grasp_tip(obs)\n+        goal[2] = 0.07\n+        az = _cyl(goal)[1]\n+        sol = np.array([-az, -0.3, 0.3, 1.4, 0.0])\n+        for _ in range(4):\n+            sol, _r = ik(goal, 0.0, S[\"grasp_yaw\"], sol, 30)\n+        S[\"sol\"] = sol\n+        S[\"sp\"] = goal\n+        S[\"goal\"] = goal\n+        S[\"yaw\"] = S[\"grasp_yaw\"]\n+\n+    S[\"n\"] += 1\n+    stage, n = S[\"stage\"], S[\"n\"]\n+    cube_name, sup_name = S[\"task\"]\n+    cube = np.array(obs[cube_name], dtype=float)\n+    sup = np.array(obs[sup_name], dtype=float)\n+    contacts = obs[cube_name + \"_contacts\"]\n+    touch_sup = obs[\"cube_ab_contact\" if cube_name == \"cube_a\" else \"cube_bc_contact\"]\n+\n+    if stage == \"start\":\n+        cmd_goal = (S[\"sol\"] - _MID) / _HALF * 100.0\n+        if np.max(np.abs(cmd_goal - q_meas[:5])) < 4.0 or n > 100:\n+            S[\"sp\"] = ee.copy()\n+            _go(\"hover\")\n+        return _output(cmd_goal, q_meas)\n+\n+    goal = S[\"goal\"]\n+    speed = 0.08\n+    yaw_goal = S[\"yaw\"]\n+    moving = True\n+\n+    if stage == \"hover\":\n+        goal = _grasp_tip(obs)\n+        goal[2] = 0.055\n+        yaw_goal = S[\"grasp_yaw\"]\n+        S[\"grip\"] = _OPEN\n+        speed = 0.18\n+    elif stage == \"descend\":\n+        if not any(contacts):\n+            goal = _grasp_tip(obs)\n+        yaw_goal = S[\"grasp_yaw\"]\n+        speed = 0.06\n+    elif stage == \"close\":\n+        S[\"grip\"] = max(0.0, S[\"grip\"] - 1.5)\n+        moving = False\n+    elif stage == \"lift\":\n+        speed = 0.09\n+    elif stage in (\"carry\", \"align\", \"lower\"):\n+        yaw_goal = S[\"place_yaw\"]\n+        z = sup[2] + 0.025 + (0.0005 if stage == \"lower\" else 0.020)\n+        S[\"offset\"] += 0.3 * (ee - cube - S[\"offset\"])\n+        goal = np.array([sup[0], sup[1], z]) + S[\"offset\"]\n+        speed = {\"carry\": 0.16, \"align\": 0.05, \"lower\": 0.03}[stage]\n+    elif stage == \"open\":\n+        S[\"grip\"] = min(_OPEN, S[\"grip\"] + 1.2)\n+        moving = False\n+    elif stage == \"slide\":\n+        speed = 0.02\n+\n+    reached = True\n+    if moving:\n+        S[\"sp\"], reached = _move(S[\"sp\"], goal, speed * _DT)\n+        dy = _wrap(yaw_goal - S[\"yaw\"])\n+        S[\"yaw\"] += max(-0.04, min(0.04, dy))\n+        reached = reached and abs(dy) < 0.05\n+    S[\"arrived\"] = S[\"arrived\"] + 1 if reached else 0\n+\n+    # integral correction of sag / model error using the measured tip\n+    if stage not in (\"open\", \"close\") and not (stage == \"lower\" and touch_sup):\n+        gain = 0.06 if reached else 0.015\n+        S[\"bias\"] = np.clip(S[\"bias\"] + gain * (S[\"sp\"] - ee), -0.035, 0.035)\n+\n+    err = np.linalg.norm(goal - ee)\n+    arrived = S[\"arrived\"]\n+\n+    if stage == \"hover\":\n+        S[\"goal\"] = goal\n+        if (arrived > 5 and err < 0.004) or arrived > 50:\n+            _go(\"descend\")\n+    elif stage == \"descend\":\n+        S[\"goal\"] = goal\n+        if (arrived > 6 and err < 0.0035) or arrived > 45:\n+            _go(\"close\")\n+    elif stage == \"close\":\n+        if n > 40:\n+            _go(\"lift\")\n+            top = 0.090 if cube_name == \"cube_a\" else 0.072\n+            S[\"goal\"] = np.array([S[\"sp\"][0], S[\"sp\"][1], top])\n+    elif stage == \"lift\":\n+        if arrived > 15:\n+            if cube[2] > 0.045 and contacts[0] > 0 and contacts[1] > 0:\n+                _go(\"carry\")\n+                S[\"offset\"] = ee - cube\n+                sy = _cube_yaw(obs[sup_name + \"_quat\"])\n+                cy = _cube_yaw(obs[cube_name + \"_quat\"])\n+                S[\"place_yaw\"] = S[\"yaw\"] + _wrap(sy - cy, math.pi / 2)\n+            else:\n+                _start_pick(obs, S[\"task\"])\n+    elif stage in (\"carry\", \"align\", \"lower\"):\n+        dropped = not contacts[0] and not contacts[1] and np.linalg.norm(cube - ee) > 0.035\n+        if dropped:\n+            _start_pick(obs, _next_task(obs) or S[\"task\"])\n+            S[\"sp\"] = ee + np.array([0.0, 0.0, 0.02])\n+        elif stage == \"carry\":\n+            if arrived > 3 or n > 150:\n+                _go(\"align\")\n+                S[\"good\"] = 0\n+        elif stage == \"align\":\n+            xy = math.hypot(cube[0] - sup[0], cube[1] - sup[1])\n+            S[\"good\"] = S[\"good\"] + 1 if xy < 0.003 else 0\n+            if S[\"good\"] > 8 or n > 90:\n+                S[\"touch\"] = 0\n+                _go(\"lower\")\n+        else:\n+            S[\"touch\"] = S[\"touch\"] + 1 if touch_sup else 0\n+            resting = touch_sup and cube[2] - sup[2] < 0.0265\n+            if (resting and S[\"touch\"] > 4) or S[\"touch\"] > 15 or arrived > 60:\n+                _go(\"open\")\n+    elif stage == \"open\":\n+        if n > 40:\n+            # move the fixed jaw away from the cube before lifting\n+            _go(\"slide\")\n+            x = np.array([math.cos(S[\"yaw\"]), math.sin(S[\"yaw\"]), 0.0])\n+            S[\"goal\"] = S[\"sp\"] - 0.005 * x + np.array([0.0, 0.0, 0.002])\n+    elif stage == \"slide\":\n+        if arrived > 5:\n+            _go(\"retreat\")\n+            S[\"goal\"] = np.array([S[\"sp\"][0], S[\"sp\"][1], sup[2] + 0.078])\n+    elif stage == \"retreat\":\n+        if (arrived > 3 and ee[2] > sup[2] + 0.065) or arrived > 30:\n+            task = _next_task(obs)\n+            if task is None:\n+                _go(\"done\")\n+            else:\n+                _start_pick(obs, task)\n+    elif stage == \"done\":\n+        if n > 100:\n+            task = _next_task(obs)\n+            if task is not None:\n+                _start_pick(obs, task)\n+\n+    S[\"sol\"], _r = ik(S[\"sp\"] + S[\"bias\"], 0.0, S[\"yaw\"], S[\"sol\"], 6)\n+    return _output((S[\"sol\"] - _MID) / _HALF * 100.0, q_meas)\n+\n+\n+def _output(cmd_goal, q_meas):\n+    cmd = S[\"cmd\"] + np.clip(cmd_goal - S[\"cmd\"], -2.5, 2.5)\n+    cmd = np.clip(cmd, q_meas[:5] - 12.0, q_meas[:5] + 12.0)\n+    cmd = np.clip(cmd, -100.0, 100.0)\n+    S[\"cmd\"] = cmd\n+    grip = min(100.0, max(0.0, S[\"grip\"], q_meas[5] - 12.0))\n+    return [float(v) for v in cmd] + [float(grip)]\n",
+      "input_tokens": 237867,
+      "output_tokens": 22994,
+      "cost_usd": 0.3866379999999999,
+      "clip": "clips/f25de3d1d9f441c7_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": false,
+      "heldout_pass_rate": 0.6,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 2534,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 2534,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.989291,
+          "geom_friction_scale": 1.123486,
+          "joint_damping_scale": 1.069652,
+          "actuator_gain_scale": 0.943719,
+          "sensor_noise_q_std": 0.000326,
+          "sensor_noise_qd_std": 0.001834,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.968415,
+          "geom_friction_scale": 1.105585,
+          "joint_damping_scale": 1.10439,
+          "actuator_gain_scale": 1.051137,
+          "sensor_noise_q_std": 0.000523,
+          "sensor_noise_qd_std": 0.003015,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.991494,
+          "geom_friction_scale": 1.074574,
+          "joint_damping_scale": 1.031927,
+          "actuator_gain_scale": 1.008421,
+          "sensor_noise_q_std": 0.000604,
+          "sensor_noise_qd_std": 0.006103,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.973984,
+          "geom_friction_scale": 0.884829,
+          "joint_damping_scale": 0.911247,
+          "actuator_gain_scale": 0.98061,
+          "sensor_noise_q_std": 0.000826,
+          "sensor_noise_qd_std": 0.00198,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.936734,
+          "geom_friction_scale": 1.072697,
+          "joint_damping_scale": 1.170936,
+          "actuator_gain_scale": 0.913888,
+          "sensor_noise_q_std": 0.000214,
+          "sensor_noise_qd_std": 0.008255,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.90127,
+          "geom_friction_scale": 1.041459,
+          "joint_damping_scale": 1.161093,
+          "actuator_gain_scale": 0.908868,
+          "sensor_noise_q_std": 7.6e-05,
+          "sensor_noise_qd_std": 0.006664,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.921912,
+          "geom_friction_scale": 1.00086,
+          "joint_damping_scale": 1.076337,
+          "actuator_gain_scale": 0.951495,
+          "sensor_noise_q_std": 0.000141,
+          "sensor_noise_qd_std": 0.002003,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.956799,
+          "geom_friction_scale": 1.021681,
+          "joint_damping_scale": 0.965169,
+          "actuator_gain_scale": 0.977296,
+          "sensor_noise_q_std": 0.000411,
+          "sensor_noise_qd_std": 0.007375,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.967349,
+          "geom_friction_scale": 1.08745,
+          "joint_damping_scale": 1.038925,
+          "actuator_gain_scale": 0.929811,
+          "sensor_noise_q_std": 5.5e-05,
+          "sensor_noise_qd_std": 0.008285,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.034888,
+          "geom_friction_scale": 0.869363,
+          "joint_damping_scale": 0.971472,
+          "actuator_gain_scale": 0.905247,
+          "sensor_noise_q_std": 0.000674,
+          "sensor_noise_qd_std": 0.003572,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/f25de3d1d9f441c7_a1/report.json",
+      "score": 0.7791494053018393,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 visible seeds passed, but 4 of 10 hidden seeds failed, so the controller does not generalise yet.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 16.26
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 16.68
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 17.74
+        }
+      ],
+      "feedback": "feedback/f25de3d1d9f441c7_a1.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "passed": false,
+      "failure_reasons": [
+        "not_released"
+      ],
+      "agent_seconds": 54.26,
+      "eval_seconds": 20.62,
+      "message": "seed 0: robot still in contact with a cube at the end (not released)",
+      "controller_code": "import math\nimport numpy as np\n\n\ndef _quat(w, x, y, z):\n    n = math.sqrt(w * w + x * x + y * y + z * z)\n    w, x, y, z = w / n, x / n, y / n, z / n\n    return np.array([\n        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],\n        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],\n        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])\n\n\n# SO-101 kinematic chain (MJCF body offsets), all joints about local z\n_CHAIN = [(np.array(p), _quat(*q)) for p, q in [\n    ((0.0388353, 0.0, 0.0624), (0, 0, 1, 0)),\n    ((-0.0303992, -0.0182778, -0.0542), (0.5, -0.5, -0.5, -0.5)),\n    ((-0.11257, -0.028, 0.0), (0.707107, 0, 0, 0.707107)),\n    ((-0.1349, 0.0052, 0.0), (0.707107, 0, 0, -0.707107)),\n    ((0.0, -0.0611, 0.0181), (0.0172091, -0.0172091, 0.706897, 0.706897))]]\n_SITE = np.array([-0.0079, -0.000218121, -0.0981274])\n_LO = np.array([-1.91986, -1.74533, -1.69, -1.65806, -2.74385])\n_HI = np.array([1.91986, 1.74533, 1.69, 1.65806, 2.84121])\n\n\ndef fk(q):\n    p = np.zeros(3)\n    R = np.eye(3)\n    for (t, Rb), a in zip(_CHAIN, q):\n        p = p + R @ t\n        c, s = math.cos(a), math.sin(a)\n        R = R @ Rb @ np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])\n    return p + R @ _SITE, R\n\n\ndef ik(target, pitch, yaw, seed, iters=12):\n    \"\"\"Put the fixed-jaw tip at target; approach axis tilted `pitch` outward\n    from straight down; jaw closing axis (gripper x) along heading `yaw`.\"\"\"\n    q = np.array(seed, dtype=float)\n    rx, ry = target[0] - 0.0388, target[1]\n    n = math.hypot(rx, ry)\n    rx, ry = rx / n, ry / n\n    d = np.array([math.sin(pitch) * rx, math.sin(pitch) * ry, -math.cos(pitch)])\n    x = np.array([math.cos(yaw), math.sin(yaw), 0.0])\n    x = x - d * (x @ d)\n    x /= np.linalg.norm(x)\n\n    def res(q):\n        p, R = fk(q)\n        return np.concatenate([target - p, 0.05 * (d + R[:, 2]), 0.025 * (x - R[:, 0])])\n\n    for _ in range(iters):\n        r = res(q)\n        if np.linalg.norm(r) < 2e-4:\n            break\n        J = np.zeros((9, 5))\n        for i in range(5):\n            dq = q.copy()\n            dq[i] += 1e-5\n            J[:, i] = (res(dq) - r) / 1e-5\n        step = np.linalg.solve(J.T @ J + 1e-5 * np.eye(5), -J.T @ r)\n        m = np.max(np.abs(step))\n        if m > 0.25:\n            step *= 0.25 / m\n        q = np.clip(q + step, _LO, _HI)\n    return q, res(q)\n\n\n_MID = 0.5 * (_LO + _HI)\n_HALF = 0.5 * (_HI - _LO)\n_AXIS_X = 0.0388\n_OPEN = 38.0\n_DT = 0.02\n\nS = {}\n\n\ndef reset(seed: int) -> None:\n    S.clear()\n\n\ndef _wrap(a, period=2 * math.pi):\n    return (a + period / 2) % period - period / 2\n\n\ndef _cyl(p):\n    return math.hypot(p[0] - _AXIS_X, p[1]), math.atan2(p[1], p[0] - _AXIS_X)\n\n\ndef _cube_yaw(q):\n    w, x, y, z = q\n    return math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))\n\n\ndef _move(sp, goal, step):\n    \"\"\"Advance the setpoint towards goal along a cylindrical path.\"\"\"\n    r0, a0 = _cyl(sp)\n    r1, a1 = _cyl(goal)\n    dr, da, dz = r1 - r0, _wrap(a1 - a0), goal[2] - sp[2]\n    dist = math.sqrt(dr * dr + (0.5 * (r0 + r1) * da) ** 2 + dz * dz)\n    if dist <= step:\n        return np.array(goal, dtype=float), True\n    f = step / dist\n    r, a = r0 + f * dr, a0 + f * da\n    return np.array([_AXIS_X + r * math.cos(a), r * math.sin(a), sp[2] + f * dz]), False\n\n\ndef _stacked(obs, top, bottom):\n    d = np.array(obs[top]) - np.array(obs[bottom])\n    return math.hypot(d[0], d[1]) < 0.012 and abs(d[2] - 0.025) < 0.004\n\n\ndef _next_task(obs):\n    if not _stacked(obs, \"cube_b\", \"cube_c\"):\n        return (\"cube_b\", \"cube_c\")\n    if not _stacked(obs, \"cube_a\", \"cube_b\"):\n        return (\"cube_a\", \"cube_b\")\n    return None\n\n\ndef _go(stage):\n    S[\"stage\"] = stage\n    S[\"n\"] = 0\n    S[\"arrived\"] = 0\n\n\ndef _start_pick(obs, task):\n    cube = task[0]\n    S[\"task\"] = task\n    S[\"realign\"] = 0\n    az = _cyl(obs[cube])[1]\n    cy = _cube_yaw(obs[cube + \"_quat\"])\n    S[\"grasp_yaw\"] = az + _wrap(cy - az, math.pi / 2)\n    _go(\"hover\")\n\n\ndef _grasp_tip(obs):\n    \"\"\"Tip position that puts the cube just beside the fixed jaw's inner face.\"\"\"\n    cube = np.array(obs[S[\"task\"][0]], dtype=float)\n    x = np.array([math.cos(S[\"grasp_yaw\"]), math.sin(S[\"grasp_yaw\"]), 0.0])\n    return cube - 0.0150 * x + np.array([0.0, 0.0, -0.004])\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q_meas = np.array(obs[\"q\"], dtype=float)\n    ee = np.array(obs[\"ee\"], dtype=float)\n\n    if not S:\n        _start_pick(obs, (\"cube_b\", \"cube_c\"))\n        _go(\"start\")\n        S[\"grip\"] = _OPEN\n        S[\"bias\"] = np.zeros(3)\n        S[\"cmd\"] = q_meas[:5].copy()\n        goal = _grasp_tip(obs)\n        goal[2] = 0.07\n        az = _cyl(goal)[1]\n        sol = np.array([-az, -0.3, 0.3, 1.4, 0.0])\n        for _ in range(4):\n            sol, _r = ik(goal, 0.0, S[\"grasp_yaw\"], sol, 30)\n        S[\"sol\"] = sol\n        S[\"sp\"] = goal\n        S[\"goal\"] = goal\n        S[\"yaw\"] = S[\"grasp_yaw\"]\n\n    # light low-pass on the measured tip (sensor noise on held-out seeds)\n    S[\"ee_f\"] = ee if \"ee_f\" not in S else S[\"ee_f\"] + 0.5 * (ee - S[\"ee_f\"])\n\n    S[\"n\"] += 1\n    stage, n = S[\"stage\"], S[\"n\"]\n    cube_name, sup_name = S[\"task\"]\n    cube = np.array(obs[cube_name], dtype=float)\n    sup = np.array(obs[sup_name], dtype=float)\n    contacts = obs[cube_name + \"_contacts\"]\n    touch_sup = obs[\"cube_ab_contact\" if cube_name == \"cube_a\" else \"cube_bc_contact\"]\n\n    if stage == \"start\":\n        cmd_goal = (S[\"sol\"] - _MID) / _HALF * 100.0\n        if np.max(np.abs(cmd_goal - q_meas[:5])) < 4.0 or n > 100:\n            S[\"sp\"] = ee.copy()\n            _go(\"hover\")\n        return _output(cmd_goal, q_meas)\n\n    goal = S[\"goal\"]\n    speed = 0.08\n    yaw_goal = S[\"yaw\"]\n    moving = True\n\n    if stage == \"hover\":\n        goal = _grasp_tip(obs)\n        # travel high until close, so a retry cannot clip the tower\n        far = math.hypot(goal[0] - S[\"sp\"][0], goal[1] - S[\"sp\"][1]) > 0.035\n        goal[2] = 0.085 if far else 0.055\n        yaw_goal = S[\"grasp_yaw\"]\n        S[\"grip\"] = _OPEN\n        speed = 0.18\n    elif stage == \"descend\":\n        if not any(contacts):\n            goal = _grasp_tip(obs)\n        yaw_goal = S[\"grasp_yaw\"]\n        speed = 0.06\n    elif stage == \"close\":\n        S[\"grip\"] = max(0.0, S[\"grip\"] - 1.5)\n        moving = False\n    elif stage == \"lift\":\n        speed = 0.09\n    elif stage in (\"carry\", \"align\", \"lower\"):\n        yaw_goal = S[\"place_yaw\"]\n        z = sup[2] + 0.025 + (0.0005 if stage == \"lower\" else 0.020)\n        if stage == \"lower\" and not touch_sup:\n            # push down gently if sag keeps the carried cube from touching\n            z -= min(0.006, 0.0001 * max(0, S[\"arrived\"] - 10))\n        S[\"offset\"] += 0.3 * (ee - cube - S[\"offset\"])\n        goal = np.array([sup[0], sup[1], z]) + S[\"offset\"]\n        speed = {\"carry\": 0.16, \"align\": 0.05, \"lower\": 0.03}[stage]\n    elif stage == \"open\":\n        S[\"grip\"] = min(_OPEN, S[\"grip\"] + 1.2)\n        moving = False\n    elif stage == \"slide\":\n        speed = 0.02\n\n    reached = True\n    if moving:\n        S[\"sp\"], reached = _move(S[\"sp\"], goal, speed * _DT)\n        dy = _wrap(yaw_goal - S[\"yaw\"])\n        S[\"yaw\"] += max(-0.04, min(0.04, dy))\n        reached = reached and abs(dy) < 0.05\n    S[\"arrived\"] = S[\"arrived\"] + 1 if reached else 0\n\n    # integral correction of sag / model error using the measured tip\n    if stage not in (\"open\", \"close\") and not (stage == \"lower\" and touch_sup):\n        gain = 0.06 if reached else 0.015\n        S[\"bias\"] = np.clip(S[\"bias\"] + gain * (S[\"sp\"] - ee), -0.035, 0.035)\n\n    err = np.linalg.norm(goal - S[\"ee_f\"])\n    arrived = S[\"arrived\"]\n\n    if stage == \"hover\":\n        S[\"goal\"] = goal\n        if (arrived > 5 and err < 0.004) or arrived > 50:\n            _go(\"descend\")\n    elif stage == \"descend\":\n        S[\"goal\"] = goal\n        if (arrived > 6 and err < 0.0035) or arrived > 45:\n            _go(\"close\")\n    elif stage == \"close\":\n        if n > 40:\n            _go(\"lift\")\n            top = 0.090 if cube_name == \"cube_a\" else 0.072\n            S[\"goal\"] = np.array([S[\"sp\"][0], S[\"sp\"][1], top])\n    elif stage == \"lift\":\n        if arrived > 15:\n            if cube[2] > 0.045 and contacts[0] > 0 and contacts[1] > 0:\n                _go(\"carry\")\n                S[\"offset\"] = ee - cube\n                sy = _cube_yaw(obs[sup_name + \"_quat\"])\n                cy = _cube_yaw(obs[cube_name + \"_quat\"])\n                S[\"place_yaw\"] = S[\"yaw\"] + _wrap(sy - cy, math.pi / 2)\n            else:\n                _start_pick(obs, S[\"task\"])\n    elif stage in (\"carry\", \"align\", \"lower\"):\n        dropped = not contacts[0] and not contacts[1] and np.linalg.norm(cube - ee) > 0.035\n        # give up on cube_a if the level under it has fallen, and rebuild\n        lost_base = cube_name == \"cube_a\" and not _stacked(obs, \"cube_b\", \"cube_c\")\n        S[\"fallen\"] = S.get(\"fallen\", 0) + 1 if lost_base else 0\n        if S[\"fallen\"] > 10:\n            S[\"fallen\"] = 0\n            _go(\"open\")\n        elif dropped:\n            _start_pick(obs, _next_task(obs) or S[\"task\"])\n            S[\"sp\"] = ee + np.array([0.0, 0.0, 0.02])\n        elif stage == \"carry\":\n            if arrived > 3 or n > 150:\n                _go(\"align\")\n                S[\"good\"] = 0\n        elif stage == \"align\":\n            xy = math.hypot(cube[0] - sup[0], cube[1] - sup[1])\n            S[\"good\"] = S[\"good\"] + 1 if xy < 0.003 else 0\n            # take longer if the cube is still noticeably off centre\n            if S[\"good\"] > 8 or (n > 90 and xy < 0.006) or n > 160:\n                S[\"touch\"] = 0\n                _go(\"lower\")\n        else:\n            S[\"touch\"] = S[\"touch\"] + 1 if touch_sup else 0\n            resting = touch_sup and cube[2] - sup[2] < 0.0265\n            xy = math.hypot(cube[0] - sup[0], cube[1] - sup[1])\n            if not touch_sup and xy > 0.008 and S[\"realign\"] < 2:\n                S[\"realign\"] += 1\n                S[\"good\"] = 0\n                _go(\"align\")\n            elif (resting and S[\"touch\"] > 4) or S[\"touch\"] > 15 or arrived > 90:\n                _go(\"open\")\n    elif stage == \"open\":\n        if n > 40:\n            # move the fixed jaw away from the cube before lifting\n            _go(\"slide\")\n            x = np.array([math.cos(S[\"yaw\"]), math.sin(S[\"yaw\"]), 0.0])\n            S[\"goal\"] = S[\"sp\"] - 0.006 * x + np.array([0.0, 0.0, 0.002])\n    elif stage == \"slide\":\n        if arrived > 5:\n            _go(\"retreat\")\n            S[\"goal\"] = np.array([S[\"sp\"][0], S[\"sp\"][1], sup[2] + 0.078])\n    elif stage == \"retreat\":\n        if (arrived > 3 and ee[2] > sup[2] + 0.065) or arrived > 30:\n            task = _next_task(obs)\n            if task is None:\n                _go(\"done\")\n            else:\n                _start_pick(obs, task)\n    elif stage == \"done\":\n        if n > 40:\n            task = _next_task(obs)\n            if task is not None:\n                _start_pick(obs, task)\n\n    S[\"sol\"], _r = ik(S[\"sp\"] + S[\"bias\"], 0.0, S[\"yaw\"], S[\"sol\"], 6)\n    return _output((S[\"sol\"] - _MID) / _HALF * 100.0, q_meas)\n\n\ndef _output(cmd_goal, q_meas):\n    cmd = S[\"cmd\"] + np.clip(cmd_goal - S[\"cmd\"], -2.5, 2.5)\n    cmd = np.clip(cmd, q_meas[:5] - 12.0, q_meas[:5] + 12.0)\n    cmd = np.clip(cmd, -100.0, 100.0)\n    S[\"cmd\"] = cmd\n    grip = min(100.0, max(0.0, S[\"grip\"], q_meas[5] - 12.0))\n    return [float(v) for v in cmd] + [float(grip)]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -127,6 +127,7 @@\n def _start_pick(obs, task):\n     cube = task[0]\n     S[\"task\"] = task\n+    S[\"realign\"] = 0\n     az = _cyl(obs[cube])[1]\n     cy = _cube_yaw(obs[cube + \"_quat\"])\n     S[\"grasp_yaw\"] = az + _wrap(cy - az, math.pi / 2)\n@@ -161,6 +162,9 @@\n         S[\"goal\"] = goal\n         S[\"yaw\"] = S[\"grasp_yaw\"]\n \n+    # light low-pass on the measured tip (sensor noise on held-out seeds)\n+    S[\"ee_f\"] = ee if \"ee_f\" not in S else S[\"ee_f\"] + 0.5 * (ee - S[\"ee_f\"])\n+\n     S[\"n\"] += 1\n     stage, n = S[\"stage\"], S[\"n\"]\n     cube_name, sup_name = S[\"task\"]\n@@ -183,7 +187,9 @@\n \n     if stage == \"hover\":\n         goal = _grasp_tip(obs)\n-        goal[2] = 0.055\n+        # travel high until close, so a retry cannot clip the tower\n+        far = math.hypot(goal[0] - S[\"sp\"][0], goal[1] - S[\"sp\"][1]) > 0.035\n+        goal[2] = 0.085 if far else 0.055\n         yaw_goal = S[\"grasp_yaw\"]\n         S[\"grip\"] = _OPEN\n         speed = 0.18\n@@ -200,6 +206,9 @@\n     elif stage in (\"carry\", \"align\", \"lower\"):\n         yaw_goal = S[\"place_yaw\"]\n         z = sup[2] + 0.025 + (0.0005 if stage == \"lower\" else 0.020)\n+        if stage == \"lower\" and not touch_sup:\n+            # push down gently if sag keeps the carried cube from touching\n+            z -= min(0.006, 0.0001 * max(0, S[\"arrived\"] - 10))\n         S[\"offset\"] += 0.3 * (ee - cube - S[\"offset\"])\n         goal = np.array([sup[0], sup[1], z]) + S[\"offset\"]\n         speed = {\"carry\": 0.16, \"align\": 0.05, \"lower\": 0.03}[stage]\n@@ -222,7 +231,7 @@\n         gain = 0.06 if reached else 0.015\n         S[\"bias\"] = np.clip(S[\"bias\"] + gain * (S[\"sp\"] - ee), -0.035, 0.035)\n \n-    err = np.linalg.norm(goal - ee)\n+    err = np.linalg.norm(goal - S[\"ee_f\"])\n     arrived = S[\"arrived\"]\n \n     if stage == \"hover\":\n@@ -250,7 +259,13 @@\n                 _start_pick(obs, S[\"task\"])\n     elif stage in (\"carry\", \"align\", \"lower\"):\n         dropped = not contacts[0] and not contacts[1] and np.linalg.norm(cube - ee) > 0.035\n-        if dropped:\n+        # give up on cube_a if the level under it has fallen, and rebuild\n+        lost_base = cube_name == \"cube_a\" and not _stacked(obs, \"cube_b\", \"cube_c\")\n+        S[\"fallen\"] = S.get(\"fallen\", 0) + 1 if lost_base else 0\n+        if S[\"fallen\"] > 10:\n+            S[\"fallen\"] = 0\n+            _go(\"open\")\n+        elif dropped:\n             _start_pick(obs, _next_task(obs) or S[\"task\"])\n             S[\"sp\"] = ee + np.array([0.0, 0.0, 0.02])\n         elif stage == \"carry\":\n@@ -260,20 +275,26 @@\n         elif stage == \"align\":\n             xy = math.hypot(cube[0] - sup[0], cube[1] - sup[1])\n             S[\"good\"] = S[\"good\"] + 1 if xy < 0.003 else 0\n-            if S[\"good\"] > 8 or n > 90:\n+            # take longer if the cube is still noticeably off centre\n+            if S[\"good\"] > 8 or (n > 90 and xy < 0.006) or n > 160:\n                 S[\"touch\"] = 0\n                 _go(\"lower\")\n         else:\n             S[\"touch\"] = S[\"touch\"] + 1 if touch_sup else 0\n             resting = touch_sup and cube[2] - sup[2] < 0.0265\n-            if (resting and S[\"touch\"] > 4) or S[\"touch\"] > 15 or arrived > 60:\n+            xy = math.hypot(cube[0] - sup[0], cube[1] - sup[1])\n+            if not touch_sup and xy > 0.008 and S[\"realign\"] < 2:\n+                S[\"realign\"] += 1\n+                S[\"good\"] = 0\n+                _go(\"align\")\n+            elif (resting and S[\"touch\"] > 4) or S[\"touch\"] > 15 or arrived > 90:\n                 _go(\"open\")\n     elif stage == \"open\":\n         if n > 40:\n             # move the fixed jaw away from the cube before lifting\n             _go(\"slide\")\n             x = np.array([math.cos(S[\"yaw\"]), math.sin(S[\"yaw\"]), 0.0])\n-            S[\"goal\"] = S[\"sp\"] - 0.005 * x + np.array([0.0, 0.0, 0.002])\n+            S[\"goal\"] = S[\"sp\"] - 0.006 * x + np.array([0.0, 0.0, 0.002])\n     elif stage == \"slide\":\n         if arrived > 5:\n             _go(\"retreat\")\n@@ -286,7 +307,7 @@\n             else:\n                 _start_pick(obs, task)\n     elif stage == \"done\":\n-        if n > 100:\n+        if n > 40:\n             task = _next_task(obs)\n             if task is not None:\n                 _start_pick(obs, task)\n",
+      "input_tokens": 182380,
+      "output_tokens": 7744,
+      "cost_usd": 0.22559430000000003,
+      "clip": "clips/f25de3d1d9f441c7_a2.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": {
+        "total_steps": 3179,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 3179,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.9722222222222223,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "2 of 3 seeds passed; 1 seed failed because not released. Failures began around t=30.00 s. Regression: 2/3 seeds pass now, down from 3/3.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "not_released",
+          "sim_time": 30.0
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 16.62
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 16.96
+        }
+      ],
+      "feedback": "feedback/f25de3d1d9f441c7_a2.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 3,
+      "passed": false,
+      "failure_reasons": [
+        "heldout_failed"
+      ],
+      "agent_seconds": 51.2,
+      "eval_seconds": 16.38,
+      "message": "This controller passed the visible seeds but failed 4 of 10 held-out seeds.",
+      "controller_code": "import math\nimport numpy as np\n\n\ndef _quat(w, x, y, z):\n    n = math.sqrt(w * w + x * x + y * y + z * z)\n    w, x, y, z = w / n, x / n, y / n, z / n\n    return np.array([\n        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],\n        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],\n        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])\n\n\n# SO-101 kinematic chain (MJCF body offsets), all joints about local z\n_CHAIN = [(np.array(p), _quat(*q)) for p, q in [\n    ((0.0388353, 0.0, 0.0624), (0, 0, 1, 0)),\n    ((-0.0303992, -0.0182778, -0.0542), (0.5, -0.5, -0.5, -0.5)),\n    ((-0.11257, -0.028, 0.0), (0.707107, 0, 0, 0.707107)),\n    ((-0.1349, 0.0052, 0.0), (0.707107, 0, 0, -0.707107)),\n    ((0.0, -0.0611, 0.0181), (0.0172091, -0.0172091, 0.706897, 0.706897))]]\n_SITE = np.array([-0.0079, -0.000218121, -0.0981274])\n_LO = np.array([-1.91986, -1.74533, -1.69, -1.65806, -2.74385])\n_HI = np.array([1.91986, 1.74533, 1.69, 1.65806, 2.84121])\n\n\ndef fk(q):\n    p = np.zeros(3)\n    R = np.eye(3)\n    for (t, Rb), a in zip(_CHAIN, q):\n        p = p + R @ t\n        c, s = math.cos(a), math.sin(a)\n        R = R @ Rb @ np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])\n    return p + R @ _SITE, R\n\n\ndef ik(target, pitch, yaw, seed, iters=12):\n    \"\"\"Put the fixed-jaw tip at target; approach axis tilted `pitch` outward\n    from straight down; jaw closing axis (gripper x) along heading `yaw`.\"\"\"\n    q = np.array(seed, dtype=float)\n    rx, ry = target[0] - 0.0388, target[1]\n    n = math.hypot(rx, ry)\n    rx, ry = rx / n, ry / n\n    d = np.array([math.sin(pitch) * rx, math.sin(pitch) * ry, -math.cos(pitch)])\n    x = np.array([math.cos(yaw), math.sin(yaw), 0.0])\n    x = x - d * (x @ d)\n    x /= np.linalg.norm(x)\n\n    def res(q):\n        p, R = fk(q)\n        return np.concatenate([target - p, 0.05 * (d + R[:, 2]), 0.025 * (x - R[:, 0])])\n\n    for _ in range(iters):\n        r = res(q)\n        if np.linalg.norm(r) < 2e-4:\n            break\n        J = np.zeros((9, 5))\n        for i in range(5):\n            dq = q.copy()\n            dq[i] += 1e-5\n            J[:, i] = (res(dq) - r) / 1e-5\n        step = np.linalg.solve(J.T @ J + 1e-5 * np.eye(5), -J.T @ r)\n        m = np.max(np.abs(step))\n        if m > 0.25:\n            step *= 0.25 / m\n        q = np.clip(q + step, _LO, _HI)\n    return q, res(q)\n\n\n_MID = 0.5 * (_LO + _HI)\n_HALF = 0.5 * (_HI - _LO)\n_AXIS_X = 0.0388\n_OPEN = 38.0\n_DT = 0.02\n\nS = {}\n\n\ndef reset(seed: int) -> None:\n    S.clear()\n\n\ndef _wrap(a, period=2 * math.pi):\n    return (a + period / 2) % period - period / 2\n\n\ndef _cyl(p):\n    return math.hypot(p[0] - _AXIS_X, p[1]), math.atan2(p[1], p[0] - _AXIS_X)\n\n\ndef _cube_yaw(q):\n    w, x, y, z = q\n    return math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))\n\n\ndef _move(sp, goal, step):\n    \"\"\"Advance the setpoint towards goal along a cylindrical path.\"\"\"\n    r0, a0 = _cyl(sp)\n    r1, a1 = _cyl(goal)\n    dr, da, dz = r1 - r0, _wrap(a1 - a0), goal[2] - sp[2]\n    dist = math.sqrt(dr * dr + (0.5 * (r0 + r1) * da) ** 2 + dz * dz)\n    if dist <= step:\n        return np.array(goal, dtype=float), True\n    f = step / dist\n    r, a = r0 + f * dr, a0 + f * da\n    return np.array([_AXIS_X + r * math.cos(a), r * math.sin(a), sp[2] + f * dz]), False\n\n\ndef _stacked(obs, top, bottom):\n    d = np.array(obs[top]) - np.array(obs[bottom])\n    return math.hypot(d[0], d[1]) < 0.012 and abs(d[2] - 0.025) < 0.004\n\n\ndef _next_task(obs):\n    if not _stacked(obs, \"cube_b\", \"cube_c\"):\n        return (\"cube_b\", \"cube_c\")\n    if not _stacked(obs, \"cube_a\", \"cube_b\"):\n        return (\"cube_a\", \"cube_b\")\n    return None\n\n\ndef _go(stage):\n    S[\"stage\"] = stage\n    S[\"n\"] = 0\n    S[\"arrived\"] = 0\n\n\ndef _start_pick(obs, task):\n    cube = task[0]\n    S[\"task\"] = task\n    az = _cyl(obs[cube])[1]\n    cy = _cube_yaw(obs[cube + \"_quat\"])\n    S[\"grasp_yaw\"] = az + _wrap(cy - az, math.pi / 2)\n    S[\"redo\"] = 0\n    _go(\"hover\")\n\n\ndef _grasp_tip(obs):\n    \"\"\"Tip position that puts the cube just beside the fixed jaw's inner face.\"\"\"\n    cube = np.array(obs[S[\"task\"][0]], dtype=float)\n    x = np.array([math.cos(S[\"grasp_yaw\"]), math.sin(S[\"grasp_yaw\"]), 0.0])\n    return cube - 0.0150 * x + np.array([0.0, 0.0, -0.004])\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q_meas = np.array(obs[\"q\"], dtype=float)\n    ee = np.array(obs[\"ee\"], dtype=float)\n\n    if not S:\n        _start_pick(obs, (\"cube_b\", \"cube_c\"))\n        _go(\"start\")\n        S[\"grip\"] = _OPEN\n        S[\"bias\"] = np.zeros(3)\n        S[\"cmd\"] = q_meas[:5].copy()\n        goal = _grasp_tip(obs)\n        goal[2] = 0.07\n        az = _cyl(goal)[1]\n        sol = np.array([-az, -0.3, 0.3, 1.4, 0.0])\n        for _ in range(4):\n            sol, _r = ik(goal, 0.0, S[\"grasp_yaw\"], sol, 30)\n        S[\"sol\"] = sol\n        S[\"sp\"] = goal\n        S[\"goal\"] = goal\n        S[\"yaw\"] = S[\"grasp_yaw\"]\n\n    S[\"n\"] += 1\n    stage, n = S[\"stage\"], S[\"n\"]\n    cube_name, sup_name = S[\"task\"]\n    cube = np.array(obs[cube_name], dtype=float)\n    sup = np.array(obs[sup_name], dtype=float)\n    contacts = obs[cube_name + \"_contacts\"]\n    touch_sup = obs[\"cube_ab_contact\" if cube_name == \"cube_a\" else \"cube_bc_contact\"]\n\n    if stage == \"start\":\n        cmd_goal = (S[\"sol\"] - _MID) / _HALF * 100.0\n        if np.max(np.abs(cmd_goal - q_meas[:5])) < 4.0 or n > 100:\n            S[\"sp\"] = ee.copy()\n            _go(\"hover\")\n        return _output(cmd_goal, q_meas)\n\n    goal = S[\"goal\"]\n    speed = 0.08\n    yaw_goal = S[\"yaw\"]\n    moving = True\n\n    if stage == \"hover\":\n        goal = _grasp_tip(obs)\n        goal[2] = max(0.055, cube[2] + 0.043)\n        if math.hypot(goal[0] - S[\"sp\"][0], goal[1] - S[\"sp\"][1]) > 0.035:\n            # high transit so that a standing tower is not clipped on the way\n            goal[2] = max(goal[2], 0.085)\n        yaw_goal = S[\"grasp_yaw\"]\n        S[\"grip\"] = _OPEN\n        speed = 0.18\n    elif stage == \"descend\":\n        if not any(contacts):\n            goal = _grasp_tip(obs)\n        yaw_goal = S[\"grasp_yaw\"]\n        speed = 0.06\n    elif stage == \"close\":\n        S[\"grip\"] = max(0.0, S[\"grip\"] - 1.5)\n        moving = False\n    elif stage == \"lift\":\n        speed = 0.09\n    elif stage in (\"carry\", \"align\", \"lower\"):\n        yaw_goal = S[\"place_yaw\"]\n        z = sup[2] + 0.025 + (0.0005 if stage == \"lower\" else 0.020)\n        if stage == \"lower\":\n            # sag or model error can leave the cube hovering: press on gently\n            if S[\"arrived\"] > 10 and not touch_sup:\n                S[\"dz\"] = min(0.008, S[\"dz\"] + 0.0002)\n            z -= S[\"dz\"]\n        S[\"offset\"] += 0.3 * (ee - cube - S[\"offset\"])\n        goal = np.array([sup[0], sup[1], z]) + S[\"offset\"]\n        speed = {\"carry\": 0.16, \"align\": 0.05, \"lower\": 0.03}[stage]\n    elif stage == \"open\":\n        S[\"grip\"] = min(_OPEN, S[\"grip\"] + 1.2)\n        moving = False\n    elif stage == \"slide\":\n        speed = 0.02\n\n    reached = True\n    if moving:\n        S[\"sp\"], reached = _move(S[\"sp\"], goal, speed * _DT)\n        dy = _wrap(yaw_goal - S[\"yaw\"])\n        S[\"yaw\"] += max(-0.04, min(0.04, dy))\n        reached = reached and abs(dy) < 0.05\n    S[\"arrived\"] = S[\"arrived\"] + 1 if reached else 0\n\n    # integral correction of sag / model error using the measured tip\n    if stage not in (\"open\", \"close\") and not (stage == \"lower\" and touch_sup):\n        gain = 0.06 if reached else 0.015\n        S[\"bias\"] = np.clip(S[\"bias\"] + gain * (S[\"sp\"] - ee), -0.035, 0.035)\n\n    err = np.linalg.norm(goal - ee)\n    arrived = S[\"arrived\"]\n\n    if stage == \"hover\":\n        S[\"goal\"] = goal\n        if (arrived > 5 and err < 0.004) or arrived > 50:\n            _go(\"descend\")\n    elif stage == \"descend\":\n        S[\"goal\"] = goal\n        if (arrived > 6 and err < 0.0035) or arrived > 45:\n            _go(\"close\")\n    elif stage == \"close\":\n        if n > 40:\n            _go(\"lift\")\n            top = 0.090 if cube_name == \"cube_a\" else 0.072\n            S[\"goal\"] = np.array([S[\"sp\"][0], S[\"sp\"][1], top])\n    elif stage == \"lift\":\n        if arrived > 15:\n            if cube[2] > 0.045 and contacts[0] > 0 and contacts[1] > 0:\n                _go(\"carry\")\n                S[\"offset\"] = ee - cube\n                sy = _cube_yaw(obs[sup_name + \"_quat\"])\n                cy = _cube_yaw(obs[cube_name + \"_quat\"])\n                S[\"place_yaw\"] = S[\"yaw\"] + _wrap(sy - cy, math.pi / 2)\n            else:\n                _start_pick(obs, S[\"task\"])\n    elif stage in (\"carry\", \"align\", \"lower\"):\n        dropped = not contacts[0] and not contacts[1] and np.linalg.norm(cube - ee) > 0.035\n        if dropped:\n            _start_pick(obs, _next_task(obs) or S[\"task\"])\n            S[\"sp\"] = ee + np.array([0.0, 0.0, 0.02])\n        elif stage == \"carry\":\n            if arrived > 3 or n > 150:\n                _go(\"align\")\n                S[\"good\"] = 0\n        elif stage == \"align\":\n            xy = math.hypot(cube[0] - sup[0], cube[1] - sup[1])\n            S[\"good\"] = S[\"good\"] + 1 if xy < 0.003 else 0\n            if S[\"good\"] > 8 or n > 90:\n                S[\"touch\"] = 0\n                S[\"dz\"] = 0.0\n                _go(\"lower\")\n        else:\n            S[\"touch\"] = S[\"touch\"] + 1 if touch_sup else 0\n            resting = touch_sup and cube[2] - sup[2] < 0.0265\n            if (resting and S[\"touch\"] > 4) or S[\"touch\"] > 15 or arrived > 60:\n                off = math.hypot(cube[0] - sup[0], cube[1] - sup[1])\n                bad = off > 0.009 or cube[2] - sup[2] > 0.029\n                if bad and S[\"redo\"] < 1 and t < 22.0:\n                    # still holding the cube: lift a little and line up again\n                    S[\"redo\"] += 1\n                    S[\"good\"] = 0\n                    _go(\"align\")\n                else:\n                    _go(\"open\")\n    elif stage == \"open\":\n        if n > 40:\n            # move the fixed jaw away from the cube before lifting\n            _go(\"slide\")\n            x = np.array([math.cos(S[\"yaw\"]), math.sin(S[\"yaw\"]), 0.0])\n            S[\"goal\"] = S[\"sp\"] - 0.005 * x + np.array([0.0, 0.0, 0.002])\n    elif stage == \"slide\":\n        if arrived > 5:\n            _go(\"retreat\")\n            S[\"goal\"] = np.array([S[\"sp\"][0], S[\"sp\"][1], sup[2] + 0.078])\n    elif stage == \"retreat\":\n        if contacts[0] or contacts[1]:\n            # the cube is snagged on a jaw: open wider\n            S[\"grip\"] = min(60.0, S[\"grip\"] + 1.0)\n        if(arrived > 3 and ee[2] > sup[2] + 0.065) or arrived > 30:\n            task = _next_task(obs)\n            if task is None:\n                _go(\"done\")\n            else:\n                _start_pick(obs, task)\n    elif stage == \"done\":\n        touched = any(any(obs[c + \"_contacts\"]) for c in (\"cube_a\", \"cube_b\", \"cube_c\"))\n        if touched and n > 10 and S[\"goal\"][2] < 0.12:\n            # still resting against a cube: rise straight up until clear\n            S[\"goal\"] = S[\"goal\"] + np.array([0.0, 0.0, 0.001])\n        if n > 60:\n            task = _next_task(obs)\n            if task is not None:\n                _start_pick(obs, task)\n\n    S[\"sol\"], _r = ik(S[\"sp\"] + S[\"bias\"], 0.0, S[\"yaw\"], S[\"sol\"], 6)\n    return _output((S[\"sol\"] - _MID) / _HALF * 100.0, q_meas)\n\n\ndef _output(cmd_goal, q_meas):\n    cmd = S[\"cmd\"] + np.clip(cmd_goal - S[\"cmd\"], -2.5, 2.5)\n    cmd = np.clip(cmd, q_meas[:5] - 12.0, q_meas[:5] + 12.0)\n    cmd = np.clip(cmd, -100.0, 100.0)\n    S[\"cmd\"] = cmd\n    grip = min(100.0, max(0.0, S[\"grip\"], q_meas[5] - 12.0))\n    return [float(v) for v in cmd] + [float(grip)]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -127,10 +127,10 @@\n def _start_pick(obs, task):\n     cube = task[0]\n     S[\"task\"] = task\n-    S[\"realign\"] = 0\n     az = _cyl(obs[cube])[1]\n     cy = _cube_yaw(obs[cube + \"_quat\"])\n     S[\"grasp_yaw\"] = az + _wrap(cy - az, math.pi / 2)\n+    S[\"redo\"] = 0\n     _go(\"hover\")\n \n \n@@ -162,9 +162,6 @@\n         S[\"goal\"] = goal\n         S[\"yaw\"] = S[\"grasp_yaw\"]\n \n-    # light low-pass on the measured tip (sensor noise on held-out seeds)\n-    S[\"ee_f\"] = ee if \"ee_f\" not in S else S[\"ee_f\"] + 0.5 * (ee - S[\"ee_f\"])\n-\n     S[\"n\"] += 1\n     stage, n = S[\"stage\"], S[\"n\"]\n     cube_name, sup_name = S[\"task\"]\n@@ -187,9 +184,10 @@\n \n     if stage == \"hover\":\n         goal = _grasp_tip(obs)\n-        # travel high until close, so a retry cannot clip the tower\n-        far = math.hypot(goal[0] - S[\"sp\"][0], goal[1] - S[\"sp\"][1]) > 0.035\n-        goal[2] = 0.085 if far else 0.055\n+        goal[2] = max(0.055, cube[2] + 0.043)\n+        if math.hypot(goal[0] - S[\"sp\"][0], goal[1] - S[\"sp\"][1]) > 0.035:\n+            # high transit so that a standing tower is not clipped on the way\n+            goal[2] = max(goal[2], 0.085)\n         yaw_goal = S[\"grasp_yaw\"]\n         S[\"grip\"] = _OPEN\n         speed = 0.18\n@@ -206,9 +204,11 @@\n     elif stage in (\"carry\", \"align\", \"lower\"):\n         yaw_goal = S[\"place_yaw\"]\n         z = sup[2] + 0.025 + (0.0005 if stage == \"lower\" else 0.020)\n-        if stage == \"lower\" and not touch_sup:\n-            # push down gently if sag keeps the carried cube from touching\n-            z -= min(0.006, 0.0001 * max(0, S[\"arrived\"] - 10))\n+        if stage == \"lower\":\n+            # sag or model error can leave the cube hovering: press on gently\n+            if S[\"arrived\"] > 10 and not touch_sup:\n+                S[\"dz\"] = min(0.008, S[\"dz\"] + 0.0002)\n+            z -= S[\"dz\"]\n         S[\"offset\"] += 0.3 * (ee - cube - S[\"offset\"])\n         goal = np.array([sup[0], sup[1], z]) + S[\"offset\"]\n         speed = {\"carry\": 0.16, \"align\": 0.05, \"lower\": 0.03}[stage]\n@@ -231,7 +231,7 @@\n         gain = 0.06 if reached else 0.015\n         S[\"bias\"] = np.clip(S[\"bias\"] + gain * (S[\"sp\"] - ee), -0.035, 0.035)\n \n-    err = np.linalg.norm(goal - S[\"ee_f\"])\n+    err = np.linalg.norm(goal - ee)\n     arrived = S[\"arrived\"]\n \n     if stage == \"hover\":\n@@ -259,13 +259,7 @@\n                 _start_pick(obs, S[\"task\"])\n     elif stage in (\"carry\", \"align\", \"lower\"):\n         dropped = not contacts[0] and not contacts[1] and np.linalg.norm(cube - ee) > 0.035\n-        # give up on cube_a if the level under it has fallen, and rebuild\n-        lost_base = cube_name == \"cube_a\" and not _stacked(obs, \"cube_b\", \"cube_c\")\n-        S[\"fallen\"] = S.get(\"fallen\", 0) + 1 if lost_base else 0\n-        if S[\"fallen\"] > 10:\n-            S[\"fallen\"] = 0\n-            _go(\"open\")\n-        elif dropped:\n+        if dropped:\n             _start_pick(obs, _next_task(obs) or S[\"task\"])\n             S[\"sp\"] = ee + np.array([0.0, 0.0, 0.02])\n         elif stage == \"carry\":\n@@ -275,39 +269,49 @@\n         elif stage == \"align\":\n             xy = math.hypot(cube[0] - sup[0], cube[1] - sup[1])\n             S[\"good\"] = S[\"good\"] + 1 if xy < 0.003 else 0\n-            # take longer if the cube is still noticeably off centre\n-            if S[\"good\"] > 8 or (n > 90 and xy < 0.006) or n > 160:\n+            if S[\"good\"] > 8 or n > 90:\n                 S[\"touch\"] = 0\n+                S[\"dz\"] = 0.0\n                 _go(\"lower\")\n         else:\n             S[\"touch\"] = S[\"touch\"] + 1 if touch_sup else 0\n             resting = touch_sup and cube[2] - sup[2] < 0.0265\n-            xy = math.hypot(cube[0] - sup[0], cube[1] - sup[1])\n-            if not touch_sup and xy > 0.008 and S[\"realign\"] < 2:\n-                S[\"realign\"] += 1\n-                S[\"good\"] = 0\n-                _go(\"align\")\n-            elif (resting and S[\"touch\"] > 4) or S[\"touch\"] > 15 or arrived > 90:\n-                _go(\"open\")\n+            if (resting and S[\"touch\"] > 4) or S[\"touch\"] > 15 or arrived > 60:\n+                off = math.hypot(cube[0] - sup[0], cube[1] - sup[1])\n+                bad = off > 0.009 or cube[2] - sup[2] > 0.029\n+                if bad and S[\"redo\"] < 1 and t < 22.0:\n+                    # still holding the cube: lift a little and line up again\n+                    S[\"redo\"] += 1\n+                    S[\"good\"] = 0\n+                    _go(\"align\")\n+                else:\n+                    _go(\"open\")\n     elif stage == \"open\":\n         if n > 40:\n             # move the fixed jaw away from the cube before lifting\n             _go(\"slide\")\n             x = np.array([math.cos(S[\"yaw\"]), math.sin(S[\"yaw\"]), 0.0])\n-            S[\"goal\"] = S[\"sp\"] - 0.006 * x + np.array([0.0, 0.0, 0.002])\n+            S[\"goal\"] = S[\"sp\"] - 0.005 * x + np.array([0.0, 0.0, 0.002])\n     elif stage == \"slide\":\n         if arrived > 5:\n             _go(\"retreat\")\n             S[\"goal\"] = np.array([S[\"sp\"][0], S[\"sp\"][1], sup[2] + 0.078])\n     elif stage == \"retreat\":\n-        if (arrived > 3 and ee[2] > sup[2] + 0.065) or arrived > 30:\n+        if contacts[0] or contacts[1]:\n+            # the cube is snagged on a jaw: open wider\n+            S[\"grip\"] = min(60.0, S[\"grip\"] + 1.0)\n+        if(arrived > 3 and ee[2] > sup[2] + 0.065) or arrived > 30:\n             task = _next_task(obs)\n             if task is None:\n                 _go(\"done\")\n             else:\n                 _start_pick(obs, task)\n     elif stage == \"done\":\n-        if n > 40:\n+        touched = any(any(obs[c + \"_contacts\"]) for c in (\"cube_a\", \"cube_b\", \"cube_c\"))\n+        if touched and n > 10 and S[\"goal\"][2] < 0.12:\n+            # still resting against a cube: rise straight up until clear\n+            S[\"goal\"] = S[\"goal\"] + np.array([0.0, 0.0, 0.001])\n+        if n > 60:\n             task = _next_task(obs)\n             if task is not None:\n                 _start_pick(obs, task)\n",
+      "input_tokens": 216199,
+      "output_tokens": 7329,
+      "cost_usd": 0.22314520000000002,
+      "clip": "clips/f25de3d1d9f441c7_a3.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": false,
+      "heldout_pass_rate": 0.6,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 2475,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 2475,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.989291,
+          "geom_friction_scale": 1.123486,
+          "joint_damping_scale": 1.069652,
+          "actuator_gain_scale": 0.943719,
+          "sensor_noise_q_std": 0.000326,
+          "sensor_noise_qd_std": 0.001834,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.968415,
+          "geom_friction_scale": 1.105585,
+          "joint_damping_scale": 1.10439,
+          "actuator_gain_scale": 1.051137,
+          "sensor_noise_q_std": 0.000523,
+          "sensor_noise_qd_std": 0.003015,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.991494,
+          "geom_friction_scale": 1.074574,
+          "joint_damping_scale": 1.031927,
+          "actuator_gain_scale": 1.008421,
+          "sensor_noise_q_std": 0.000604,
+          "sensor_noise_qd_std": 0.006103,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.973984,
+          "geom_friction_scale": 0.884829,
+          "joint_damping_scale": 0.911247,
+          "actuator_gain_scale": 0.98061,
+          "sensor_noise_q_std": 0.000826,
+          "sensor_noise_qd_std": 0.00198,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.936734,
+          "geom_friction_scale": 1.072697,
+          "joint_damping_scale": 1.170936,
+          "actuator_gain_scale": 0.913888,
+          "sensor_noise_q_std": 0.000214,
+          "sensor_noise_qd_std": 0.008255,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.90127,
+          "geom_friction_scale": 1.041459,
+          "joint_damping_scale": 1.161093,
+          "actuator_gain_scale": 0.908868,
+          "sensor_noise_q_std": 7.6e-05,
+          "sensor_noise_qd_std": 0.006664,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.921912,
+          "geom_friction_scale": 1.00086,
+          "joint_damping_scale": 1.076337,
+          "actuator_gain_scale": 0.951495,
+          "sensor_noise_q_std": 0.000141,
+          "sensor_noise_qd_std": 0.002003,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.956799,
+          "geom_friction_scale": 1.021681,
+          "joint_damping_scale": 0.965169,
+          "actuator_gain_scale": 0.977296,
+          "sensor_noise_q_std": 0.000411,
+          "sensor_noise_qd_std": 0.007375,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.967349,
+          "geom_friction_scale": 1.08745,
+          "joint_damping_scale": 1.038925,
+          "actuator_gain_scale": 0.929811,
+          "sensor_noise_q_std": 5.5e-05,
+          "sensor_noise_qd_std": 0.008285,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.034888,
+          "geom_friction_scale": 0.869363,
+          "joint_damping_scale": 0.971472,
+          "actuator_gain_scale": 0.905247,
+          "sensor_noise_q_std": 0.000674,
+          "sensor_noise_qd_std": 0.003572,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/f25de3d1d9f441c7_a3/report.json",
+      "score": 0.7436028787316948,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "All 3 visible seeds passed, but 4 of 10 hidden seeds failed, so the controller does not generalise yet. Progress: 3/3 seeds pass now, up from 2/3.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 15.12
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 17.76
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 16.62
+        }
+      ],
+      "feedback": "feedback/f25de3d1d9f441c7_a3.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 4,
+      "passed": false,
+      "failure_reasons": [
+        "heldout_failed"
+      ],
+      "agent_seconds": 46.84,
+      "eval_seconds": 16.55,
+      "message": "This controller passed the visible seeds but failed 2 of 10 held-out seeds.",
+      "controller_code": "import math\nimport numpy as np\n\n\ndef _quat(w, x, y, z):\n    n = math.sqrt(w * w + x * x + y * y + z * z)\n    w, x, y, z = w / n, x / n, y / n, z / n\n    return np.array([\n        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],\n        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],\n        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])\n\n\n# SO-101 kinematic chain (MJCF body offsets), all joints about local z\n_CHAIN = [(np.array(p), _quat(*q)) for p, q in [\n    ((0.0388353, 0.0, 0.0624), (0, 0, 1, 0)),\n    ((-0.0303992, -0.0182778, -0.0542), (0.5, -0.5, -0.5, -0.5)),\n    ((-0.11257, -0.028, 0.0), (0.707107, 0, 0, 0.707107)),\n    ((-0.1349, 0.0052, 0.0), (0.707107, 0, 0, -0.707107)),\n    ((0.0, -0.0611, 0.0181), (0.0172091, -0.0172091, 0.706897, 0.706897))]]\n_SITE = np.array([-0.0079, -0.000218121, -0.0981274])\n_LO = np.array([-1.91986, -1.74533, -1.69, -1.65806, -2.74385])\n_HI = np.array([1.91986, 1.74533, 1.69, 1.65806, 2.84121])\n\n\ndef fk(q):\n    p = np.zeros(3)\n    R = np.eye(3)\n    for (t, Rb), a in zip(_CHAIN, q):\n        p = p + R @ t\n        c, s = math.cos(a), math.sin(a)\n        R = R @ Rb @ np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])\n    return p + R @ _SITE, R\n\n\ndef ik(target, pitch, yaw, seed, iters=12):\n    \"\"\"Put the fixed-jaw tip at target; approach axis tilted `pitch` outward\n    from straight down; jaw closing axis (gripper x) along heading `yaw`.\"\"\"\n    q = np.array(seed, dtype=float)\n    rx, ry = target[0] - 0.0388, target[1]\n    n = math.hypot(rx, ry)\n    rx, ry = rx / n, ry / n\n    d = np.array([math.sin(pitch) * rx, math.sin(pitch) * ry, -math.cos(pitch)])\n    x = np.array([math.cos(yaw), math.sin(yaw), 0.0])\n    x = x - d * (x @ d)\n    x /= np.linalg.norm(x)\n\n    def res(q):\n        p, R = fk(q)\n        return np.concatenate([target - p, 0.05 * (d + R[:, 2]), 0.025 * (x - R[:, 0])])\n\n    for _ in range(iters):\n        r = res(q)\n        if np.linalg.norm(r) < 2e-4:\n            break\n        J = np.zeros((9, 5))\n        for i in range(5):\n            dq = q.copy()\n            dq[i] += 1e-5\n            J[:, i] = (res(dq) - r) / 1e-5\n        step = np.linalg.solve(J.T @ J + 1e-5 * np.eye(5), -J.T @ r)\n        m = np.max(np.abs(step))\n        if m > 0.25:\n            step *= 0.25 / m\n        q = np.clip(q + step, _LO, _HI)\n    return q, res(q)\n\n\n_MID = 0.5 * (_LO + _HI)\n_HALF = 0.5 * (_HI - _LO)\n_AXIS_X = 0.0388\n_OPEN = 38.0\n_DT = 0.02\n\nS = {}\n\n\ndef reset(seed: int) -> None:\n    S.clear()\n\n\ndef _wrap(a, period=2 * math.pi):\n    return (a + period / 2) % period - period / 2\n\n\ndef _cyl(p):\n    return math.hypot(p[0] - _AXIS_X, p[1]), math.atan2(p[1], p[0] - _AXIS_X)\n\n\ndef _cube_yaw(q):\n    # heading of the most horizontal cube axis, so a tumbled cube still works\n    R = _quat(*q)\n    i = int(np.argmin(np.abs(R[2])))\n    return math.atan2(R[1, i], R[0, i])\n\n\ndef _move(sp, goal, step):\n    \"\"\"Advance the setpoint towards goal along a cylindrical path.\"\"\"\n    r0, a0 = _cyl(sp)\n    r1, a1 = _cyl(goal)\n    dr, da, dz = r1 - r0, _wrap(a1 - a0), goal[2] - sp[2]\n    dist = math.sqrt(dr * dr + (0.5 * (r0 + r1) * da) ** 2 + dz * dz)\n    if dist <= step:\n        return np.array(goal, dtype=float), True\n    f = step / dist\n    r, a = r0 + f * dr, a0 + f * da\n    return np.array([_AXIS_X + r * math.cos(a), r * math.sin(a), sp[2] + f * dz]), False\n\n\ndef _stacked(obs, top, bottom):\n    d = np.array(obs[top]) - np.array(obs[bottom])\n    return math.hypot(d[0], d[1]) < 0.012 and abs(d[2] - 0.025) < 0.004\n\n\ndef _next_task(obs):\n    if not _stacked(obs, \"cube_b\", \"cube_c\"):\n        return (\"cube_b\", \"cube_c\")\n    if not _stacked(obs, \"cube_a\", \"cube_b\"):\n        return (\"cube_a\", \"cube_b\")\n    return None\n\n\ndef _go(stage):\n    S[\"stage\"] = stage\n    S[\"n\"] = 0\n    S[\"arrived\"] = 0\n\n\ndef _start_pick(obs, task):\n    cube = task[0]\n    S[\"task\"] = task\n    az = _cyl(obs[cube])[1]\n    cy = _cube_yaw(obs[cube + \"_quat\"])\n    S[\"grasp_yaw\"] = az + _wrap(cy - az, math.pi / 2)\n    S[\"redo\"] = 0\n    _go(\"hover\")\n\n\ndef _grasp_tip(obs):\n    \"\"\"Tip position that puts the cube just beside the fixed jaw's inner face.\"\"\"\n    cube = np.array(obs[S[\"task\"][0]], dtype=float)\n    x = np.array([math.cos(S[\"grasp_yaw\"]), math.sin(S[\"grasp_yaw\"]), 0.0])\n    return cube - 0.0150 * x + np.array([0.0, 0.0, -0.004])\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q_meas = np.array(obs[\"q\"], dtype=float)\n    ee = np.array(obs[\"ee\"], dtype=float)\n\n    if not S:\n        _start_pick(obs, (\"cube_b\", \"cube_c\"))\n        _go(\"start\")\n        S[\"grip\"] = _OPEN\n        S[\"bias\"] = np.zeros(3)\n        S[\"cmd\"] = q_meas[:5].copy()\n        goal = _grasp_tip(obs)\n        goal[2] = 0.07\n        az = _cyl(goal)[1]\n        sol = np.array([-az, -0.3, 0.3, 1.4, 0.0])\n        for _ in range(4):\n            sol, _r = ik(goal, 0.0, S[\"grasp_yaw\"], sol, 30)\n        S[\"sol\"] = sol\n        S[\"sp\"] = goal\n        S[\"goal\"] = goal\n        S[\"yaw\"] = S[\"grasp_yaw\"]\n\n    S[\"n\"] += 1\n    stage, n = S[\"stage\"], S[\"n\"]\n    cube_name, sup_name = S[\"task\"]\n    cube = np.array(obs[cube_name], dtype=float)\n    sup = np.array(obs[sup_name], dtype=float)\n    contacts = obs[cube_name + \"_contacts\"]\n    touch_sup = obs[\"cube_ab_contact\" if cube_name == \"cube_a\" else \"cube_bc_contact\"]\n\n    if stage == \"start\":\n        cmd_goal = (S[\"sol\"] - _MID) / _HALF * 100.0\n        if np.max(np.abs(cmd_goal - q_meas[:5])) < 4.0 or n > 100:\n            S[\"sp\"] = ee.copy()\n            _go(\"hover\")\n        return _output(cmd_goal, q_meas)\n\n    goal = S[\"goal\"]\n    speed = 0.08\n    yaw_goal = S[\"yaw\"]\n    moving = True\n\n    if (stage in (\"hover\", \"descend\") and cube_name == \"cube_a\"\n            and not any(contacts) and not _stacked(obs, \"cube_b\", \"cube_c\")\n            and not _stacked(obs, \"cube_a\", \"cube_b\")):\n        # the lower level fell: rebuild it first\n        _start_pick(obs, (\"cube_b\", \"cube_c\"))\n        return _output((S[\"sol\"] - _MID) / _HALF * 100.0, q_meas)\n\n    if stage == \"hover\":\n        goal = _grasp_tip(obs)\n        goal[2] = max(0.055, cube[2] + 0.043)\n        if math.hypot(goal[0] - S[\"sp\"][0], goal[1] - S[\"sp\"][1]) > 0.035:\n            # high transit so that a standing tower is not clipped on the way\n            goal[2] = max(goal[2], 0.085)\n        yaw_goal = S[\"grasp_yaw\"]\n        S[\"grip\"] = _OPEN\n        speed = 0.18\n    elif stage == \"descend\":\n        if not any(contacts):\n            goal = _grasp_tip(obs)\n        yaw_goal = S[\"grasp_yaw\"]\n        speed = 0.06\n    elif stage == \"close\":\n        S[\"grip\"] = max(0.0, S[\"grip\"] - 1.5)\n        moving = False\n    elif stage == \"lift\":\n        speed = 0.09\n    elif stage in (\"carry\", \"align\", \"lower\"):\n        yaw_goal = S[\"place_yaw\"]\n        z = sup[2] + 0.025 + (0.0005 if stage == \"lower\" else 0.020)\n        if stage == \"lower\":\n            # sag or model error can leave the cube hovering: press on gently\n            if S[\"arrived\"] > 10 and not touch_sup:\n                S[\"dz\"] = min(0.008, S[\"dz\"] + 0.0002)\n            z -= S[\"dz\"]\n        S[\"offset\"] += 0.3 * (ee - cube - S[\"offset\"])\n        goal = np.array([sup[0], sup[1], z]) + S[\"offset\"]\n        speed = {\"carry\": 0.12, \"align\": 0.05, \"lower\": 0.03}[stage]\n    elif stage == \"open\":\n        S[\"grip\"] = min(_OPEN, S[\"grip\"] + 1.2)\n        moving = False\n    elif stage == \"slide\":\n        speed = 0.02\n\n    reached = True\n    if moving:\n        S[\"sp\"], reached = _move(S[\"sp\"], goal, speed * _DT)\n        dy = _wrap(yaw_goal - S[\"yaw\"])\n        S[\"yaw\"] += max(-0.04, min(0.04, dy))\n        reached = reached and abs(dy) < 0.05\n    S[\"arrived\"] = S[\"arrived\"] + 1 if reached else 0\n\n    # integral correction of sag / model error using the measured tip\n    if stage not in (\"open\", \"close\") and not (stage == \"lower\" and touch_sup):\n        gain = 0.06 if reached else 0.015\n        S[\"bias\"] = np.clip(S[\"bias\"] + gain * (S[\"sp\"] - ee), -0.035, 0.035)\n\n    err = np.linalg.norm(goal - ee)\n    arrived = S[\"arrived\"]\n\n    if stage == \"hover\":\n        S[\"goal\"] = goal\n        if (arrived > 5 and err < 0.004) or arrived > 50:\n            _go(\"descend\")\n    elif stage == \"descend\":\n        S[\"goal\"] = goal\n        if (arrived > 6 and err < 0.0035) or arrived > 45:\n            _go(\"close\")\n    elif stage == \"close\":\n        if n > 40:\n            _go(\"lift\")\n            top = 0.090 if cube_name == \"cube_a\" else 0.072\n            S[\"goal\"] = np.array([S[\"sp\"][0], S[\"sp\"][1], top])\n    elif stage == \"lift\":\n        if arrived > 15:\n            if cube[2] > 0.045 and contacts[0] > 0 and contacts[1] > 0:\n                _go(\"carry\")\n                S[\"offset\"] = ee - cube\n                sy = _cube_yaw(obs[sup_name + \"_quat\"])\n                cy = _cube_yaw(obs[cube_name + \"_quat\"])\n                S[\"place_yaw\"] = S[\"yaw\"] + _wrap(sy - cy, math.pi / 2)\n            else:\n                _start_pick(obs, S[\"task\"])\n    elif stage in (\"carry\", \"align\", \"lower\"):\n        dropped = not contacts[0] and not contacts[1] and np.linalg.norm(cube - ee) > 0.035\n        if dropped:\n            _start_pick(obs, _next_task(obs) or S[\"task\"])\n            S[\"sp\"] = ee + np.array([0.0, 0.0, 0.02])\n        elif stage == \"carry\":\n            if arrived > 3 or n > 150:\n                _go(\"align\")\n                S[\"good\"] = 0\n        elif stage == \"align\":\n            xy = math.hypot(cube[0] - sup[0], cube[1] - sup[1])\n            S[\"good\"] = S[\"good\"] + 1 if xy < 0.003 else 0\n            if S[\"good\"] > 8 or n > 130:\n                S[\"touch\"] = 0\n                S[\"dz\"] = 0.0\n                _go(\"lower\")\n        else:\n            S[\"touch\"] = S[\"touch\"] + 1 if touch_sup else 0\n            resting = touch_sup and cube[2] - sup[2] < 0.0265\n            if (resting and S[\"touch\"] > 4) or S[\"touch\"] > 15 or arrived > 60:\n                off = math.hypot(cube[0] - sup[0], cube[1] - sup[1])\n                bad = off > 0.0075 or cube[2] - sup[2] > 0.029\n                if bad and S[\"redo\"] < 2 and t < 23.0:\n                    # still holding the cube: lift a little and line up again\n                    S[\"redo\"] += 1\n                    S[\"good\"] = 0\n                    _go(\"align\")\n                else:\n                    _go(\"open\")\n    elif stage == \"open\":\n        if n > 40:\n            # move the fixed jaw away from the cube before lifting\n            _go(\"slide\")\n            x = np.array([math.cos(S[\"yaw\"]), math.sin(S[\"yaw\"]), 0.0])\n            S[\"goal\"] = S[\"sp\"] - 0.005 * x + np.array([0.0, 0.0, 0.002])\n    elif stage == \"slide\":\n        if arrived > 5:\n            _go(\"retreat\")\n            S[\"goal\"] = np.array([S[\"sp\"][0], S[\"sp\"][1], sup[2] + 0.078])\n    elif stage == \"retreat\":\n        if contacts[0] or contacts[1]:\n            # the cube is snagged on a jaw: open wider\n            S[\"grip\"] = min(60.0, S[\"grip\"] + 1.0)\n        if(arrived > 3 and ee[2] > sup[2] + 0.065) or arrived > 30:\n            task = _next_task(obs)\n            if task is None:\n                _go(\"done\")\n            else:\n                _start_pick(obs, task)\n    elif stage == \"done\":\n        touched = any(any(obs[c + \"_contacts\"]) for c in (\"cube_a\", \"cube_b\", \"cube_c\"))\n        if touched and n > 10 and S[\"goal\"][2] < 0.12:\n            # still resting against a cube: rise straight up until clear\n            S[\"goal\"] = S[\"goal\"] + np.array([0.0, 0.0, 0.001])\n        if n > 60:\n            task = _next_task(obs)\n            if task is not None:\n                _start_pick(obs, task)\n\n    S[\"sol\"], _r = ik(S[\"sp\"] + S[\"bias\"], 0.0, S[\"yaw\"], S[\"sol\"], 6)\n    return _output((S[\"sol\"] - _MID) / _HALF * 100.0, q_meas)\n\n\ndef _output(cmd_goal, q_meas):\n    cmd = S[\"cmd\"] + np.clip(cmd_goal - S[\"cmd\"], -2.5, 2.5)\n    cmd = np.clip(cmd, q_meas[:5] - 12.0, q_meas[:5] + 12.0)\n    cmd = np.clip(cmd, -100.0, 100.0)\n    S[\"cmd\"] = cmd\n    grip = min(100.0, max(0.0, S[\"grip\"], q_meas[5] - 12.0))\n    return [float(v) for v in cmd] + [float(grip)]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -88,8 +88,10 @@\n \n \n def _cube_yaw(q):\n-    w, x, y, z = q\n-    return math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))\n+    # heading of the most horizontal cube axis, so a tumbled cube still works\n+    R = _quat(*q)\n+    i = int(np.argmin(np.abs(R[2])))\n+    return math.atan2(R[1, i], R[0, i])\n \n \n def _move(sp, goal, step):\n@@ -181,6 +183,13 @@\n     speed = 0.08\n     yaw_goal = S[\"yaw\"]\n     moving = True\n+\n+    if (stage in (\"hover\", \"descend\") and cube_name == \"cube_a\"\n+            and not any(contacts) and not _stacked(obs, \"cube_b\", \"cube_c\")\n+            and not _stacked(obs, \"cube_a\", \"cube_b\")):\n+        # the lower level fell: rebuild it first\n+        _start_pick(obs, (\"cube_b\", \"cube_c\"))\n+        return _output((S[\"sol\"] - _MID) / _HALF * 100.0, q_meas)\n \n     if stage == \"hover\":\n         goal = _grasp_tip(obs)\n@@ -211,7 +220,7 @@\n             z -= S[\"dz\"]\n         S[\"offset\"] += 0.3 * (ee - cube - S[\"offset\"])\n         goal = np.array([sup[0], sup[1], z]) + S[\"offset\"]\n-        speed = {\"carry\": 0.16, \"align\": 0.05, \"lower\": 0.03}[stage]\n+        speed = {\"carry\": 0.12, \"align\": 0.05, \"lower\": 0.03}[stage]\n     elif stage == \"open\":\n         S[\"grip\"] = min(_OPEN, S[\"grip\"] + 1.2)\n         moving = False\n@@ -269,7 +278,7 @@\n         elif stage == \"align\":\n             xy = math.hypot(cube[0] - sup[0], cube[1] - sup[1])\n             S[\"good\"] = S[\"good\"] + 1 if xy < 0.003 else 0\n-            if S[\"good\"] > 8 or n > 90:\n+            if S[\"good\"] > 8 or n > 130:\n                 S[\"touch\"] = 0\n                 S[\"dz\"] = 0.0\n                 _go(\"lower\")\n@@ -278,8 +287,8 @@\n             resting = touch_sup and cube[2] - sup[2] < 0.0265\n             if (resting and S[\"touch\"] > 4) or S[\"touch\"] > 15 or arrived > 60:\n                 off = math.hypot(cube[0] - sup[0], cube[1] - sup[1])\n-                bad = off > 0.009 or cube[2] - sup[2] > 0.029\n-                if bad and S[\"redo\"] < 1 and t < 22.0:\n+                bad = off > 0.0075 or cube[2] - sup[2] > 0.029\n+                if bad and S[\"redo\"] < 2 and t < 23.0:\n                     # still holding the cube: lift a little and line up again\n                     S[\"redo\"] += 1\n                     S[\"good\"] = 0\n",
+      "input_tokens": 219272,
+      "output_tokens": 6223,
+      "cost_usd": 0.2136288,
+      "clip": "clips/f25de3d1d9f441c7_a4.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": false,
+      "heldout_pass_rate": 0.8,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 2493,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 2493,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.989291,
+          "geom_friction_scale": 1.123486,
+          "joint_damping_scale": 1.069652,
+          "actuator_gain_scale": 0.943719,
+          "sensor_noise_q_std": 0.000326,
+          "sensor_noise_qd_std": 0.001834,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.968415,
+          "geom_friction_scale": 1.105585,
+          "joint_damping_scale": 1.10439,
+          "actuator_gain_scale": 1.051137,
+          "sensor_noise_q_std": 0.000523,
+          "sensor_noise_qd_std": 0.003015,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.991494,
+          "geom_friction_scale": 1.074574,
+          "joint_damping_scale": 1.031927,
+          "actuator_gain_scale": 1.008421,
+          "sensor_noise_q_std": 0.000604,
+          "sensor_noise_qd_std": 0.006103,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.973984,
+          "geom_friction_scale": 0.884829,
+          "joint_damping_scale": 0.911247,
+          "actuator_gain_scale": 0.98061,
+          "sensor_noise_q_std": 0.000826,
+          "sensor_noise_qd_std": 0.00198,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.936734,
+          "geom_friction_scale": 1.072697,
+          "joint_damping_scale": 1.170936,
+          "actuator_gain_scale": 0.913888,
+          "sensor_noise_q_std": 0.000214,
+          "sensor_noise_qd_std": 0.008255,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.90127,
+          "geom_friction_scale": 1.041459,
+          "joint_damping_scale": 1.161093,
+          "actuator_gain_scale": 0.908868,
+          "sensor_noise_q_std": 7.6e-05,
+          "sensor_noise_qd_std": 0.006664,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.921912,
+          "geom_friction_scale": 1.00086,
+          "joint_damping_scale": 1.076337,
+          "actuator_gain_scale": 0.951495,
+          "sensor_noise_q_std": 0.000141,
+          "sensor_noise_qd_std": 0.002003,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.956799,
+          "geom_friction_scale": 1.021681,
+          "joint_damping_scale": 0.965169,
+          "actuator_gain_scale": 0.977296,
+          "sensor_noise_q_std": 0.000411,
+          "sensor_noise_qd_std": 0.007375,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.967349,
+          "geom_friction_scale": 1.08745,
+          "joint_damping_scale": 1.038925,
+          "actuator_gain_scale": 0.929811,
+          "sensor_noise_q_std": 5.5e-05,
+          "sensor_noise_qd_std": 0.008285,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.034888,
+          "geom_friction_scale": 0.869363,
+          "joint_damping_scale": 0.971472,
+          "actuator_gain_scale": 0.905247,
+          "sensor_noise_q_std": 0.000674,
+          "sensor_noise_qd_std": 0.003572,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/f25de3d1d9f441c7_a4/report.json",
+      "score": 0.8582149363741879,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "All 3 visible seeds passed, but 2 of 10 hidden seeds failed, so the controller does not generalise yet. Still 3/3 seeds passing, same as before.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 15.58
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 17.2
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 17.08
+        }
+      ],
+      "feedback": "feedback/f25de3d1d9f441c7_a4.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 459.3,
+  "started_at": "2026-12-28T16:35:55+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "f25de3d1d9f441c7",
+  "heldout_passed": false,
+  "heldout_pass_rate": 0.8,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 2,
+  "max_attempts": 4,
+  "task_version": 1,
+  "task_hash": "3d97581d7ef155c432f0309014284f8b48176689450885ab2afa94196b4c0f29",
+  "score": 0.8582149363741879,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "03162050e0d0e19b80db5f8be18e61ae02dc65176842023576835470705d8e9e",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "1166d70541913da1d53e909eef8f695a160bedc716e61ef0e24b9360c756b8ab",
+        "report_sha256": "932000270387055609477c04108f3decfd66e3dbf227bff6616160f33b22ac4f",
+        "heldout_report_sha256": "1f60ba2b87f67088d63c4f5d3b3c7176348e8f056cf8476c0c820e63210198c8",
+        "replay_file": "replays/f25de3d1d9f441c7/attempt_1.json.gz",
+        "replay_sha256": "c8bfedd0f988fe10e4590106e27a9c20425193b20772ef4827b398d73409b2a3",
+        "truncation": "sampled",
+        "bytes": 183556,
+        "prev": "03162050e0d0e19b80db5f8be18e61ae02dc65176842023576835470705d8e9e",
+        "hash": "a16eb776dba407935eb0cb62c7e722184922b14b5950e7565ab00183f5e2c185"
+      },
+      {
+        "attempt": 2,
+        "controller_sha256": "6f266101459ab676c7c0f9e34e032277a82f99edb9bcad7577b3dd4b8b4f7492",
+        "report_sha256": "d0b74d2264f1b334a768b469a506f97ed1e5769c3ddc1baf872c72d97a951174",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/f25de3d1d9f441c7/attempt_2.json.gz",
+        "replay_sha256": "46015d0e2bc8c064affcaf83635305e78f2619ecd8317285c766db6f41028333",
+        "truncation": "sampled",
+        "bytes": 208600,
+        "prev": "a16eb776dba407935eb0cb62c7e722184922b14b5950e7565ab00183f5e2c185",
+        "hash": "da26220fb2d07b0b3a6ba52e41d2706a97fc0f98670955236342d0cd4ecbd5b4"
+      },
+      {
+        "attempt": 3,
+        "controller_sha256": "5bc78f9882951ae7ad64afd12a04b1facd4b17dddcb81bbb9e5bc3023560b591",
+        "report_sha256": "309fa8e44fed069399e54f34619b9419f7957af82ab09f1b0dd0358bb9abacc4",
+        "heldout_report_sha256": "c754ce6e55a3f6c731ec42eb5910b8b8e6f55139e34b369e08e62ec6c915f268",
+        "replay_file": "replays/f25de3d1d9f441c7/attempt_3.json.gz",
+        "replay_sha256": "568c4f095785857c00aaeb6d5595aea85373ce9e6d3b8f87a259f3a8f61742f3",
+        "truncation": "sampled",
+        "bytes": 189121,
+        "prev": "da26220fb2d07b0b3a6ba52e41d2706a97fc0f98670955236342d0cd4ecbd5b4",
+        "hash": "8dc13353bf0655eae2e0528fa3d39782e9a5a949ef4f406073e8208cf21e6147"
+      },
+      {
+        "attempt": 4,
+        "controller_sha256": "47289c3d0b316df095d935634909f3efc5c1f616f3a0e4fcba18c6c0ccf7431a",
+        "report_sha256": "a1ac0299e25603711d1beeeb001bdf8607599b5e9edce67c121e6fef0caf68b0",
+        "heldout_report_sha256": "840dadc8d07cd88567a78060068ec50a70d1df5657be024f3a871439bf3260f3",
+        "replay_file": "replays/f25de3d1d9f441c7/attempt_4.json.gz",
+        "replay_sha256": "c88253c167b6319b410efb908e83c8b77ff38e27e704241c9294d9cc33a23ec2",
+        "truncation": "sampled",
+        "bytes": 186380,
+        "prev": "8dc13353bf0655eae2e0528fa3d39782e9a5a949ef4f406073e8208cf21e6147",
+        "hash": "09949217c655d518b4667ebb73b1e9d7f7bb24f2d8ceafc271e2023332e5d50f"
+      }
+    ],
+    "head": "09949217c655d518b4667ebb73b1e9d7f7bb24f2d8ceafc271e2023332e5d50f",
+    "result_sha256": "3b1d3048aa5d96dc1475958c0bd48a1900dd7a7a7bafac97f366994f173024ec"
+  }
+}

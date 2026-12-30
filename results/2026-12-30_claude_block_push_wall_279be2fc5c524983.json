@@ -1,0 +1,237 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "block_push_wall",
+  "solved": true,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 61.1,
+      "eval_seconds": 8.03,
+      "message": "all seeds passed",
+      "controller_code": "\"\"\"Block-through-gap pushing controller.\n\nThe block follows: line-up point before the gap -> straight through -> goal.\nThe pusher either pushes (when behind the block) or drives to the spot behind\nthe block along an A* path that avoids the walls and the block.\n\"\"\"\nimport heapq\nimport math\n\nRES = 0.025\nN = 30  # grid indices run -N..N\n\n_S = {}\n\n\ndef reset(seed: int) -> None:\n    _S.clear()\n\n\ndef _rect_dist(px, py, rect):\n    cx, cy, hx, hy = rect\n    return math.hypot(max(abs(px - cx) - hx, 0.0), max(abs(py - cy) - hy, 0.0))\n\n\ndef _wall_dist(px, py, walls):\n    return min(_rect_dist(px, py, w) for w in walls)\n\n\ndef _block_dist(px, py, b, yaw):\n    c, s = math.cos(yaw), math.sin(yaw)\n    dx, dy = px - b[0], py - b[1]\n    return _rect_dist(c * dx + s * dy, -s * dx + c * dy, (0.0, 0.0, 0.04, 0.04))\n\n\ndef _cost(x, y, walls, b, yaw):\n    d = _wall_dist(x, y, walls)\n    cost = 1.0\n    if d < 0.033:\n        cost += 200.0\n    elif d < 0.05:\n        cost += 1.0\n    d = _block_dist(x, y, b, yaw)\n    if d < 0.04:\n        cost += 30.0\n    elif d < 0.055:\n        cost += 2.0\n    return cost\n\n\ndef _path(p, q, walls, b, yaw):\n    \"\"\"A* from p to q over a grid; blocked cells are expensive, not forbidden.\"\"\"\n    def cell(v):\n        return max(-N, min(N, int(round(v / RES))))\n\n    start = (cell(p[0]), cell(p[1]))\n    end = (cell(q[0]), cell(q[1]))\n    best = {start: 0.0}\n    parent = {}\n    costs = {}\n    heap = [(0.0, 0.0, start)]\n    moves = [(i, j, math.hypot(i, j))\n             for i in (-1, 0, 1) for j in (-1, 0, 1) if i or j]\n    while heap:\n        _, g, node = heapq.heappop(heap)\n        if node == end:\n            break\n        if g > best[node]:\n            continue\n        for i, j, length in moves:\n            nxt = (node[0] + i, node[1] + j)\n            if abs(nxt[0]) > N or abs(nxt[1]) > N:\n                continue\n            if nxt not in costs:\n                costs[nxt] = _cost(nxt[0] * RES, nxt[1] * RES, walls, b, yaw)\n            ng = g + length * costs[nxt]\n            if ng < best.get(nxt, 1e18):\n                best[nxt] = ng\n                parent[nxt] = node\n                dx, dy = abs(nxt[0] - end[0]), abs(nxt[1] - end[1])\n                h = max(dx, dy) + 0.414 * min(dx, dy)\n                heapq.heappush(heap, (ng + h, ng, nxt))\n    cells = [end]\n    while cells[-1] in parent:\n        cells.append(parent[cells[-1]])\n    cells.reverse()\n    return [(c[0] * RES, c[1] * RES) for c in cells[1:-1]] + [(q[0], q[1])]\n\n\ndef _clear(a, c, walls, b, yaw):\n    \"\"\"True if the pusher can drive straight from a to c without touching.\"\"\"\n    n = max(1, int(math.hypot(c[0] - a[0], c[1] - a[1]) / 0.012))\n    for k in range(1, n + 1):\n        x = a[0] + (c[0] - a[0]) * k / n\n        y = a[1] + (c[1] - a[1]) * k / n\n        if _wall_dist(x, y, walls) < 0.034 or _block_dist(x, y, b, yaw) < 0.037:\n            return False\n    return True\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    p, b, goal = obs[\"pusher\"], obs[\"block\"], obs[\"goal\"]\n    yaw = obs[\"block_yaw\"]\n    up, low = obs[\"wall_upper\"], obs[\"wall_lower\"]\n    walls = (up, low)\n    gap_y = 0.5 * ((up[1] - up[3]) + (low[1] + low[3]))\n\n    if not _S:\n        _S.update(side=1.0 if goal[0] > 0 else -1.0, stage=0, push=False,\n                  ref=(b[0], b[1]), ref_t=t, kick_until=-1.0, kick=1.0,\n                  turn=0.0)\n    s = _S[\"side\"]\n    along = s * b[0]  # negative before the wall, positive after\n    off = abs(b[1] - gap_y)\n\n    # Stage of the block path: 0 line up, 1 go through the gap, 2 go to goal.\n    if along > 0.12:\n        _S[\"stage\"] = 2\n    elif _S[\"stage\"] == 2 and along < 0.08:\n        _S[\"stage\"] = 0\n    if _S[\"stage\"] == 0 and off < 0.02 and along > -0.22:\n        _S[\"stage\"] = 1\n    elif _S[\"stage\"] == 1 and off > 0.04 and along < -0.09:\n        _S[\"stage\"] = 0\n\n    if _S[\"stage\"] == 0:\n        tx, ty = -s * 0.15, gap_y\n        speed = min(0.25, 0.08 + 1.2 * math.hypot(tx - b[0], ty - b[1]))\n    elif _S[\"stage\"] == 1:\n        tx, ty = s * (along + 0.09), gap_y\n        speed = 0.16\n    else:\n        tx, ty = goal[0], goal[1]\n        speed = min(0.25, 0.05 + 0.8 * math.hypot(tx - b[0], ty - b[1]))\n\n    base = math.atan2(ty - b[1], tx - b[0])\n\n    # Unstick: if the block has not moved for a while, push at an angle.\n    if math.hypot(b[0] - _S[\"ref\"][0], b[1] - _S[\"ref\"][1]) > 0.025:\n        _S[\"ref\"], _S[\"ref_t\"] = (b[0], b[1]), t\n    elif t - _S[\"ref_t\"] > 2.5:\n        _S[\"kick\"] = -_S[\"kick\"]\n        _S[\"kick_until\"] = t + 1.2\n        _S[\"ref_t\"] = t + 1.2\n    if t < _S[\"kick_until\"]:\n        base += 0.7 * _S[\"kick\"]\n\n    # Choose the push direction closest to the desired one for which the\n    # pusher actually fits behind the block.\n    sign = 1.0 if _S[\"turn\"] >= 0 else -1.0\n    options = [0.0]\n    for k in range(1, 14):\n        options += [sign * k * 0.15, -sign * k * 0.15]\n    angle = base\n    for o in options:\n        a = base + o\n        if _wall_dist(b[0] - 0.074 * math.cos(a),\n                      b[1] - 0.074 * math.sin(a), walls) > 0.032:\n            angle = a\n            _S[\"turn\"] = o\n            break\n    ux, uy = math.cos(angle), math.sin(angle)\n\n    rx, ry = b[0] - p[0], b[1] - p[1]\n    dist = math.hypot(rx, ry)\n    err = abs(math.atan2(ux * ry - uy * rx, ux * rx + uy * ry))\n    if _S[\"push\"]:\n        _S[\"push\"] = err < 0.8 and dist < 0.14\n    else:\n        _S[\"push\"] = err < 0.3 and dist < 0.125\n\n    if _S[\"push\"]:\n        # Lateral offset of the pusher from the ideal push line.\n        lat = -uy * rx + ux * ry\n        forward = speed * max(0.2, 1.0 - err / 0.9)\n        side = max(-0.25, min(0.25, 5.0 * lat))\n        vx = forward * ux - side * uy\n        vy = forward * uy + side * ux\n    else:\n        reach = 0.1\n        while (reach > 0.075 and\n               _wall_dist(b[0] - reach * ux, b[1] - reach * uy, walls) < 0.036):\n            reach -= 0.005\n        q = (b[0] - reach * ux, b[1] - reach * uy)\n        if _clear(p, q, walls, b, yaw):\n            wx, wy = q\n            remaining = math.hypot(q[0] - p[0], q[1] - p[1])\n        else:\n            path = _path(p, q, walls, b, yaw)\n            wx, wy = path[0]\n            for point in path[1:12]:\n                if not _clear(p, point, walls, b, yaw):\n                    break\n                wx, wy = point\n            remaining = 1.0\n        ex, ey = wx - p[0], wy - p[1]\n        norm = math.hypot(ex, ey) + 1e-9\n        v = min(0.4, 0.04 + 5.0 * remaining)\n        vx, vy = v * ex / norm, v * ey / norm\n\n    return [max(-0.5, min(0.5, vx)), max(-0.5, min(0.5, vy))]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,200 @@\n+\"\"\"Block-through-gap pushing controller.\n+\n+The block follows: line-up point before the gap -> straight through -> goal.\n+The pusher either pushes (when behind the block) or drives to the spot behind\n+the block along an A* path that avoids the walls and the block.\n+\"\"\"\n+import heapq\n+import math\n+\n+RES = 0.025\n+N = 30  # grid indices run -N..N\n+\n+_S = {}\n+\n+\n+def reset(seed: int) -> None:\n+    _S.clear()\n+\n+\n+def _rect_dist(px, py, rect):\n+    cx, cy, hx, hy = rect\n+    return math.hypot(max(abs(px - cx) - hx, 0.0), max(abs(py - cy) - hy, 0.0))\n+\n+\n+def _wall_dist(px, py, walls):\n+    return min(_rect_dist(px, py, w) for w in walls)\n+\n+\n+def _block_dist(px, py, b, yaw):\n+    c, s = math.cos(yaw), math.sin(yaw)\n+    dx, dy = px - b[0], py - b[1]\n+    return _rect_dist(c * dx + s * dy, -s * dx + c * dy, (0.0, 0.0, 0.04, 0.04))\n+\n+\n+def _cost(x, y, walls, b, yaw):\n+    d = _wall_dist(x, y, walls)\n+    cost = 1.0\n+    if d < 0.033:\n+        cost += 200.0\n+    elif d < 0.05:\n+        cost += 1.0\n+    d = _block_dist(x, y, b, yaw)\n+    if d < 0.04:\n+        cost += 30.0\n+    elif d < 0.055:\n+        cost += 2.0\n+    return cost\n+\n+\n+def _path(p, q, walls, b, yaw):\n+    \"\"\"A* from p to q over a grid; blocked cells are expensive, not forbidden.\"\"\"\n+    def cell(v):\n+        return max(-N, min(N, int(round(v / RES))))\n+\n+    start = (cell(p[0]), cell(p[1]))\n+    end = (cell(q[0]), cell(q[1]))\n+    best = {start: 0.0}\n+    parent = {}\n+    costs = {}\n+    heap = [(0.0, 0.0, start)]\n+    moves = [(i, j, math.hypot(i, j))\n+             for i in (-1, 0, 1) for j in (-1, 0, 1) if i or j]\n+    while heap:\n+        _, g, node = heapq.heappop(heap)\n+        if node == end:\n+            break\n+        if g > best[node]:\n+            continue\n+        for i, j, length in moves:\n+            nxt = (node[0] + i, node[1] + j)\n+            if abs(nxt[0]) > N or abs(nxt[1]) > N:\n+                continue\n+            if nxt not in costs:\n+                costs[nxt] = _cost(nxt[0] * RES, nxt[1] * RES, walls, b, yaw)\n+            ng = g + length * costs[nxt]\n+            if ng < best.get(nxt, 1e18):\n+                best[nxt] = ng\n+                parent[nxt] = node\n+                dx, dy = abs(nxt[0] - end[0]), abs(nxt[1] - end[1])\n+                h = max(dx, dy) + 0.414 * min(dx, dy)\n+                heapq.heappush(heap, (ng + h, ng, nxt))\n+    cells = [end]\n+    while cells[-1] in parent:\n+        cells.append(parent[cells[-1]])\n+    cells.reverse()\n+    return [(c[0] * RES, c[1] * RES) for c in cells[1:-1]] + [(q[0], q[1])]\n+\n+\n+def _clear(a, c, walls, b, yaw):\n+    \"\"\"True if the pusher can drive straight from a to c without touching.\"\"\"\n+    n = max(1, int(math.hypot(c[0] - a[0], c[1] - a[1]) / 0.012))\n+    for k in range(1, n + 1):\n+        x = a[0] + (c[0] - a[0]) * k / n\n+        y = a[1] + (c[1] - a[1]) * k / n\n+        if _wall_dist(x, y, walls) < 0.034 or _block_dist(x, y, b, yaw) < 0.037:\n+            return False\n+    return True\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 2\n+    p, b, goal = obs[\"pusher\"], obs[\"block\"], obs[\"goal\"]\n+    yaw = obs[\"block_yaw\"]\n+    up, low = obs[\"wall_upper\"], obs[\"wall_lower\"]\n+    walls = (up, low)\n+    gap_y = 0.5 * ((up[1] - up[3]) + (low[1] + low[3]))\n+\n+    if not _S:\n+        _S.update(side=1.0 if goal[0] > 0 else -1.0, stage=0, push=False,\n+                  ref=(b[0], b[1]), ref_t=t, kick_until=-1.0, kick=1.0,\n+                  turn=0.0)\n+    s = _S[\"side\"]\n+    along = s * b[0]  # negative before the wall, positive after\n+    off = abs(b[1] - gap_y)\n+\n+    # Stage of the block path: 0 line up, 1 go through the gap, 2 go to goal.\n+    if along > 0.12:\n+        _S[\"stage\"] = 2\n+    elif _S[\"stage\"] == 2 and along < 0.08:\n+        _S[\"stage\"] = 0\n+    if _S[\"stage\"] == 0 and off < 0.02 and along > -0.22:\n+        _S[\"stage\"] = 1\n+    elif _S[\"stage\"] == 1 and off > 0.04 and along < -0.09:\n+        _S[\"stage\"] = 0\n+\n+    if _S[\"stage\"] == 0:\n+        tx, ty = -s * 0.15, gap_y\n+        speed = min(0.25, 0.08 + 1.2 * math.hypot(tx - b[0], ty - b[1]))\n+    elif _S[\"stage\"] == 1:\n+        tx, ty = s * (along + 0.09), gap_y\n+        speed = 0.16\n+    else:\n+        tx, ty = goal[0], goal[1]\n+        speed = min(0.25, 0.05 + 0.8 * math.hypot(tx - b[0], ty - b[1]))\n+\n+    base = math.atan2(ty - b[1], tx - b[0])\n+\n+    # Unstick: if the block has not moved for a while, push at an angle.\n+    if math.hypot(b[0] - _S[\"ref\"][0], b[1] - _S[\"ref\"][1]) > 0.025:\n+        _S[\"ref\"], _S[\"ref_t\"] = (b[0], b[1]), t\n+    elif t - _S[\"ref_t\"] > 2.5:\n+        _S[\"kick\"] = -_S[\"kick\"]\n+        _S[\"kick_until\"] = t + 1.2\n+        _S[\"ref_t\"] = t + 1.2\n+    if t < _S[\"kick_until\"]:\n+        base += 0.7 * _S[\"kick\"]\n+\n+    # Choose the push direction closest to the desired one for which the\n+    # pusher actually fits behind the block.\n+    sign = 1.0 if _S[\"turn\"] >= 0 else -1.0\n+    options = [0.0]\n+    for k in range(1, 14):\n+        options += [sign * k * 0.15, -sign * k * 0.15]\n+    angle = base\n+    for o in options:\n+        a = base + o\n+        if _wall_dist(b[0] - 0.074 * math.cos(a),\n+                      b[1] - 0.074 * math.sin(a), walls) > 0.032:\n+            angle = a\n+            _S[\"turn\"] = o\n+            break\n+    ux, uy = math.cos(angle), math.sin(angle)\n+\n+    rx, ry = b[0] - p[0], b[1] - p[1]\n+    dist = math.hypot(rx, ry)\n+    err = abs(math.atan2(ux * ry - uy * rx, ux * rx + uy * ry))\n+    if _S[\"push\"]:\n+        _S[\"push\"] = err < 0.8 and dist < 0.14\n+    else:\n+        _S[\"push\"] = err < 0.3 and dist < 0.125\n+\n+    if _S[\"push\"]:\n+        # Lateral offset of the pusher from the ideal push line.\n+        lat = -uy * rx + ux * ry\n+        forward = speed * max(0.2, 1.0 - err / 0.9)\n+        side = max(-0.25, min(0.25, 5.0 * lat))\n+        vx = forward * ux - side * uy\n+        vy = forward * uy + side * ux\n+    else:\n+        reach = 0.1\n+        while (reach > 0.075 and\n+               _wall_dist(b[0] - reach * ux, b[1] - reach * uy, walls) < 0.036):\n+            reach -= 0.005\n+        q = (b[0] - reach * ux, b[1] - reach * uy)\n+        if _clear(p, q, walls, b, yaw):\n+            wx, wy = q\n+            remaining = math.hypot(q[0] - p[0], q[1] - p[1])\n+        else:\n+            path = _path(p, q, walls, b, yaw)\n+            wx, wy = path[0]\n+            for point in path[1:12]:\n+                if not _clear(p, point, walls, b, yaw):\n+                    break\n+                wx, wy = point\n+            remaining = 1.0\n+        ex, ey = wx - p[0], wy - p[1]\n+        norm = math.hypot(ex, ey) + 1e-9\n+        v = min(0.4, 0.04 + 5.0 * remaining)\n+        vx, vy = v * ex / norm, v * ey / norm\n+\n+    return [max(-0.5, min(0.5, vx)), max(-0.5, min(0.5, vy))]\n",
+      "input_tokens": 136327,
+      "output_tokens": 9853,
+      "cost_usd": 0.1873581,
+      "clip": "clips/279be2fc5c524983_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1731,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.927021,
+          "geom_friction_scale": 0.94496,
+          "joint_damping_scale": 0.908337,
+          "actuator_gain_scale": 1.010879,
+          "sensor_noise_q_std": 0.000861,
+          "sensor_noise_qd_std": 0.003917,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.935323,
+          "geom_friction_scale": 0.960398,
+          "joint_damping_scale": 1.078506,
+          "actuator_gain_scale": 1.005616,
+          "sensor_noise_q_std": 0.000249,
+          "sensor_noise_qd_std": 0.002807,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.031627,
+          "geom_friction_scale": 0.982402,
+          "joint_damping_scale": 1.154074,
+          "actuator_gain_scale": 1.09299,
+          "sensor_noise_q_std": 0.000896,
+          "sensor_noise_qd_std": 0.009548,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.931818,
+          "geom_friction_scale": 0.969105,
+          "joint_damping_scale": 1.150483,
+          "actuator_gain_scale": 1.027113,
+          "sensor_noise_q_std": 0.000196,
+          "sensor_noise_qd_std": 0.002924,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.922928,
+          "geom_friction_scale": 0.932155,
+          "joint_damping_scale": 1.091173,
+          "actuator_gain_scale": 0.952686,
+          "sensor_noise_q_std": 0.000211,
+          "sensor_noise_qd_std": 0.004446,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.081697,
+          "geom_friction_scale": 1.051697,
+          "joint_damping_scale": 0.824365,
+          "actuator_gain_scale": 1.060406,
+          "sensor_noise_q_std": 1e-06,
+          "sensor_noise_qd_std": 0.008461,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.070464,
+          "geom_friction_scale": 1.1297,
+          "joint_damping_scale": 1.076555,
+          "actuator_gain_scale": 1.075061,
+          "sensor_noise_q_std": 0.000197,
+          "sensor_noise_qd_std": 0.006776,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.061508,
+          "geom_friction_scale": 0.894499,
+          "joint_damping_scale": 0.953278,
+          "actuator_gain_scale": 0.931389,
+          "sensor_noise_q_std": 0.000924,
+          "sensor_noise_qd_std": 0.001134,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.091489,
+          "geom_friction_scale": 0.96159,
+          "joint_damping_scale": 1.147116,
+          "actuator_gain_scale": 0.946382,
+          "sensor_noise_q_std": 0.000566,
+          "sensor_noise_qd_std": 0.006116,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.904476,
+          "geom_friction_scale": 0.978403,
+          "joint_damping_scale": 0.91738,
+          "actuator_gain_scale": 1.066853,
+          "sensor_noise_q_std": 0.000885,
+          "sensor_noise_qd_std": 0.002393,
+          "latency_steps": 1
+        }
+      ],
+      "heldout_report": "r20261228/279be2fc5c524983_a1/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.4
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 11.42
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 14.8
+        }
+      ],
+      "feedback": "feedback/279be2fc5c524983_a1.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 83.34,
+  "started_at": "2026-12-30T04:32:55+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "279be2fc5c524983",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 0,
+  "max_attempts": 4,
+  "task_version": 2,
+  "task_hash": "c29ea5780f8c72c675fab371d504ff650b4957d09819baf015c371002bb8d74d",
+  "score": 1.0,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "cdaddf52ebac897fbff09ac335492e0f9f238f6f58ed8d0e862443b42599b125",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "cacaefbde786cbb23b7d5e554da13af88c2d3bf677715ee6519824d6f64492d2",
+        "report_sha256": "996fa2eba53417668151caa79ac8411ca71bf1ff8d88a0940353ca96ab73f4e1",
+        "heldout_report_sha256": "734e68d3addc2d3e34e7cab29a9c2c768513177a45859941f7bf3164a1857b78",
+        "replay_file": "replays/279be2fc5c524983/attempt_1.json.gz",
+        "replay_sha256": "575b93d709d43dfa4e25b15ce1db639595b755242d073e69b801b85b2eff75a6",
+        "truncation": "full",
+        "bytes": 208552,
+        "prev": "cdaddf52ebac897fbff09ac335492e0f9f238f6f58ed8d0e862443b42599b125",
+        "hash": "f719dc539a92223adb737a9b1959a4d46d43c986f7f6e17ae3b8e6e72d684341"
+      }
+    ],
+    "head": "f719dc539a92223adb737a9b1959a4d46d43c986f7f6e17ae3b8e6e72d684341",
+    "result_sha256": "74cbbf92b2997633166ace825cbd049aa7ea6a9621be068cbd61629b73e44827"
+  }
+}

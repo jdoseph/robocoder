@@ -1,0 +1,408 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "block_push_wall",
+  "solved": true,
+  "attempts_used": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "heldout_failed"
+      ],
+      "agent_seconds": 54.08,
+      "eval_seconds": 4.04,
+      "message": "This controller passed the visible seeds but failed 1 of 10 held-out seeds.",
+      "controller_code": "import math\nimport numpy as np\n\n_S = {\"push\": False, \"lane\": False}\n\n\ndef reset(seed: int) -> None:\n    _S[\"push\"] = False\n    _S[\"lane\"] = False\n\n\ndef _unit(v):\n    n = float(np.linalg.norm(v))\n    return v / n if n > 1e-9 else np.zeros(2)\n\n\ndef _near_wall(p, walls, margin):\n    return any(abs(p[0] - w[0]) < w[2] + margin and abs(p[1] - w[1]) < w[3] + margin\n               for w in walls)\n\n\ndef _block_goal(b, goal, gap_y):\n    \"\"\"Current sub-target for the block, and whether it is the final goal.\"\"\"\n    gs = 1.0 if goal[0] > 0 else -1.0\n    u = b[0] * gs  # negative on the start side\n    if u > 0.11:\n        return goal, True\n    off = abs(b[1] - gap_y)\n    if _S[\"lane\"]:\n        if off > 0.04 and u < -0.12:\n            _S[\"lane\"] = False\n    elif (off < 0.018 and u > -0.23) or u > -0.11:\n        _S[\"lane\"] = True\n    if _S[\"lane\"]:\n        return np.array([b[0] + gs * 0.08, gap_y]), False\n    return np.array([-gs * 0.18, gap_y]), False\n\n\ndef _navigate(p, target, b, walls, gap_y):\n    \"\"\"Next point for the free pusher on the way to target, avoiding wall and block.\"\"\"\n    ps = 1.0 if p[0] > 0 else -1.0\n    ts = 1.0 if target[0] > 0 else -1.0\n    if ps != ts and abs(p[1]) < 0.55:\n        # go through the gap\n        if abs(p[1] - gap_y) > 0.025 and abs(p[0]) > 0.07:\n            target = np.array([ps * 0.1, gap_y])\n        else:\n            target = np.array([ts * 0.12, gap_y])\n\n    radius = 0.11\n    seg = target - p\n    len2 = float(seg @ seg)\n    s = min(1.0, max(0.0, float((b - p) @ seg) / len2)) if len2 > 1e-9 else 0.0\n    if np.linalg.norm(p + s * seg - b) >= 0.095:\n        return target\n\n    a0 = math.atan2(p[1] - b[1], p[0] - b[0])\n    a1 = math.atan2(target[1] - b[1], target[0] - b[0])\n    diff = (a1 - a0 + math.pi) % (2 * math.pi) - math.pi\n\n    def blocked(d):\n        for k in range(1, 9):\n            a = a0 + d * k / 8\n            if _near_wall(b + radius * np.array([math.cos(a), math.sin(a)]), walls, 0.033):\n                return True\n        return False\n\n    if blocked(diff):\n        other = diff - math.copysign(2 * math.pi, diff)\n        if not blocked(other):\n            diff = other\n    a = a0 + max(-0.6, min(0.6, diff))\n    return b + radius * np.array([math.cos(a), math.sin(a)])\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    p = np.array(obs[\"pusher\"], float)\n    b = np.array(obs[\"block\"], float)\n    bv = np.array(obs[\"block_vel\"], float)\n    goal = np.array(obs[\"goal\"], float)\n    wu, wl = obs[\"wall_upper\"], obs[\"wall_lower\"]\n    walls = (wu, wl)\n    gap_y = 0.5 * ((wu[1] - wu[3]) + (wl[1] + wl[3]))\n\n    target, final = _block_goal(b, goal, gap_y)\n    d = _unit(target - b)\n\n    rel = b - p\n    dist = float(np.linalg.norm(rel))\n    align = float(_unit(rel) @ d)\n    if _S[\"push\"]:\n        if align < 0.5 or dist > 0.13:\n            _S[\"push\"] = False\n    elif align > 0.92 and dist < 0.125:\n        _S[\"push\"] = True\n\n    if _S[\"push\"]:\n        # steer: rotate push direction against the block's heading error\n        speed = float(np.linalg.norm(bv))\n        dp = d\n        if speed > 0.025:\n            dp = _unit(d + 0.9 * (d - bv / speed))\n        q = b - 0.068 * dp\n        if final:\n            v = min(0.22, 0.05 + 0.9 * float(np.linalg.norm(goal - b)))\n        else:\n            v = 0.11 if abs(b[0]) < 0.14 else 0.18\n        err = q - p\n        lateral = err - (err @ dp) * dp\n        # slow the forward motion while the pusher is still sliding into place\n        fwd = v * max(0.25, 1.0 - float(np.linalg.norm(lateral)) / 0.05)\n        cmd = fwd * dp + 3.5 * lateral + 1.0 * float(err @ dp) * dp\n    else:\n        stage = b - 0.105 * d\n        if _near_wall(stage, walls, 0.033):\n            stage = b - 0.08 * d\n        wp = _navigate(p, stage, b, walls, gap_y)\n        cmd = 5.0 * (wp - p)\n        n = float(np.linalg.norm(cmd))\n        if n > 0.35:\n            cmd *= 0.35 / n\n\n    m = float(np.max(np.abs(cmd)))\n    if m > 0.5:\n        cmd *= 0.5 / m\n    return [float(cmd[0]), float(cmd[1])]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,126 @@\n+import math\n+import numpy as np\n+\n+_S = {\"push\": False, \"lane\": False}\n+\n+\n+def reset(seed: int) -> None:\n+    _S[\"push\"] = False\n+    _S[\"lane\"] = False\n+\n+\n+def _unit(v):\n+    n = float(np.linalg.norm(v))\n+    return v / n if n > 1e-9 else np.zeros(2)\n+\n+\n+def _near_wall(p, walls, margin):\n+    return any(abs(p[0] - w[0]) < w[2] + margin and abs(p[1] - w[1]) < w[3] + margin\n+               for w in walls)\n+\n+\n+def _block_goal(b, goal, gap_y):\n+    \"\"\"Current sub-target for the block, and whether it is the final goal.\"\"\"\n+    gs = 1.0 if goal[0] > 0 else -1.0\n+    u = b[0] * gs  # negative on the start side\n+    if u > 0.11:\n+        return goal, True\n+    off = abs(b[1] - gap_y)\n+    if _S[\"lane\"]:\n+        if off > 0.04 and u < -0.12:\n+            _S[\"lane\"] = False\n+    elif (off < 0.018 and u > -0.23) or u > -0.11:\n+        _S[\"lane\"] = True\n+    if _S[\"lane\"]:\n+        return np.array([b[0] + gs * 0.08, gap_y]), False\n+    return np.array([-gs * 0.18, gap_y]), False\n+\n+\n+def _navigate(p, target, b, walls, gap_y):\n+    \"\"\"Next point for the free pusher on the way to target, avoiding wall and block.\"\"\"\n+    ps = 1.0 if p[0] > 0 else -1.0\n+    ts = 1.0 if target[0] > 0 else -1.0\n+    if ps != ts and abs(p[1]) < 0.55:\n+        # go through the gap\n+        if abs(p[1] - gap_y) > 0.025 and abs(p[0]) > 0.07:\n+            target = np.array([ps * 0.1, gap_y])\n+        else:\n+            target = np.array([ts * 0.12, gap_y])\n+\n+    radius = 0.11\n+    seg = target - p\n+    len2 = float(seg @ seg)\n+    s = min(1.0, max(0.0, float((b - p) @ seg) / len2)) if len2 > 1e-9 else 0.0\n+    if np.linalg.norm(p + s * seg - b) >= 0.095:\n+        return target\n+\n+    a0 = math.atan2(p[1] - b[1], p[0] - b[0])\n+    a1 = math.atan2(target[1] - b[1], target[0] - b[0])\n+    diff = (a1 - a0 + math.pi) % (2 * math.pi) - math.pi\n+\n+    def blocked(d):\n+        for k in range(1, 9):\n+            a = a0 + d * k / 8\n+            if _near_wall(b + radius * np.array([math.cos(a), math.sin(a)]), walls, 0.033):\n+                return True\n+        return False\n+\n+    if blocked(diff):\n+        other = diff - math.copysign(2 * math.pi, diff)\n+        if not blocked(other):\n+            diff = other\n+    a = a0 + max(-0.6, min(0.6, diff))\n+    return b + radius * np.array([math.cos(a), math.sin(a)])\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 2\n+    p = np.array(obs[\"pusher\"], float)\n+    b = np.array(obs[\"block\"], float)\n+    bv = np.array(obs[\"block_vel\"], float)\n+    goal = np.array(obs[\"goal\"], float)\n+    wu, wl = obs[\"wall_upper\"], obs[\"wall_lower\"]\n+    walls = (wu, wl)\n+    gap_y = 0.5 * ((wu[1] - wu[3]) + (wl[1] + wl[3]))\n+\n+    target, final = _block_goal(b, goal, gap_y)\n+    d = _unit(target - b)\n+\n+    rel = b - p\n+    dist = float(np.linalg.norm(rel))\n+    align = float(_unit(rel) @ d)\n+    if _S[\"push\"]:\n+        if align < 0.5 or dist > 0.13:\n+            _S[\"push\"] = False\n+    elif align > 0.92 and dist < 0.125:\n+        _S[\"push\"] = True\n+\n+    if _S[\"push\"]:\n+        # steer: rotate push direction against the block's heading error\n+        speed = float(np.linalg.norm(bv))\n+        dp = d\n+        if speed > 0.025:\n+            dp = _unit(d + 0.9 * (d - bv / speed))\n+        q = b - 0.068 * dp\n+        if final:\n+            v = min(0.22, 0.05 + 0.9 * float(np.linalg.norm(goal - b)))\n+        else:\n+            v = 0.11 if abs(b[0]) < 0.14 else 0.18\n+        err = q - p\n+        lateral = err - (err @ dp) * dp\n+        # slow the forward motion while the pusher is still sliding into place\n+        fwd = v * max(0.25, 1.0 - float(np.linalg.norm(lateral)) / 0.05)\n+        cmd = fwd * dp + 3.5 * lateral + 1.0 * float(err @ dp) * dp\n+    else:\n+        stage = b - 0.105 * d\n+        if _near_wall(stage, walls, 0.033):\n+            stage = b - 0.08 * d\n+        wp = _navigate(p, stage, b, walls, gap_y)\n+        cmd = 5.0 * (wp - p)\n+        n = float(np.linalg.norm(cmd))\n+        if n > 0.35:\n+            cmd *= 0.35 / n\n+\n+    m = float(np.max(np.abs(cmd)))\n+    if m > 0.5:\n+        cmd *= 0.5 / m\n+    return [float(cmd[0]), float(cmd[1])]\n",
+      "input_tokens": 193106,
+      "output_tokens": 7649,
+      "cost_usd": 0.16981800000000002,
+      "clip": "clips/fb3281c5a5cb4669_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": false,
+      "heldout_pass_rate": 0.9,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1754,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.927021,
+          "geom_friction_scale": 0.94496,
+          "joint_damping_scale": 0.908337,
+          "actuator_gain_scale": 1.010879,
+          "sensor_noise_q_std": 0.000861,
+          "sensor_noise_qd_std": 0.003917,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.935323,
+          "geom_friction_scale": 0.960398,
+          "joint_damping_scale": 1.078506,
+          "actuator_gain_scale": 1.005616,
+          "sensor_noise_q_std": 0.000249,
+          "sensor_noise_qd_std": 0.002807,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.031627,
+          "geom_friction_scale": 0.982402,
+          "joint_damping_scale": 1.154074,
+          "actuator_gain_scale": 1.09299,
+          "sensor_noise_q_std": 0.000896,
+          "sensor_noise_qd_std": 0.009548,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.931818,
+          "geom_friction_scale": 0.969105,
+          "joint_damping_scale": 1.150483,
+          "actuator_gain_scale": 1.027113,
+          "sensor_noise_q_std": 0.000196,
+          "sensor_noise_qd_std": 0.002924,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.922928,
+          "geom_friction_scale": 0.932155,
+          "joint_damping_scale": 1.091173,
+          "actuator_gain_scale": 0.952686,
+          "sensor_noise_q_std": 0.000211,
+          "sensor_noise_qd_std": 0.004446,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.081697,
+          "geom_friction_scale": 1.051697,
+          "joint_damping_scale": 0.824365,
+          "actuator_gain_scale": 1.060406,
+          "sensor_noise_q_std": 1e-06,
+          "sensor_noise_qd_std": 0.008461,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.070464,
+          "geom_friction_scale": 1.1297,
+          "joint_damping_scale": 1.076555,
+          "actuator_gain_scale": 1.075061,
+          "sensor_noise_q_std": 0.000197,
+          "sensor_noise_qd_std": 0.006776,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.061508,
+          "geom_friction_scale": 0.894499,
+          "joint_damping_scale": 0.953278,
+          "actuator_gain_scale": 0.931389,
+          "sensor_noise_q_std": 0.000924,
+          "sensor_noise_qd_std": 0.001134,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.091489,
+          "geom_friction_scale": 0.96159,
+          "joint_damping_scale": 1.147116,
+          "actuator_gain_scale": 0.946382,
+          "sensor_noise_q_std": 0.000566,
+          "sensor_noise_qd_std": 0.006116,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.904476,
+          "geom_friction_scale": 0.978403,
+          "joint_damping_scale": 0.91738,
+          "actuator_gain_scale": 1.066853,
+          "sensor_noise_q_std": 0.000885,
+          "sensor_noise_qd_std": 0.002393,
+          "latency_steps": 1
+        }
+      ],
+      "heldout_report": "r20261228/fb3281c5a5cb4669_a1/report.json",
+      "score": 0.9607093337154894,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 visible seeds passed, but 1 of 10 hidden seeds failed, so the controller does not generalise yet.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 11.96
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 13.58
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 9.54
+        }
+      ],
+      "feedback": "feedback/fb3281c5a5cb4669_a1.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 45.06,
+      "eval_seconds": 3.88,
+      "message": "all seeds passed",
+      "controller_code": "import math\nimport numpy as np\n\n_S = {}\n\n\ndef reset(seed: int) -> None:\n    _S.update(push=False, lane=False, ref=None, ref_t=0.0,\n              kick_until=0.0, kick_sign=-1.0)\n\n\nreset(0)\n\n\ndef _unit(v):\n    n = float(np.linalg.norm(v))\n    return v / n if n > 1e-9 else np.zeros(2)\n\n\ndef _near_wall(p, walls, margin):\n    return any(abs(p[0] - w[0]) < w[2] + margin and abs(p[1] - w[1]) < w[3] + margin\n               for w in walls)\n\n\ndef _block_goal(b, goal, gap_y, half_gap):\n    \"\"\"Current sub-target for the block, and whether it is the final goal.\"\"\"\n    gs = 1.0 if goal[0] > 0 else -1.0\n    u = b[0] * gs  # negative on the start side\n    if u > 0.11:\n        return goal, True\n    off = abs(b[1] - gap_y)\n    if -0.13 < u < -0.05 and off > half_gap - 0.035:\n        # in front of the wall face: slide along it (slightly away), not into it\n        _S[\"lane\"] = False\n        return np.array([b[0] - gs * 0.02, gap_y]), False\n    if _S[\"lane\"]:\n        if off > 0.04 and u < -0.12:\n            _S[\"lane\"] = False\n    elif (off < 0.018 and u > -0.23) or u > -0.11:\n        _S[\"lane\"] = True\n    if _S[\"lane\"]:\n        return np.array([b[0] + gs * 0.08, gap_y]), False\n    return np.array([-gs * 0.18, gap_y]), False\n\n\ndef _navigate(p, target, b, walls, gap_y):\n    \"\"\"Next point for the free pusher on the way to target, avoiding wall and block.\"\"\"\n    ps = 1.0 if p[0] > 0 else -1.0\n    ts = 1.0 if target[0] > 0 else -1.0\n    if ps != ts and abs(p[1]) < 0.55:\n        # go through the gap\n        if abs(p[1] - gap_y) > 0.025 and abs(p[0]) > 0.07:\n            target = np.array([ps * 0.1, gap_y])\n        else:\n            target = np.array([ts * 0.12, gap_y])\n\n    radius = 0.11\n    seg = target - p\n    len2 = float(seg @ seg)\n    s = min(1.0, max(0.0, float((b - p) @ seg) / len2)) if len2 > 1e-9 else 0.0\n    if np.linalg.norm(p + s * seg - b) >= 0.095:\n        return target\n\n    a0 = math.atan2(p[1] - b[1], p[0] - b[0])\n    a1 = math.atan2(target[1] - b[1], target[0] - b[0])\n    diff = (a1 - a0 + math.pi) % (2 * math.pi) - math.pi\n\n    def blocked(d):\n        for k in range(1, 9):\n            a = a0 + d * k / 8\n            if _near_wall(b + radius * np.array([math.cos(a), math.sin(a)]), walls, 0.033):\n                return True\n        return False\n\n    if blocked(diff):\n        other = diff - math.copysign(2 * math.pi, diff)\n        if not blocked(other):\n            diff = other\n    a = a0 + max(-0.6, min(0.6, diff))\n    return b + radius * np.array([math.cos(a), math.sin(a)])\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    p = np.array(obs[\"pusher\"], float)\n    b = np.array(obs[\"block\"], float)\n    bv = np.array(obs[\"block_vel\"], float)\n    goal = np.array(obs[\"goal\"], float)\n    wu, wl = obs[\"wall_upper\"], obs[\"wall_lower\"]\n    walls = (wu, wl)\n    gap_y = 0.5 * ((wu[1] - wu[3]) + (wl[1] + wl[3]))\n\n    half_gap = 0.5 * ((wu[1] - wu[3]) - (wl[1] + wl[3]))\n    target, final = _block_goal(b, goal, gap_y, half_gap)\n    d = _unit(target - b)\n\n    # stall recovery: if the block has not moved for a while, try another angle\n    if _S[\"ref\"] is None or float(np.linalg.norm(b - _S[\"ref\"])) > 0.025:\n        _S[\"ref\"], _S[\"ref_t\"] = b.copy(), t\n    elif t - _S[\"ref_t\"] > 4.0:\n        _S[\"ref_t\"] = t\n        _S[\"kick_until\"] = t + 1.8\n        _S[\"kick_sign\"] = -_S[\"kick_sign\"]\n        _S[\"push\"] = False\n    if t < _S[\"kick_until\"]:\n        a = 0.6 * _S[\"kick_sign\"]\n        d = np.array([math.cos(a) * d[0] - math.sin(a) * d[1],\n                      math.sin(a) * d[0] + math.cos(a) * d[1]])\n\n    rel = b - p\n    dist = float(np.linalg.norm(rel))\n    align = float(_unit(rel) @ d)\n    if _S[\"push\"]:\n        if align < 0.5 or dist > 0.13:\n            _S[\"push\"] = False\n    elif align > 0.92 and dist < 0.125:\n        _S[\"push\"] = True\n\n    if _S[\"push\"]:\n        # steer: rotate push direction against the block's heading error\n        speed = float(np.linalg.norm(bv))\n        dp = d\n        if speed > 0.025:\n            dp = _unit(d + 0.9 * (d - bv / speed))\n        q = b - 0.068 * dp\n        if final:\n            v = min(0.25, 0.055 + 0.9 * float(np.linalg.norm(goal - b)))\n        else:\n            v = 0.13 if abs(b[0]) < 0.14 else 0.21\n        err = q - p\n        lateral = err - (err @ dp) * dp\n        # slow the forward motion while the pusher is still sliding into place\n        fwd = v * max(0.25, 1.0 - float(np.linalg.norm(lateral)) / 0.05)\n        cmd = fwd * dp + 3.5 * lateral + 1.0 * float(err @ dp) * dp\n    else:\n        stage = b - 0.105 * d\n        if _near_wall(stage, walls, 0.033):\n            stage = b - 0.08 * d\n        wp = _navigate(p, stage, b, walls, gap_y)\n        cmd = 5.0 * (wp - p)\n        n = float(np.linalg.norm(cmd))\n        if n > 0.42:\n            cmd *= 0.42 / n\n\n    m = float(np.max(np.abs(cmd)))\n    if m > 0.5:\n        cmd *= 0.5 / m\n    return [float(cmd[0]), float(cmd[1])]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,12 +1,15 @@\n import math\n import numpy as np\n \n-_S = {\"push\": False, \"lane\": False}\n+_S = {}\n \n \n def reset(seed: int) -> None:\n-    _S[\"push\"] = False\n-    _S[\"lane\"] = False\n+    _S.update(push=False, lane=False, ref=None, ref_t=0.0,\n+              kick_until=0.0, kick_sign=-1.0)\n+\n+\n+reset(0)\n \n \n def _unit(v):\n@@ -19,13 +22,17 @@\n                for w in walls)\n \n \n-def _block_goal(b, goal, gap_y):\n+def _block_goal(b, goal, gap_y, half_gap):\n     \"\"\"Current sub-target for the block, and whether it is the final goal.\"\"\"\n     gs = 1.0 if goal[0] > 0 else -1.0\n     u = b[0] * gs  # negative on the start side\n     if u > 0.11:\n         return goal, True\n     off = abs(b[1] - gap_y)\n+    if -0.13 < u < -0.05 and off > half_gap - 0.035:\n+        # in front of the wall face: slide along it (slightly away), not into it\n+        _S[\"lane\"] = False\n+        return np.array([b[0] - gs * 0.02, gap_y]), False\n     if _S[\"lane\"]:\n         if off > 0.04 and u < -0.12:\n             _S[\"lane\"] = False\n@@ -82,8 +89,22 @@\n     walls = (wu, wl)\n     gap_y = 0.5 * ((wu[1] - wu[3]) + (wl[1] + wl[3]))\n \n-    target, final = _block_goal(b, goal, gap_y)\n+    half_gap = 0.5 * ((wu[1] - wu[3]) - (wl[1] + wl[3]))\n+    target, final = _block_goal(b, goal, gap_y, half_gap)\n     d = _unit(target - b)\n+\n+    # stall recovery: if the block has not moved for a while, try another angle\n+    if _S[\"ref\"] is None or float(np.linalg.norm(b - _S[\"ref\"])) > 0.025:\n+        _S[\"ref\"], _S[\"ref_t\"] = b.copy(), t\n+    elif t - _S[\"ref_t\"] > 4.0:\n+        _S[\"ref_t\"] = t\n+        _S[\"kick_until\"] = t + 1.8\n+        _S[\"kick_sign\"] = -_S[\"kick_sign\"]\n+        _S[\"push\"] = False\n+    if t < _S[\"kick_until\"]:\n+        a = 0.6 * _S[\"kick_sign\"]\n+        d = np.array([math.cos(a) * d[0] - math.sin(a) * d[1],\n+                      math.sin(a) * d[0] + math.cos(a) * d[1]])\n \n     rel = b - p\n     dist = float(np.linalg.norm(rel))\n@@ -102,9 +123,9 @@\n             dp = _unit(d + 0.9 * (d - bv / speed))\n         q = b - 0.068 * dp\n         if final:\n-            v = min(0.22, 0.05 + 0.9 * float(np.linalg.norm(goal - b)))\n+            v = min(0.25, 0.055 + 0.9 * float(np.linalg.norm(goal - b)))\n         else:\n-            v = 0.11 if abs(b[0]) < 0.14 else 0.18\n+            v = 0.13 if abs(b[0]) < 0.14 else 0.21\n         err = q - p\n         lateral = err - (err @ dp) * dp\n         # slow the forward motion while the pusher is still sliding into place\n@@ -117,8 +138,8 @@\n         wp = _navigate(p, stage, b, walls, gap_y)\n         cmd = 5.0 * (wp - p)\n         n = float(np.linalg.norm(cmd))\n-        if n > 0.35:\n-            cmd *= 0.35 / n\n+        if n > 0.42:\n+            cmd *= 0.42 / n\n \n     m = float(np.max(np.abs(cmd)))\n     if m > 0.5:\n",
+      "input_tokens": 247446,
+      "output_tokens": 6133,
+      "cost_usd": 0.18399890000000002,
+      "clip": "clips/fb3281c5a5cb4669_a2.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1696,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.927021,
+          "geom_friction_scale": 0.94496,
+          "joint_damping_scale": 0.908337,
+          "actuator_gain_scale": 1.010879,
+          "sensor_noise_q_std": 0.000861,
+          "sensor_noise_qd_std": 0.003917,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.935323,
+          "geom_friction_scale": 0.960398,
+          "joint_damping_scale": 1.078506,
+          "actuator_gain_scale": 1.005616,
+          "sensor_noise_q_std": 0.000249,
+          "sensor_noise_qd_std": 0.002807,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.031627,
+          "geom_friction_scale": 0.982402,
+          "joint_damping_scale": 1.154074,
+          "actuator_gain_scale": 1.09299,
+          "sensor_noise_q_std": 0.000896,
+          "sensor_noise_qd_std": 0.009548,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.931818,
+          "geom_friction_scale": 0.969105,
+          "joint_damping_scale": 1.150483,
+          "actuator_gain_scale": 1.027113,
+          "sensor_noise_q_std": 0.000196,
+          "sensor_noise_qd_std": 0.002924,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.922928,
+          "geom_friction_scale": 0.932155,
+          "joint_damping_scale": 1.091173,
+          "actuator_gain_scale": 0.952686,
+          "sensor_noise_q_std": 0.000211,
+          "sensor_noise_qd_std": 0.004446,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.081697,
+          "geom_friction_scale": 1.051697,
+          "joint_damping_scale": 0.824365,
+          "actuator_gain_scale": 1.060406,
+          "sensor_noise_q_std": 1e-06,
+          "sensor_noise_qd_std": 0.008461,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.070464,
+          "geom_friction_scale": 1.1297,
+          "joint_damping_scale": 1.076555,
+          "actuator_gain_scale": 1.075061,
+          "sensor_noise_q_std": 0.000197,
+          "sensor_noise_qd_std": 0.006776,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.061508,
+          "geom_friction_scale": 0.894499,
+          "joint_damping_scale": 0.953278,
+          "actuator_gain_scale": 0.931389,
+          "sensor_noise_q_std": 0.000924,
+          "sensor_noise_qd_std": 0.001134,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.091489,
+          "geom_friction_scale": 0.96159,
+          "joint_damping_scale": 1.147116,
+          "actuator_gain_scale": 0.946382,
+          "sensor_noise_q_std": 0.000566,
+          "sensor_noise_qd_std": 0.006116,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.904476,
+          "geom_friction_scale": 0.978403,
+          "joint_damping_scale": 0.91738,
+          "actuator_gain_scale": 1.066853,
+          "sensor_noise_q_std": 0.000885,
+          "sensor_noise_qd_std": 0.002393,
+          "latency_steps": 1
+        }
+      ],
+      "heldout_report": "r20261228/fb3281c5a5cb4669_a2/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too. Still 3/3 seeds passing, same as before.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 10.98
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 13.88
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 9.06
+        }
+      ],
+      "feedback": "feedback/fb3281c5a5cb4669_a2.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 126.84,
+  "started_at": "2026-12-30T04:40:40+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "fb3281c5a5cb4669",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 3,
+  "max_attempts": 4,
+  "task_version": 2,
+  "task_hash": "c29ea5780f8c72c675fab371d504ff650b4957d09819baf015c371002bb8d74d",
+  "score": 1.0,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "7816e2076457d60aaf8ef89b2b2548d56691aa0e9d889179e4dc9e812da47a55",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "99960bb89787f979b56e3f14a48a78dd8e7905df4f983fdce2dec661c92ae9b7",
+        "report_sha256": "18f67c2331696b6b3bb8d632bd6ba514cc024516827c305b0ae72eb5010e2bba",
+        "heldout_report_sha256": "3967c537bf5d87d26459bc040fa2644369dbf72e6445dbff5587cffa75007b02",
+        "replay_file": "replays/fb3281c5a5cb4669/attempt_1.json.gz",
+        "replay_sha256": "199fe11c4e6e85f33b8aca9a6c9592edcae0a8d1192ad00804d5b9b283ada5c6",
+        "truncation": "full",
+        "bytes": 206823,
+        "prev": "7816e2076457d60aaf8ef89b2b2548d56691aa0e9d889179e4dc9e812da47a55",
+        "hash": "10641b0de2ffc9b551ff659198fadab81684bcf336f839ef7d2804c27f1e7261"
+      },
+      {
+        "attempt": 2,
+        "controller_sha256": "2c6a657888a0a1341d124bf43095e2dc346999c0306764932787993caa7c8157",
+        "report_sha256": "9640f9775fc882ee5335ece4e4ebe13b17eebf3dfdc0a6bdbc70fa60103cea38",
+        "heldout_report_sha256": "761f1fd2729cb22b642360b65e3d6357a4210f72f6afa34813368bc62b5bcfaa",
+        "replay_file": "replays/fb3281c5a5cb4669/attempt_2.json.gz",
+        "replay_sha256": "50656adc5d68c1d1c30dc9334a252bd863fabdf836632208242512d3bd6f10e4",
+        "truncation": "full",
+        "bytes": 202936,
+        "prev": "10641b0de2ffc9b551ff659198fadab81684bcf336f839ef7d2804c27f1e7261",
+        "hash": "fe100e33914ac7dc2d8189baec75d9576f051b3c88af9db5994a4b74df3a5720"
+      }
+    ],
+    "head": "fe100e33914ac7dc2d8189baec75d9576f051b3c88af9db5994a4b74df3a5720",
+    "result_sha256": "8d9dc85009e347e6049ef9b574206fd9406ccfa91425747c2010fd6d0b35a550"
+  }
+}

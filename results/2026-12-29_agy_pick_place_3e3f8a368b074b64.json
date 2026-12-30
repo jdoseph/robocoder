@@ -1,0 +1,241 @@
+{
+  "agent": "agy",
+  "model": "gemini-4-neon-high",
+  "task": "pick_place",
+  "solved": true,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 218.83,
+      "eval_seconds": 3.06,
+      "message": "all seeds passed",
+      "controller_code": "import math\n\nX_MIN, X_MAX = -0.85, 0.85\nZ_MIN, Z_MAX = 0.04, 0.60\nCLOSE_MIN, CLOSE_MAX = 0.0, 0.04\n\nZ_TRAVEL = 0.26\nBOX_REST_Z = 0.03\n\n\ndef _clamp(val: float, lo: float, hi: float) -> float:\n    return lo if val < lo else (hi if val > hi else val)\n\n\ndef _step_axis(\n    pos: float,\n    vel: float,\n    goal: float,\n    v_max: float,\n    a_max: float,\n    dt: float,\n    meas_pos: float,\n    leash: float = 0.04,\n) -> tuple[float, float]:\n    pos = _clamp(pos, meas_pos - leash, meas_pos + leash)\n    err = goal - pos\n    dist = abs(err)\n    tau = 0.08\n    v_mag = min(v_max, dist / tau, math.sqrt(a_max * dist))\n    v_des = math.copysign(v_mag, err) if dist > 1e-9 else 0.0\n    dv = _clamp(v_des - vel, -a_max * dt, a_max * dt)\n    new_vel = vel + dv\n    new_pos = pos + 0.5 * (vel + new_vel) * dt\n    if (goal - pos) * (goal - new_pos) < 0.0 and abs(new_vel) <= a_max * dt * 2.0:\n        new_pos = goal\n        new_vel = 0.0\n    new_pos = _clamp(new_pos, meas_pos - leash, meas_pos + leash)\n    return new_pos, new_vel\n\n\ndef _step_close(cur: float, goal: float, rate: float, dt: float) -> float:\n    step = rate * dt\n    if goal > cur:\n        return min(goal, cur + step)\n    return max(goal, cur - step)\n\n\nclass _PickPlaceController:\n    def __init__(self) -> None:\n        self.reset(0)\n\n    def reset(self, seed: int) -> None:\n        self.initialized = False\n        self.prev_t = 0.0\n        self.phase = \"MOVE_ABOVE_BOX\"\n        self.phase_t = 0.0\n        self.ref_x = 0.0\n        self.ref_z = 0.30\n        self.ref_vx = 0.0\n        self.ref_vz = 0.0\n        self.ref_close = 0.0\n        self.grip_x = 0.0\n        self.grip_z = 0.045\n        self.hold_x = 0.0\n        self.hold_z = 0.045\n        self.grasp_dx = 0.0\n\n    def _enter(self, phase: str, t: float) -> None:\n        self.phase = phase\n        self.phase_t = t\n\n    def _box_on_pad(self, bx: float, bz: float, bvx: float, bvz: float, pad_x: float) -> bool:\n        return (\n            abs(bx - pad_x) < 0.025\n            and bz < 0.035\n            and math.hypot(bvx, bvz) < 0.02\n        )\n\n    def _box_dropped(self, gx: float, gz: float, bx: float, bz: float, gap: float) -> bool:\n        return (\n            gap < 0.054\n            or abs(bx - gx) > 0.045\n            or (gz - bz) > 0.055\n        )\n\n    def step(self, obs: dict, t: float) -> list[float]:\n        gx = float(obs[\"gripper\"][0])\n        gz = float(obs[\"gripper\"][1])\n        gvx = float(obs[\"gripper_vel\"][0])\n        gvz = float(obs[\"gripper_vel\"][1])\n        finger_close = float(obs[\"finger_close\"])\n        gap = float(obs[\"gap\"])\n        bx = float(obs[\"box\"][0])\n        bz = float(obs[\"box\"][1])\n        bvx = float(obs[\"box_vel\"][0])\n        bvz = float(obs[\"box_vel\"][1])\n        pad_x = float(obs[\"pad_x\"])\n\n        if not self.initialized or t < self.prev_t - 1e-6:\n            self.reset(0)\n            self.initialized = True\n            self.prev_t = t\n            self.phase_t = t\n            self.ref_x = gx\n            self.ref_z = gz\n            self.ref_vx = gvx\n            self.ref_vz = gvz\n            self.ref_close = finger_close\n            dt = 0.02\n        else:\n            dt = t - self.prev_t\n            if dt <= 1e-6 or dt > 0.1:\n                dt = 0.02\n            self.prev_t = t\n\n        elapsed = t - self.phase_t\n\n        # Default motion parameters\n        x_goal = self.ref_x\n        z_goal = self.ref_z\n        close_goal = self.ref_close\n        v_max_x, a_max_x = 0.50, 1.2\n        v_max_z, a_max_z = 0.30, 1.0\n        close_rate = 0.20\n\n        if self.phase == \"LIFT_SAFE\":\n            close_goal = CLOSE_MIN\n            close_rate = 0.25\n            if gap > 0.09 and self._box_on_pad(bx, bz, bvx, bvz, pad_x):\n                self.hold_x = _clamp(gx, X_MIN, X_MAX)\n                self.hold_z = _clamp(gz, Z_MIN, Z_MAX)\n                self._enter(\"HOLD_AND_VERIFY\", t)\n            else:\n                x_goal = self.ref_x\n                z_goal = Z_TRAVEL\n                v_max_z, a_max_z = 0.35, 1.2\n                if (gz >= Z_TRAVEL - 0.02 and gap >= 0.11) or elapsed > 3.0:\n                    self._enter(\"MOVE_ABOVE_BOX\", t)\n\n        elif self.phase == \"MOVE_ABOVE_BOX\":\n            close_goal = CLOSE_MIN\n            close_rate = 0.30\n            z_goal = Z_TRAVEL\n            v_max_z, a_max_z = 0.35, 1.2\n            if gz < 0.22 or gap < 0.11:\n                x_goal = self.ref_x\n            else:\n                x_goal = _clamp(bx, X_MIN, X_MAX)\n                v_max_x, a_max_x = 0.65, 1.8\n                aligned = abs(gx - bx) < 0.007 and abs(gvx) < 0.03 and gap > 0.115\n                fallback = elapsed > 4.5 and abs(gx - bx) < 0.015 and gap > 0.11\n                if aligned or fallback:\n                    self._enter(\"DESCEND_TO_BOX\", t)\n\n        elif self.phase == \"DESCEND_TO_BOX\":\n            close_goal = CLOSE_MIN\n            close_rate = 0.30\n            x_goal = _clamp(bx, X_MIN, X_MAX)\n            v_max_x, a_max_x = 0.25, 1.0\n            target_z = _clamp(max(0.044, bz + 0.015), Z_MIN, Z_TRAVEL)\n            if abs(gx - bx) > 0.022 and gz > 0.11:\n                z_goal = self.ref_z\n            elif abs(gx - bx) > 0.028 and gz <= 0.11:\n                self._enter(\"LIFT_SAFE\", t)\n                z_goal = Z_TRAVEL\n            else:\n                z_goal = target_z\n                v_max_z, a_max_z = 0.35, 1.2\n                ready = (\n                    abs(gz - target_z) < 0.004\n                    and abs(gvz) < 0.02\n                    and abs(gx - bx) < 0.008\n                    and abs(gvx) < 0.02\n                )\n                fallback = (\n                    elapsed > 3.0\n                    and abs(gz - target_z) < 0.008\n                    and abs(gx - bx) < 0.015\n                )\n                if ready or fallback:\n                    self.grip_x = _clamp(bx, X_MIN, X_MAX)\n                    self.grip_z = target_z\n                    self._enter(\"CLOSE_GRIP\", t)\n\n        elif self.phase == \"CLOSE_GRIP\":\n            x_goal = self.grip_x\n            z_goal = self.grip_z\n            v_max_x, a_max_x = 0.10, 0.5\n            v_max_z, a_max_z = 0.10, 0.5\n            close_goal = CLOSE_MAX\n            close_rate = 0.20 if self.ref_close < 0.030 else 0.08\n            if self.ref_close >= CLOSE_MAX - 1e-5 and elapsed >= 0.42:\n                if gap >= 0.055 and abs(bx - gx) < 0.025:\n                    self.grasp_dx = _clamp(bx - gx, -0.025, 0.025)\n                    self._enter(\"LIFT_BOX\", t)\n                else:\n                    self._enter(\"LIFT_SAFE\", t)\n\n        elif self.phase == \"LIFT_BOX\":\n            close_goal = CLOSE_MAX\n            close_rate = 0.10\n            x_goal = self.grip_x\n            z_goal = Z_TRAVEL\n            v_max_x, a_max_x = 0.15, 0.6\n            v_max_z, a_max_z = 0.30, 0.8\n            if elapsed > 0.25 and self._box_dropped(gx, gz, bx, bz, gap):\n                self._enter(\"LIFT_SAFE\", t)\n            elif (gz >= Z_TRAVEL - 0.015 and bz >= 0.16) or (elapsed > 3.0 and gz >= 0.21):\n                self.grasp_dx = _clamp(bx - gx, -0.025, 0.025)\n                self._enter(\"CARRY_TO_PAD\", t)\n\n        elif self.phase == \"CARRY_TO_PAD\":\n            close_goal = CLOSE_MAX\n            close_rate = 0.10\n            if self._box_dropped(gx, gz, bx, bz, gap):\n                self._enter(\"LIFT_SAFE\", t)\n            else:\n                self.grasp_dx = 0.9 * self.grasp_dx + 0.1 * _clamp(bx - gx, -0.025, 0.025)\n                x_goal = _clamp(pad_x - self.grasp_dx, X_MIN, X_MAX)\n                z_goal = Z_TRAVEL\n                v_max_x, a_max_x = 0.50, 1.0\n                v_max_z, a_max_z = 0.20, 0.6\n                arrived = (\n                    abs(bx - pad_x) < 0.008\n                    and abs(gvx) < 0.03\n                    and abs(bvx) < 0.03\n                )\n                fallback = elapsed > 5.0 and abs(bx - pad_x) < 0.018 and abs(bvx) < 0.05\n                if arrived or fallback:\n                    self._enter(\"LOWER_TO_PAD\", t)\n\n        elif self.phase == \"LOWER_TO_PAD\":\n            close_goal = CLOSE_MAX\n            close_rate = 0.10\n            if self._box_dropped(gx, gz, bx, bz, gap):\n                self._enter(\"LIFT_SAFE\", t)\n            else:\n                self.grasp_dx = 0.9 * self.grasp_dx + 0.1 * _clamp(bx - gx, -0.025, 0.025)\n                x_goal = _clamp(pad_x - self.grasp_dx, X_MIN, X_MAX)\n                v_max_x, a_max_x = 0.15, 0.5\n                dz = _clamp(gz - bz, 0.005, 0.045)\n                z_goal = _clamp(BOX_REST_Z + 0.0005 + dz, Z_MIN, Z_TRAVEL)\n                v_max_z, a_max_z = 0.25, 0.6\n                touched = (\n                    bz <= 0.0325\n                    and abs(gvz) < 0.02\n                    and abs(bvz) < 0.02\n                    and abs(gvx) < 0.02\n                    and abs(bvx) < 0.02\n                )\n                bottomed = gz <= 0.042 and abs(gvz) < 0.02 and elapsed > 0.5\n                if touched or bottomed:\n                    self.hold_x = _clamp(gx, X_MIN, X_MAX)\n                    self.hold_z = _clamp(gz, Z_MIN, Z_MAX)\n                    self.ref_vx = 0.0\n                    self.ref_vz = 0.0\n                    self._enter(\"RELEASE\", t)\n\n        elif self.phase == \"RELEASE\":\n            x_goal = self.hold_x\n            z_goal = self.hold_z\n            v_max_x, a_max_x = 0.05, 0.3\n            v_max_z, a_max_z = 0.05, 0.3\n            close_goal = CLOSE_MIN\n            close_rate = 0.18\n            if gap >= 0.09 or elapsed > 0.6:\n                self._enter(\"HOLD_AND_VERIFY\", t)\n\n        elif self.phase == \"HOLD_AND_VERIFY\":\n            x_goal = self.hold_x\n            z_goal = self.hold_z\n            v_max_x, a_max_x = 0.05, 0.3\n            v_max_z, a_max_z = 0.05, 0.3\n            close_goal = CLOSE_MIN\n            close_rate = 0.20\n            if elapsed > 1.2 and t < 16.5:\n                if abs(bx - pad_x) >= 0.027 or bz >= 0.035:\n                    self._enter(\"LIFT_SAFE\", t)\n\n        # Advance smooth reference targets\n        self.ref_x, self.ref_vx = _step_axis(\n            self.ref_x, self.ref_vx, x_goal, v_max_x, a_max_x, dt, gx\n        )\n        self.ref_z, self.ref_vz = _step_axis(\n            self.ref_z, self.ref_vz, z_goal, v_max_z, a_max_z, dt, gz\n        )\n        self.ref_x = _clamp(self.ref_x, X_MIN, X_MAX)\n        self.ref_z = _clamp(self.ref_z, Z_MIN, Z_MAX)\n        self.ref_close = _clamp(\n            _step_close(self.ref_close, close_goal, close_rate, dt),\n            CLOSE_MIN,\n            CLOSE_MAX,\n        )\n\n        return [float(self.ref_x), float(self.ref_z), float(self.ref_close)]\n\n\n_CONTROLLER = _PickPlaceController()\n\n\ndef reset(seed: int) -> None:\n    _CONTROLLER.reset(seed)\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    return _CONTROLLER.step(obs, t)\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,306 @@\n+import math\n+\n+X_MIN, X_MAX = -0.85, 0.85\n+Z_MIN, Z_MAX = 0.04, 0.60\n+CLOSE_MIN, CLOSE_MAX = 0.0, 0.04\n+\n+Z_TRAVEL = 0.26\n+BOX_REST_Z = 0.03\n+\n+\n+def _clamp(val: float, lo: float, hi: float) -> float:\n+    return lo if val < lo else (hi if val > hi else val)\n+\n+\n+def _step_axis(\n+    pos: float,\n+    vel: float,\n+    goal: float,\n+    v_max: float,\n+    a_max: float,\n+    dt: float,\n+    meas_pos: float,\n+    leash: float = 0.04,\n+) -> tuple[float, float]:\n+    pos = _clamp(pos, meas_pos - leash, meas_pos + leash)\n+    err = goal - pos\n+    dist = abs(err)\n+    tau = 0.08\n+    v_mag = min(v_max, dist / tau, math.sqrt(a_max * dist))\n+    v_des = math.copysign(v_mag, err) if dist > 1e-9 else 0.0\n+    dv = _clamp(v_des - vel, -a_max * dt, a_max * dt)\n+    new_vel = vel + dv\n+    new_pos = pos + 0.5 * (vel + new_vel) * dt\n+    if (goal - pos) * (goal - new_pos) < 0.0 and abs(new_vel) <= a_max * dt * 2.0:\n+        new_pos = goal\n+        new_vel = 0.0\n+    new_pos = _clamp(new_pos, meas_pos - leash, meas_pos + leash)\n+    return new_pos, new_vel\n+\n+\n+def _step_close(cur: float, goal: float, rate: float, dt: float) -> float:\n+    step = rate * dt\n+    if goal > cur:\n+        return min(goal, cur + step)\n+    return max(goal, cur - step)\n+\n+\n+class _PickPlaceController:\n+    def __init__(self) -> None:\n+        self.reset(0)\n+\n+    def reset(self, seed: int) -> None:\n+        self.initialized = False\n+        self.prev_t = 0.0\n+        self.phase = \"MOVE_ABOVE_BOX\"\n+        self.phase_t = 0.0\n+        self.ref_x = 0.0\n+        self.ref_z = 0.30\n+        self.ref_vx = 0.0\n+        self.ref_vz = 0.0\n+        self.ref_close = 0.0\n+        self.grip_x = 0.0\n+        self.grip_z = 0.045\n+        self.hold_x = 0.0\n+        self.hold_z = 0.045\n+        self.grasp_dx = 0.0\n+\n+    def _enter(self, phase: str, t: float) -> None:\n+        self.phase = phase\n+        self.phase_t = t\n+\n+    def _box_on_pad(self, bx: float, bz: float, bvx: float, bvz: float, pad_x: float) -> bool:\n+        return (\n+            abs(bx - pad_x) < 0.025\n+            and bz < 0.035\n+            and math.hypot(bvx, bvz) < 0.02\n+        )\n+\n+    def _box_dropped(self, gx: float, gz: float, bx: float, bz: float, gap: float) -> bool:\n+        return (\n+            gap < 0.054\n+            or abs(bx - gx) > 0.045\n+            or (gz - bz) > 0.055\n+        )\n+\n+    def step(self, obs: dict, t: float) -> list[float]:\n+        gx = float(obs[\"gripper\"][0])\n+        gz = float(obs[\"gripper\"][1])\n+        gvx = float(obs[\"gripper_vel\"][0])\n+        gvz = float(obs[\"gripper_vel\"][1])\n+        finger_close = float(obs[\"finger_close\"])\n+        gap = float(obs[\"gap\"])\n+        bx = float(obs[\"box\"][0])\n+        bz = float(obs[\"box\"][1])\n+        bvx = float(obs[\"box_vel\"][0])\n+        bvz = float(obs[\"box_vel\"][1])\n+        pad_x = float(obs[\"pad_x\"])\n+\n+        if not self.initialized or t < self.prev_t - 1e-6:\n+            self.reset(0)\n+            self.initialized = True\n+            self.prev_t = t\n+            self.phase_t = t\n+            self.ref_x = gx\n+            self.ref_z = gz\n+            self.ref_vx = gvx\n+            self.ref_vz = gvz\n+            self.ref_close = finger_close\n+            dt = 0.02\n+        else:\n+            dt = t - self.prev_t\n+            if dt <= 1e-6 or dt > 0.1:\n+                dt = 0.02\n+            self.prev_t = t\n+\n+        elapsed = t - self.phase_t\n+\n+        # Default motion parameters\n+        x_goal = self.ref_x\n+        z_goal = self.ref_z\n+        close_goal = self.ref_close\n+        v_max_x, a_max_x = 0.50, 1.2\n+        v_max_z, a_max_z = 0.30, 1.0\n+        close_rate = 0.20\n+\n+        if self.phase == \"LIFT_SAFE\":\n+            close_goal = CLOSE_MIN\n+            close_rate = 0.25\n+            if gap > 0.09 and self._box_on_pad(bx, bz, bvx, bvz, pad_x):\n+                self.hold_x = _clamp(gx, X_MIN, X_MAX)\n+                self.hold_z = _clamp(gz, Z_MIN, Z_MAX)\n+                self._enter(\"HOLD_AND_VERIFY\", t)\n+            else:\n+                x_goal = self.ref_x\n+                z_goal = Z_TRAVEL\n+                v_max_z, a_max_z = 0.35, 1.2\n+                if (gz >= Z_TRAVEL - 0.02 and gap >= 0.11) or elapsed > 3.0:\n+                    self._enter(\"MOVE_ABOVE_BOX\", t)\n+\n+        elif self.phase == \"MOVE_ABOVE_BOX\":\n+            close_goal = CLOSE_MIN\n+            close_rate = 0.30\n+            z_goal = Z_TRAVEL\n+            v_max_z, a_max_z = 0.35, 1.2\n+            if gz < 0.22 or gap < 0.11:\n+                x_goal = self.ref_x\n+            else:\n+                x_goal = _clamp(bx, X_MIN, X_MAX)\n+                v_max_x, a_max_x = 0.65, 1.8\n+                aligned = abs(gx - bx) < 0.007 and abs(gvx) < 0.03 and gap > 0.115\n+                fallback = elapsed > 4.5 and abs(gx - bx) < 0.015 and gap > 0.11\n+                if aligned or fallback:\n+                    self._enter(\"DESCEND_TO_BOX\", t)\n+\n+        elif self.phase == \"DESCEND_TO_BOX\":\n+            close_goal = CLOSE_MIN\n+            close_rate = 0.30\n+            x_goal = _clamp(bx, X_MIN, X_MAX)\n+            v_max_x, a_max_x = 0.25, 1.0\n+            target_z = _clamp(max(0.044, bz + 0.015), Z_MIN, Z_TRAVEL)\n+            if abs(gx - bx) > 0.022 and gz > 0.11:\n+                z_goal = self.ref_z\n+            elif abs(gx - bx) > 0.028 and gz <= 0.11:\n+                self._enter(\"LIFT_SAFE\", t)\n+                z_goal = Z_TRAVEL\n+            else:\n+                z_goal = target_z\n+                v_max_z, a_max_z = 0.35, 1.2\n+                ready = (\n+                    abs(gz - target_z) < 0.004\n+                    and abs(gvz) < 0.02\n+                    and abs(gx - bx) < 0.008\n+                    and abs(gvx) < 0.02\n+                )\n+                fallback = (\n+                    elapsed > 3.0\n+                    and abs(gz - target_z) < 0.008\n+                    and abs(gx - bx) < 0.015\n+                )\n+                if ready or fallback:\n+                    self.grip_x = _clamp(bx, X_MIN, X_MAX)\n+                    self.grip_z = target_z\n+                    self._enter(\"CLOSE_GRIP\", t)\n+\n+        elif self.phase == \"CLOSE_GRIP\":\n+            x_goal = self.grip_x\n+            z_goal = self.grip_z\n+            v_max_x, a_max_x = 0.10, 0.5\n+            v_max_z, a_max_z = 0.10, 0.5\n+            close_goal = CLOSE_MAX\n+            close_rate = 0.20 if self.ref_close < 0.030 else 0.08\n+            if self.ref_close >= CLOSE_MAX - 1e-5 and elapsed >= 0.42:\n+                if gap >= 0.055 and abs(bx - gx) < 0.025:\n+                    self.grasp_dx = _clamp(bx - gx, -0.025, 0.025)\n+                    self._enter(\"LIFT_BOX\", t)\n+                else:\n+                    self._enter(\"LIFT_SAFE\", t)\n+\n+        elif self.phase == \"LIFT_BOX\":\n+            close_goal = CLOSE_MAX\n+            close_rate = 0.10\n+            x_goal = self.grip_x\n+            z_goal = Z_TRAVEL\n+            v_max_x, a_max_x = 0.15, 0.6\n+            v_max_z, a_max_z = 0.30, 0.8\n+            if elapsed > 0.25 and self._box_dropped(gx, gz, bx, bz, gap):\n+                self._enter(\"LIFT_SAFE\", t)\n+            elif (gz >= Z_TRAVEL - 0.015 and bz >= 0.16) or (elapsed > 3.0 and gz >= 0.21):\n+                self.grasp_dx = _clamp(bx - gx, -0.025, 0.025)\n+                self._enter(\"CARRY_TO_PAD\", t)\n+\n+        elif self.phase == \"CARRY_TO_PAD\":\n+            close_goal = CLOSE_MAX\n+            close_rate = 0.10\n+            if self._box_dropped(gx, gz, bx, bz, gap):\n+                self._enter(\"LIFT_SAFE\", t)\n+            else:\n+                self.grasp_dx = 0.9 * self.grasp_dx + 0.1 * _clamp(bx - gx, -0.025, 0.025)\n+                x_goal = _clamp(pad_x - self.grasp_dx, X_MIN, X_MAX)\n+                z_goal = Z_TRAVEL\n+                v_max_x, a_max_x = 0.50, 1.0\n+                v_max_z, a_max_z = 0.20, 0.6\n+                arrived = (\n+                    abs(bx - pad_x) < 0.008\n+                    and abs(gvx) < 0.03\n+                    and abs(bvx) < 0.03\n+                )\n+                fallback = elapsed > 5.0 and abs(bx - pad_x) < 0.018 and abs(bvx) < 0.05\n+                if arrived or fallback:\n+                    self._enter(\"LOWER_TO_PAD\", t)\n+\n+        elif self.phase == \"LOWER_TO_PAD\":\n+            close_goal = CLOSE_MAX\n+            close_rate = 0.10\n+            if self._box_dropped(gx, gz, bx, bz, gap):\n+                self._enter(\"LIFT_SAFE\", t)\n+            else:\n+                self.grasp_dx = 0.9 * self.grasp_dx + 0.1 * _clamp(bx - gx, -0.025, 0.025)\n+                x_goal = _clamp(pad_x - self.grasp_dx, X_MIN, X_MAX)\n+                v_max_x, a_max_x = 0.15, 0.5\n+                dz = _clamp(gz - bz, 0.005, 0.045)\n+                z_goal = _clamp(BOX_REST_Z + 0.0005 + dz, Z_MIN, Z_TRAVEL)\n+                v_max_z, a_max_z = 0.25, 0.6\n+                touched = (\n+                    bz <= 0.0325\n+                    and abs(gvz) < 0.02\n+                    and abs(bvz) < 0.02\n+                    and abs(gvx) < 0.02\n+                    and abs(bvx) < 0.02\n+                )\n+                bottomed = gz <= 0.042 and abs(gvz) < 0.02 and elapsed > 0.5\n+                if touched or bottomed:\n+                    self.hold_x = _clamp(gx, X_MIN, X_MAX)\n+                    self.hold_z = _clamp(gz, Z_MIN, Z_MAX)\n+                    self.ref_vx = 0.0\n+                    self.ref_vz = 0.0\n+                    self._enter(\"RELEASE\", t)\n+\n+        elif self.phase == \"RELEASE\":\n+            x_goal = self.hold_x\n+            z_goal = self.hold_z\n+            v_max_x, a_max_x = 0.05, 0.3\n+            v_max_z, a_max_z = 0.05, 0.3\n+            close_goal = CLOSE_MIN\n+            close_rate = 0.18\n+            if gap >= 0.09 or elapsed > 0.6:\n+                self._enter(\"HOLD_AND_VERIFY\", t)\n+\n+        elif self.phase == \"HOLD_AND_VERIFY\":\n+            x_goal = self.hold_x\n+            z_goal = self.hold_z\n+            v_max_x, a_max_x = 0.05, 0.3\n+            v_max_z, a_max_z = 0.05, 0.3\n+            close_goal = CLOSE_MIN\n+            close_rate = 0.20\n+            if elapsed > 1.2 and t < 16.5:\n+                if abs(bx - pad_x) >= 0.027 or bz >= 0.035:\n+                    self._enter(\"LIFT_SAFE\", t)\n+\n+        # Advance smooth reference targets\n+        self.ref_x, self.ref_vx = _step_axis(\n+            self.ref_x, self.ref_vx, x_goal, v_max_x, a_max_x, dt, gx\n+        )\n+        self.ref_z, self.ref_vz = _step_axis(\n+            self.ref_z, self.ref_vz, z_goal, v_max_z, a_max_z, dt, gz\n+        )\n+        self.ref_x = _clamp(self.ref_x, X_MIN, X_MAX)\n+        self.ref_z = _clamp(self.ref_z, Z_MIN, Z_MAX)\n+        self.ref_close = _clamp(\n+            _step_close(self.ref_close, close_goal, close_rate, dt),\n+            CLOSE_MIN,\n+            CLOSE_MAX,\n+        )\n+\n+        return [float(self.ref_x), float(self.ref_z), float(self.ref_close)]\n+\n+\n+_CONTROLLER = _PickPlaceController()\n+\n+\n+def reset(seed: int) -> None:\n+    _CONTROLLER.reset(seed)\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 3\n+    return _CONTROLLER.step(obs, t)\n",
+      "input_tokens": 68528,
+      "output_tokens": 30505,
+      "cost_usd": null,
+      "clip": "clips/3e3f8a368b074b64_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1217,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.937535,
+          "geom_friction_scale": 0.836263,
+          "joint_damping_scale": 0.899518,
+          "actuator_gain_scale": 1.01248,
+          "sensor_noise_q_std": 0.000459,
+          "sensor_noise_qd_std": 0.009822,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.043096,
+          "geom_friction_scale": 0.895785,
+          "joint_damping_scale": 0.975524,
+          "actuator_gain_scale": 0.961809,
+          "sensor_noise_q_std": 0.000806,
+          "sensor_noise_qd_std": 0.003737,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.911962,
+          "geom_friction_scale": 0.853332,
+          "joint_damping_scale": 0.802348,
+          "actuator_gain_scale": 0.988149,
+          "sensor_noise_q_std": 0.000198,
+          "sensor_noise_qd_std": 0.008309,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.901094,
+          "geom_friction_scale": 0.859957,
+          "joint_damping_scale": 0.8512,
+          "actuator_gain_scale": 0.977521,
+          "sensor_noise_q_std": 0.000999,
+          "sensor_noise_qd_std": 0.005675,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.090468,
+          "geom_friction_scale": 0.831175,
+          "joint_damping_scale": 1.063216,
+          "actuator_gain_scale": 0.975937,
+          "sensor_noise_q_std": 0.000941,
+          "sensor_noise_qd_std": 0.006157,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.993798,
+          "geom_friction_scale": 1.172563,
+          "joint_damping_scale": 1.176118,
+          "actuator_gain_scale": 1.078979,
+          "sensor_noise_q_std": 0.000987,
+          "sensor_noise_qd_std": 0.005561,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.928459,
+          "geom_friction_scale": 0.962569,
+          "joint_damping_scale": 0.81066,
+          "actuator_gain_scale": 0.958545,
+          "sensor_noise_q_std": 2.8e-05,
+          "sensor_noise_qd_std": 0.004089,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.930043,
+          "geom_friction_scale": 1.096607,
+          "joint_damping_scale": 1.056632,
+          "actuator_gain_scale": 1.081457,
+          "sensor_noise_q_std": 0.00027,
+          "sensor_noise_qd_std": 0.004766,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.979561,
+          "geom_friction_scale": 0.836651,
+          "joint_damping_scale": 1.049605,
+          "actuator_gain_scale": 0.973225,
+          "sensor_noise_q_std": 0.000629,
+          "sensor_noise_qd_std": 0.002404,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.991209,
+          "geom_friction_scale": 0.956681,
+          "joint_damping_scale": 0.938024,
+          "actuator_gain_scale": 1.007744,
+          "sensor_noise_q_std": 0.00088,
+          "sensor_noise_qd_std": 0.004975,
+          "latency_steps": 1
+        }
+      ],
+      "heldout_report": "r20261228/3e3f8a368b074b64_a1/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 7.62
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.22
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.5
+        }
+      ],
+      "feedback": "feedback/3e3f8a368b074b64_a1.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 225.24,
+  "started_at": "2026-12-29T00:20:42+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "3e3f8a368b074b64",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 3,
+  "max_attempts": 4,
+  "task_version": 4,
+  "task_hash": "9b001e6b9beea1da752e0867fb3691eceeb2dfe50f1791700d0f26a40604f738",
+  "score": 1.0,
+  "regrades": [],
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "gemini-4-neon-high",
+    "model_source": "configured",
+    "model_configured": "gemini-4-neon-high",
+    "cli_name": "agy",
+    "cli_version": "1.6.4",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "accounts.google.com",
+        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "generativelanguage.googleapis.com",
+        "oauth2.googleapis.com",
+        "www.googleapis.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "10a4dcd237bd39f30f57810b3b8f07cb6f7870eca7de7177849b8646848efea1",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "f6f0eefb7edc4992cbb85f0b7bb96b6f3523279c9a825286701f22e08e2a80e2",
+        "report_sha256": "777a5e21a7e327f90bad47b94fe2375aa9990d7b2ea3b1f28caf6ddadb6dc361",
+        "heldout_report_sha256": "feccaed9bfab6b751ef13d0ccf43660adf67907d9a1e8b52bbfefd8e7eb0202f",
+        "replay_file": "replays/3e3f8a368b074b64/attempt_1.json.gz",
+        "replay_sha256": "eec7c77b422c28e231b6e68cbbb970cac24974026085a93906ad4cf56bb9395a",
+        "truncation": "full",
+        "bytes": 141840,
+        "prev": "10a4dcd237bd39f30f57810b3b8f07cb6f7870eca7de7177849b8646848efea1",
+        "hash": "f522f94012c6189ce4d2c986592dabc861c2da01ba63ac3671f831ab49d2266e"
+      }
+    ],
+    "head": "f522f94012c6189ce4d2c986592dabc861c2da01ba63ac3671f831ab49d2266e",
+    "result_sha256": "fd6469687d852957f345cb87c5d21ad1ca9e10202f97a68d5d17a6d5ebdcfbd1"
+  }
+}

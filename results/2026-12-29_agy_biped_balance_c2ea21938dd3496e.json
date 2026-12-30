@@ -1,0 +1,278 @@
+{
+  "agent": "agy",
+  "model": "gemini-4-neon-high",
+  "task": "biped_balance",
+  "solved": true,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 520.3,
+      "eval_seconds": 4.95,
+      "message": "all seeds passed",
+      "controller_code": "import math\n\nL1 = 0.30\nL2 = 0.30\n\n_state = {}\n\n\ndef _clip(x: float, lo: float, hi: float) -> float:\n    return lo if x < lo else (hi if x > hi else x)\n\n\ndef _smoothstep(s: float) -> float:\n    s = _clip(s, 0.0, 1.0)\n    return s * s * (3.0 - 2.0 * s)\n\n\ndef _smoothstep_dot(s: float) -> float:\n    if s <= 0.0 or s >= 1.0:\n        return 0.0\n    return 6.0 * s * (1.0 - s)\n\n\ndef _leg_fk(theta0: float, q_hip_c: float, q_knee_c: float) -> tuple[float, float]:\n    \"\"\"Forward kinematics in canonical +y coordinates.\n    Returns (x_ankle - x_hip, z_ankle - z_hip).\n    \"\"\"\n    th1 = theta0 + q_hip_c\n    th2 = th1 + q_knee_c\n    x_a = -L1 * math.sin(th1) - L2 * math.sin(th2)\n    z_a = -L1 * math.cos(th1) - L2 * math.cos(th2)\n    return x_a, z_a\n\n\ndef _leg_ik(\n    dx: float, dz: float, theta0_ref: float = 0.0, foot_pitch_des: float = 0.0\n) -> tuple[float, float, float]:\n    \"\"\"2-link inverse kinematics in canonical +y coordinates.\n    dx = x_ankle - x_hip, dz = z_ankle - z_hip (< 0).\n    Returns (q_hip_c, q_knee_c, q_ankle_c).\n    \"\"\"\n    r = math.hypot(dx, dz)\n    r_max = 0.594\n    r_min = 0.25\n    if r > r_max:\n        scale = r_max / r\n        dx *= scale\n        dz *= scale\n        r = r_max\n    elif r < r_min:\n        scale = r_min / max(r, 1e-6)\n        dx *= scale\n        dz *= scale\n        r = r_min\n\n    cos_g = _clip(r / (L1 + L2), -1.0, 1.0)\n    gamma = math.acos(cos_g)\n    phi = math.atan2(-dx, -dz)\n    th1 = phi - gamma\n    th2 = phi + gamma\n    q_hip_c = th1 - theta0_ref\n    q_knee_c = 2.0 * gamma\n    q_ankle_c = foot_pitch_des - th2\n    return q_hip_c, q_knee_c, q_ankle_c\n\n\ndef _pack_cmd(\n    u_l_c: tuple[float, float, float],\n    u_r_c: tuple[float, float, float],\n    s_hip: float,\n    s_ankle: float,\n) -> list[float]:\n    return [\n        _clip(s_hip * u_l_c[0], -1.2, 1.2),\n        _clip(u_l_c[1], 0.0, 2.4),\n        _clip(s_ankle * u_l_c[2], -0.8, 0.8),\n        _clip(s_hip * u_r_c[0], -1.2, 1.2),\n        _clip(u_r_c[1], 0.0, 2.4),\n        _clip(s_ankle * u_r_c[2], -0.8, 0.8),\n    ]\n\n\ndef reset(seed: int) -> None:\n    _state.clear()\n    _state.update(\n        {\n            \"last_t\": -1.0,\n            \"phase\": \"id\",\n            \"id_step\": 0,\n            \"s_hip\": 1.0,\n            \"s_ankle\": 1.0,\n            \"z_off\": 0.05,\n            \"vx_0\": 0.0,\n            \"pr_0\": 0.0,\n            \"dvx_base\": 0.0,\n            \"dpr_base\": 0.0,\n            \"vx_prev\": 0.0,\n            \"pr_prev\": 0.0,\n            \"t_phase\": 0.0,\n            \"D_x\": 0.0,\n            \"x_h0\": 0.0,\n            \"dz0\": -0.540,\n            \"x_h_last\": 0.0,\n        }\n    )\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    if not _state or t < _state[\"last_t\"] - 1e-9:\n        reset(0)\n    _state[\"last_t\"] = t\n\n    torso_h = float(obs[\"torso_height\"])\n    pitch = float(obs[\"torso_pitch\"])\n    pitch_rate = float(obs[\"torso_pitch_rate\"])\n    vx = float(obs[\"torso_vel\"][0])\n    vz = float(obs[\"torso_vel\"][1])\n    q = obs[\"q\"]\n    fc_l = bool(obs[\"foot_contact\"][0])\n    fc_r = bool(obs[\"foot_contact\"][1])\n\n    # ------------------------------------------------------------------\n    # Phase 0: 3-step micro-probe to identify hip and ankle joint signs\n    # ------------------------------------------------------------------\n    if _state[\"phase\"] == \"id\":\n        step = _state[\"id_step\"]\n        if step == 0:\n            if not (fc_l and fc_r):\n                return [0.0] * 6\n            _state[\"z_off\"] = _clip(torso_h - 0.60, 0.01, 0.09)\n            _state[\"vx_0\"] = vx\n            _state[\"pr_0\"] = pitch_rate\n            _state[\"id_step\"] = 1\n            return [0.0] * 6\n        elif step == 1:\n            _state[\"dvx_base\"] = vx - _state[\"vx_0\"]\n            _state[\"dpr_base\"] = pitch_rate - _state[\"pr_0\"]\n            _state[\"vx_prev\"] = vx\n            _state[\"pr_prev\"] = pitch_rate\n            _state[\"id_step\"] = 2\n            # Gentle ankle probe: 4 N*m per ankle (8 N*m total < 15.6 N*m tip limit)\n            return [0.0, 0.0, 0.02, 0.0, 0.0, 0.02]\n        elif step == 2:\n            dvx_ank = (vx - _state[\"vx_prev\"]) - _state[\"dvx_base\"]\n            if abs(dvx_ank) > 1e-5:\n                _state[\"s_ankle\"] = 1.0 if dvx_ank < 0.0 else -1.0\n            _state[\"pr_prev\"] = pitch_rate\n            _state[\"id_step\"] = 3\n            # Gentle hip probe: 2.4 N*m per hip (4.8 N*m total on torso)\n            return [0.012, 0.0, 0.0, 0.012, 0.0, 0.0]\n        else:\n            dpr_hip = (pitch_rate - _state[\"pr_prev\"]) - _state[\"dpr_base\"]\n            if abs(dpr_hip) > 1e-5:\n                _state[\"s_hip\"] = 1.0 if dpr_hip < 0.0 else -1.0\n            _state[\"phase\"] = \"crouch\"\n            _state[\"t_phase\"] = t\n\n    s_hip = _state[\"s_hip\"]\n    s_ankle = _state[\"s_ankle\"]\n    z_off = _state[\"z_off\"]\n\n    # Current ankle positions relative to hip in canonical +y coordinates\n    x_aL, z_aL = _leg_fk(pitch, s_hip * float(q[0]), float(q[1]))\n    x_aR, z_aR = _leg_fk(pitch, s_hip * float(q[3]), float(q[4]))\n\n    # ------------------------------------------------------------------\n    # Phase 1: Smooth micro-crouch to prepare for single-support step\n    # ------------------------------------------------------------------\n    if _state[\"phase\"] == \"crouch\":\n        T_crouch = 0.22\n        s = _clip((t - _state[\"t_phase\"]) / T_crouch, 0.0, 1.0)\n        p = _smoothstep(s)\n        dz_des = -0.594 + (-0.540 - (-0.594)) * p\n\n        x_h = -0.5 * (x_aL + x_aR)\n        _state[\"x_h_last\"] = x_h\n\n        u_l = list(_leg_ik(0.0, dz_des, theta0_ref=0.0))\n        u_r = list(_leg_ik(0.0, dz_des, theta0_ref=0.0))\n\n        du_hip = _clip(0.35 * pitch + 0.012 * pitch_rate, -0.20, 0.20)\n        du_ank = _clip(0.60 * x_h + 0.20 * vx, -0.14, 0.14)\n        u_l[0] += du_hip\n        u_r[0] += du_hip\n        u_l[2] += du_ank\n        u_r[2] += du_ank\n\n        if s >= 1.0:\n            _state[\"phase\"] = \"step\"\n            _state[\"t_phase\"] = t\n\n        return _pack_cmd(tuple(u_l), tuple(u_r), s_hip, s_ankle)\n\n    # ------------------------------------------------------------------\n    # Phase 2: Step right foot forward into a wide A-frame split stance\n    # ------------------------------------------------------------------\n    if _state[\"phase\"] == \"step\":\n        T_step = 0.64\n        dt_p = t - _state[\"t_phase\"]\n        s = _clip(dt_p / T_step, 0.0, 1.0)\n        extra_drop = min(0.03, 0.08 * max(0.0, dt_p - T_step))\n\n        s_x = _clip((s - 0.14) / 0.72, 0.0, 1.0)\n        p_x = _smoothstep(s_x)\n        dp_x = _smoothstep_dot(s_x) / (0.72 * T_step)\n\n        x_h_des = 0.065 * p_x\n        vx_des = 0.065 * dp_x\n        dx_R_des = 0.225 * p_x\n\n        # Left (stance) leg\n        z_target = z_off + 0.540\n        sag_ff = 0.008 * _smoothstep(s / 0.15)\n        dz_corr = _clip(0.35 * (z_target - torso_h) - 0.025 * vz + sag_ff, -0.02, 0.030)\n        dz_L = -0.540 - dz_corr\n        u_l = list(_leg_ik(-x_h_des, dz_L, theta0_ref=0.0))\n\n        x_h_meas = -x_aL\n        e_x = x_h_meas - x_h_des\n        x_com_L = 0.87 * x_h_des + 0.13 * dx_R_des\n        du_ank_L = _clip(\n            0.50 * x_com_L + 0.75 * e_x + 0.24 * (vx - vx_des), -0.18, 0.18\n        )\n        du_hip_L = _clip(0.40 * pitch + 0.012 * pitch_rate, -0.20, 0.20)\n        u_l[0] += du_hip_L\n        u_l[2] += du_ank_L\n\n        # Right (swing) leg: lift cleanly, advance, plant flat\n        sin_s = max(0.0, math.sin(math.pi * s))\n        lift = 0.065 * (sin_s ** 1.5)\n        td_push = 0.006 * max(0.0, (s - 0.86) / 0.14) + extra_drop\n        dz_R = -0.540 + lift - td_push\n        u_r = list(_leg_ik(dx_R_des, dz_R, theta0_ref=pitch, foot_pitch_des=0.0))\n\n        if (s >= 0.88 and fc_r) or dt_p >= 0.90:\n            _state[\"D_x\"] = _clip(x_aR - x_aL, 0.0, 0.38)\n            _state[\"x_h0\"] = -0.5 * (x_aL + x_aR)\n            _state[\"dz0\"] = -0.540\n            _state[\"x_h_last\"] = _state[\"x_h0\"]\n            _state[\"phase\"] = \"center\"\n            _state[\"t_phase\"] = t\n\n        return _pack_cmd(tuple(u_l), tuple(u_r), s_hip, s_ankle)\n\n    # ------------------------------------------------------------------\n    # Phase 3 & 4: Center weight in split stance and hold braced balance\n    # ------------------------------------------------------------------\n    D_x = _state[\"D_x\"]\n    if _state[\"phase\"] == \"brace\" and fc_l and fc_r and abs(vx) < 0.08 and abs(pitch_rate) < 0.3:\n        D_x_meas = _clip(x_aR - x_aL, 0.0, 0.38)\n        D_x = 0.96 * D_x + 0.04 * D_x_meas\n        _state[\"D_x\"] = D_x\n\n    d_half = 0.5 * D_x\n    dz_braced = -min(0.570, math.sqrt(max(0.25, 0.588 * 0.588 - d_half * d_half)))\n\n    if _state[\"phase\"] == \"center\":\n        T_center = 0.45\n        s = _clip((t - _state[\"t_phase\"]) / T_center, 0.0, 1.0)\n        p = _smoothstep(s)\n        x_h_des = _state[\"x_h0\"] * (1.0 - p)\n        vx_des = -_state[\"x_h0\"] * _smoothstep_dot(s) / T_center\n        dz_nom = _state[\"dz0\"] + (dz_braced - _state[\"dz0\"]) * p\n        if s >= 1.0:\n            _state[\"phase\"] = \"brace\"\n    else:\n        x_h_des = 0.0\n        vx_des = 0.0\n        dz_nom = dz_braced\n\n    # Smooth hip horizontal position relative to support center (no jumps if a foot unloads)\n    if fc_l and fc_r:\n        x_h = -0.5 * (x_aL + x_aR)\n    elif fc_r:\n        x_h = d_half - x_aR\n    elif fc_l:\n        x_h = -d_half - x_aL\n    else:\n        x_h = _state[\"x_h_last\"]\n    _state[\"x_h_last\"] = x_h\n\n    e_x = x_h - x_h_des\n    e_vx = vx - vx_des\n\n    # Height regulation\n    z_target = z_off + (-dz_nom)\n    dz_corr = _clip(0.35 * (z_target - torso_h) - 0.030 * vz, -0.025, 0.035)\n    dz_cmd = dz_nom - dz_corr\n\n    # Cartesian horizontal damping + centering via IK\n    dx_shift = _clip(0.15 * e_x + 0.035 * e_vx, -0.06, 0.06)\n    dx_L = -d_half - x_h_des + dx_shift\n    dx_R = +d_half - x_h_des + dx_shift\n\n    u_l = list(_leg_ik(dx_L, dz_cmd, theta0_ref=0.0, foot_pitch_des=0.0))\n    u_r = list(_leg_ik(dx_R, dz_cmd, theta0_ref=0.0, foot_pitch_des=0.0))\n\n    # Torso upright stabilization (gentle on top of 500 Hz native hip PD)\n    du_hip = _clip(0.40 * pitch + 0.012 * pitch_rate, -0.25, 0.25)\n    # Ankle CoP balance feedback\n    du_ank = _clip(0.80 * e_x + 0.25 * e_vx, -0.25, 0.25)\n\n    u_l[0] += du_hip\n    u_r[0] += du_hip\n    u_l[2] += du_ank\n    u_r[2] += du_ank\n\n    return _pack_cmd(tuple(u_l), tuple(u_r), s_hip, s_ankle)\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,308 @@\n+import math\n+\n+L1 = 0.30\n+L2 = 0.30\n+\n+_state = {}\n+\n+\n+def _clip(x: float, lo: float, hi: float) -> float:\n+    return lo if x < lo else (hi if x > hi else x)\n+\n+\n+def _smoothstep(s: float) -> float:\n+    s = _clip(s, 0.0, 1.0)\n+    return s * s * (3.0 - 2.0 * s)\n+\n+\n+def _smoothstep_dot(s: float) -> float:\n+    if s <= 0.0 or s >= 1.0:\n+        return 0.0\n+    return 6.0 * s * (1.0 - s)\n+\n+\n+def _leg_fk(theta0: float, q_hip_c: float, q_knee_c: float) -> tuple[float, float]:\n+    \"\"\"Forward kinematics in canonical +y coordinates.\n+    Returns (x_ankle - x_hip, z_ankle - z_hip).\n+    \"\"\"\n+    th1 = theta0 + q_hip_c\n+    th2 = th1 + q_knee_c\n+    x_a = -L1 * math.sin(th1) - L2 * math.sin(th2)\n+    z_a = -L1 * math.cos(th1) - L2 * math.cos(th2)\n+    return x_a, z_a\n+\n+\n+def _leg_ik(\n+    dx: float, dz: float, theta0_ref: float = 0.0, foot_pitch_des: float = 0.0\n+) -> tuple[float, float, float]:\n+    \"\"\"2-link inverse kinematics in canonical +y coordinates.\n+    dx = x_ankle - x_hip, dz = z_ankle - z_hip (< 0).\n+    Returns (q_hip_c, q_knee_c, q_ankle_c).\n+    \"\"\"\n+    r = math.hypot(dx, dz)\n+    r_max = 0.594\n+    r_min = 0.25\n+    if r > r_max:\n+        scale = r_max / r\n+        dx *= scale\n+        dz *= scale\n+        r = r_max\n+    elif r < r_min:\n+        scale = r_min / max(r, 1e-6)\n+        dx *= scale\n+        dz *= scale\n+        r = r_min\n+\n+    cos_g = _clip(r / (L1 + L2), -1.0, 1.0)\n+    gamma = math.acos(cos_g)\n+    phi = math.atan2(-dx, -dz)\n+    th1 = phi - gamma\n+    th2 = phi + gamma\n+    q_hip_c = th1 - theta0_ref\n+    q_knee_c = 2.0 * gamma\n+    q_ankle_c = foot_pitch_des - th2\n+    return q_hip_c, q_knee_c, q_ankle_c\n+\n+\n+def _pack_cmd(\n+    u_l_c: tuple[float, float, float],\n+    u_r_c: tuple[float, float, float],\n+    s_hip: float,\n+    s_ankle: float,\n+) -> list[float]:\n+    return [\n+        _clip(s_hip * u_l_c[0], -1.2, 1.2),\n+        _clip(u_l_c[1], 0.0, 2.4),\n+        _clip(s_ankle * u_l_c[2], -0.8, 0.8),\n+        _clip(s_hip * u_r_c[0], -1.2, 1.2),\n+        _clip(u_r_c[1], 0.0, 2.4),\n+        _clip(s_ankle * u_r_c[2], -0.8, 0.8),\n+    ]\n+\n+\n+def reset(seed: int) -> None:\n+    _state.clear()\n+    _state.update(\n+        {\n+            \"last_t\": -1.0,\n+            \"phase\": \"id\",\n+            \"id_step\": 0,\n+            \"s_hip\": 1.0,\n+            \"s_ankle\": 1.0,\n+            \"z_off\": 0.05,\n+            \"vx_0\": 0.0,\n+            \"pr_0\": 0.0,\n+            \"dvx_base\": 0.0,\n+            \"dpr_base\": 0.0,\n+            \"vx_prev\": 0.0,\n+            \"pr_prev\": 0.0,\n+            \"t_phase\": 0.0,\n+            \"D_x\": 0.0,\n+            \"x_h0\": 0.0,\n+            \"dz0\": -0.540,\n+            \"x_h_last\": 0.0,\n+        }\n+    )\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 6\n+    if not _state or t < _state[\"last_t\"] - 1e-9:\n+        reset(0)\n+    _state[\"last_t\"] = t\n+\n+    torso_h = float(obs[\"torso_height\"])\n+    pitch = float(obs[\"torso_pitch\"])\n+    pitch_rate = float(obs[\"torso_pitch_rate\"])\n+    vx = float(obs[\"torso_vel\"][0])\n+    vz = float(obs[\"torso_vel\"][1])\n+    q = obs[\"q\"]\n+    fc_l = bool(obs[\"foot_contact\"][0])\n+    fc_r = bool(obs[\"foot_contact\"][1])\n+\n+    # ------------------------------------------------------------------\n+    # Phase 0: 3-step micro-probe to identify hip and ankle joint signs\n+    # ------------------------------------------------------------------\n+    if _state[\"phase\"] == \"id\":\n+        step = _state[\"id_step\"]\n+        if step == 0:\n+            if not (fc_l and fc_r):\n+                return [0.0] * 6\n+            _state[\"z_off\"] = _clip(torso_h - 0.60, 0.01, 0.09)\n+            _state[\"vx_0\"] = vx\n+            _state[\"pr_0\"] = pitch_rate\n+            _state[\"id_step\"] = 1\n+            return [0.0] * 6\n+        elif step == 1:\n+            _state[\"dvx_base\"] = vx - _state[\"vx_0\"]\n+            _state[\"dpr_base\"] = pitch_rate - _state[\"pr_0\"]\n+            _state[\"vx_prev\"] = vx\n+            _state[\"pr_prev\"] = pitch_rate\n+            _state[\"id_step\"] = 2\n+            # Gentle ankle probe: 4 N*m per ankle (8 N*m total < 15.6 N*m tip limit)\n+            return [0.0, 0.0, 0.02, 0.0, 0.0, 0.02]\n+        elif step == 2:\n+            dvx_ank = (vx - _state[\"vx_prev\"]) - _state[\"dvx_base\"]\n+            if abs(dvx_ank) > 1e-5:\n+                _state[\"s_ankle\"] = 1.0 if dvx_ank < 0.0 else -1.0\n+            _state[\"pr_prev\"] = pitch_rate\n+            _state[\"id_step\"] = 3\n+            # Gentle hip probe: 2.4 N*m per hip (4.8 N*m total on torso)\n+            return [0.012, 0.0, 0.0, 0.012, 0.0, 0.0]\n+        else:\n+            dpr_hip = (pitch_rate - _state[\"pr_prev\"]) - _state[\"dpr_base\"]\n+            if abs(dpr_hip) > 1e-5:\n+                _state[\"s_hip\"] = 1.0 if dpr_hip < 0.0 else -1.0\n+            _state[\"phase\"] = \"crouch\"\n+            _state[\"t_phase\"] = t\n+\n+    s_hip = _state[\"s_hip\"]\n+    s_ankle = _state[\"s_ankle\"]\n+    z_off = _state[\"z_off\"]\n+\n+    # Current ankle positions relative to hip in canonical +y coordinates\n+    x_aL, z_aL = _leg_fk(pitch, s_hip * float(q[0]), float(q[1]))\n+    x_aR, z_aR = _leg_fk(pitch, s_hip * float(q[3]), float(q[4]))\n+\n+    # ------------------------------------------------------------------\n+    # Phase 1: Smooth micro-crouch to prepare for single-support step\n+    # ------------------------------------------------------------------\n+    if _state[\"phase\"] == \"crouch\":\n+        T_crouch = 0.22\n+        s = _clip((t - _state[\"t_phase\"]) / T_crouch, 0.0, 1.0)\n+        p = _smoothstep(s)\n+        dz_des = -0.594 + (-0.540 - (-0.594)) * p\n+\n+        x_h = -0.5 * (x_aL + x_aR)\n+        _state[\"x_h_last\"] = x_h\n+\n+        u_l = list(_leg_ik(0.0, dz_des, theta0_ref=0.0))\n+        u_r = list(_leg_ik(0.0, dz_des, theta0_ref=0.0))\n+\n+        du_hip = _clip(0.35 * pitch + 0.012 * pitch_rate, -0.20, 0.20)\n+        du_ank = _clip(0.60 * x_h + 0.20 * vx, -0.14, 0.14)\n+        u_l[0] += du_hip\n+        u_r[0] += du_hip\n+        u_l[2] += du_ank\n+        u_r[2] += du_ank\n+\n+        if s >= 1.0:\n+            _state[\"phase\"] = \"step\"\n+            _state[\"t_phase\"] = t\n+\n+        return _pack_cmd(tuple(u_l), tuple(u_r), s_hip, s_ankle)\n+\n+    # ------------------------------------------------------------------\n+    # Phase 2: Step right foot forward into a wide A-frame split stance\n+    # ------------------------------------------------------------------\n+    if _state[\"phase\"] == \"step\":\n+        T_step = 0.64\n+        dt_p = t - _state[\"t_phase\"]\n+        s = _clip(dt_p / T_step, 0.0, 1.0)\n+        extra_drop = min(0.03, 0.08 * max(0.0, dt_p - T_step))\n+\n+        s_x = _clip((s - 0.14) / 0.72, 0.0, 1.0)\n+        p_x = _smoothstep(s_x)\n+        dp_x = _smoothstep_dot(s_x) / (0.72 * T_step)\n+\n+        x_h_des = 0.065 * p_x\n+        vx_des = 0.065 * dp_x\n+        dx_R_des = 0.225 * p_x\n+\n+        # Left (stance) leg\n+        z_target = z_off + 0.540\n+        sag_ff = 0.008 * _smoothstep(s / 0.15)\n+        dz_corr = _clip(0.35 * (z_target - torso_h) - 0.025 * vz + sag_ff, -0.02, 0.030)\n+        dz_L = -0.540 - dz_corr\n+        u_l = list(_leg_ik(-x_h_des, dz_L, theta0_ref=0.0))\n+\n+        x_h_meas = -x_aL\n+        e_x = x_h_meas - x_h_des\n+        x_com_L = 0.87 * x_h_des + 0.13 * dx_R_des\n+        du_ank_L = _clip(\n+            0.50 * x_com_L + 0.75 * e_x + 0.24 * (vx - vx_des), -0.18, 0.18\n+        )\n+        du_hip_L = _clip(0.40 * pitch + 0.012 * pitch_rate, -0.20, 0.20)\n+        u_l[0] += du_hip_L\n+        u_l[2] += du_ank_L\n+\n+        # Right (swing) leg: lift cleanly, advance, plant flat\n+        sin_s = max(0.0, math.sin(math.pi * s))\n+        lift = 0.065 * (sin_s ** 1.5)\n+        td_push = 0.006 * max(0.0, (s - 0.86) / 0.14) + extra_drop\n+        dz_R = -0.540 + lift - td_push\n+        u_r = list(_leg_ik(dx_R_des, dz_R, theta0_ref=pitch, foot_pitch_des=0.0))\n+\n+        if (s >= 0.88 and fc_r) or dt_p >= 0.90:\n+            _state[\"D_x\"] = _clip(x_aR - x_aL, 0.0, 0.38)\n+            _state[\"x_h0\"] = -0.5 * (x_aL + x_aR)\n+            _state[\"dz0\"] = -0.540\n+            _state[\"x_h_last\"] = _state[\"x_h0\"]\n+            _state[\"phase\"] = \"center\"\n+            _state[\"t_phase\"] = t\n+\n+        return _pack_cmd(tuple(u_l), tuple(u_r), s_hip, s_ankle)\n+\n+    # ------------------------------------------------------------------\n+    # Phase 3 & 4: Center weight in split stance and hold braced balance\n+    # ------------------------------------------------------------------\n+    D_x = _state[\"D_x\"]\n+    if _state[\"phase\"] == \"brace\" and fc_l and fc_r and abs(vx) < 0.08 and abs(pitch_rate) < 0.3:\n+        D_x_meas = _clip(x_aR - x_aL, 0.0, 0.38)\n+        D_x = 0.96 * D_x + 0.04 * D_x_meas\n+        _state[\"D_x\"] = D_x\n+\n+    d_half = 0.5 * D_x\n+    dz_braced = -min(0.570, math.sqrt(max(0.25, 0.588 * 0.588 - d_half * d_half)))\n+\n+    if _state[\"phase\"] == \"center\":\n+        T_center = 0.45\n+        s = _clip((t - _state[\"t_phase\"]) / T_center, 0.0, 1.0)\n+        p = _smoothstep(s)\n+        x_h_des = _state[\"x_h0\"] * (1.0 - p)\n+        vx_des = -_state[\"x_h0\"] * _smoothstep_dot(s) / T_center\n+        dz_nom = _state[\"dz0\"] + (dz_braced - _state[\"dz0\"]) * p\n+        if s >= 1.0:\n+            _state[\"phase\"] = \"brace\"\n+    else:\n+        x_h_des = 0.0\n+        vx_des = 0.0\n+        dz_nom = dz_braced\n+\n+    # Smooth hip horizontal position relative to support center (no jumps if a foot unloads)\n+    if fc_l and fc_r:\n+        x_h = -0.5 * (x_aL + x_aR)\n+    elif fc_r:\n+        x_h = d_half - x_aR\n+    elif fc_l:\n+        x_h = -d_half - x_aL\n+    else:\n+        x_h = _state[\"x_h_last\"]\n+    _state[\"x_h_last\"] = x_h\n+\n+    e_x = x_h - x_h_des\n+    e_vx = vx - vx_des\n+\n+    # Height regulation\n+    z_target = z_off + (-dz_nom)\n+    dz_corr = _clip(0.35 * (z_target - torso_h) - 0.030 * vz, -0.025, 0.035)\n+    dz_cmd = dz_nom - dz_corr\n+\n+    # Cartesian horizontal damping + centering via IK\n+    dx_shift = _clip(0.15 * e_x + 0.035 * e_vx, -0.06, 0.06)\n+    dx_L = -d_half - x_h_des + dx_shift\n+    dx_R = +d_half - x_h_des + dx_shift\n+\n+    u_l = list(_leg_ik(dx_L, dz_cmd, theta0_ref=0.0, foot_pitch_des=0.0))\n+    u_r = list(_leg_ik(dx_R, dz_cmd, theta0_ref=0.0, foot_pitch_des=0.0))\n+\n+    # Torso upright stabilization (gentle on top of 500 Hz native hip PD)\n+    du_hip = _clip(0.40 * pitch + 0.012 * pitch_rate, -0.25, 0.25)\n+    # Ankle CoP balance feedback\n+    du_ank = _clip(0.80 * e_x + 0.25 * e_vx, -0.25, 0.25)\n+\n+    u_l[0] += du_hip\n+    u_r[0] += du_hip\n+    u_l[2] += du_ank\n+    u_r[2] += du_ank\n+\n+    return _pack_cmd(tuple(u_l), tuple(u_r), s_hip, s_ankle)\n",
+      "input_tokens": 99883,
+      "output_tokens": 67232,
+      "cost_usd": null,
+      "clip": "clips/c2ea21938dd3496e_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1200,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 1.172156,
+          "geom_friction_scale": 1.134336,
+          "joint_damping_scale": 1.112738,
+          "actuator_gain_scale": 0.994268,
+          "sensor_noise_q_std": 1.5e-05,
+          "sensor_noise_qd_std": 0.005831,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.100822,
+          "geom_friction_scale": 1.169355,
+          "joint_damping_scale": 1.056597,
+          "actuator_gain_scale": 1.086497,
+          "sensor_noise_q_std": 0.000984,
+          "sensor_noise_qd_std": 0.002893,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.01194,
+          "geom_friction_scale": 1.178518,
+          "joint_damping_scale": 1.131923,
+          "actuator_gain_scale": 0.993919,
+          "sensor_noise_q_std": 0.000993,
+          "sensor_noise_qd_std": 0.004453,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.213295,
+          "geom_friction_scale": 0.9532,
+          "joint_damping_scale": 1.044008,
+          "actuator_gain_scale": 1.064401,
+          "sensor_noise_q_std": 0.000892,
+          "sensor_noise_qd_std": 0.008525,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.13641,
+          "geom_friction_scale": 1.019051,
+          "joint_damping_scale": 1.053578,
+          "actuator_gain_scale": 1.073686,
+          "sensor_noise_q_std": 0.000292,
+          "sensor_noise_qd_std": 0.000894,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.144958,
+          "geom_friction_scale": 0.884015,
+          "joint_damping_scale": 1.06828,
+          "actuator_gain_scale": 1.035902,
+          "sensor_noise_q_std": 0.000843,
+          "sensor_noise_qd_std": 0.006414,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.129007,
+          "geom_friction_scale": 0.82302,
+          "joint_damping_scale": 0.957933,
+          "actuator_gain_scale": 0.993661,
+          "sensor_noise_q_std": 0.000833,
+          "sensor_noise_qd_std": 0.009878,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.1437,
+          "geom_friction_scale": 1.002991,
+          "joint_damping_scale": 1.159858,
+          "actuator_gain_scale": 0.993187,
+          "sensor_noise_q_std": 0.000615,
+          "sensor_noise_qd_std": 0.001793,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.127118,
+          "geom_friction_scale": 0.888908,
+          "joint_damping_scale": 1.026159,
+          "actuator_gain_scale": 1.045819,
+          "sensor_noise_q_std": 0.000844,
+          "sensor_noise_qd_std": 0.009781,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.190287,
+          "geom_friction_scale": 1.036706,
+          "joint_damping_scale": 1.109182,
+          "actuator_gain_scale": 1.034697,
+          "sensor_noise_q_std": 0.000119,
+          "sensor_noise_qd_std": 0.009946,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/c2ea21938dd3496e_a1/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        }
+      ],
+      "feedback": "feedback/c2ea21938dd3496e_a1.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 1731.71,
+  "started_at": "2026-12-29T03:35:37+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "c2ea21938dd3496e",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [
+    {
+      "attempt": 1,
+      "reason": "agent_failed",
+      "message": "agent call failed: root agent idle; waiting for 1 background task(s) to finish\n(call timed out)",
+      "agent_seconds": 600.02,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 1,
+      "reason": "agent_failed",
+      "message": "agent call failed: (call timed out)",
+      "agent_seconds": 600.02,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "scrub_dropped": null
+    }
+  ],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 2,
+  "max_attempts": 4,
+  "task_version": 4,
+  "task_hash": "fdc03c79a6197e19ef3ccb227bc5e3df2d54b7f4c36ca1403fd739fece0136c2",
+  "score": 1.0,
+  "regrades": [],
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "gemini-4-neon-high",
+    "model_source": "configured",
+    "model_configured": "gemini-4-neon-high",
+    "cli_name": "agy",
+    "cli_version": "1.6.4",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "accounts.google.com",
+        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "generativelanguage.googleapis.com",
+        "oauth2.googleapis.com",
+        "www.googleapis.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "6a66a30e063cbaa19851af23efa4b449fd680f228f606694f5ce1031ce13699d",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "277c2a21051b48a68d2c715259fabec3f34571314dcd02f4f4f305f5f298efa4",
+        "report_sha256": "9437dd23edaad32034dde2eedeec6cb3d2033d1a32626b87cba2dbffc2a84d15",
+        "heldout_report_sha256": "3eaf6e363e94ae19640b12a6e9d01642055a378a2a151c241d90ad416ed9d95a",
+        "replay_file": "replays/c2ea21938dd3496e/attempt_1.json.gz",
+        "replay_sha256": "4819d069f60dc562e6e198bf71832da5e69c4a3dfd879f48d08c917c69dfb4ed",
+        "truncation": "sampled",
+        "bytes": 97513,
+        "prev": "6a66a30e063cbaa19851af23efa4b449fd680f228f606694f5ce1031ce13699d",
+        "hash": "9e5ec2b26a6d00aed6ce75846476f823d174ac5fd78a7029cdae41176fc012db"
+      }
+    ],
+    "head": "9e5ec2b26a6d00aed6ce75846476f823d174ac5fd78a7029cdae41176fc012db",
+    "result_sha256": "90bc2012f216892c903472342b9992eee669d8682b34f06ff20305a9ad253080"
+  }
+}

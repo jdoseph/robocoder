@@ -1,0 +1,242 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "so101_stack_three",
+  "solved": true,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 372.83,
+      "eval_seconds": 18.23,
+      "message": "all seeds passed",
+      "controller_code": "\"\"\"Stack three cubes with the SO-101: own FK/IK plus closed-loop placement on cube positions.\"\"\"\nimport math\n\nimport numpy as np\n\nDT = 0.02\n\n\ndef _rpy(r, p, y):\n    cr, sr, cp, sp, cy, sy = math.cos(r), math.sin(r), math.cos(p), math.sin(p), math.cos(y), math.sin(y)\n    return np.array([[cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],\n                     [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],\n                     [-sp, cp * sr, cp * cr]])\n\n\n# SO-101 chain (so101_new_calib): joint origin translation and rotation; every axis is local z.\nCHAIN = [\n    (np.array([0.0388353, 0.0, 0.0624]), _rpy(3.14159265, 0.0, -3.14159265)),\n    (np.array([-0.0303992, -0.0182778, -0.0542]), _rpy(-1.57079633, -1.57079633, 0.0)),\n    (np.array([-0.11257, -0.028, 0.0]), _rpy(0.0, 0.0, 1.57079633)),\n    (np.array([-0.1349, 0.0052, 0.0]), _rpy(0.0, 0.0, -1.57079633)),\n    (np.array([0.0, -0.0611, 0.0181]), _rpy(1.57079633, 0.0486795, 3.14159265)),\n]\nLO = np.array([-1.91986, -1.74533, -1.69, -1.65806, -2.74385])\nHI = np.array([1.91986, 1.74533, 1.69, 1.65806, 2.84121])\nSCALE = 200.0 / (HI - LO)  # normalized units per radian\n\nEE_LOCAL = np.array([-0.0079, -0.000218, -0.098127])   # tip of the fixed jaw\nGRASP_LOCAL = np.array([0.0076, -0.000218, -0.0900])   # where a held cube centre sits\n\n\ndef fk(q, local):\n    \"\"\"Position of a gripper-frame point, gripper rotation, joint origins and joint axes.\"\"\"\n    R = np.eye(3)\n    p = np.zeros(3)\n    origins, axes = [], []\n    for i in range(5):\n        t, R0 = CHAIN[i]\n        p = p + R @ t\n        R = R @ R0\n        origins.append(p)\n        axes.append(R[:, 2].copy())\n        c, s = math.cos(q[i]), math.sin(q[i])\n        R = R @ np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])\n    return p + R @ local, R, origins, axes\n\n\ndef _cross(a, b):\n    return np.array([a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]])\n\n\ndef frame_targets(P, theta, delta, sign):\n    r = math.atan2(P[1], P[0] - 0.0388353)\n    tool = np.array([math.sin(theta) * math.cos(r), math.sin(theta) * math.sin(r), -math.cos(theta)])\n    x = sign * np.array([-math.sin(r + delta), math.cos(r + delta), 0.0])\n    x = x - tool * float(x @ tool)\n    return tool, x / np.linalg.norm(x)\n\n\ndef ik(P, theta, delta, sign, seed, iters=40):\n    tool, xd = frame_targets(P, theta, delta, sign)\n    q = np.clip(np.array(seed, float), LO, HI)\n    wt, wx = 0.035, 0.022\n    J = np.zeros((9, 5))\n    for _ in range(iters):\n        p, R, origins, axes = fk(q, GRASP_LOCAL)\n        g_tool, g_x = -R[:, 2], R[:, 0]\n        e = np.concatenate([P - p, wt * (tool - g_tool), wx * (xd - g_x)])\n        for i in range(5):\n            J[:3, i] = _cross(axes[i], p - origins[i])\n            J[3:6, i] = wt * _cross(axes[i], g_tool)\n            J[6:, i] = wx * _cross(axes[i], g_x)\n        dq = np.linalg.solve(J.T @ J + 2e-6 * np.eye(5), J.T @ e)\n        n = float(np.max(np.abs(dq)))\n        if n > 0.3:\n            dq *= 0.3 / n\n        q = np.clip(q + dq, LO, HI)\n        if n < 1e-4:\n            break\n    p, R, _, _ = fk(q, GRASP_LOCAL)\n    pos_err = float(np.linalg.norm(P - p))\n    ang_err = math.acos(max(-1.0, min(1.0, float(-R[:, 2] @ tool))))\n    x_err = math.acos(max(-1.0, min(1.0, float(R[:, 0] @ xd))))\n    return q, pos_err, ang_err, x_err\n\n\ndef cube_yaw(quat):\n    w, x, y, z = quat\n    R = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],\n                  [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],\n                  [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])\n    i = int(np.argmin(np.abs(R[2, :])))\n    return math.atan2(R[1, i], R[0, i])\n\n\nclass Robot:\n    def __init__(self, obs):\n        self.obs = obs\n        self.q_ref = self.q()\n        self.integ = np.zeros(5)\n        self.grip = float(obs[\"q\"][5])\n        self.bias = np.zeros(3)  # measured ee minus model ee\n\n    def q(self):\n        return np.array(self.obs[\"q_rad\"][:5], float)\n\n    def action(self):\n        \"\"\"Command for the current joint reference and gripper value, kept inside the envelope.\"\"\"\n        q = self.q()\n        qn = np.array(self.obs[\"q\"], float)\n        self.integ = np.clip(self.integ + 0.04 * (self.q_ref - q), -0.07, 0.07)\n        ee_model = fk(q, EE_LOCAL)[0]\n        self.bias += 0.05 * (np.array(self.obs[\"ee\"], float) - ee_model - self.bias)\n        out = qn[:5] + (self.q_ref + self.integ - q) * SCALE\n        out = np.clip(out, qn[:5] - 11.0, qn[:5] + 11.0)\n        out = np.clip(out, -100.0, 100.0)\n        g = min(max(self.grip, qn[5] - 11.0), qn[5] + 11.0)\n        g = min(max(g, 0.0), 100.0)\n        return [float(v) for v in out] + [float(g)]\n\n\ndef script(rb):\n    \"\"\"Generator: each yield hands out one action; rb.obs is refreshed before resumption.\"\"\"\n\n    def pos(name):\n        return np.array(rb.obs[name], float)\n\n    def hold(duration):\n        for _ in range(int(duration / DT)):\n            yield rb.action()\n\n    def joint_move(q_goal, speed=1.6):\n        q0 = rb.q_ref.copy()\n        T = max(0.5, 1.6 * float(np.max(np.abs(q_goal - q0))) / speed)\n        n = int(T / DT)\n        for k in range(1, n + 1):\n            s = k / n\n            s = s * s * s * (10 - 15 * s + 6 * s * s)\n            rb.q_ref = q0 + (q_goal - q0) * s\n            yield rb.action()\n\n    def solve(P, pose, iters=6):\n        theta, delta, sign = pose\n        return ik(P - rb.bias, theta, delta, sign, rb.q_ref, iters)[0]\n\n    def line(P0, P1, pose, speed):\n        n = max(2, int(float(np.linalg.norm(P1 - P0)) / speed / DT))\n        for k in range(1, n + 1):\n            rb.q_ref = solve(P0 + (P1 - P0) * (k / n), pose)\n            yield rb.action()\n\n    def choose_pose(src, dst, level_z, hover_z):\n        \"\"\"Pick tool tilt, yaw offset and jaw side; identical at pick and place keeps the cube level.\"\"\"\n        c = pos(src)\n        r = math.atan2(c[1], c[0] - 0.0388353)\n        delta = (cube_yaw(rb.obs[src + \"_quat\"]) - (r + math.pi / 2) + math.pi / 4) % (math.pi / 2) - math.pi / 4\n        d = pos(dst)\n        points = [np.array([d[0], d[1], level_z]), np.array([d[0], d[1], hover_z]),\n                  np.array([c[0], c[1], c[2]]), np.array([c[0], c[1], 0.055])]\n        best = None\n        for sign in (1.0, -1.0):\n            seed0 = np.array([0.0, 0.0, 0.0, 1.4, sign * 1.57])\n            for deg in (0, 6, 12, 18, 24, 30, 36, 44):\n                theta = math.radians(deg)\n                bad, roll = 0.0, 0.0\n                for P in points:\n                    seed = seed0.copy()\n                    seed[0] = -math.atan2(P[1], P[0] - 0.0388353)\n                    q, pe, ae, xe = ik(P, theta, delta, sign, seed, 25)\n                    bad += max(0.0, pe - 0.0025) * 100 + max(0.0, ae - 0.12) + max(0.0, xe - 0.2)\n                    roll = max(roll, abs(q[4]))\n                score = bad * 100 + deg * 0.02 + max(0.0, roll - 2.3) * 5 + roll * 0.05\n                if best is None or score < best[0]:\n                    best = (score, theta, delta, sign)\n                yield rb.action()  # spread the planning over control steps\n                if bad == 0.0:\n                    break\n        return best[1], best[2], best[3]\n\n    def pick(name, dst, level, hover_z):\n        pose = yield from choose_pose(name, dst, 0.0125 + 0.025 * level, hover_z)\n        c = pos(name)\n        above = np.array([c[0], c[1], max(0.065, c[2] + 0.05)])\n        seed = rb.q_ref.copy()\n        seed[0] = -math.atan2(above[1], above[0] - 0.0388353)\n        seed[1:4] = (0.0, 0.0, 1.4)\n        seed[4] = pose[2] * 1.57\n        q_goal = ik(above - rb.bias, pose[0], pose[1], pose[2], seed, 60)[0]\n        rb.grip = 48.0\n        yield from joint_move(q_goal)\n        yield from hold(0.25)\n        c = pos(name)\n        above = np.array([c[0], c[1], above[2]])\n        low = np.array([c[0], c[1], c[2] - 0.001])\n        yield from line(above, np.array([c[0], c[1], c[2] + 0.025]), pose, 0.08)\n        yield from line(np.array([c[0], c[1], c[2] + 0.025]), low, pose, 0.045)\n        yield from hold(0.25)\n        # close until the jaw stops\n        history = []\n        for k in range(70):\n            g = float(rb.obs[\"q\"][5])\n            history.append(g)\n            rb.grip = g - 9.0\n            if k > 15 and history[-10] - g < 0.8:\n                break\n            yield rb.action()\n        rb.grip = max(0.0, float(rb.obs[\"q\"][5]) - 9.0)\n        yield from hold(0.2)\n        top = np.array([low[0], low[1], hover_z])\n        yield from line(low, top, pose, 0.07)\n        yield from hold(0.15)\n        return pose\n\n    def place(name, under, pose, hover_z):\n        d = pos(under)\n        above = np.array([d[0], d[1], hover_z])\n        theta, delta, sign = pose\n        q_goal = ik(above - rb.bias, theta, delta, sign, rb.q_ref, 60)[0]\n        yield from joint_move(q_goal, speed=1.2)  # slower while carrying\n        # start the correction at hover height so the first servo step does not jump\n        offset = np.array([0.0, 0.0, hover_z - (pos(under)[2] + 0.041)])\n\n        def correct(target, gain):\n            err = target - pos(name)\n            offset[:] = np.clip(offset + gain * err, -0.03, 0.03)\n            return err\n\n        # align above the supporting cube\n        good = 0\n        for _ in range(110):\n            d = pos(under)\n            target = np.array([d[0], d[1], d[2] + 0.025 + 0.016])\n            err = correct(target, 0.06)\n            rb.q_ref = solve(target + offset, pose)\n            good = good + 1 if np.linalg.norm(err) < 0.0025 else 0\n            yield rb.action()\n            if good > 8:\n                break\n        # lower until the cube rests on the one below\n        z = pos(under)[2] + 0.025 + 0.016\n        key = \"cube_bc_contact\" if under == \"cube_c\" else \"cube_ab_contact\"\n        touched = 0\n        for _ in range(160):\n            d = pos(under)\n            z = max(z - 0.018 * DT, d[2] + 0.025 - 0.003)\n            target = np.array([d[0], d[1], z])\n            correct(target, 0.05)\n            rb.q_ref = solve(target + offset, pose)\n            yield rb.action()\n            resting = rb.obs[key] > 0 and pos(name)[2] - pos(under)[2] < 0.0262\n            touched = touched + 1 if resting else 0\n            if touched >= 4:\n                break\n        yield from hold(0.25)\n        # open gently, back the fixed jaw off, then go straight up\n        g0 = float(rb.obs[\"q\"][5])\n        for k in range(1, 41):\n            rb.grip = g0 + 24.0 * k / 40\n            yield rb.action()\n        yield from hold(0.15)\n        p, R, _, _ = fk(rb.q_ref, GRASP_LOCAL)\n        p = p + rb.bias\n        away = p - R[:, 0] * 0.005\n        yield from line(p, away, pose, 0.02)\n        # retreat high enough that the next transit clears the tower\n        up = np.array([away[0], away[1], 0.085 if under == \"cube_c\" else 0.094])\n        yield from line(away, up, pose, 0.05)\n\n    def stacked(top, bottom):\n        a, b = pos(top), pos(bottom)\n        return abs(a[2] - b[2] - 0.025) < 0.004 and math.hypot(a[0] - b[0], a[1] - b[1]) < 0.012\n\n    for name, under, level, hover_z in ((\"cube_b\", \"cube_c\", 1, 0.069), (\"cube_a\", \"cube_b\", 2, 0.091)):\n        for attempt in range(3):\n            pose = yield from pick(name, under, level, hover_z)\n            if pos(name)[2] > 0.042:\n                yield from place(name, under, pose, hover_z)\n                yield from hold(0.4)\n                if stacked(name, under):\n                    break\n            else:\n                rb.grip = 48.0\n                yield from hold(0.3)\n            print(\"retry\", name, attempt, pos(name), pos(under), \"bias\", rb.bias)\n    while True:\n        yield rb.action()\n\n\n_state = {}\n\n\ndef reset(seed: int) -> None:\n    _state.clear()\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    if \"rb\" not in _state:\n        _state[\"rb\"] = Robot(obs)\n        _state[\"gen\"] = script(_state[\"rb\"])\n    _state[\"rb\"].obs = obs\n    return next(_state[\"gen\"])\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,301 @@\n+\"\"\"Stack three cubes with the SO-101: own FK/IK plus closed-loop placement on cube positions.\"\"\"\n+import math\n+\n+import numpy as np\n+\n+DT = 0.02\n+\n+\n+def _rpy(r, p, y):\n+    cr, sr, cp, sp, cy, sy = math.cos(r), math.sin(r), math.cos(p), math.sin(p), math.cos(y), math.sin(y)\n+    return np.array([[cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],\n+                     [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],\n+                     [-sp, cp * sr, cp * cr]])\n+\n+\n+# SO-101 chain (so101_new_calib): joint origin translation and rotation; every axis is local z.\n+CHAIN = [\n+    (np.array([0.0388353, 0.0, 0.0624]), _rpy(3.14159265, 0.0, -3.14159265)),\n+    (np.array([-0.0303992, -0.0182778, -0.0542]), _rpy(-1.57079633, -1.57079633, 0.0)),\n+    (np.array([-0.11257, -0.028, 0.0]), _rpy(0.0, 0.0, 1.57079633)),\n+    (np.array([-0.1349, 0.0052, 0.0]), _rpy(0.0, 0.0, -1.57079633)),\n+    (np.array([0.0, -0.0611, 0.0181]), _rpy(1.57079633, 0.0486795, 3.14159265)),\n+]\n+LO = np.array([-1.91986, -1.74533, -1.69, -1.65806, -2.74385])\n+HI = np.array([1.91986, 1.74533, 1.69, 1.65806, 2.84121])\n+SCALE = 200.0 / (HI - LO)  # normalized units per radian\n+\n+EE_LOCAL = np.array([-0.0079, -0.000218, -0.098127])   # tip of the fixed jaw\n+GRASP_LOCAL = np.array([0.0076, -0.000218, -0.0900])   # where a held cube centre sits\n+\n+\n+def fk(q, local):\n+    \"\"\"Position of a gripper-frame point, gripper rotation, joint origins and joint axes.\"\"\"\n+    R = np.eye(3)\n+    p = np.zeros(3)\n+    origins, axes = [], []\n+    for i in range(5):\n+        t, R0 = CHAIN[i]\n+        p = p + R @ t\n+        R = R @ R0\n+        origins.append(p)\n+        axes.append(R[:, 2].copy())\n+        c, s = math.cos(q[i]), math.sin(q[i])\n+        R = R @ np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])\n+    return p + R @ local, R, origins, axes\n+\n+\n+def _cross(a, b):\n+    return np.array([a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]])\n+\n+\n+def frame_targets(P, theta, delta, sign):\n+    r = math.atan2(P[1], P[0] - 0.0388353)\n+    tool = np.array([math.sin(theta) * math.cos(r), math.sin(theta) * math.sin(r), -math.cos(theta)])\n+    x = sign * np.array([-math.sin(r + delta), math.cos(r + delta), 0.0])\n+    x = x - tool * float(x @ tool)\n+    return tool, x / np.linalg.norm(x)\n+\n+\n+def ik(P, theta, delta, sign, seed, iters=40):\n+    tool, xd = frame_targets(P, theta, delta, sign)\n+    q = np.clip(np.array(seed, float), LO, HI)\n+    wt, wx = 0.035, 0.022\n+    J = np.zeros((9, 5))\n+    for _ in range(iters):\n+        p, R, origins, axes = fk(q, GRASP_LOCAL)\n+        g_tool, g_x = -R[:, 2], R[:, 0]\n+        e = np.concatenate([P - p, wt * (tool - g_tool), wx * (xd - g_x)])\n+        for i in range(5):\n+            J[:3, i] = _cross(axes[i], p - origins[i])\n+            J[3:6, i] = wt * _cross(axes[i], g_tool)\n+            J[6:, i] = wx * _cross(axes[i], g_x)\n+        dq = np.linalg.solve(J.T @ J + 2e-6 * np.eye(5), J.T @ e)\n+        n = float(np.max(np.abs(dq)))\n+        if n > 0.3:\n+            dq *= 0.3 / n\n+        q = np.clip(q + dq, LO, HI)\n+        if n < 1e-4:\n+            break\n+    p, R, _, _ = fk(q, GRASP_LOCAL)\n+    pos_err = float(np.linalg.norm(P - p))\n+    ang_err = math.acos(max(-1.0, min(1.0, float(-R[:, 2] @ tool))))\n+    x_err = math.acos(max(-1.0, min(1.0, float(R[:, 0] @ xd))))\n+    return q, pos_err, ang_err, x_err\n+\n+\n+def cube_yaw(quat):\n+    w, x, y, z = quat\n+    R = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],\n+                  [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],\n+                  [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])\n+    i = int(np.argmin(np.abs(R[2, :])))\n+    return math.atan2(R[1, i], R[0, i])\n+\n+\n+class Robot:\n+    def __init__(self, obs):\n+        self.obs = obs\n+        self.q_ref = self.q()\n+        self.integ = np.zeros(5)\n+        self.grip = float(obs[\"q\"][5])\n+        self.bias = np.zeros(3)  # measured ee minus model ee\n+\n+    def q(self):\n+        return np.array(self.obs[\"q_rad\"][:5], float)\n+\n+    def action(self):\n+        \"\"\"Command for the current joint reference and gripper value, kept inside the envelope.\"\"\"\n+        q = self.q()\n+        qn = np.array(self.obs[\"q\"], float)\n+        self.integ = np.clip(self.integ + 0.04 * (self.q_ref - q), -0.07, 0.07)\n+        ee_model = fk(q, EE_LOCAL)[0]\n+        self.bias += 0.05 * (np.array(self.obs[\"ee\"], float) - ee_model - self.bias)\n+        out = qn[:5] + (self.q_ref + self.integ - q) * SCALE\n+        out = np.clip(out, qn[:5] - 11.0, qn[:5] + 11.0)\n+        out = np.clip(out, -100.0, 100.0)\n+        g = min(max(self.grip, qn[5] - 11.0), qn[5] + 11.0)\n+        g = min(max(g, 0.0), 100.0)\n+        return [float(v) for v in out] + [float(g)]\n+\n+\n+def script(rb):\n+    \"\"\"Generator: each yield hands out one action; rb.obs is refreshed before resumption.\"\"\"\n+\n+    def pos(name):\n+        return np.array(rb.obs[name], float)\n+\n+    def hold(duration):\n+        for _ in range(int(duration / DT)):\n+            yield rb.action()\n+\n+    def joint_move(q_goal, speed=1.6):\n+        q0 = rb.q_ref.copy()\n+        T = max(0.5, 1.6 * float(np.max(np.abs(q_goal - q0))) / speed)\n+        n = int(T / DT)\n+        for k in range(1, n + 1):\n+            s = k / n\n+            s = s * s * s * (10 - 15 * s + 6 * s * s)\n+            rb.q_ref = q0 + (q_goal - q0) * s\n+            yield rb.action()\n+\n+    def solve(P, pose, iters=6):\n+        theta, delta, sign = pose\n+        return ik(P - rb.bias, theta, delta, sign, rb.q_ref, iters)[0]\n+\n+    def line(P0, P1, pose, speed):\n+        n = max(2, int(float(np.linalg.norm(P1 - P0)) / speed / DT))\n+        for k in range(1, n + 1):\n+            rb.q_ref = solve(P0 + (P1 - P0) * (k / n), pose)\n+            yield rb.action()\n+\n+    def choose_pose(src, dst, level_z, hover_z):\n+        \"\"\"Pick tool tilt, yaw offset and jaw side; identical at pick and place keeps the cube level.\"\"\"\n+        c = pos(src)\n+        r = math.atan2(c[1], c[0] - 0.0388353)\n+        delta = (cube_yaw(rb.obs[src + \"_quat\"]) - (r + math.pi / 2) + math.pi / 4) % (math.pi / 2) - math.pi / 4\n+        d = pos(dst)\n+        points = [np.array([d[0], d[1], level_z]), np.array([d[0], d[1], hover_z]),\n+                  np.array([c[0], c[1], c[2]]), np.array([c[0], c[1], 0.055])]\n+        best = None\n+        for sign in (1.0, -1.0):\n+            seed0 = np.array([0.0, 0.0, 0.0, 1.4, sign * 1.57])\n+            for deg in (0, 6, 12, 18, 24, 30, 36, 44):\n+                theta = math.radians(deg)\n+                bad, roll = 0.0, 0.0\n+                for P in points:\n+                    seed = seed0.copy()\n+                    seed[0] = -math.atan2(P[1], P[0] - 0.0388353)\n+                    q, pe, ae, xe = ik(P, theta, delta, sign, seed, 25)\n+                    bad += max(0.0, pe - 0.0025) * 100 + max(0.0, ae - 0.12) + max(0.0, xe - 0.2)\n+                    roll = max(roll, abs(q[4]))\n+                score = bad * 100 + deg * 0.02 + max(0.0, roll - 2.3) * 5 + roll * 0.05\n+                if best is None or score < best[0]:\n+                    best = (score, theta, delta, sign)\n+                yield rb.action()  # spread the planning over control steps\n+                if bad == 0.0:\n+                    break\n+        return best[1], best[2], best[3]\n+\n+    def pick(name, dst, level, hover_z):\n+        pose = yield from choose_pose(name, dst, 0.0125 + 0.025 * level, hover_z)\n+        c = pos(name)\n+        above = np.array([c[0], c[1], max(0.065, c[2] + 0.05)])\n+        seed = rb.q_ref.copy()\n+        seed[0] = -math.atan2(above[1], above[0] - 0.0388353)\n+        seed[1:4] = (0.0, 0.0, 1.4)\n+        seed[4] = pose[2] * 1.57\n+        q_goal = ik(above - rb.bias, pose[0], pose[1], pose[2], seed, 60)[0]\n+        rb.grip = 48.0\n+        yield from joint_move(q_goal)\n+        yield from hold(0.25)\n+        c = pos(name)\n+        above = np.array([c[0], c[1], above[2]])\n+        low = np.array([c[0], c[1], c[2] - 0.001])\n+        yield from line(above, np.array([c[0], c[1], c[2] + 0.025]), pose, 0.08)\n+        yield from line(np.array([c[0], c[1], c[2] + 0.025]), low, pose, 0.045)\n+        yield from hold(0.25)\n+        # close until the jaw stops\n+        history = []\n+        for k in range(70):\n+            g = float(rb.obs[\"q\"][5])\n+            history.append(g)\n+            rb.grip = g - 9.0\n+            if k > 15 and history[-10] - g < 0.8:\n+                break\n+            yield rb.action()\n+        rb.grip = max(0.0, float(rb.obs[\"q\"][5]) - 9.0)\n+        yield from hold(0.2)\n+        top = np.array([low[0], low[1], hover_z])\n+        yield from line(low, top, pose, 0.07)\n+        yield from hold(0.15)\n+        return pose\n+\n+    def place(name, under, pose, hover_z):\n+        d = pos(under)\n+        above = np.array([d[0], d[1], hover_z])\n+        theta, delta, sign = pose\n+        q_goal = ik(above - rb.bias, theta, delta, sign, rb.q_ref, 60)[0]\n+        yield from joint_move(q_goal, speed=1.2)  # slower while carrying\n+        # start the correction at hover height so the first servo step does not jump\n+        offset = np.array([0.0, 0.0, hover_z - (pos(under)[2] + 0.041)])\n+\n+        def correct(target, gain):\n+            err = target - pos(name)\n+            offset[:] = np.clip(offset + gain * err, -0.03, 0.03)\n+            return err\n+\n+        # align above the supporting cube\n+        good = 0\n+        for _ in range(110):\n+            d = pos(under)\n+            target = np.array([d[0], d[1], d[2] + 0.025 + 0.016])\n+            err = correct(target, 0.06)\n+            rb.q_ref = solve(target + offset, pose)\n+            good = good + 1 if np.linalg.norm(err) < 0.0025 else 0\n+            yield rb.action()\n+            if good > 8:\n+                break\n+        # lower until the cube rests on the one below\n+        z = pos(under)[2] + 0.025 + 0.016\n+        key = \"cube_bc_contact\" if under == \"cube_c\" else \"cube_ab_contact\"\n+        touched = 0\n+        for _ in range(160):\n+            d = pos(under)\n+            z = max(z - 0.018 * DT, d[2] + 0.025 - 0.003)\n+            target = np.array([d[0], d[1], z])\n+            correct(target, 0.05)\n+            rb.q_ref = solve(target + offset, pose)\n+            yield rb.action()\n+            resting = rb.obs[key] > 0 and pos(name)[2] - pos(under)[2] < 0.0262\n+            touched = touched + 1 if resting else 0\n+            if touched >= 4:\n+                break\n+        yield from hold(0.25)\n+        # open gently, back the fixed jaw off, then go straight up\n+        g0 = float(rb.obs[\"q\"][5])\n+        for k in range(1, 41):\n+            rb.grip = g0 + 24.0 * k / 40\n+            yield rb.action()\n+        yield from hold(0.15)\n+        p, R, _, _ = fk(rb.q_ref, GRASP_LOCAL)\n+        p = p + rb.bias\n+        away = p - R[:, 0] * 0.005\n+        yield from line(p, away, pose, 0.02)\n+        # retreat high enough that the next transit clears the tower\n+        up = np.array([away[0], away[1], 0.085 if under == \"cube_c\" else 0.094])\n+        yield from line(away, up, pose, 0.05)\n+\n+    def stacked(top, bottom):\n+        a, b = pos(top), pos(bottom)\n+        return abs(a[2] - b[2] - 0.025) < 0.004 and math.hypot(a[0] - b[0], a[1] - b[1]) < 0.012\n+\n+    for name, under, level, hover_z in ((\"cube_b\", \"cube_c\", 1, 0.069), (\"cube_a\", \"cube_b\", 2, 0.091)):\n+        for attempt in range(3):\n+            pose = yield from pick(name, under, level, hover_z)\n+            if pos(name)[2] > 0.042:\n+                yield from place(name, under, pose, hover_z)\n+                yield from hold(0.4)\n+                if stacked(name, under):\n+                    break\n+            else:\n+                rb.grip = 48.0\n+                yield from hold(0.3)\n+            print(\"retry\", name, attempt, pos(name), pos(under), \"bias\", rb.bias)\n+    while True:\n+        yield rb.action()\n+\n+\n+_state = {}\n+\n+\n+def reset(seed: int) -> None:\n+    _state.clear()\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 6\n+    if \"rb\" not in _state:\n+        _state[\"rb\"] = Robot(obs)\n+        _state[\"gen\"] = script(_state[\"rb\"])\n+    _state[\"rb\"].obs = obs\n+    return next(_state[\"gen\"])\n",
+      "input_tokens": 418914,
+      "output_tokens": 24598,
+      "cost_usd": 0.46455640000000015,
+      "clip": "clips/04081534e487474a_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 2826,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 2826,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.989291,
+          "geom_friction_scale": 1.123486,
+          "joint_damping_scale": 1.069652,
+          "actuator_gain_scale": 0.943719,
+          "sensor_noise_q_std": 0.000326,
+          "sensor_noise_qd_std": 0.001834,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.968415,
+          "geom_friction_scale": 1.105585,
+          "joint_damping_scale": 1.10439,
+          "actuator_gain_scale": 1.051137,
+          "sensor_noise_q_std": 0.000523,
+          "sensor_noise_qd_std": 0.003015,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.991494,
+          "geom_friction_scale": 1.074574,
+          "joint_damping_scale": 1.031927,
+          "actuator_gain_scale": 1.008421,
+          "sensor_noise_q_std": 0.000604,
+          "sensor_noise_qd_std": 0.006103,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.973984,
+          "geom_friction_scale": 0.884829,
+          "joint_damping_scale": 0.911247,
+          "actuator_gain_scale": 0.98061,
+          "sensor_noise_q_std": 0.000826,
+          "sensor_noise_qd_std": 0.00198,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.936734,
+          "geom_friction_scale": 1.072697,
+          "joint_damping_scale": 1.170936,
+          "actuator_gain_scale": 0.913888,
+          "sensor_noise_q_std": 0.000214,
+          "sensor_noise_qd_std": 0.008255,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.90127,
+          "geom_friction_scale": 1.041459,
+          "joint_damping_scale": 1.161093,
+          "actuator_gain_scale": 0.908868,
+          "sensor_noise_q_std": 7.6e-05,
+          "sensor_noise_qd_std": 0.006664,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.921912,
+          "geom_friction_scale": 1.00086,
+          "joint_damping_scale": 1.076337,
+          "actuator_gain_scale": 0.951495,
+          "sensor_noise_q_std": 0.000141,
+          "sensor_noise_qd_std": 0.002003,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.956799,
+          "geom_friction_scale": 1.021681,
+          "joint_damping_scale": 0.965169,
+          "actuator_gain_scale": 0.977296,
+          "sensor_noise_q_std": 0.000411,
+          "sensor_noise_qd_std": 0.007375,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.967349,
+          "geom_friction_scale": 1.08745,
+          "joint_damping_scale": 1.038925,
+          "actuator_gain_scale": 0.929811,
+          "sensor_noise_q_std": 5.5e-05,
+          "sensor_noise_qd_std": 0.008285,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.034888,
+          "geom_friction_scale": 0.869363,
+          "joint_damping_scale": 0.971472,
+          "actuator_gain_scale": 0.905247,
+          "sensor_noise_q_std": 0.000674,
+          "sensor_noise_qd_std": 0.003572,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/04081534e487474a_a1/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 17.9
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 18.76
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 19.86
+        }
+      ],
+      "feedback": "feedback/04081534e487474a_a1.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 415.65,
+  "started_at": "2026-12-28T16:17:24+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "04081534e487474a",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 0,
+  "max_attempts": 4,
+  "task_version": 1,
+  "task_hash": "3d97581d7ef155c432f0309014284f8b48176689450885ab2afa94196b4c0f29",
+  "score": 1.0,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "be847904cafb053e98a82142cebda648ff09fb120914670148b545493c1dec8e",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "4c21cb9f9a873fbc76b19a6f179356f280ab38df5ebbd8b9eb300a43f8b385be",
+        "report_sha256": "75f9c65b397b90b8e0114b5c1761eca443493288ebef3b7428163a54f8aeff8f",
+        "heldout_report_sha256": "e313ea5e100ef35dfbac8b0233c08f63c7bdd75d2f8a64ba1290c4f5c87ace2a",
+        "replay_file": "replays/04081534e487474a/attempt_1.json.gz",
+        "replay_sha256": "1664c86912f3b0608de7b6ef2d5aae5bdc523679d6172548a69154cc214e49b8",
+        "truncation": "sampled",
+        "bytes": 226586,
+        "prev": "be847904cafb053e98a82142cebda648ff09fb120914670148b545493c1dec8e",
+        "hash": "fb4983ed7c5c8b550fd0997dbddd290a6b00b8d338eea4928b634f1293ae099e"
+      }
+    ],
+    "head": "fb4983ed7c5c8b550fd0997dbddd290a6b00b8d338eea4928b634f1293ae099e",
+    "result_sha256": "e0f3a5519feb6fc578f023746396bae442acb856cd9f506a2635058021ef9bf3"
+  }
+}

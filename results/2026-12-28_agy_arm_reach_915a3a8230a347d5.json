@@ -1,0 +1,246 @@
+{
+  "agent": "agy",
+  "model": "gemini-4-neon-high",
+  "task": "arm_reach",
+  "solved": true,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 310.04,
+      "eval_seconds": 2.45,
+      "message": "all seeds passed",
+      "controller_code": "import math\nimport numpy as np\n\n# Physical parameters from TASK.md\nL1 = 0.5\nL2 = 0.4\nM1 = 1.0\nM2 = 0.8\nLC1 = 0.25\nLC2 = 0.20\nI1 = M1 * L1 * L1 / 12.0\nI2 = M2 * L2 * L2 / 12.0\nG = 9.81\nQ2_LIMIT = 2.6\nTORQUE_LIMIT = 15.0\n\nALPHA = I1 + M1 * LC1 * LC1 + I2 + M2 * (L1 * L1 + LC2 * LC2)\nBETA = M2 * L1 * LC2\nDELTA = I2 + M2 * LC2 * LC2\n\n# Episode state\n_prev_t = None\n_cached_target = None\n_cached_q_des = None\n_int_err = np.zeros(2, dtype=float)\n\n\ndef reset(seed: int = 0) -> None:\n    global _prev_t, _cached_target, _cached_q_des, _int_err\n    _prev_t = None\n    _cached_target = None\n    _cached_q_des = None\n    _int_err = np.zeros(2, dtype=float)\n\n\ndef _wrap_pi(angle: float) -> float:\n    return (angle + math.pi) % (2.0 * math.pi) - math.pi\n\n\ndef _solve_ik(target: np.ndarray, q_ref: np.ndarray) -> np.ndarray:\n    xt, zt = float(target[0]), float(target[1])\n    r2 = xt * xt + zt * zt\n    cos_q2 = (r2 - L1 * L1 - L2 * L2) / (2.0 * L1 * L2)\n    cos_q2 = max(-1.0, min(1.0, cos_q2))\n    q2_abs = min(math.acos(cos_q2), Q2_LIMIT - 1e-4)\n\n    phi = math.atan2(zt, xt)\n    best_q = None\n    best_cost = float(\"inf\")\n    for sgn in (1.0, -1.0):\n        q2_c = sgn * q2_abs\n        if abs(q2_c) > Q2_LIMIT:\n            continue\n        psi = math.atan2(L2 * math.sin(q2_c), L1 + L2 * math.cos(q2_c))\n        q1_raw = phi - psi\n        dq1 = _wrap_pi(q1_raw - q_ref[0])\n        q1_c = q_ref[0] + dq1\n        dq2 = q2_c - q_ref[1]\n        cost = dq1 * dq1 + 1.5 * dq2 * dq2\n        if cost < best_cost:\n            best_cost = cost\n            best_q = np.array([q1_c, q2_c], dtype=float)\n    return best_q\n\n\ndef _dynamics_terms(q: np.ndarray, qd: np.ndarray):\n    q1, q2 = float(q[0]), float(q[1])\n    qd1, qd2 = float(qd[0]), float(qd[1])\n    c2 = math.cos(q2)\n    s2 = math.sin(q2)\n\n    m11 = ALPHA + 2.0 * BETA * c2\n    m12 = DELTA + BETA * c2\n    m22 = DELTA\n    M = np.array([[m11, m12], [m12, m22]], dtype=float)\n\n    C = np.array([\n        -BETA * s2 * (2.0 * qd1 * qd2 + qd2 * qd2),\n        BETA * s2 * qd1 * qd1,\n    ], dtype=float)\n\n    g12 = M2 * LC2 * G * math.cos(q1 + q2)\n    grav = np.array([\n        (M1 * LC1 + M2 * L1) * G * math.cos(q1) + g12,\n        g12,\n    ], dtype=float)\n\n    return M, C, grav\n\n\ndef _jacobian(q: np.ndarray) -> np.ndarray:\n    q1, q2 = float(q[0]), float(q[1])\n    s1, c1 = math.sin(q1), math.cos(q1)\n    s12, c12 = math.sin(q1 + q2), math.cos(q1 + q2)\n    return np.array([\n        [-L1 * s1 - L2 * s12, -L2 * s12],\n        [L1 * c1 + L2 * c12, L2 * c12],\n    ], dtype=float)\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    global _prev_t, _cached_target, _cached_q_des, _int_err\n\n    # Auto-reset if time goes backwards (new episode without reset call)\n    if _prev_t is not None and t < _prev_t - 1e-9:\n        reset()\n\n    if _prev_t is None:\n        dt = 0.02\n    else:\n        dt = max(1e-4, min(0.1, float(t - _prev_t)))\n    _prev_t = float(t)\n\n    q = np.asarray(obs[\"q\"], dtype=float)\n    qd = np.asarray(obs[\"qd\"], dtype=float)\n    ee = np.asarray(obs[\"ee\"], dtype=float)\n    target = np.asarray(obs[\"target\"], dtype=float)\n\n    if _cached_target is None or np.linalg.norm(target - _cached_target) > 1e-9:\n        _cached_target = target.copy()\n        _cached_q_des = _solve_ik(target, q)\n        _int_err = np.zeros(2, dtype=float)\n\n    q_des = _cached_q_des\n    e_q = np.array([_wrap_pi(q_des[0] - q[0]), q_des[1] - q[1]], dtype=float)\n\n    # Smooth velocity-capped critically-damped reference (no cancellation of passive damping b)\n    kp = np.array([140.0, 200.0], dtype=float)\n    kd = np.array([22.0, 16.0], dtype=float)\n    v_max = np.array([5.0, 6.0], dtype=float)\n\n    qd_ref = np.clip((kp / kd) * e_q, -v_max, v_max)\n    qdd_cmd = kd * (qd_ref - qd)\n\n    # Cartesian-mapped integral term near target to eliminate any static model/kinematic error\n    ee_err = target - ee\n    dist = float(np.linalg.norm(ee_err))\n    if dist < 0.15 and float(np.linalg.norm(qd)) < 1.5:\n        J = _jacobian(q)\n        JT = J.T\n        e_q_cart = np.linalg.solve(JT @ J + 1e-4 * np.eye(2), JT @ ee_err)\n        _int_err = np.clip(_int_err + e_q_cart * dt, -0.4, 0.4)\n    elif dist > 0.25:\n        _int_err *= 0.9\n\n    ki = np.array([45.0, 65.0], dtype=float)\n    qdd_cmd = qdd_cmd + ki * _int_err\n    qdd_cmd = np.clip(qdd_cmd, -45.0, 45.0)\n\n    M, C, grav = _dynamics_terms(q, qd)\n    tau_dyn = M @ qdd_cmd + C\n\n    # Prioritize gravity compensation; uniformly scale dynamic torque if saturated\n    tau = grav + tau_dyn\n    max_ratio = 1.0\n    for i in range(2):\n        if tau[i] > TORQUE_LIMIT and tau_dyn[i] > 1e-9:\n            avail = max(0.0, TORQUE_LIMIT - grav[i])\n            max_ratio = min(max_ratio, avail / tau_dyn[i])\n        elif tau[i] < -TORQUE_LIMIT and tau_dyn[i] < -1e-9:\n            avail = max(0.0, TORQUE_LIMIT + grav[i])\n            max_ratio = min(max_ratio, avail / (-tau_dyn[i]))\n\n    tau = grav + max_ratio * tau_dyn\n    tau = np.clip(tau, -TORQUE_LIMIT, TORQUE_LIMIT)\n    return [float(tau[0]), float(tau[1])]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,166 @@\n+import math\n+import numpy as np\n+\n+# Physical parameters from TASK.md\n+L1 = 0.5\n+L2 = 0.4\n+M1 = 1.0\n+M2 = 0.8\n+LC1 = 0.25\n+LC2 = 0.20\n+I1 = M1 * L1 * L1 / 12.0\n+I2 = M2 * L2 * L2 / 12.0\n+G = 9.81\n+Q2_LIMIT = 2.6\n+TORQUE_LIMIT = 15.0\n+\n+ALPHA = I1 + M1 * LC1 * LC1 + I2 + M2 * (L1 * L1 + LC2 * LC2)\n+BETA = M2 * L1 * LC2\n+DELTA = I2 + M2 * LC2 * LC2\n+\n+# Episode state\n+_prev_t = None\n+_cached_target = None\n+_cached_q_des = None\n+_int_err = np.zeros(2, dtype=float)\n+\n+\n+def reset(seed: int = 0) -> None:\n+    global _prev_t, _cached_target, _cached_q_des, _int_err\n+    _prev_t = None\n+    _cached_target = None\n+    _cached_q_des = None\n+    _int_err = np.zeros(2, dtype=float)\n+\n+\n+def _wrap_pi(angle: float) -> float:\n+    return (angle + math.pi) % (2.0 * math.pi) - math.pi\n+\n+\n+def _solve_ik(target: np.ndarray, q_ref: np.ndarray) -> np.ndarray:\n+    xt, zt = float(target[0]), float(target[1])\n+    r2 = xt * xt + zt * zt\n+    cos_q2 = (r2 - L1 * L1 - L2 * L2) / (2.0 * L1 * L2)\n+    cos_q2 = max(-1.0, min(1.0, cos_q2))\n+    q2_abs = min(math.acos(cos_q2), Q2_LIMIT - 1e-4)\n+\n+    phi = math.atan2(zt, xt)\n+    best_q = None\n+    best_cost = float(\"inf\")\n+    for sgn in (1.0, -1.0):\n+        q2_c = sgn * q2_abs\n+        if abs(q2_c) > Q2_LIMIT:\n+            continue\n+        psi = math.atan2(L2 * math.sin(q2_c), L1 + L2 * math.cos(q2_c))\n+        q1_raw = phi - psi\n+        dq1 = _wrap_pi(q1_raw - q_ref[0])\n+        q1_c = q_ref[0] + dq1\n+        dq2 = q2_c - q_ref[1]\n+        cost = dq1 * dq1 + 1.5 * dq2 * dq2\n+        if cost < best_cost:\n+            best_cost = cost\n+            best_q = np.array([q1_c, q2_c], dtype=float)\n+    return best_q\n+\n+\n+def _dynamics_terms(q: np.ndarray, qd: np.ndarray):\n+    q1, q2 = float(q[0]), float(q[1])\n+    qd1, qd2 = float(qd[0]), float(qd[1])\n+    c2 = math.cos(q2)\n+    s2 = math.sin(q2)\n+\n+    m11 = ALPHA + 2.0 * BETA * c2\n+    m12 = DELTA + BETA * c2\n+    m22 = DELTA\n+    M = np.array([[m11, m12], [m12, m22]], dtype=float)\n+\n+    C = np.array([\n+        -BETA * s2 * (2.0 * qd1 * qd2 + qd2 * qd2),\n+        BETA * s2 * qd1 * qd1,\n+    ], dtype=float)\n+\n+    g12 = M2 * LC2 * G * math.cos(q1 + q2)\n+    grav = np.array([\n+        (M1 * LC1 + M2 * L1) * G * math.cos(q1) + g12,\n+        g12,\n+    ], dtype=float)\n+\n+    return M, C, grav\n+\n+\n+def _jacobian(q: np.ndarray) -> np.ndarray:\n+    q1, q2 = float(q[0]), float(q[1])\n+    s1, c1 = math.sin(q1), math.cos(q1)\n+    s12, c12 = math.sin(q1 + q2), math.cos(q1 + q2)\n+    return np.array([\n+        [-L1 * s1 - L2 * s12, -L2 * s12],\n+        [L1 * c1 + L2 * c12, L2 * c12],\n+    ], dtype=float)\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 2\n+    global _prev_t, _cached_target, _cached_q_des, _int_err\n+\n+    # Auto-reset if time goes backwards (new episode without reset call)\n+    if _prev_t is not None and t < _prev_t - 1e-9:\n+        reset()\n+\n+    if _prev_t is None:\n+        dt = 0.02\n+    else:\n+        dt = max(1e-4, min(0.1, float(t - _prev_t)))\n+    _prev_t = float(t)\n+\n+    q = np.asarray(obs[\"q\"], dtype=float)\n+    qd = np.asarray(obs[\"qd\"], dtype=float)\n+    ee = np.asarray(obs[\"ee\"], dtype=float)\n+    target = np.asarray(obs[\"target\"], dtype=float)\n+\n+    if _cached_target is None or np.linalg.norm(target - _cached_target) > 1e-9:\n+        _cached_target = target.copy()\n+        _cached_q_des = _solve_ik(target, q)\n+        _int_err = np.zeros(2, dtype=float)\n+\n+    q_des = _cached_q_des\n+    e_q = np.array([_wrap_pi(q_des[0] - q[0]), q_des[1] - q[1]], dtype=float)\n+\n+    # Smooth velocity-capped critically-damped reference (no cancellation of passive damping b)\n+    kp = np.array([140.0, 200.0], dtype=float)\n+    kd = np.array([22.0, 16.0], dtype=float)\n+    v_max = np.array([5.0, 6.0], dtype=float)\n+\n+    qd_ref = np.clip((kp / kd) * e_q, -v_max, v_max)\n+    qdd_cmd = kd * (qd_ref - qd)\n+\n+    # Cartesian-mapped integral term near target to eliminate any static model/kinematic error\n+    ee_err = target - ee\n+    dist = float(np.linalg.norm(ee_err))\n+    if dist < 0.15 and float(np.linalg.norm(qd)) < 1.5:\n+        J = _jacobian(q)\n+        JT = J.T\n+        e_q_cart = np.linalg.solve(JT @ J + 1e-4 * np.eye(2), JT @ ee_err)\n+        _int_err = np.clip(_int_err + e_q_cart * dt, -0.4, 0.4)\n+    elif dist > 0.25:\n+        _int_err *= 0.9\n+\n+    ki = np.array([45.0, 65.0], dtype=float)\n+    qdd_cmd = qdd_cmd + ki * _int_err\n+    qdd_cmd = np.clip(qdd_cmd, -45.0, 45.0)\n+\n+    M, C, grav = _dynamics_terms(q, qd)\n+    tau_dyn = M @ qdd_cmd + C\n+\n+    # Prioritize gravity compensation; uniformly scale dynamic torque if saturated\n+    tau = grav + tau_dyn\n+    max_ratio = 1.0\n+    for i in range(2):\n+        if tau[i] > TORQUE_LIMIT and tau_dyn[i] > 1e-9:\n+            avail = max(0.0, TORQUE_LIMIT - grav[i])\n+            max_ratio = min(max_ratio, avail / tau_dyn[i])\n+        elif tau[i] < -TORQUE_LIMIT and tau_dyn[i] < -1e-9:\n+            avail = max(0.0, TORQUE_LIMIT + grav[i])\n+            max_ratio = min(max_ratio, avail / (-tau_dyn[i]))\n+\n+    tau = grav + max_ratio * tau_dyn\n+    tau = np.clip(tau, -TORQUE_LIMIT, TORQUE_LIMIT)\n+    return [float(tau[0]), float(tau[1])]\n",
+      "input_tokens": 70110,
+      "output_tokens": 25596,
+      "cost_usd": null,
+      "clip": "clips/915a3a8230a347d5_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 208,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 208,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.922089,
+          "geom_friction_scale": 1.052046,
+          "joint_damping_scale": 0.98983,
+          "actuator_gain_scale": 1.0956,
+          "sensor_noise_q_std": 0.000771,
+          "sensor_noise_qd_std": 0.00834,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.095395,
+          "geom_friction_scale": 0.841277,
+          "joint_damping_scale": 0.966553,
+          "actuator_gain_scale": 1.07379,
+          "sensor_noise_q_std": 0.000801,
+          "sensor_noise_qd_std": 0.005434,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.04434,
+          "geom_friction_scale": 1.068573,
+          "joint_damping_scale": 1.026366,
+          "actuator_gain_scale": 0.970372,
+          "sensor_noise_q_std": 0.00011,
+          "sensor_noise_qd_std": 0.001505,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.963998,
+          "geom_friction_scale": 1.087435,
+          "joint_damping_scale": 1.023281,
+          "actuator_gain_scale": 1.052017,
+          "sensor_noise_q_std": 0.00056,
+          "sensor_noise_qd_std": 0.001894,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.924349,
+          "geom_friction_scale": 0.998202,
+          "joint_damping_scale": 0.99653,
+          "actuator_gain_scale": 0.992417,
+          "sensor_noise_q_std": 0.000875,
+          "sensor_noise_qd_std": 0.002809,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.90523,
+          "geom_friction_scale": 1.184236,
+          "joint_damping_scale": 1.003205,
+          "actuator_gain_scale": 1.00612,
+          "sensor_noise_q_std": 0.000467,
+          "sensor_noise_qd_std": 0.002266,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.084607,
+          "geom_friction_scale": 1.09574,
+          "joint_damping_scale": 1.089472,
+          "actuator_gain_scale": 0.929597,
+          "sensor_noise_q_std": 0.000231,
+          "sensor_noise_qd_std": 0.000922,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.020051,
+          "geom_friction_scale": 0.952782,
+          "joint_damping_scale": 1.113385,
+          "actuator_gain_scale": 0.932673,
+          "sensor_noise_q_std": 0.00036,
+          "sensor_noise_qd_std": 0.000504,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.072833,
+          "geom_friction_scale": 0.806911,
+          "joint_damping_scale": 1.138776,
+          "actuator_gain_scale": 1.043458,
+          "sensor_noise_q_std": 0.000318,
+          "sensor_noise_qd_std": 0.004634,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.061604,
+          "geom_friction_scale": 1.035007,
+          "joint_damping_scale": 0.978374,
+          "actuator_gain_scale": 0.936656,
+          "sensor_noise_q_std": 0.000325,
+          "sensor_noise_qd_std": 0.003431,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/915a3a8230a347d5_a1/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.66
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.18
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.32
+        }
+      ],
+      "feedback": "feedback/915a3a8230a347d5_a1.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 314.65,
+  "started_at": "2026-12-28T19:32:45+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "915a3a8230a347d5",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 3,
+  "max_attempts": 4,
+  "task_version": 3,
+  "task_hash": "d1e29a5efea04fd7142d5b2d1eb02098c599facdf6971cf82cbf7b66112becf2",
+  "score": 1.0,
+  "regrades": [],
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "gemini-4-neon-high",
+    "model_source": "configured",
+    "model_configured": "gemini-4-neon-high",
+    "cli_name": "agy",
+    "cli_version": "1.6.4",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "accounts.google.com",
+        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "generativelanguage.googleapis.com",
+        "oauth2.googleapis.com",
+        "www.googleapis.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "5ff28de6e102bade9f94055e96cce49a97dd1b1f2be28688472bb2150a389b07",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "84e7858aadd741afc92a69b41b3f40f88d6445800fac6769fb9f73c5220baef0",
+        "report_sha256": "e4d75b231ad20ac572c1b5d49561bd2310b0dcd8c9fb26544d844f35eced388c",
+        "heldout_report_sha256": "cf49c3037aa8581f60b4402b7095efae5ef0c71069512a9267a838a550f5af9f",
+        "replay_file": "replays/915a3a8230a347d5/attempt_1.json.gz",
+        "replay_sha256": "19b50c1dcb5af418466c400d676b22f5ca5adf048710257e6f6bd36a01842dcd",
+        "truncation": "full",
+        "bytes": 28337,
+        "prev": "5ff28de6e102bade9f94055e96cce49a97dd1b1f2be28688472bb2150a389b07",
+        "hash": "58ae52f0d6b0c14d13a88c88dc419b36e7ba681b6474c7c8e010f61c4cc57732"
+      }
+    ],
+    "head": "58ae52f0d6b0c14d13a88c88dc419b36e7ba681b6474c7c8e010f61c4cc57732",
+    "result_sha256": "4edfa16b817c909cee7a8bc030cc87433f9ef35ecf46f4b57b7cfe72091f4073"
+  }
+}

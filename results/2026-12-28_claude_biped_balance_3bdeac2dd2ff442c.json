@@ -1,0 +1,397 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "biped_balance",
+  "solved": true,
+  "attempts_used": 3,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "torso_too_low"
+      ],
+      "agent_seconds": 38.96,
+      "eval_seconds": 2.94,
+      "message": "seed 1: torso height fell to 0.49 m at t=3.90 s (limit 0.5 m)",
+      "controller_code": "import math\n\n# Feedback balance: ankle torque regulates the capture point (ankle strategy),\n# hip torque regulates the torso and bends it into large pushes (hip strategy).\n# Joint torques are commanded through the position servos by offsetting targets.\n\nKP, KV = 200.0, 10.0\nG = 9.81\nM_TORSO, M_THIGH, M_SHIN = 5.5, 1.3, 1.0\nM_FOOT = 0.6\nM_TOTAL = M_TORSO + 2 * (M_THIGH + M_SHIN + M_FOOT)\nTORSO_COM = 0.2          # estimated torso CoM height above the hip\nL = 0.3                  # thigh and shin length\nOMEGA = math.sqrt(G / 0.62)\n\n\ndef com_state(obs):\n    \"\"\"CoM x position and velocity relative to the (mean) ankle.\"\"\"\n    q, qd = obs[\"q\"], obs[\"qd\"]\n    phi, dphi = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n    mx = mv = 0.0\n    for i in (0, 3):\n        th = phi + q[i]\n        dth = dphi + qd[i]\n        sh = th + q[i + 1]\n        dsh = dth + qd[i + 1]\n        # positions relative to this leg's ankle\n        knee_x, knee_v = L * math.sin(sh), L * math.cos(sh) * dsh\n        hip_x = knee_x + L * math.sin(th)\n        hip_v = knee_v + L * math.cos(th) * dth\n        mx += M_SHIN * 0.5 * knee_x + M_THIGH * 0.5 * (knee_x + hip_x)\n        mv += M_SHIN * 0.5 * knee_v + M_THIGH * 0.5 * (knee_v + hip_v)\n        mx += 0.5 * M_TORSO * (hip_x + TORSO_COM * math.sin(phi))\n        mv += 0.5 * M_TORSO * (hip_v + TORSO_COM * math.cos(phi) * dphi)\n    return mx / M_TOTAL, mv / M_TOTAL\n\n\ndef clip(v, lo, hi):\n    return max(lo, min(hi, v))\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q, qd = obs[\"q\"], obs[\"qd\"]\n    phi, dphi = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n    x, v = com_state(obs)\n    cp = x + v / OMEGA\n\n    # Ankle strategy: desired centre of pressure, kept inside the foot.\n    cop = clip(2.4 * cp, -0.14, 0.14)\n    tau_ankle = M_TOTAL * G * cop / 2.0\n\n    # Hip strategy: lean the torso into the disturbance when the capture point\n    # approaches the edge of the foot.\n    excess = math.copysign(max(0.0, abs(cp) - 0.06), cp)\n    phi_des = clip(6.0 * excess, -0.4, 0.4)\n    torso_torque = 130.0 * (phi_des - phi) - 14.0 * dphi\n    torso_torque = clip(torso_torque, -80.0, 80.0)\n    tau_hip = -torso_torque / 2.0\n\n    action = [0.0] * 6\n    for i in (0, 3):\n        action[i] = q[i] + (tau_hip + KV * qd[i]) / KP\n        action[i + 1] = 0.0\n        action[i + 2] = q[i + 2] + (tau_ankle + KV * 0.5 * qd[i + 2]) / KP\n    return [float(clip(a, -2.5, 2.5)) for a in action]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,65 @@\n+import math\n+\n+# Feedback balance: ankle torque regulates the capture point (ankle strategy),\n+# hip torque regulates the torso and bends it into large pushes (hip strategy).\n+# Joint torques are commanded through the position servos by offsetting targets.\n+\n+KP, KV = 200.0, 10.0\n+G = 9.81\n+M_TORSO, M_THIGH, M_SHIN = 5.5, 1.3, 1.0\n+M_FOOT = 0.6\n+M_TOTAL = M_TORSO + 2 * (M_THIGH + M_SHIN + M_FOOT)\n+TORSO_COM = 0.2          # estimated torso CoM height above the hip\n+L = 0.3                  # thigh and shin length\n+OMEGA = math.sqrt(G / 0.62)\n+\n+\n+def com_state(obs):\n+    \"\"\"CoM x position and velocity relative to the (mean) ankle.\"\"\"\n+    q, qd = obs[\"q\"], obs[\"qd\"]\n+    phi, dphi = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n+    mx = mv = 0.0\n+    for i in (0, 3):\n+        th = phi + q[i]\n+        dth = dphi + qd[i]\n+        sh = th + q[i + 1]\n+        dsh = dth + qd[i + 1]\n+        # positions relative to this leg's ankle\n+        knee_x, knee_v = L * math.sin(sh), L * math.cos(sh) * dsh\n+        hip_x = knee_x + L * math.sin(th)\n+        hip_v = knee_v + L * math.cos(th) * dth\n+        mx += M_SHIN * 0.5 * knee_x + M_THIGH * 0.5 * (knee_x + hip_x)\n+        mv += M_SHIN * 0.5 * knee_v + M_THIGH * 0.5 * (knee_v + hip_v)\n+        mx += 0.5 * M_TORSO * (hip_x + TORSO_COM * math.sin(phi))\n+        mv += 0.5 * M_TORSO * (hip_v + TORSO_COM * math.cos(phi) * dphi)\n+    return mx / M_TOTAL, mv / M_TOTAL\n+\n+\n+def clip(v, lo, hi):\n+    return max(lo, min(hi, v))\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 6\n+    q, qd = obs[\"q\"], obs[\"qd\"]\n+    phi, dphi = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n+    x, v = com_state(obs)\n+    cp = x + v / OMEGA\n+\n+    # Ankle strategy: desired centre of pressure, kept inside the foot.\n+    cop = clip(2.4 * cp, -0.14, 0.14)\n+    tau_ankle = M_TOTAL * G * cop / 2.0\n+\n+    # Hip strategy: lean the torso into the disturbance when the capture point\n+    # approaches the edge of the foot.\n+    excess = math.copysign(max(0.0, abs(cp) - 0.06), cp)\n+    phi_des = clip(6.0 * excess, -0.4, 0.4)\n+    torso_torque = 130.0 * (phi_des - phi) - 14.0 * dphi\n+    torso_torque = clip(torso_torque, -80.0, 80.0)\n+    tau_hip = -torso_torque / 2.0\n+\n+    action = [0.0] * 6\n+    for i in (0, 3):\n+        action[i] = q[i] + (tau_hip + KV * qd[i]) / KP\n+        action[i + 1] = 0.0\n+        action[i + 2] = q[i + 2] + (tau_ankle + KV * 0.5 * qd[i + 2]) / KP\n+    return [float(clip(a, -2.5, 2.5)) for a in action]\n",
+      "input_tokens": 71574,
+      "output_tokens": 5385,
+      "cost_usd": 0.1157826,
+      "clip": "clips/3bdeac2dd2ff442c_a1.mp4",
+      "clip_seed": 1,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 995,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.8291666666666666,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "2 of 3 seeds passed; 1 seed failed because the torso dropped too low. Failures began around t=3.90 s.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "torso_too_low",
+          "sim_time": 3.9
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        }
+      ],
+      "feedback": "feedback/3bdeac2dd2ff442c_a1.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "passed": false,
+      "failure_reasons": [
+        "torso_pitch"
+      ],
+      "agent_seconds": 46.02,
+      "eval_seconds": 2.86,
+      "message": "seed 1: torso pitch reached 0.50 rad at t=3.74 s (limit 0.5 rad)",
+      "controller_code": "import math\n\n# Feedback balance: ankle torque regulates the capture point (ankle strategy),\n# hip torque regulates the torso and bends it into large pushes (hip strategy).\n# Joint torques are commanded through the position servos by offsetting targets.\n\nKP, KV = 200.0, 10.0\nG = 9.81\nM_TORSO, M_THIGH, M_SHIN = 5.5, 1.3, 1.0\nM_FOOT = 0.6\nM_TOTAL = M_TORSO + 2 * (M_THIGH + M_SHIN + M_FOOT)\nTORSO_COM = 0.2          # estimated torso CoM height above the hip\nL = 0.3                  # thigh and shin length\nOMEGA = math.sqrt(G / 0.62)\n\n\ndef com_state(obs):\n    \"\"\"CoM x position and velocity relative to the (mean) ankle.\"\"\"\n    q, qd = obs[\"q\"], obs[\"qd\"]\n    phi, dphi = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n    mx = mv = 0.0\n    for i in (0, 3):\n        th = phi + q[i]\n        dth = dphi + qd[i]\n        sh = th + q[i + 1]\n        dsh = dth + qd[i + 1]\n        # positions relative to this leg's ankle\n        knee_x, knee_v = L * math.sin(sh), L * math.cos(sh) * dsh\n        hip_x = knee_x + L * math.sin(th)\n        hip_v = knee_v + L * math.cos(th) * dth\n        mx += M_SHIN * 0.5 * knee_x + M_THIGH * 0.5 * (knee_x + hip_x)\n        mv += M_SHIN * 0.5 * knee_v + M_THIGH * 0.5 * (knee_v + hip_v)\n        mx += 0.5 * M_TORSO * (hip_x + TORSO_COM * math.sin(phi))\n        mv += 0.5 * M_TORSO * (hip_v + TORSO_COM * math.cos(phi) * dphi)\n    return mx / M_TOTAL, mv / M_TOTAL\n\n\ndef clip(v, lo, hi):\n    return max(lo, min(hi, v))\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q, qd = obs[\"q\"], obs[\"qd\"]\n    phi, dphi = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n    x, v = com_state(obs)\n    cp = x + v / OMEGA\n\n    # Ankle strategy: desired centre of pressure, kept inside the foot.\n    cop = clip(2.4 * cp, -0.14, 0.14)\n    tau_ankle = M_TOTAL * G * cop / 2.0\n\n    # Hip strategy: lean the torso into the disturbance when the capture point\n    # approaches the edge of the foot.\n    excess = math.copysign(max(0.0, abs(cp) - 0.06), cp)\n    phi_des = clip(6.0 * excess, -0.4, 0.4)\n    stiffness_torque = 130.0 * (phi_des - phi)\n\n    # Swinging the torso back upright pushes the CoM further toward the side it\n    # leaned to. If the CoM is still near that edge of the foot, the reaction\n    # tips the robot over, so return only as fast as the remaining margin allows.\n    returning = stiffness_torque * phi < 0.0 and phi * cp > 0.0\n    if returning:\n        limit = 4.0 + M_TOTAL * G * max(0.0, 0.12 - abs(cp))\n        stiffness_torque = clip(stiffness_torque, -limit, limit)\n\n    torso_torque = clip(stiffness_torque - 14.0 * dphi, -80.0, 80.0)\n    tau_hip = -torso_torque / 2.0\n\n    action = [0.0] * 6\n    for i in (0, 3):\n        action[i] = q[i] + (tau_hip + KV * qd[i]) / KP\n        action[i + 1] = 0.0\n        action[i + 2] = q[i + 2] + (tau_ankle + KV * 0.5 * qd[i + 2]) / KP\n    return [float(clip(a, -2.5, 2.5)) for a in action]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -53,8 +53,17 @@\n     # approaches the edge of the foot.\n     excess = math.copysign(max(0.0, abs(cp) - 0.06), cp)\n     phi_des = clip(6.0 * excess, -0.4, 0.4)\n-    torso_torque = 130.0 * (phi_des - phi) - 14.0 * dphi\n-    torso_torque = clip(torso_torque, -80.0, 80.0)\n+    stiffness_torque = 130.0 * (phi_des - phi)\n+\n+    # Swinging the torso back upright pushes the CoM further toward the side it\n+    # leaned to. If the CoM is still near that edge of the foot, the reaction\n+    # tips the robot over, so return only as fast as the remaining margin allows.\n+    returning = stiffness_torque * phi < 0.0 and phi * cp > 0.0\n+    if returning:\n+        limit = 4.0 + M_TOTAL * G * max(0.0, 0.12 - abs(cp))\n+        stiffness_torque = clip(stiffness_torque, -limit, limit)\n+\n+    torso_torque = clip(stiffness_torque - 14.0 * dphi, -80.0, 80.0)\n     tau_hip = -torso_torque / 2.0\n \n     action = [0.0] * 6\n",
+      "input_tokens": 176875,
+      "output_tokens": 5556,
+      "cost_usd": 0.1577131,
+      "clip": "clips/3bdeac2dd2ff442c_a2.mp4",
+      "clip_seed": 1,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 987,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.8225000000000001,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "2 of 3 seeds passed; 1 seed failed because the torso tilted too far. Failures began around t=3.74 s. Still 2/3 seeds passing, same as before. The main failure changed from \"the torso dropped too low\" to \"the torso tilted too far\".",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "torso_pitch",
+          "sim_time": 3.74
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        }
+      ],
+      "feedback": "feedback/3bdeac2dd2ff442c_a2.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 3,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 56.96,
+      "eval_seconds": 3.13,
+      "message": "all seeds passed",
+      "controller_code": "import math\n\n# Feedback balance: ankle torque regulates the capture point (ankle strategy),\n# hip torque regulates the torso and bends it into large pushes (hip strategy).\n# Joint torques are commanded through the position servos by offsetting targets.\n\nKP, KV = 200.0, 10.0\nG = 9.81\nM_TORSO, M_THIGH, M_SHIN = 5.5, 1.3, 1.0\nM_FOOT = 0.6\nM_TOTAL = M_TORSO + 2 * (M_THIGH + M_SHIN + M_FOOT)\nTORSO_COM = 0.2          # estimated torso CoM height above the hip\nL = 0.3                  # thigh and shin length\nOMEGA = math.sqrt(G / 0.62)\nDT = 0.02\nRETURN_RATE = 0.8        # rad/s, how fast the bent torso is allowed to come back\n\n_phi_ref = 0.0\n\n\ndef reset(seed: int) -> None:\n    global _phi_ref\n    _phi_ref = 0.0\n\n\ndef com_state(obs):\n    \"\"\"CoM x position and velocity relative to the (mean) ankle.\"\"\"\n    q, qd = obs[\"q\"], obs[\"qd\"]\n    phi, dphi = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n    mx = mv = 0.0\n    for i in (0, 3):\n        th = phi + q[i]\n        dth = dphi + qd[i]\n        sh = th + q[i + 1]\n        dsh = dth + qd[i + 1]\n        # positions relative to this leg's ankle\n        knee_x, knee_v = L * math.sin(sh), L * math.cos(sh) * dsh\n        hip_x = knee_x + L * math.sin(th)\n        hip_v = knee_v + L * math.cos(th) * dth\n        mx += M_SHIN * 0.5 * knee_x + M_THIGH * 0.5 * (knee_x + hip_x)\n        mv += M_SHIN * 0.5 * knee_v + M_THIGH * 0.5 * (knee_v + hip_v)\n        mx += 0.5 * M_TORSO * (hip_x + TORSO_COM * math.sin(phi))\n        mv += 0.5 * M_TORSO * (hip_v + TORSO_COM * math.cos(phi) * dphi)\n    return mx / M_TOTAL, mv / M_TOTAL\n\n\ndef clip(v, lo, hi):\n    return max(lo, min(hi, v))\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    global _phi_ref\n    q, qd = obs[\"q\"], obs[\"qd\"]\n    phi, dphi = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n    x, v = com_state(obs)\n    cp = x + v / OMEGA\n\n    # Ankle strategy: desired centre of pressure, kept inside the foot.\n    cop = clip(3.0 * cp, -0.145, 0.145)\n    tau_ankle = M_TOTAL * G * cop / 2.0\n\n    # Hip strategy: lean the torso into the disturbance when the capture point\n    # approaches the edge of the foot. Bend at once, but straighten up slowly,\n    # because the reaction from a fast return pushes the CoM back out.\n    excess = math.copysign(max(0.0, abs(cp) - 0.045), cp)\n    phi_des = clip(7.0 * excess, -0.4, 0.4)\n    if phi_des * _phi_ref >= 0.0 and abs(phi_des) < abs(_phi_ref):\n        step = RETURN_RATE * DT\n        phi_des = math.copysign(max(abs(phi_des), abs(_phi_ref) - step), _phi_ref)\n    _phi_ref = phi_des\n\n    torso_torque = 150.0 * (phi_des - phi) - 14.0 * dphi\n    torso_torque = clip(torso_torque, -100.0, 100.0)\n    tau_hip = -torso_torque / 2.0\n\n    action = [0.0] * 6\n    for i in (0, 3):\n        action[i] = q[i] + (tau_hip + KV * qd[i]) / KP\n        action[i + 1] = 0.0\n        action[i + 2] = q[i + 2] + (tau_ankle + KV * 0.5 * qd[i + 2]) / KP\n    return [float(clip(a, -2.5, 2.5)) for a in action]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -12,6 +12,15 @@\n TORSO_COM = 0.2          # estimated torso CoM height above the hip\n L = 0.3                  # thigh and shin length\n OMEGA = math.sqrt(G / 0.62)\n+DT = 0.02\n+RETURN_RATE = 0.8        # rad/s, how fast the bent torso is allowed to come back\n+\n+_phi_ref = 0.0\n+\n+\n+def reset(seed: int) -> None:\n+    global _phi_ref\n+    _phi_ref = 0.0\n \n \n def com_state(obs):\n@@ -40,30 +49,28 @@\n \n \n def control(obs: dict, t: float) -> list[float]:\n+    global _phi_ref\n     q, qd = obs[\"q\"], obs[\"qd\"]\n     phi, dphi = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n     x, v = com_state(obs)\n     cp = x + v / OMEGA\n \n     # Ankle strategy: desired centre of pressure, kept inside the foot.\n-    cop = clip(2.4 * cp, -0.14, 0.14)\n+    cop = clip(3.0 * cp, -0.145, 0.145)\n     tau_ankle = M_TOTAL * G * cop / 2.0\n \n     # Hip strategy: lean the torso into the disturbance when the capture point\n-    # approaches the edge of the foot.\n-    excess = math.copysign(max(0.0, abs(cp) - 0.06), cp)\n-    phi_des = clip(6.0 * excess, -0.4, 0.4)\n-    stiffness_torque = 130.0 * (phi_des - phi)\n+    # approaches the edge of the foot. Bend at once, but straighten up slowly,\n+    # because the reaction from a fast return pushes the CoM back out.\n+    excess = math.copysign(max(0.0, abs(cp) - 0.045), cp)\n+    phi_des = clip(7.0 * excess, -0.4, 0.4)\n+    if phi_des * _phi_ref >= 0.0 and abs(phi_des) < abs(_phi_ref):\n+        step = RETURN_RATE * DT\n+        phi_des = math.copysign(max(abs(phi_des), abs(_phi_ref) - step), _phi_ref)\n+    _phi_ref = phi_des\n \n-    # Swinging the torso back upright pushes the CoM further toward the side it\n-    # leaned to. If the CoM is still near that edge of the foot, the reaction\n-    # tips the robot over, so return only as fast as the remaining margin allows.\n-    returning = stiffness_torque * phi < 0.0 and phi * cp > 0.0\n-    if returning:\n-        limit = 4.0 + M_TOTAL * G * max(0.0, 0.12 - abs(cp))\n-        stiffness_torque = clip(stiffness_torque, -limit, limit)\n-\n-    torso_torque = clip(stiffness_torque - 14.0 * dphi, -80.0, 80.0)\n+    torso_torque = 150.0 * (phi_des - phi) - 14.0 * dphi\n+    torso_torque = clip(torso_torque, -100.0, 100.0)\n     tau_hip = -torso_torque / 2.0\n \n     action = [0.0] * 6\n",
+      "input_tokens": 213545,
+      "output_tokens": 7545,
+      "cost_usd": 0.19106679999999998,
+      "clip": "clips/3bdeac2dd2ff442c_a3.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1200,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 1.172156,
+          "geom_friction_scale": 1.134336,
+          "joint_damping_scale": 1.112738,
+          "actuator_gain_scale": 0.994268,
+          "sensor_noise_q_std": 1.5e-05,
+          "sensor_noise_qd_std": 0.005831,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.100822,
+          "geom_friction_scale": 1.169355,
+          "joint_damping_scale": 1.056597,
+          "actuator_gain_scale": 1.086497,
+          "sensor_noise_q_std": 0.000984,
+          "sensor_noise_qd_std": 0.002893,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.01194,
+          "geom_friction_scale": 1.178518,
+          "joint_damping_scale": 1.131923,
+          "actuator_gain_scale": 0.993919,
+          "sensor_noise_q_std": 0.000993,
+          "sensor_noise_qd_std": 0.004453,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.213295,
+          "geom_friction_scale": 0.9532,
+          "joint_damping_scale": 1.044008,
+          "actuator_gain_scale": 1.064401,
+          "sensor_noise_q_std": 0.000892,
+          "sensor_noise_qd_std": 0.008525,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.13641,
+          "geom_friction_scale": 1.019051,
+          "joint_damping_scale": 1.053578,
+          "actuator_gain_scale": 1.073686,
+          "sensor_noise_q_std": 0.000292,
+          "sensor_noise_qd_std": 0.000894,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.144958,
+          "geom_friction_scale": 0.884015,
+          "joint_damping_scale": 1.06828,
+          "actuator_gain_scale": 1.035902,
+          "sensor_noise_q_std": 0.000843,
+          "sensor_noise_qd_std": 0.006414,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.129007,
+          "geom_friction_scale": 0.82302,
+          "joint_damping_scale": 0.957933,
+          "actuator_gain_scale": 0.993661,
+          "sensor_noise_q_std": 0.000833,
+          "sensor_noise_qd_std": 0.009878,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.1437,
+          "geom_friction_scale": 1.002991,
+          "joint_damping_scale": 1.159858,
+          "actuator_gain_scale": 0.993187,
+          "sensor_noise_q_std": 0.000615,
+          "sensor_noise_qd_std": 0.001793,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.127118,
+          "geom_friction_scale": 0.888908,
+          "joint_damping_scale": 1.026159,
+          "actuator_gain_scale": 1.045819,
+          "sensor_noise_q_std": 0.000844,
+          "sensor_noise_qd_std": 0.009781,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.190287,
+          "geom_friction_scale": 1.036706,
+          "joint_damping_scale": 1.109182,
+          "actuator_gain_scale": 1.034697,
+          "sensor_noise_q_std": 0.000119,
+          "sensor_noise_qd_std": 0.009946,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/3bdeac2dd2ff442c_a3/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too. Progress: 3/3 seeds pass now, up from 2/3.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        }
+      ],
+      "feedback": "feedback/3bdeac2dd2ff442c_a3.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 156.37,
+  "started_at": "2026-12-28T10:43:27+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "3bdeac2dd2ff442c",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 3,
+  "max_attempts": 4,
+  "task_version": 4,
+  "task_hash": "fdc03c79a6197e19ef3ccb227bc5e3df2d54b7f4c36ca1403fd739fece0136c2",
+  "score": 1.0,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "e3b04e71a8ff9d810f4ad8f9e24e34250848590465b8b4b60260a23291ccb5af",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "6eb0e6d3bbd2f3c5edc4a0831919b01c94cd009e8f3685ef1d7eaf271de82277",
+        "report_sha256": "c8b302eda8ffc4dd2258ec9c70571734f45d6f4732e62815dd6455ff99da3364",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/3bdeac2dd2ff442c/attempt_1.json.gz",
+        "replay_sha256": "748fbbcdc3c5dbc107925e589c73340af6cbec45e9b04f0021ac0d1dc7f7a181",
+        "truncation": "full",
+        "bytes": 212723,
+        "prev": "e3b04e71a8ff9d810f4ad8f9e24e34250848590465b8b4b60260a23291ccb5af",
+        "hash": "131d2b91c16203d4bf0219ee4f59aed50056321e3a306bbfaf00e3d0ef2a6128"
+      },
+      {
+        "attempt": 2,
+        "controller_sha256": "c3065718035b787cd9f7e92d8d453b67dfe30b9501f9457a213775325616406c",
+        "report_sha256": "026911428301da1772fd0dbd756c036830dc9fddfad00a8b1f1b06c80683d5cc",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/3bdeac2dd2ff442c/attempt_2.json.gz",
+        "replay_sha256": "28579a721eb9a1b8b4ea5298632eefe4d734131bf9e7725fb086571161373917",
+        "truncation": "full",
+        "bytes": 211600,
+        "prev": "131d2b91c16203d4bf0219ee4f59aed50056321e3a306bbfaf00e3d0ef2a6128",
+        "hash": "dede049b83ca7d1ca981b6bcc53d4eaa31189d019a33d39fe88a1e677abd27b5"
+      },
+      {
+        "attempt": 3,
+        "controller_sha256": "b020470c0fca6ef356fe74c3e76c2ca391941265a49cfcaf120acf685f74cf1c",
+        "report_sha256": "e5e83773fd920007fd62f6973c0c17a80fc47ed0f13dec6daca5e1db80fa2a13",
+        "heldout_report_sha256": "918fb95cfa08965e743b29a981ed2fd0aa2ddd0d209148d2f4fea085b61468c1",
+        "replay_file": "replays/3bdeac2dd2ff442c/attempt_3.json.gz",
+        "replay_sha256": "a7ce2d36fbaea775b0771e056ad83707e9cf05d67e3ec1fb577557909dfe9155",
+        "truncation": "full",
+        "bytes": 253197,
+        "prev": "dede049b83ca7d1ca981b6bcc53d4eaa31189d019a33d39fe88a1e677abd27b5",
+        "hash": "9fdf1bd29266a271d30cca72e7fc836972db2624f25670cfa057241e469ff728"
+      }
+    ],
+    "head": "9fdf1bd29266a271d30cca72e7fc836972db2624f25670cfa057241e469ff728",
+    "result_sha256": "6344c58ce731ef52c99e5edf719d382d34dcdafc2b1e6424c958e8d7d71ec1b0"
+  }
+}

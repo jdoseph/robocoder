@@ -1,0 +1,317 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "block_push_wall",
+  "solved": true,
+  "attempts_used": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "timeout"
+      ],
+      "agent_seconds": 39.9,
+      "eval_seconds": 7.05,
+      "message": "seed 0: block was 0.226 m from the goal at t=20.00 s (closest 0.184 m, needs < 0.05 m)",
+      "controller_code": "import math\n\nimport numpy as np\n\nPR = 0.033          # pusher radius plus a small margin\nORBIT_R = 0.11      # distance from the block centre while circling it\n\n_state = {}\n\n\ndef reset(seed: int) -> None:\n    _state.clear()\n\n\ndef _unit(v):\n    n = float(np.linalg.norm(v))\n    return v / n if n > 1e-9 else np.zeros(2)\n\n\ndef _hits(p, walls, r=PR):\n    for cx, cy, hx, hy in walls:\n        dx = max(abs(p[0] - cx) - hx, 0.0)\n        dy = max(abs(p[1] - cy) - hy, 0.0)\n        if math.hypot(dx, dy) < r:\n            return True\n    return False\n\n\ndef _clear(a, b, walls, r=0.031):\n    n = int(np.linalg.norm(b - a) / 0.01) + 2\n    return not any(_hits(a + (b - a) * k / n, walls, r) for k in range(1, n + 1))\n\n\ndef _push_out(p, walls):\n    \"\"\"Move a desired pusher position out of the walls.\"\"\"\n    p = p.copy()\n    for cx, cy, hx, hy in walls:\n        if _hits(p, [(cx, cy, hx, hy)]):\n            ox = hx + PR - abs(p[0] - cx)\n            oy = hy + PR - abs(p[1] - cy)\n            if ox < oy:\n                p[0] = cx + math.copysign(hx + PR, p[0] - cx)\n            else:\n                p[1] = cy + math.copysign(hy + PR, p[1] - cy)\n    return p\n\n\ndef _arc(a0, delta, block, walls):\n    \"\"\"True if circling the block by delta radians does not run into a wall.\"\"\"\n    n = int(abs(delta) / 0.15) + 1\n    for k in range(1, n + 1):\n        a = a0 + delta * k / n\n        if _hits(block + 0.095 * np.array([math.cos(a), math.sin(a)]), walls, 0.03):\n            return False\n    return True\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    p = np.array(obs[\"pusher\"], float)\n    b = np.array(obs[\"block\"], float)\n    bv = np.array(obs[\"block_vel\"], float)\n    goal = np.array(obs[\"goal\"], float)\n    up, lo = obs[\"wall_upper\"], obs[\"wall_lower\"]\n    walls = [tuple(up), tuple(lo)]\n    gap_y = ((up[1] - up[3]) + (lo[1] + lo[3])) / 2\n\n    # Where the block should head next.\n    s = -1.0 if goal[0] > 0 else 1.0     # sign of x on the starting side\n    u = s * b[0]\n    off = abs(b[1] - gap_y)\n    around = abs(b[1]) > 0.52            # already beyond a wall end\n    if u > -0.11 and not around:\n        aligned = off < 0.03 or (abs(u) < 0.075 and off < 0.055)\n        if aligned and u < 0.24:\n            target = np.array([s * max(u - 0.09, -0.16), gap_y])\n        else:\n            target = np.array([s * 0.17, gap_y])\n        final = False\n    else:\n        target = goal\n        final = True\n\n    bp = b + 0.1 * bv\n    d = _unit(target - bp)\n\n    rel = p - b\n    dist = float(np.linalg.norm(rel))\n    along = float(np.dot(rel, d))\n    lat = rel - along * d\n    latn = float(np.linalg.norm(lat))\n\n    # Hysteresis on whether the pusher is well placed behind the block.\n    cosang = -along / max(dist, 1e-9)\n    pushing = _state.get(\"pushing\", False)\n    if pushing:\n        pushing = cosang > 0.75 and dist < 0.13\n    else:\n        pushing = cosang > 0.93 and dist < 0.125\n    pushing = pushing and _clear(p, b - d * min(dist, 0.07), walls, 0.028)\n    _state[\"pushing\"] = pushing\n\n    # Stall detection: if the block has not moved for a while, re-approach.\n    if \"ref\" not in _state or np.linalg.norm(b - _state[\"ref\"]) > 0.02:\n        _state[\"ref\"] = b.copy()\n        _state[\"ref_t\"] = t\n    if t - _state[\"ref_t\"] > 3.0:\n        _state[\"ref_t\"] = t\n        _state[\"recover_until\"] = t + 0.7\n        _state[\"count\"] = _state.get(\"count\", 0) + 1\n\n    if t < _state.get(\"recover_until\", -1.0):\n        # Back away from the block, with an alternating sideways component.\n        side = 1.0 if _state[\"count\"] % 2 else -1.0\n        away = _unit(rel)\n        v = 0.15 * away + side * 0.15 * np.array([-away[1], away[0]])\n        _state[\"pushing\"] = False\n    elif pushing:\n        speed = 0.28\n        if final:\n            speed = min(speed, 0.06 + 1.2 * float(np.linalg.norm(goal - b)))\n        speed *= max(0.35, 1.0 - latn / 0.06)\n        v = d * speed - 4.0 * lat\n    else:\n        behind = _push_out(b - d * 0.095, walls)\n        a0 = math.atan2(rel[1], rel[0])\n        a1 = math.atan2(-d[1], -d[0])\n        delta = (a1 - a0 + math.pi) % (2 * math.pi) - math.pi\n        if dist < 0.17 and abs(delta) > 0.3:\n            if not _arc(a0, delta, b, walls):\n                other = delta - math.copysign(2 * math.pi, delta)\n                if _arc(a0, other, b, walls):\n                    delta = other\n            a = a0 + math.copysign(min(abs(delta), 0.6), delta)\n            wp = b + ORBIT_R * np.array([math.cos(a), math.sin(a)])\n            wp = _push_out(wp, walls)\n        else:\n            wp = behind\n            # Do not drive through the block on the way.\n            seg = wp - p\n            k = float(np.clip(np.dot(b - p, seg) / max(np.dot(seg, seg), 1e-9), 0, 1))\n            near = p + k * seg\n            if 0.05 < k < 0.95 and np.linalg.norm(near - b) < 0.095:\n                n = _unit(near - b)\n                if np.linalg.norm(n) == 0:\n                    n = _unit(np.array([-seg[1], seg[0]]))\n                wp = _push_out(b + n * 0.14, walls)\n\n        # Route the pusher through the gap if a wall is in the way.\n        if not _clear(p, wp, walls) and p[0] * wp[0] < 0.01 and abs(p[0] - wp[0]) > 0.05:\n            side = 1.0 if p[0] > 0 else -1.0\n            if abs(p[1] - gap_y) > 0.025 and abs(p[0]) > 0.055:\n                wp = np.array([side * 0.11, gap_y])\n            else:\n                wp = np.array([-side * 0.12, gap_y])\n\n        err = wp - p\n        v = 6.0 * err\n        n = float(np.linalg.norm(v))\n        if n > 0.4:\n            v *= 0.4 / n\n\n    m = float(np.max(np.abs(v)))\n    if m > 0.5:\n        v = v * 0.5 / m\n    return [float(v[0]), float(v[1])]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,165 @@\n+import math\n+\n+import numpy as np\n+\n+PR = 0.033          # pusher radius plus a small margin\n+ORBIT_R = 0.11      # distance from the block centre while circling it\n+\n+_state = {}\n+\n+\n+def reset(seed: int) -> None:\n+    _state.clear()\n+\n+\n+def _unit(v):\n+    n = float(np.linalg.norm(v))\n+    return v / n if n > 1e-9 else np.zeros(2)\n+\n+\n+def _hits(p, walls, r=PR):\n+    for cx, cy, hx, hy in walls:\n+        dx = max(abs(p[0] - cx) - hx, 0.0)\n+        dy = max(abs(p[1] - cy) - hy, 0.0)\n+        if math.hypot(dx, dy) < r:\n+            return True\n+    return False\n+\n+\n+def _clear(a, b, walls, r=0.031):\n+    n = int(np.linalg.norm(b - a) / 0.01) + 2\n+    return not any(_hits(a + (b - a) * k / n, walls, r) for k in range(1, n + 1))\n+\n+\n+def _push_out(p, walls):\n+    \"\"\"Move a desired pusher position out of the walls.\"\"\"\n+    p = p.copy()\n+    for cx, cy, hx, hy in walls:\n+        if _hits(p, [(cx, cy, hx, hy)]):\n+            ox = hx + PR - abs(p[0] - cx)\n+            oy = hy + PR - abs(p[1] - cy)\n+            if ox < oy:\n+                p[0] = cx + math.copysign(hx + PR, p[0] - cx)\n+            else:\n+                p[1] = cy + math.copysign(hy + PR, p[1] - cy)\n+    return p\n+\n+\n+def _arc(a0, delta, block, walls):\n+    \"\"\"True if circling the block by delta radians does not run into a wall.\"\"\"\n+    n = int(abs(delta) / 0.15) + 1\n+    for k in range(1, n + 1):\n+        a = a0 + delta * k / n\n+        if _hits(block + 0.095 * np.array([math.cos(a), math.sin(a)]), walls, 0.03):\n+            return False\n+    return True\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 2\n+    p = np.array(obs[\"pusher\"], float)\n+    b = np.array(obs[\"block\"], float)\n+    bv = np.array(obs[\"block_vel\"], float)\n+    goal = np.array(obs[\"goal\"], float)\n+    up, lo = obs[\"wall_upper\"], obs[\"wall_lower\"]\n+    walls = [tuple(up), tuple(lo)]\n+    gap_y = ((up[1] - up[3]) + (lo[1] + lo[3])) / 2\n+\n+    # Where the block should head next.\n+    s = -1.0 if goal[0] > 0 else 1.0     # sign of x on the starting side\n+    u = s * b[0]\n+    off = abs(b[1] - gap_y)\n+    around = abs(b[1]) > 0.52            # already beyond a wall end\n+    if u > -0.11 and not around:\n+        aligned = off < 0.03 or (abs(u) < 0.075 and off < 0.055)\n+        if aligned and u < 0.24:\n+            target = np.array([s * max(u - 0.09, -0.16), gap_y])\n+        else:\n+            target = np.array([s * 0.17, gap_y])\n+        final = False\n+    else:\n+        target = goal\n+        final = True\n+\n+    bp = b + 0.1 * bv\n+    d = _unit(target - bp)\n+\n+    rel = p - b\n+    dist = float(np.linalg.norm(rel))\n+    along = float(np.dot(rel, d))\n+    lat = rel - along * d\n+    latn = float(np.linalg.norm(lat))\n+\n+    # Hysteresis on whether the pusher is well placed behind the block.\n+    cosang = -along / max(dist, 1e-9)\n+    pushing = _state.get(\"pushing\", False)\n+    if pushing:\n+        pushing = cosang > 0.75 and dist < 0.13\n+    else:\n+        pushing = cosang > 0.93 and dist < 0.125\n+    pushing = pushing and _clear(p, b - d * min(dist, 0.07), walls, 0.028)\n+    _state[\"pushing\"] = pushing\n+\n+    # Stall detection: if the block has not moved for a while, re-approach.\n+    if \"ref\" not in _state or np.linalg.norm(b - _state[\"ref\"]) > 0.02:\n+        _state[\"ref\"] = b.copy()\n+        _state[\"ref_t\"] = t\n+    if t - _state[\"ref_t\"] > 3.0:\n+        _state[\"ref_t\"] = t\n+        _state[\"recover_until\"] = t + 0.7\n+        _state[\"count\"] = _state.get(\"count\", 0) + 1\n+\n+    if t < _state.get(\"recover_until\", -1.0):\n+        # Back away from the block, with an alternating sideways component.\n+        side = 1.0 if _state[\"count\"] % 2 else -1.0\n+        away = _unit(rel)\n+        v = 0.15 * away + side * 0.15 * np.array([-away[1], away[0]])\n+        _state[\"pushing\"] = False\n+    elif pushing:\n+        speed = 0.28\n+        if final:\n+            speed = min(speed, 0.06 + 1.2 * float(np.linalg.norm(goal - b)))\n+        speed *= max(0.35, 1.0 - latn / 0.06)\n+        v = d * speed - 4.0 * lat\n+    else:\n+        behind = _push_out(b - d * 0.095, walls)\n+        a0 = math.atan2(rel[1], rel[0])\n+        a1 = math.atan2(-d[1], -d[0])\n+        delta = (a1 - a0 + math.pi) % (2 * math.pi) - math.pi\n+        if dist < 0.17 and abs(delta) > 0.3:\n+            if not _arc(a0, delta, b, walls):\n+                other = delta - math.copysign(2 * math.pi, delta)\n+                if _arc(a0, other, b, walls):\n+                    delta = other\n+            a = a0 + math.copysign(min(abs(delta), 0.6), delta)\n+            wp = b + ORBIT_R * np.array([math.cos(a), math.sin(a)])\n+            wp = _push_out(wp, walls)\n+        else:\n+            wp = behind\n+            # Do not drive through the block on the way.\n+            seg = wp - p\n+            k = float(np.clip(np.dot(b - p, seg) / max(np.dot(seg, seg), 1e-9), 0, 1))\n+            near = p + k * seg\n+            if 0.05 < k < 0.95 and np.linalg.norm(near - b) < 0.095:\n+                n = _unit(near - b)\n+                if np.linalg.norm(n) == 0:\n+                    n = _unit(np.array([-seg[1], seg[0]]))\n+                wp = _push_out(b + n * 0.14, walls)\n+\n+        # Route the pusher through the gap if a wall is in the way.\n+        if not _clear(p, wp, walls) and p[0] * wp[0] < 0.01 and abs(p[0] - wp[0]) > 0.05:\n+            side = 1.0 if p[0] > 0 else -1.0\n+            if abs(p[1] - gap_y) > 0.025 and abs(p[0]) > 0.055:\n+                wp = np.array([side * 0.11, gap_y])\n+            else:\n+                wp = np.array([-side * 0.12, gap_y])\n+\n+        err = wp - p\n+        v = 6.0 * err\n+        n = float(np.linalg.norm(v))\n+        if n > 0.4:\n+            v *= 0.4 / n\n+\n+    m = float(np.max(np.abs(v)))\n+    if m > 0.5:\n+        v = v * 0.5 / m\n+    return [float(v[0]), float(v[1])]\n",
+      "input_tokens": 101662,
+      "output_tokens": 5644,
+      "cost_usd": 0.12566739999999998,
+      "clip": "clips/f1f0739a88204f36_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 3000,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.6997638253739122,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "0 of 3 seeds passed; 3 seeds failed because ran out of time before reaching the goal.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "timeout",
+          "sim_time": 20.0
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "timeout",
+          "sim_time": 20.0
+        },
+        {
+          "seed": 2,
+          "passed": false,
+          "failure_reason": "timeout",
+          "sim_time": 20.0
+        }
+      ],
+      "feedback": "feedback/f1f0739a88204f36_a1.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 99.98,
+      "eval_seconds": 3.4,
+      "message": "all seeds passed",
+      "controller_code": "\"\"\"Push the block through the wall gap onto the goal.\n\nBlock route: line up in front of the gap, go straight through, then head to the\ngoal. Pusher: if it is behind the block (relative to the wanted direction) it\npushes; otherwise it takes the shortest collision-free path (visibility graph\naround the walls and the block) to a point behind the block.\n\"\"\"\nimport heapq\nimport math\n\nPR = 0.034      # pusher radius plus margin, used against walls\nKEEP = 0.082    # distance to keep from the block centre while repositioning\nORBIT = 0.095   # radius of the path nodes around the block\nBEHIND = 0.088  # where to start a push, measured from the block centre\nEXIT = 0.14     # |x| of the gap entry and exit points\n\n_state = {}\n\n\ndef reset(seed: int) -> None:\n    _state.clear()\n\n\ndef _norm(x, y):\n    n = math.hypot(x, y)\n    return (x / n, y / n) if n > 1e-9 else (0.0, 0.0)\n\n\ndef _rects(walls, r):\n    return [(cx - hx - r, cx + hx + r, cy - hy - r, cy + hy + r)\n            for cx, cy, hx, hy in walls]\n\n\ndef _seg_rect(a, b, rect):\n    \"\"\"True if segment a-b passes through the open rectangle.\"\"\"\n    t0, t1 = 0.0, 1.0\n    for i, lo, hi in ((0, rect[0], rect[1]), (1, rect[2], rect[3])):\n        d = b[i] - a[i]\n        if abs(d) < 1e-12:\n            if not lo < a[i] < hi:\n                return False\n            continue\n        u, v = (lo - a[i]) / d, (hi - a[i]) / d\n        if u > v:\n            u, v = v, u\n        t0, t1 = max(t0, u), min(t1, v)\n        if t0 >= t1:\n            return False\n    return True\n\n\ndef _seg_dist(a, b, c):\n    dx, dy = b[0] - a[0], b[1] - a[1]\n    k = ((c[0] - a[0]) * dx + (c[1] - a[1]) * dy) / max(dx * dx + dy * dy, 1e-12)\n    k = min(max(k, 0.0), 1.0)\n    return math.hypot(a[0] + k * dx - c[0], a[1] + k * dy - c[1])\n\n\ndef _free(q, rects):\n    return not any(r[0] < q[0] < r[1] and r[2] < q[1] < r[3] for r in rects)\n\n\ndef _route(start, end, block, walls):\n    \"\"\"Next waypoint and length of the shortest pusher path from start to end.\"\"\"\n    rects = _rects(walls, PR)\n    cores = _rects(walls, 0.02)   # never crossed, even when grazing a wall\n    nodes = [start, end]\n    for r in _rects(walls, PR + 0.006):\n        nodes += [(x, y) for x in r[:2] for y in r[2:]]\n    for k in range(16):\n        a = 2 * math.pi * k / 16\n        q = (block[0] + ORBIT * math.cos(a), block[1] + ORBIT * math.sin(a))\n        if _free(q, rects):\n            nodes.append(q)\n\n    def visible(a, b):\n        # A pusher already inside a margin is allowed to move out of it.\n        for r, core in zip(rects, cores):\n            inside = not (_free(a, [r]) and _free(b, [r]))\n            if _seg_rect(a, b, core if inside else r):\n                return False\n        keep = KEEP\n        for q in (a, b):\n            if q is start or q is end:\n                keep = min(keep, math.dist(q, block) - 0.003)\n        return _seg_dist(a, b, block) >= keep\n\n    best = {0: 0.0}\n    first = {}\n    heap = [(0.0, 0)]\n    while heap:\n        cost, i = heapq.heappop(heap)\n        if i == 1:\n            return nodes[first[1]], cost\n        if cost > best[i]:\n            continue\n        for j in range(1, len(nodes)):\n            c = cost + math.dist(nodes[i], nodes[j])\n            if c < best.get(j, 1e9) and visible(nodes[i], nodes[j]):\n                best[j] = c\n                first[j] = j if i == 0 else first[i]\n                heapq.heappush(heap, (c, j))\n    return None, 1e9\n\n\ndef _block_target(b, goal, gap_y):\n    \"\"\"Point the block should head toward now.\"\"\"\n    s = -1.0 if goal[0] > 0 else 1.0   # sign of x on the starting side\n    u = s * b[0]\n    off = abs(b[1] - gap_y)\n    if u < -EXIT + 0.025 or abs(b[1]) > 0.54:\n        return goal, True\n    in_gap = u < 0.095 and off < 0.062\n    if in_gap or (u < EXIT + 0.08 and off < (0.035 if _state.get(\"lined\") else 0.018)):\n        _state[\"lined\"] = True\n        return (s * (u - 0.09), gap_y), False\n    _state[\"lined\"] = False\n    return (s * EXIT, gap_y), False\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    p = (float(obs[\"pusher\"][0]), float(obs[\"pusher\"][1]))\n    b = (float(obs[\"block\"][0]), float(obs[\"block\"][1]))\n    bv = obs[\"block_vel\"]\n    goal = (float(obs[\"goal\"][0]), float(obs[\"goal\"][1]))\n    up, lo = obs[\"wall_upper\"], obs[\"wall_lower\"]\n    walls = [tuple(up), tuple(lo)]\n    gap_y = ((up[1] - up[3]) + (lo[1] + lo[3])) / 2\n\n    target, final = _block_target(b, goal, gap_y)\n    bp = (b[0] + 0.08 * bv[0], b[1] + 0.08 * bv[1])\n    d = _norm(target[0] - bp[0], target[1] - bp[1])\n\n    rx, ry = p[0] - b[0], p[1] - b[1]\n    dist = math.hypot(rx, ry)\n    along = rx * d[0] + ry * d[1]\n    lx, ly = rx - along * d[0], ry - along * d[1]\n    lat = math.hypot(lx, ly)\n\n    # Hysteresis on whether the pusher is well placed behind the block.\n    if _state.get(\"pushing\", False):\n        pushing = along < -0.04 and lat < 0.045 and dist < 0.125\n    else:\n        pushing = along < -0.055 and lat < 0.018 and dist < 0.11\n    _state[\"pushing\"] = pushing\n\n    if pushing:\n        speed = 0.25\n        if final:\n            speed = min(speed, 0.05 + 1.2 * math.dist(goal, b))\n        speed *= max(0.4, 1.0 - lat / 0.06)\n        # Offsetting against the error steers the block back onto the line.\n        v = [d[0] * speed - 3.0 * lx, d[1] * speed - 3.0 * ly]\n    else:\n        behind = (b[0] - BEHIND * d[0], b[1] - BEHIND * d[1])\n        rects = _rects(walls, PR)\n        # If the spot behind the block is inside a wall, use a nearby free one.\n        if not _free(behind, rects):\n            base = math.atan2(-d[1], -d[0])\n            for k in range(1, 30):\n                a = base + (k + 1) // 2 * (0.1 if k % 2 else -0.1)\n                q = (b[0] + BEHIND * math.cos(a), b[1] + BEHIND * math.sin(a))\n                if _free(q, rects):\n                    behind = q\n                    break\n        wp, length = _route(p, behind, b, walls)\n        if wp is None:\n            wp, length = behind, math.dist(p, behind)\n        gain = 7.0 if wp == behind else 12.0\n        ex, ey = wp[0] - p[0], wp[1] - p[1]\n        n = math.hypot(ex, ey)\n        speed = min(gain * n, 0.45, 0.05 + 6.0 * length)\n        ux, uy = _norm(ex, ey)\n        v = [ux * speed, uy * speed]\n\n    # If nothing moves for a while, back off and approach again.\n    # Time spent travelling to a distant block does not count as being stuck.\n    if \"ref\" not in _state or math.dist(b, _state[\"ref\"]) > 0.02 or dist > 0.2:\n        _state[\"ref\"] = b\n        _state[\"ref_t\"] = t\n    if t - _state[\"ref_t\"] > 2.5:\n        _state[\"ref_t\"] = t\n        _state[\"until\"] = t + 0.4\n        _state[\"count\"] = _state.get(\"count\", 0) + 1\n    if t < _state.get(\"until\", -1.0):\n        side = 1.0 if _state[\"count\"] % 2 else -1.0\n        ax, ay = _norm(rx, ry)\n        v = [0.15 * ax - side * 0.15 * ay, 0.15 * ay + side * 0.15 * ax]\n        _state[\"pushing\"] = False\n\n    m = max(abs(v[0]), abs(v[1]))\n    if m > 0.5:\n        v = [v[0] * 0.5 / m, v[1] * 0.5 / m]\n    return [float(v[0]), float(v[1])]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,9 +1,18 @@\n+\"\"\"Push the block through the wall gap onto the goal.\n+\n+Block route: line up in front of the gap, go straight through, then head to the\n+goal. Pusher: if it is behind the block (relative to the wanted direction) it\n+pushes; otherwise it takes the shortest collision-free path (visibility graph\n+around the walls and the block) to a point behind the block.\n+\"\"\"\n+import heapq\n import math\n \n-import numpy as np\n-\n-PR = 0.033          # pusher radius plus a small margin\n-ORBIT_R = 0.11      # distance from the block centre while circling it\n+PR = 0.034      # pusher radius plus margin, used against walls\n+KEEP = 0.082    # distance to keep from the block centre while repositioning\n+ORBIT = 0.095   # radius of the path nodes around the block\n+BEHIND = 0.088  # where to start a push, measured from the block centre\n+EXIT = 0.14     # |x| of the gap entry and exit points\n \n _state = {}\n \n@@ -12,154 +21,174 @@\n     _state.clear()\n \n \n-def _unit(v):\n-    n = float(np.linalg.norm(v))\n-    return v / n if n > 1e-9 else np.zeros(2)\n+def _norm(x, y):\n+    n = math.hypot(x, y)\n+    return (x / n, y / n) if n > 1e-9 else (0.0, 0.0)\n \n \n-def _hits(p, walls, r=PR):\n-    for cx, cy, hx, hy in walls:\n-        dx = max(abs(p[0] - cx) - hx, 0.0)\n-        dy = max(abs(p[1] - cy) - hy, 0.0)\n-        if math.hypot(dx, dy) < r:\n-            return True\n-    return False\n+def _rects(walls, r):\n+    return [(cx - hx - r, cx + hx + r, cy - hy - r, cy + hy + r)\n+            for cx, cy, hx, hy in walls]\n \n \n-def _clear(a, b, walls, r=0.031):\n-    n = int(np.linalg.norm(b - a) / 0.01) + 2\n-    return not any(_hits(a + (b - a) * k / n, walls, r) for k in range(1, n + 1))\n-\n-\n-def _push_out(p, walls):\n-    \"\"\"Move a desired pusher position out of the walls.\"\"\"\n-    p = p.copy()\n-    for cx, cy, hx, hy in walls:\n-        if _hits(p, [(cx, cy, hx, hy)]):\n-            ox = hx + PR - abs(p[0] - cx)\n-            oy = hy + PR - abs(p[1] - cy)\n-            if ox < oy:\n-                p[0] = cx + math.copysign(hx + PR, p[0] - cx)\n-            else:\n-                p[1] = cy + math.copysign(hy + PR, p[1] - cy)\n-    return p\n-\n-\n-def _arc(a0, delta, block, walls):\n-    \"\"\"True if circling the block by delta radians does not run into a wall.\"\"\"\n-    n = int(abs(delta) / 0.15) + 1\n-    for k in range(1, n + 1):\n-        a = a0 + delta * k / n\n-        if _hits(block + 0.095 * np.array([math.cos(a), math.sin(a)]), walls, 0.03):\n+def _seg_rect(a, b, rect):\n+    \"\"\"True if segment a-b passes through the open rectangle.\"\"\"\n+    t0, t1 = 0.0, 1.0\n+    for i, lo, hi in ((0, rect[0], rect[1]), (1, rect[2], rect[3])):\n+        d = b[i] - a[i]\n+        if abs(d) < 1e-12:\n+            if not lo < a[i] < hi:\n+                return False\n+            continue\n+        u, v = (lo - a[i]) / d, (hi - a[i]) / d\n+        if u > v:\n+            u, v = v, u\n+        t0, t1 = max(t0, u), min(t1, v)\n+        if t0 >= t1:\n             return False\n     return True\n \n \n+def _seg_dist(a, b, c):\n+    dx, dy = b[0] - a[0], b[1] - a[1]\n+    k = ((c[0] - a[0]) * dx + (c[1] - a[1]) * dy) / max(dx * dx + dy * dy, 1e-12)\n+    k = min(max(k, 0.0), 1.0)\n+    return math.hypot(a[0] + k * dx - c[0], a[1] + k * dy - c[1])\n+\n+\n+def _free(q, rects):\n+    return not any(r[0] < q[0] < r[1] and r[2] < q[1] < r[3] for r in rects)\n+\n+\n+def _route(start, end, block, walls):\n+    \"\"\"Next waypoint and length of the shortest pusher path from start to end.\"\"\"\n+    rects = _rects(walls, PR)\n+    cores = _rects(walls, 0.02)   # never crossed, even when grazing a wall\n+    nodes = [start, end]\n+    for r in _rects(walls, PR + 0.006):\n+        nodes += [(x, y) for x in r[:2] for y in r[2:]]\n+    for k in range(16):\n+        a = 2 * math.pi * k / 16\n+        q = (block[0] + ORBIT * math.cos(a), block[1] + ORBIT * math.sin(a))\n+        if _free(q, rects):\n+            nodes.append(q)\n+\n+    def visible(a, b):\n+        # A pusher already inside a margin is allowed to move out of it.\n+        for r, core in zip(rects, cores):\n+            inside = not (_free(a, [r]) and _free(b, [r]))\n+            if _seg_rect(a, b, core if inside else r):\n+                return False\n+        keep = KEEP\n+        for q in (a, b):\n+            if q is start or q is end:\n+                keep = min(keep, math.dist(q, block) - 0.003)\n+        return _seg_dist(a, b, block) >= keep\n+\n+    best = {0: 0.0}\n+    first = {}\n+    heap = [(0.0, 0)]\n+    while heap:\n+        cost, i = heapq.heappop(heap)\n+        if i == 1:\n+            return nodes[first[1]], cost\n+        if cost > best[i]:\n+            continue\n+        for j in range(1, len(nodes)):\n+            c = cost + math.dist(nodes[i], nodes[j])\n+            if c < best.get(j, 1e9) and visible(nodes[i], nodes[j]):\n+                best[j] = c\n+                first[j] = j if i == 0 else first[i]\n+                heapq.heappush(heap, (c, j))\n+    return None, 1e9\n+\n+\n+def _block_target(b, goal, gap_y):\n+    \"\"\"Point the block should head toward now.\"\"\"\n+    s = -1.0 if goal[0] > 0 else 1.0   # sign of x on the starting side\n+    u = s * b[0]\n+    off = abs(b[1] - gap_y)\n+    if u < -EXIT + 0.025 or abs(b[1]) > 0.54:\n+        return goal, True\n+    in_gap = u < 0.095 and off < 0.062\n+    if in_gap or (u < EXIT + 0.08 and off < (0.035 if _state.get(\"lined\") else 0.018)):\n+        _state[\"lined\"] = True\n+        return (s * (u - 0.09), gap_y), False\n+    _state[\"lined\"] = False\n+    return (s * EXIT, gap_y), False\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    p = np.array(obs[\"pusher\"], float)\n-    b = np.array(obs[\"block\"], float)\n-    bv = np.array(obs[\"block_vel\"], float)\n-    goal = np.array(obs[\"goal\"], float)\n+    p = (float(obs[\"pusher\"][0]), float(obs[\"pusher\"][1]))\n+    b = (float(obs[\"block\"][0]), float(obs[\"block\"][1]))\n+    bv = obs[\"block_vel\"]\n+    goal = (float(obs[\"goal\"][0]), float(obs[\"goal\"][1]))\n     up, lo = obs[\"wall_upper\"], obs[\"wall_lower\"]\n     walls = [tuple(up), tuple(lo)]\n     gap_y = ((up[1] - up[3]) + (lo[1] + lo[3])) / 2\n \n-    # Where the block should head next.\n-    s = -1.0 if goal[0] > 0 else 1.0     # sign of x on the starting side\n-    u = s * b[0]\n-    off = abs(b[1] - gap_y)\n-    around = abs(b[1]) > 0.52            # already beyond a wall end\n-    if u > -0.11 and not around:\n-        aligned = off < 0.03 or (abs(u) < 0.075 and off < 0.055)\n-        if aligned and u < 0.24:\n-            target = np.array([s * max(u - 0.09, -0.16), gap_y])\n-        else:\n-            target = np.array([s * 0.17, gap_y])\n-        final = False\n-    else:\n-        target = goal\n-        final = True\n+    target, final = _block_target(b, goal, gap_y)\n+    bp = (b[0] + 0.08 * bv[0], b[1] + 0.08 * bv[1])\n+    d = _norm(target[0] - bp[0], target[1] - bp[1])\n \n-    bp = b + 0.1 * bv\n-    d = _unit(target - bp)\n-\n-    rel = p - b\n-    dist = float(np.linalg.norm(rel))\n-    along = float(np.dot(rel, d))\n-    lat = rel - along * d\n-    latn = float(np.linalg.norm(lat))\n+    rx, ry = p[0] - b[0], p[1] - b[1]\n+    dist = math.hypot(rx, ry)\n+    along = rx * d[0] + ry * d[1]\n+    lx, ly = rx - along * d[0], ry - along * d[1]\n+    lat = math.hypot(lx, ly)\n \n     # Hysteresis on whether the pusher is well placed behind the block.\n-    cosang = -along / max(dist, 1e-9)\n-    pushing = _state.get(\"pushing\", False)\n-    if pushing:\n-        pushing = cosang > 0.75 and dist < 0.13\n+    if _state.get(\"pushing\", False):\n+        pushing = along < -0.04 and lat < 0.045 and dist < 0.125\n     else:\n-        pushing = cosang > 0.93 and dist < 0.125\n-    pushing = pushing and _clear(p, b - d * min(dist, 0.07), walls, 0.028)\n+        pushing = along < -0.055 and lat < 0.018 and dist < 0.11\n     _state[\"pushing\"] = pushing\n \n-    # Stall detection: if the block has not moved for a while, re-approach.\n-    if \"ref\" not in _state or np.linalg.norm(b - _state[\"ref\"]) > 0.02:\n-        _state[\"ref\"] = b.copy()\n+    if pushing:\n+        speed = 0.25\n+        if final:\n+            speed = min(speed, 0.05 + 1.2 * math.dist(goal, b))\n+        speed *= max(0.4, 1.0 - lat / 0.06)\n+        # Offsetting against the error steers the block back onto the line.\n+        v = [d[0] * speed - 3.0 * lx, d[1] * speed - 3.0 * ly]\n+    else:\n+        behind = (b[0] - BEHIND * d[0], b[1] - BEHIND * d[1])\n+        rects = _rects(walls, PR)\n+        # If the spot behind the block is inside a wall, use a nearby free one.\n+        if not _free(behind, rects):\n+            base = math.atan2(-d[1], -d[0])\n+            for k in range(1, 30):\n+                a = base + (k + 1) // 2 * (0.1 if k % 2 else -0.1)\n+                q = (b[0] + BEHIND * math.cos(a), b[1] + BEHIND * math.sin(a))\n+                if _free(q, rects):\n+                    behind = q\n+                    break\n+        wp, length = _route(p, behind, b, walls)\n+        if wp is None:\n+            wp, length = behind, math.dist(p, behind)\n+        gain = 7.0 if wp == behind else 12.0\n+        ex, ey = wp[0] - p[0], wp[1] - p[1]\n+        n = math.hypot(ex, ey)\n+        speed = min(gain * n, 0.45, 0.05 + 6.0 * length)\n+        ux, uy = _norm(ex, ey)\n+        v = [ux * speed, uy * speed]\n+\n+    # If nothing moves for a while, back off and approach again.\n+    # Time spent travelling to a distant block does not count as being stuck.\n+    if \"ref\" not in _state or math.dist(b, _state[\"ref\"]) > 0.02 or dist > 0.2:\n+        _state[\"ref\"] = b\n         _state[\"ref_t\"] = t\n-    if t - _state[\"ref_t\"] > 3.0:\n+    if t - _state[\"ref_t\"] > 2.5:\n         _state[\"ref_t\"] = t\n-        _state[\"recover_until\"] = t + 0.7\n+        _state[\"until\"] = t + 0.4\n         _state[\"count\"] = _state.get(\"count\", 0) + 1\n+    if t < _state.get(\"until\", -1.0):\n+        side = 1.0 if _state[\"count\"] % 2 else -1.0\n+        ax, ay = _norm(rx, ry)\n+        v = [0.15 * ax - side * 0.15 * ay, 0.15 * ay + side * 0.15 * ax]\n+        _state[\"pushing\"] = False\n \n-    if t < _state.get(\"recover_until\", -1.0):\n-        # Back away from the block, with an alternating sideways component.\n-        side = 1.0 if _state[\"count\"] % 2 else -1.0\n-        away = _unit(rel)\n-        v = 0.15 * away + side * 0.15 * np.array([-away[1], away[0]])\n-        _state[\"pushing\"] = False\n-    elif pushing:\n-        speed = 0.28\n-        if final:\n-            speed = min(speed, 0.06 + 1.2 * float(np.linalg.norm(goal - b)))\n-        speed *= max(0.35, 1.0 - latn / 0.06)\n-        v = d * speed - 4.0 * lat\n-    else:\n-        behind = _push_out(b - d * 0.095, walls)\n-        a0 = math.atan2(rel[1], rel[0])\n-        a1 = math.atan2(-d[1], -d[0])\n-        delta = (a1 - a0 + math.pi) % (2 * math.pi) - math.pi\n-        if dist < 0.17 and abs(delta) > 0.3:\n-            if not _arc(a0, delta, b, walls):\n-                other = delta - math.copysign(2 * math.pi, delta)\n-                if _arc(a0, other, b, walls):\n-                    delta = other\n-            a = a0 + math.copysign(min(abs(delta), 0.6), delta)\n-            wp = b + ORBIT_R * np.array([math.cos(a), math.sin(a)])\n-            wp = _push_out(wp, walls)\n-        else:\n-            wp = behind\n-            # Do not drive through the block on the way.\n-            seg = wp - p\n-            k = float(np.clip(np.dot(b - p, seg) / max(np.dot(seg, seg), 1e-9), 0, 1))\n-            near = p + k * seg\n-            if 0.05 < k < 0.95 and np.linalg.norm(near - b) < 0.095:\n-                n = _unit(near - b)\n-                if np.linalg.norm(n) == 0:\n-                    n = _unit(np.array([-seg[1], seg[0]]))\n-                wp = _push_out(b + n * 0.14, walls)\n-\n-        # Route the pusher through the gap if a wall is in the way.\n-        if not _clear(p, wp, walls) and p[0] * wp[0] < 0.01 and abs(p[0] - wp[0]) > 0.05:\n-            side = 1.0 if p[0] > 0 else -1.0\n-            if abs(p[1] - gap_y) > 0.025 and abs(p[0]) > 0.055:\n-                wp = np.array([side * 0.11, gap_y])\n-            else:\n-                wp = np.array([-side * 0.12, gap_y])\n-\n-        err = wp - p\n-        v = 6.0 * err\n-        n = float(np.linalg.norm(v))\n-        if n > 0.4:\n-            v *= 0.4 / n\n-\n-    m = float(np.max(np.abs(v)))\n+    m = max(abs(v[0]), abs(v[1]))\n     if m > 0.5:\n-        v = v * 0.5 / m\n+        v = [v[0] * 0.5 / m, v[1] * 0.5 / m]\n     return [float(v[0]), float(v[1])]\n",
+      "input_tokens": 297741,
+      "output_tokens": 15044,
+      "cost_usd": 0.30947880000000005,
+      "clip": "clips/f1f0739a88204f36_a2.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1280,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.927021,
+          "geom_friction_scale": 0.94496,
+          "joint_damping_scale": 0.908337,
+          "actuator_gain_scale": 1.010879,
+          "sensor_noise_q_std": 0.000861,
+          "sensor_noise_qd_std": 0.003917,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.935323,
+          "geom_friction_scale": 0.960398,
+          "joint_damping_scale": 1.078506,
+          "actuator_gain_scale": 1.005616,
+          "sensor_noise_q_std": 0.000249,
+          "sensor_noise_qd_std": 0.002807,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.031627,
+          "geom_friction_scale": 0.982402,
+          "joint_damping_scale": 1.154074,
+          "actuator_gain_scale": 1.09299,
+          "sensor_noise_q_std": 0.000896,
+          "sensor_noise_qd_std": 0.009548,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.931818,
+          "geom_friction_scale": 0.969105,
+          "joint_damping_scale": 1.150483,
+          "actuator_gain_scale": 1.027113,
+          "sensor_noise_q_std": 0.000196,
+          "sensor_noise_qd_std": 0.002924,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.922928,
+          "geom_friction_scale": 0.932155,
+          "joint_damping_scale": 1.091173,
+          "actuator_gain_scale": 0.952686,
+          "sensor_noise_q_std": 0.000211,
+          "sensor_noise_qd_std": 0.004446,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.081697,
+          "geom_friction_scale": 1.051697,
+          "joint_damping_scale": 0.824365,
+          "actuator_gain_scale": 1.060406,
+          "sensor_noise_q_std": 1e-06,
+          "sensor_noise_qd_std": 0.008461,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.070464,
+          "geom_friction_scale": 1.1297,
+          "joint_damping_scale": 1.076555,
+          "actuator_gain_scale": 1.075061,
+          "sensor_noise_q_std": 0.000197,
+          "sensor_noise_qd_std": 0.006776,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.061508,
+          "geom_friction_scale": 0.894499,
+          "joint_damping_scale": 0.953278,
+          "actuator_gain_scale": 0.931389,
+          "sensor_noise_q_std": 0.000924,
+          "sensor_noise_qd_std": 0.001134,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.091489,
+          "geom_friction_scale": 0.96159,
+          "joint_damping_scale": 1.147116,
+          "actuator_gain_scale": 0.946382,
+          "sensor_noise_q_std": 0.000566,
+          "sensor_noise_qd_std": 0.006116,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.904476,
+          "geom_friction_scale": 0.978403,
+          "joint_damping_scale": 0.91738,
+          "actuator_gain_scale": 1.066853,
+          "sensor_noise_q_std": 0.000885,
+          "sensor_noise_qd_std": 0.002393,
+          "latency_steps": 1
+        }
+      ],
+      "heldout_report": "r20261228/f1f0739a88204f36_a2/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too. Progress: 3/3 seeds pass now, up from 0/3.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 7.92
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 11.92
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 5.76
+        }
+      ],
+      "feedback": "feedback/f1f0739a88204f36_a2.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 161.73,
+  "started_at": "2026-12-30T04:42:47+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "f1f0739a88204f36",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 4,
+  "max_attempts": 4,
+  "task_version": 2,
+  "task_hash": "c29ea5780f8c72c675fab371d504ff650b4957d09819baf015c371002bb8d74d",
+  "score": 1.0,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "e47f03a2a6b331699b0f1ea9f1b40257e88ce3854004bc9d7cfff5f4a113a830",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "fbb89dd0cba7ea3278a21d534934c4dcab2d97a73b89cf6bd48fbcd3252e0be6",
+        "report_sha256": "a00d6b021b955df0158129b447addc68a9846e2f4116de5ff81df0733256e51d",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/f1f0739a88204f36/attempt_1.json.gz",
+        "replay_sha256": "e4a2eaede66ec3402d930c18388a47f31aefa1f5ed510e9b879dd133072d22cd",
+        "truncation": "sampled",
+        "bytes": 78695,
+        "prev": "e47f03a2a6b331699b0f1ea9f1b40257e88ce3854004bc9d7cfff5f4a113a830",
+        "hash": "a99334d05fdf03933db8b2766958fc46cb241a95e14552e982d3f2e1d4be8082"
+      },
+      {
+        "attempt": 2,
+        "controller_sha256": "1cbc9fc387b83d48a4f24b62c181e2139fb2a8f048559e6d61a2b73573630134",
+        "report_sha256": "d3ddb8313cb321cbab8df0764507f7c82eda356e0c5092f296c0e0f15758faed",
+        "heldout_report_sha256": "8fecf3bcbf688e6574f2b85813b506f43a28e4e6605abfeefb1b3dc7fe3b81a9",
+        "replay_file": "replays/f1f0739a88204f36/attempt_2.json.gz",
+        "replay_sha256": "6bef9b5697ce74be2119f4ae7ff66545235822d579d6ff6b639d5009dd683f65",
+        "truncation": "full",
+        "bytes": 155305,
+        "prev": "a99334d05fdf03933db8b2766958fc46cb241a95e14552e982d3f2e1d4be8082",
+        "hash": "54e37907b259030a1495cd74950a81a11f1adf4bc60b852948c1f59552a4fa97"
+      }
+    ],
+    "head": "54e37907b259030a1495cd74950a81a11f1adf4bc60b852948c1f59552a4fa97",
+    "result_sha256": "21db8c388c4c81dd29be82e94409466b971301aad65c70ab1854b535e7e40dcf"
+  }
+}

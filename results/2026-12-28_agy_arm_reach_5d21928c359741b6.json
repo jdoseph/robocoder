@@ -1,0 +1,333 @@
+{
+  "agent": "agy",
+  "model": "gemini-4-neon-high",
+  "task": "arm_reach",
+  "solved": true,
+  "attempts_used": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "safety_workspace"
+      ],
+      "agent_seconds": 193.64,
+      "eval_seconds": 1.79,
+      "message": "seed 0: ee measured pose at (0.889, 0.000, 0.107) m left the workspace box at t=0.10 s (at t=0.10 s)",
+      "controller_code": "import math\n\n# Physical parameters from TASK.md\nL1 = 0.5\nL2 = 0.4\nM1 = 1.0\nM2 = 0.8\nLC1 = 0.5 * L1\nLC2 = 0.5 * L2\nI1 = M1 * L1 * L1 / 12.0\nI2 = M2 * L2 * L2 / 12.0\nG = 9.81\nB_DAMP = 0.5\n\nTAU_MAX = 15.0\nQ2_SAFE_LIMIT = 2.58\nCOS_Q2_MIN = math.cos(Q2_SAFE_LIMIT)\n\n# Precomputed inertia constants\n_A = M2 * L1 * LC2\n_C1 = I1 + M1 * LC1 * LC1 + I2 + M2 * (L1 * L1 + LC2 * LC2)\n_C2 = I2 + M2 * LC2 * LC2\n_G1_COEFF = (M1 * LC1 + M2 * L1) * G\n_G2_COEFF = M2 * LC2 * G\n\n# Module-level episode state\n_q_des = None\n_last_target = None\n_int_ee = [0.0, 0.0]\n_prev_t = None\n\n\ndef reset(seed: int) -> None:\n    global _q_des, _last_target, _int_ee, _prev_t\n    _q_des = None\n    _last_target = None\n    _int_ee = [0.0, 0.0]\n    _prev_t = None\n\n\ndef _wrap_pi(angle: float) -> float:\n    return (angle + math.pi) % (2.0 * math.pi) - math.pi\n\n\ndef _solve_ik(xt: float, zt: float, q1_curr: float, q2_curr: float) -> tuple[float, float]:\n    r2 = xt * xt + zt * zt\n    c2 = (r2 - L1 * L1 - L2 * L2) / (2.0 * L1 * L2)\n    c2 = max(COS_Q2_MIN, min(1.0, c2))\n    q2_mag = math.acos(c2)\n    theta = math.atan2(zt, xt)\n\n    best_q1 = q1_curr\n    best_q2 = q2_curr\n    best_cost = float(\"inf\")\n\n    for sgn in (1.0, -1.0):\n        q2 = sgn * q2_mag\n        k1 = L1 + L2 * math.cos(q2)\n        k2 = L2 * math.sin(q2)\n        q1_raw = theta - math.atan2(k2, k1)\n        q1 = q1_curr + _wrap_pi(q1_raw - q1_curr)\n        dq1 = q1 - q1_curr\n        dq2 = q2 - q2_curr\n        cost = 2.0 * dq1 * dq1 + dq2 * dq2\n        if cost < best_cost:\n            best_cost = cost\n            best_q1 = q1\n            best_q2 = q2\n\n    return best_q1, best_q2\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    global _q_des, _last_target, _int_ee, _prev_t\n\n    q1 = float(obs[\"q\"][0])\n    q2 = float(obs[\"q\"][1])\n    qd1 = float(obs[\"qd\"][0])\n    qd2 = float(obs[\"qd\"][1])\n    ee_x = float(obs[\"ee\"][0])\n    ee_z = float(obs[\"ee\"][1])\n    ee_vx = float(obs[\"ee_vel\"][0])\n    ee_vz = float(obs[\"ee_vel\"][1])\n    tx = float(obs[\"target\"][0])\n    tz = float(obs[\"target\"][1])\n\n    # Reset internal state automatically if a new episode begins without reset()\n    if _prev_t is None or t < _prev_t:\n        dt = 0.02\n        _q_des = None\n        _last_target = None\n        _int_ee = [0.0, 0.0]\n    else:\n        dt = min(max(t - _prev_t, 0.0), 0.1)\n    _prev_t = t\n\n    if _last_target is None or math.hypot(tx - _last_target[0], tz - _last_target[1]) > 1e-6:\n        _q_des = _solve_ik(tx, tz, q1, q2)\n        _last_target = (tx, tz)\n        _int_ee = [0.0, 0.0]\n\n    # Joint errors (wrap continuous shoulder, do not wrap limited elbow)\n    e1 = _wrap_pi(_q_des[0] - q1)\n    e2 = _q_des[1] - q2\n\n    # Slightly overdamped joint-space PD with smooth velocity limiting\n    wn1, wn2 = 12.0, 14.0\n    zeta1, zeta2 = 1.15, 1.15\n    kp1, kd1 = wn1 * wn1, 2.0 * zeta1 * wn1\n    kp2, kd2 = wn2 * wn2, 2.0 * zeta2 * wn2\n    vmax1, vmax2 = 5.0, 7.0\n\n    v_des1 = vmax1 * math.tanh((kp1 / kd1) * e1 / vmax1)\n    v_des2 = vmax2 * math.tanh((kp2 / kd2) * e2 / vmax2)\n    a_des1 = kd1 * (v_des1 - qd1)\n    a_des2 = kd2 * (v_des2 - qd2)\n\n    # Manipulator dynamics: M(q) * qdd + h(q, qd) + B * qd + G(q) = tau\n    s1 = math.sin(q1)\n    c1 = math.cos(q1)\n    s2 = math.sin(q2)\n    c2 = math.cos(q2)\n    s12 = math.sin(q1 + q2)\n    c12 = math.cos(q1 + q2)\n\n    m11 = _C1 + 2.0 * _A * c2\n    m12 = _C2 + _A * c2\n    m22 = _C2\n\n    h1 = -_A * s2 * (2.0 * qd1 * qd2 + qd2 * qd2)\n    h2 = _A * s2 * (qd1 * qd1)\n\n    g1 = _G1_COEFF * c1 + _G2_COEFF * c12\n    g2 = _G2_COEFF * c12\n\n    # Operational-space integral term for zero steady-state error under any mismatch\n    ex = tx - ee_x\n    ez = tz - ee_z\n    dist = math.hypot(ex, ez)\n    speed = math.hypot(ee_vx, ee_vz)\n    if dist < 0.08 and speed < 0.30:\n        _int_ee[0] += ex * dt\n        _int_ee[1] += ez * dt\n        nrm = math.hypot(_int_ee[0], _int_ee[1])\n        if nrm > 0.15:\n            scale = 0.15 / nrm\n            _int_ee[0] *= scale\n            _int_ee[1] *= scale\n    elif dist > 0.30:\n        _int_ee[0] *= 0.9\n        _int_ee[1] *= 0.9\n\n    # End-effector Jacobian J(q)\n    j11 = -L1 * s1 - L2 * s12\n    j12 = -L2 * s12\n    j21 = L1 * c1 + L2 * c12\n    j22 = L2 * c12\n\n    ki_ee = 250.0\n    fx = ki_ee * _int_ee[0]\n    fz = ki_ee * _int_ee[1]\n    tau_i1 = j11 * fx + j21 * fz\n    tau_i2 = j12 * fx + j22 * fz\n\n    tau_ff1 = h1 + B_DAMP * qd1 + g1 + tau_i1\n    tau_ff2 = h2 + B_DAMP * qd2 + g2 + tau_i2\n\n    tau_acc1 = m11 * a_des1 + m12 * a_des2\n    tau_acc2 = m12 * a_des1 + m22 * a_des2\n\n    # Scale acceleration torque uniformly if total torque would saturate\n    alpha = 1.0\n    for tau_ff, tau_acc in ((tau_ff1, tau_acc1), (tau_ff2, tau_acc2)):\n        if abs(tau_ff + tau_acc) > TAU_MAX and abs(tau_acc) > 1e-9:\n            avail = (TAU_MAX - tau_ff) if tau_acc > 0.0 else (TAU_MAX + tau_ff)\n            avail = max(0.0, avail)\n            alpha = min(alpha, avail / abs(tau_acc))\n\n    tau1 = max(-TAU_MAX, min(TAU_MAX, tau_ff1 + alpha * tau_acc1))\n    tau2 = max(-TAU_MAX, min(TAU_MAX, tau_ff2 + alpha * tau_acc2))\n    return [tau1, tau2]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,181 @@\n+import math\n+\n+# Physical parameters from TASK.md\n+L1 = 0.5\n+L2 = 0.4\n+M1 = 1.0\n+M2 = 0.8\n+LC1 = 0.5 * L1\n+LC2 = 0.5 * L2\n+I1 = M1 * L1 * L1 / 12.0\n+I2 = M2 * L2 * L2 / 12.0\n+G = 9.81\n+B_DAMP = 0.5\n+\n+TAU_MAX = 15.0\n+Q2_SAFE_LIMIT = 2.58\n+COS_Q2_MIN = math.cos(Q2_SAFE_LIMIT)\n+\n+# Precomputed inertia constants\n+_A = M2 * L1 * LC2\n+_C1 = I1 + M1 * LC1 * LC1 + I2 + M2 * (L1 * L1 + LC2 * LC2)\n+_C2 = I2 + M2 * LC2 * LC2\n+_G1_COEFF = (M1 * LC1 + M2 * L1) * G\n+_G2_COEFF = M2 * LC2 * G\n+\n+# Module-level episode state\n+_q_des = None\n+_last_target = None\n+_int_ee = [0.0, 0.0]\n+_prev_t = None\n+\n+\n+def reset(seed: int) -> None:\n+    global _q_des, _last_target, _int_ee, _prev_t\n+    _q_des = None\n+    _last_target = None\n+    _int_ee = [0.0, 0.0]\n+    _prev_t = None\n+\n+\n+def _wrap_pi(angle: float) -> float:\n+    return (angle + math.pi) % (2.0 * math.pi) - math.pi\n+\n+\n+def _solve_ik(xt: float, zt: float, q1_curr: float, q2_curr: float) -> tuple[float, float]:\n+    r2 = xt * xt + zt * zt\n+    c2 = (r2 - L1 * L1 - L2 * L2) / (2.0 * L1 * L2)\n+    c2 = max(COS_Q2_MIN, min(1.0, c2))\n+    q2_mag = math.acos(c2)\n+    theta = math.atan2(zt, xt)\n+\n+    best_q1 = q1_curr\n+    best_q2 = q2_curr\n+    best_cost = float(\"inf\")\n+\n+    for sgn in (1.0, -1.0):\n+        q2 = sgn * q2_mag\n+        k1 = L1 + L2 * math.cos(q2)\n+        k2 = L2 * math.sin(q2)\n+        q1_raw = theta - math.atan2(k2, k1)\n+        q1 = q1_curr + _wrap_pi(q1_raw - q1_curr)\n+        dq1 = q1 - q1_curr\n+        dq2 = q2 - q2_curr\n+        cost = 2.0 * dq1 * dq1 + dq2 * dq2\n+        if cost < best_cost:\n+            best_cost = cost\n+            best_q1 = q1\n+            best_q2 = q2\n+\n+    return best_q1, best_q2\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 2\n+    global _q_des, _last_target, _int_ee, _prev_t\n+\n+    q1 = float(obs[\"q\"][0])\n+    q2 = float(obs[\"q\"][1])\n+    qd1 = float(obs[\"qd\"][0])\n+    qd2 = float(obs[\"qd\"][1])\n+    ee_x = float(obs[\"ee\"][0])\n+    ee_z = float(obs[\"ee\"][1])\n+    ee_vx = float(obs[\"ee_vel\"][0])\n+    ee_vz = float(obs[\"ee_vel\"][1])\n+    tx = float(obs[\"target\"][0])\n+    tz = float(obs[\"target\"][1])\n+\n+    # Reset internal state automatically if a new episode begins without reset()\n+    if _prev_t is None or t < _prev_t:\n+        dt = 0.02\n+        _q_des = None\n+        _last_target = None\n+        _int_ee = [0.0, 0.0]\n+    else:\n+        dt = min(max(t - _prev_t, 0.0), 0.1)\n+    _prev_t = t\n+\n+    if _last_target is None or math.hypot(tx - _last_target[0], tz - _last_target[1]) > 1e-6:\n+        _q_des = _solve_ik(tx, tz, q1, q2)\n+        _last_target = (tx, tz)\n+        _int_ee = [0.0, 0.0]\n+\n+    # Joint errors (wrap continuous shoulder, do not wrap limited elbow)\n+    e1 = _wrap_pi(_q_des[0] - q1)\n+    e2 = _q_des[1] - q2\n+\n+    # Slightly overdamped joint-space PD with smooth velocity limiting\n+    wn1, wn2 = 12.0, 14.0\n+    zeta1, zeta2 = 1.15, 1.15\n+    kp1, kd1 = wn1 * wn1, 2.0 * zeta1 * wn1\n+    kp2, kd2 = wn2 * wn2, 2.0 * zeta2 * wn2\n+    vmax1, vmax2 = 5.0, 7.0\n+\n+    v_des1 = vmax1 * math.tanh((kp1 / kd1) * e1 / vmax1)\n+    v_des2 = vmax2 * math.tanh((kp2 / kd2) * e2 / vmax2)\n+    a_des1 = kd1 * (v_des1 - qd1)\n+    a_des2 = kd2 * (v_des2 - qd2)\n+\n+    # Manipulator dynamics: M(q) * qdd + h(q, qd) + B * qd + G(q) = tau\n+    s1 = math.sin(q1)\n+    c1 = math.cos(q1)\n+    s2 = math.sin(q2)\n+    c2 = math.cos(q2)\n+    s12 = math.sin(q1 + q2)\n+    c12 = math.cos(q1 + q2)\n+\n+    m11 = _C1 + 2.0 * _A * c2\n+    m12 = _C2 + _A * c2\n+    m22 = _C2\n+\n+    h1 = -_A * s2 * (2.0 * qd1 * qd2 + qd2 * qd2)\n+    h2 = _A * s2 * (qd1 * qd1)\n+\n+    g1 = _G1_COEFF * c1 + _G2_COEFF * c12\n+    g2 = _G2_COEFF * c12\n+\n+    # Operational-space integral term for zero steady-state error under any mismatch\n+    ex = tx - ee_x\n+    ez = tz - ee_z\n+    dist = math.hypot(ex, ez)\n+    speed = math.hypot(ee_vx, ee_vz)\n+    if dist < 0.08 and speed < 0.30:\n+        _int_ee[0] += ex * dt\n+        _int_ee[1] += ez * dt\n+        nrm = math.hypot(_int_ee[0], _int_ee[1])\n+        if nrm > 0.15:\n+            scale = 0.15 / nrm\n+            _int_ee[0] *= scale\n+            _int_ee[1] *= scale\n+    elif dist > 0.30:\n+        _int_ee[0] *= 0.9\n+        _int_ee[1] *= 0.9\n+\n+    # End-effector Jacobian J(q)\n+    j11 = -L1 * s1 - L2 * s12\n+    j12 = -L2 * s12\n+    j21 = L1 * c1 + L2 * c12\n+    j22 = L2 * c12\n+\n+    ki_ee = 250.0\n+    fx = ki_ee * _int_ee[0]\n+    fz = ki_ee * _int_ee[1]\n+    tau_i1 = j11 * fx + j21 * fz\n+    tau_i2 = j12 * fx + j22 * fz\n+\n+    tau_ff1 = h1 + B_DAMP * qd1 + g1 + tau_i1\n+    tau_ff2 = h2 + B_DAMP * qd2 + g2 + tau_i2\n+\n+    tau_acc1 = m11 * a_des1 + m12 * a_des2\n+    tau_acc2 = m12 * a_des1 + m22 * a_des2\n+\n+    # Scale acceleration torque uniformly if total torque would saturate\n+    alpha = 1.0\n+    for tau_ff, tau_acc in ((tau_ff1, tau_acc1), (tau_ff2, tau_acc2)):\n+        if abs(tau_ff + tau_acc) > TAU_MAX and abs(tau_acc) > 1e-9:\n+            avail = (TAU_MAX - tau_ff) if tau_acc > 0.0 else (TAU_MAX + tau_ff)\n+            avail = max(0.0, avail)\n+            alpha = min(alpha, avail / abs(tau_acc))\n+\n+    tau1 = max(-TAU_MAX, min(TAU_MAX, tau_ff1 + alpha * tau_acc1))\n+    tau2 = max(-TAU_MAX, min(TAU_MAX, tau_ff2 + alpha * tau_acc2))\n+    return [tau1, tau2]\n",
+      "input_tokens": 46075,
+      "output_tokens": 25144,
+      "cost_usd": null,
+      "clip": "clips/5d21928c359741b6_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": {
+        "total_steps": 135,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": [
+          "safety_workspace"
+        ]
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 135,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.6666666666666666,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "2 of 3 seeds passed; 1 seed failed because the end effector left the allowed workspace. Failures began around t=0.10 s.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "safety_workspace",
+          "sim_time": 0.1
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.2
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.4
+        }
+      ],
+      "feedback": "feedback/5d21928c359741b6_a1.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 334.74,
+      "eval_seconds": 2.53,
+      "message": "all seeds passed",
+      "controller_code": "import math\n\n# Physical parameters from TASK.md\nL1 = 0.5\nL2 = 0.4\nM1 = 1.0\nM2 = 0.8\nLC1 = 0.5 * L1\nLC2 = 0.5 * L2\nI1 = M1 * L1 * L1 / 12.0\nI2 = M2 * L2 * L2 / 12.0\nG = 9.81\nB_DAMP = 0.5\n\nTAU_MAX = 15.0\nQ2_SAFE_MAX = 2.58\nQ2_SAFE_MIN = 0.04\nCOS_Q2_MIN = math.cos(Q2_SAFE_MAX)\nCOS_Q2_MAX = math.cos(Q2_SAFE_MIN)\n\n# Precomputed inertia and gravity constants\n_A = M2 * L1 * LC2\n_C1 = I1 + M1 * LC1 * LC1 + I2 + M2 * (L1 * L1 + LC2 * LC2)\n_C2 = I2 + M2 * LC2 * LC2\n_G1_COEFF = (M1 * LC1 + M2 * L1) * G\n_G2_COEFF = M2 * LC2 * G\n\n# Module-level episode state\n_plan = None\n_last_target = None\n_q1_ref_prev = None\n_int_ee = [0.0, 0.0]\n_prev_t = None\n\n\ndef reset(seed: int) -> None:\n    global _plan, _last_target, _q1_ref_prev, _int_ee, _prev_t\n    _plan = None\n    _last_target = None\n    _q1_ref_prev = None\n    _int_ee = [0.0, 0.0]\n    _prev_t = None\n\n\ndef _wrap_pi(angle: float) -> float:\n    return (angle + math.pi) % (2.0 * math.pi) - math.pi\n\n\ndef _fk(q1: float, q2: float) -> tuple[float, float]:\n    return (\n        L1 * math.cos(q1) + L2 * math.cos(q1 + q2),\n        L1 * math.sin(q1) + L2 * math.sin(q1 + q2),\n    )\n\n\ndef _ik_branch(x: float, z: float, branch: float, q1_near: float) -> tuple[float, float]:\n    r2 = x * x + z * z\n    c2 = (r2 - L1 * L1 - L2 * L2) / (2.0 * L1 * L2)\n    c2 = max(COS_Q2_MIN, min(COS_Q2_MAX, c2))\n    q2 = branch * math.acos(c2)\n    theta = math.atan2(z, x)\n    q1_raw = theta - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n    q1 = q1_near + _wrap_pi(q1_raw - q1_near)\n    return q1, q2\n\n\ndef _eval_bezier(\n    p0: tuple[float, float],\n    pm: tuple[float, float],\n    pt: tuple[float, float],\n    s: float,\n) -> tuple[float, float, float, float, float, float]:\n    u = 1.0 - s\n    x = u * u * p0[0] + 2.0 * u * s * pm[0] + s * s * pt[0]\n    z = u * u * p0[1] + 2.0 * u * s * pm[1] + s * s * pt[1]\n    dx = 2.0 * u * (pm[0] - p0[0]) + 2.0 * s * (pt[0] - pm[0])\n    dz = 2.0 * u * (pm[1] - p0[1]) + 2.0 * s * (pt[1] - pm[1])\n    ddx = 2.0 * (p0[0] - 2.0 * pm[0] + pt[0])\n    ddz = 2.0 * (p0[1] - 2.0 * pm[1] + pt[1])\n    return x, z, dx, dz, ddx, ddz\n\n\ndef _inv_diff_kin(\n    x: float,\n    z: float,\n    vx: float,\n    vz: float,\n    ax: float,\n    az: float,\n    branch: float,\n    q1_near: float,\n) -> tuple[float, float, float, float, float, float]:\n    q1, q2 = _ik_branch(x, z, branch, q1_near)\n    s1 = math.sin(q1)\n    c1 = math.cos(q1)\n    s2 = math.sin(q2)\n    s12 = math.sin(q1 + q2)\n    c12 = math.cos(q1 + q2)\n\n    j11 = -L1 * s1 - L2 * s12\n    j12 = -L2 * s12\n    j21 = L1 * c1 + L2 * c12\n    j22 = L2 * c12\n\n    det = L1 * L2 * s2\n    if abs(det) < 1e-4:\n        det = 1e-4 if det >= 0.0 else -1e-4\n\n    qd1 = (j22 * vx - j12 * vz) / det\n    qd2 = (-j21 * vx + j11 * vz) / det\n    qd12 = qd1 + qd2\n\n    ax_corr = ax + L1 * c1 * qd1 * qd1 + L2 * c12 * qd12 * qd12\n    az_corr = az + L1 * s1 * qd1 * qd1 + L2 * s12 * qd12 * qd12\n    qdd1 = (j22 * ax_corr - j12 * az_corr) / det\n    qdd2 = (-j21 * ax_corr + j11 * az_corr) / det\n    return q1, q2, qd1, qd2, qdd1, qdd2\n\n\ndef _inv_dyn(\n    q1: float, q2: float, qd1: float, qd2: float, qdd1: float, qdd2: float\n) -> tuple[float, float]:\n    c1 = math.cos(q1)\n    s2 = math.sin(q2)\n    c2 = math.cos(q2)\n    c12 = math.cos(q1 + q2)\n\n    m11 = _C1 + 2.0 * _A * c2\n    m12 = _C2 + _A * c2\n    m22 = _C2\n    h1 = -_A * s2 * (2.0 * qd1 * qd2 + qd2 * qd2)\n    h2 = _A * s2 * (qd1 * qd1)\n    g1 = _G1_COEFF * c1 + _G2_COEFF * c12\n    g2 = _G2_COEFF * c12\n\n    tau1 = m11 * qdd1 + m12 * qdd2 + h1 + B_DAMP * qd1 + g1\n    tau2 = m12 * qdd1 + m22 * qdd2 + h2 + B_DAMP * qd2 + g2\n    return tau1, tau2\n\n\ndef _min_jerk_eval(\n    p0: tuple[float, float],\n    pm: tuple[float, float],\n    pt: tuple[float, float],\n    t_rel: float,\n    duration: float,\n) -> tuple[float, float, float, float, float, float]:\n    if duration <= 1e-6 or t_rel >= duration:\n        return pt[0], pt[1], 0.0, 0.0, 0.0, 0.0\n    if t_rel <= 0.0:\n        return p0[0], p0[1], 0.0, 0.0, 0.0, 0.0\n\n    tau = t_rel / duration\n    tau2 = tau * tau\n    tau3 = tau2 * tau\n    tau4 = tau3 * tau\n    s = tau3 * (10.0 - 15.0 * tau + 6.0 * tau2)\n    sd = (30.0 * tau2 - 60.0 * tau3 + 30.0 * tau4) / duration\n    sdd = (60.0 * tau - 180.0 * tau2 + 120.0 * tau3) / (duration * duration)\n\n    x, z, dx, dz, ddx, ddz = _eval_bezier(p0, pm, pt, s)\n    vx = dx * sd\n    vz = dz * sd\n    ax = dx * sdd + ddx * sd * sd\n    az = dz * sdd + ddz * sd * sd\n    return x, z, vx, vz, ax, az\n\n\ndef _plan_trajectory(\n    q1_0: float, q2_0: float, tx: float, tz: float, t0: float\n) -> dict:\n    \"\"\"Plan a smooth Cartesian trajectory staying inside the convex hull of\n    start and target, keeping the initial elbow branch and staying within\n    torque, velocity, and joint-limit margins.\"\"\"\n    p0 = _fk(q1_0, q2_0)\n    pt = (tx, tz)\n    branch = 1.0 if q2_0 >= 0.0 else -1.0\n\n    r0 = math.hypot(p0[0], p0[1])\n    rt = math.hypot(pt[0], pt[1])\n    r_max = max(r0, rt)\n    r_min_safe = min(0.285, min(r0, rt) - 0.002)\n\n    mx0 = 0.5 * (p0[0] + pt[0])\n    mz0 = 0.5 * (p0[1] + pt[1])\n\n    def min_radius(pm_cand: tuple[float, float]) -> float:\n        mr = float(\"inf\")\n        for k in range(1, 30):\n            x, z, _, _, _, _ = _eval_bezier(p0, pm_cand, pt, k / 30.0)\n            mr = min(mr, math.hypot(x, z))\n        return mr\n\n    pm = (mx0, mz0)\n    if min_radius(pm) < r_min_safe:\n        # Nudge Bezier control point toward +x while staying inside both the\n        # [p0, pt] axis-aligned bounding box and the disk r <= max(r0, rt).\n        x_disk = math.sqrt(max(0.0, r_max * r_max - mz0 * mz0))\n        x_hi = min(max(p0[0], pt[0]), x_disk)\n        lo, hi = mx0, max(mx0, x_hi)\n        for _ in range(16):\n            mid = 0.5 * (lo + hi)\n            if min_radius((mid, mz0)) >= r_min_safe:\n                hi = mid\n            else:\n                lo = mid\n        pm = (hi, mz0)\n\n    dist = math.hypot(pt[0] - p0[0], pt[1] - p0[1])\n    if dist < 1e-4:\n        duration = 0.25\n    else:\n        def feasible(dur: float) -> bool:\n            q1_prev = q1_0\n            for k in range(1, 25):\n                t_rel = dur * (k / 25.0)\n                x, z, vx, vz, ax, az = _min_jerk_eval(p0, pm, pt, t_rel, dur)\n                if math.hypot(vx, vz) > 1.6:\n                    return False\n                q1, q2, qd1, qd2, qdd1, qdd2 = _inv_diff_kin(\n                    x, z, vx, vz, ax, az, branch, q1_prev\n                )\n                q1_prev = q1\n                if max(abs(qd1), abs(qd2)) > 4.2:\n                    return False\n                t1, t2 = _inv_dyn(q1, q2, qd1, qd2, qdd1, qdd2)\n                if max(abs(t1), abs(t2)) > 11.0:\n                    return False\n            return True\n\n        t_lo, t_hi = 0.45, 2.2\n        if feasible(t_lo):\n            duration = t_lo\n        elif not feasible(t_hi):\n            duration = t_hi\n        else:\n            for _ in range(12):\n                mid = 0.5 * (t_lo + t_hi)\n                if feasible(mid):\n                    t_hi = mid\n                else:\n                    t_lo = mid\n            duration = t_hi\n\n    return {\n        \"p0\": p0,\n        \"pm\": pm,\n        \"pt\": pt,\n        \"branch\": branch,\n        \"t0\": t0,\n        \"duration\": duration,\n    }\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    global _plan, _last_target, _q1_ref_prev, _int_ee, _prev_t\n\n    q1 = float(obs[\"q\"][0])\n    q2 = float(obs[\"q\"][1])\n    qd1 = float(obs[\"qd\"][0])\n    qd2 = float(obs[\"qd\"][1])\n    ee_x = float(obs[\"ee\"][0])\n    ee_z = float(obs[\"ee\"][1])\n    ee_vx = float(obs[\"ee_vel\"][0])\n    ee_vz = float(obs[\"ee_vel\"][1])\n    tx = float(obs[\"target\"][0])\n    tz = float(obs[\"target\"][1])\n\n    # Reset internal state automatically if a new episode begins without reset()\n    if _prev_t is None or t <= _prev_t:\n        dt = 0.02\n        _plan = None\n        _last_target = None\n        _q1_ref_prev = q1\n        _int_ee = [0.0, 0.0]\n    else:\n        dt = min(max(t - _prev_t, 0.0), 0.1)\n    _prev_t = t\n\n    if (\n        _plan is None\n        or _last_target is None\n        or math.hypot(tx - _last_target[0], tz - _last_target[1]) > 1e-6\n    ):\n        _plan = _plan_trajectory(q1, q2, tx, tz, t)\n        _last_target = (tx, tz)\n        _q1_ref_prev = q1\n        _int_ee = [0.0, 0.0]\n\n    p0 = _plan[\"p0\"]\n    pm = _plan[\"pm\"]\n    pt = _plan[\"pt\"]\n    branch = _plan[\"branch\"]\n    t_rel = t - _plan[\"t0\"]\n    duration = _plan[\"duration\"]\n\n    # Current-time reference for PD position/velocity tracking\n    x_now, z_now, vx_now, vz_now, _, _ = _min_jerk_eval(p0, pm, pt, t_rel, duration)\n    q1_ref, q2_ref, qd1_ref, qd2_ref, _, _ = _inv_diff_kin(\n        x_now, z_now, vx_now, vz_now, 0.0, 0.0, branch, _q1_ref_prev\n    )\n    _q1_ref_prev = q1_ref\n\n    # Half-step lookahead acceleration feedforward to compensate ZOH delay at 50 Hz\n    x_mid, z_mid, vx_mid, vz_mid, ax_mid, az_mid = _min_jerk_eval(\n        p0, pm, pt, t_rel + 0.5 * dt, duration\n    )\n    _, _, _, _, qdd1_ref, qdd2_ref = _inv_diff_kin(\n        x_mid, z_mid, vx_mid, vz_mid, ax_mid, az_mid, branch, q1_ref\n    )\n\n    # Slightly overdamped joint-space computed-torque PD\n    e1 = _wrap_pi(q1_ref - q1)\n    e2 = q2_ref - q2\n    ed1 = qd1_ref - qd1\n    ed2 = qd2_ref - qd2\n\n    wn1, wn2 = 12.0, 14.0\n    zeta1, zeta2 = 1.05, 1.05\n    a_des1 = qdd1_ref + (wn1 * wn1) * e1 + (2.0 * zeta1 * wn1) * ed1\n    a_des2 = qdd2_ref + (wn2 * wn2) * e2 + (2.0 * zeta2 * wn2) * ed2\n\n    # Operational-space integral term after arrival for zero steady-state error\n    ex = tx - ee_x\n    ez = tz - ee_z\n    dist = math.hypot(ex, ez)\n    speed = math.hypot(ee_vx, ee_vz)\n    if t_rel >= duration and dist < 0.15 and speed < 0.30:\n        _int_ee[0] += ex * dt\n        _int_ee[1] += ez * dt\n        nrm = math.hypot(_int_ee[0], _int_ee[1])\n        if nrm > 0.15:\n            scale = 0.15 / nrm\n            _int_ee[0] *= scale\n            _int_ee[1] *= scale\n\n    # Manipulator dynamics: M(q) * qdd + h(q, qd) + B * qd + G(q) = tau\n    s1 = math.sin(q1)\n    c1 = math.cos(q1)\n    s2 = math.sin(q2)\n    c2 = math.cos(q2)\n    s12 = math.sin(q1 + q2)\n    c12 = math.cos(q1 + q2)\n\n    m11 = _C1 + 2.0 * _A * c2\n    m12 = _C2 + _A * c2\n    m22 = _C2\n\n    h1 = -_A * s2 * (2.0 * qd1 * qd2 + qd2 * qd2)\n    h2 = _A * s2 * (qd1 * qd1)\n\n    g1 = _G1_COEFF * c1 + _G2_COEFF * c12\n    g2 = _G2_COEFF * c12\n\n    # End-effector Jacobian J(q)\n    j11 = -L1 * s1 - L2 * s12\n    j12 = -L2 * s12\n    j21 = L1 * c1 + L2 * c12\n    j22 = L2 * c12\n\n    ki_ee = 250.0\n    fx = ki_ee * _int_ee[0]\n    fz = ki_ee * _int_ee[1]\n    tau_i1 = j11 * fx + j21 * fz\n    tau_i2 = j12 * fx + j22 * fz\n\n    tau_ff1 = h1 + B_DAMP * qd1 + g1 + tau_i1\n    tau_ff2 = h2 + B_DAMP * qd2 + g2 + tau_i2\n\n    tau_acc1 = m11 * a_des1 + m12 * a_des2\n    tau_acc2 = m12 * a_des1 + m22 * a_des2\n\n    # Scale acceleration torque uniformly if total torque would saturate\n    alpha = 1.0\n    for tau_ff, tau_acc in ((tau_ff1, tau_acc1), (tau_ff2, tau_acc2)):\n        if abs(tau_ff + tau_acc) > TAU_MAX and abs(tau_acc) > 1e-9:\n            avail = (TAU_MAX - tau_ff) if tau_acc > 0.0 else (TAU_MAX + tau_ff)\n            avail = max(0.0, avail)\n            alpha = min(alpha, avail / abs(tau_acc))\n\n    tau1 = max(-TAU_MAX, min(TAU_MAX, tau_ff1 + alpha * tau_acc1))\n    tau2 = max(-TAU_MAX, min(TAU_MAX, tau_ff2 + alpha * tau_acc2))\n    return [tau1, tau2]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -13,10 +13,12 @@\n B_DAMP = 0.5\n \n TAU_MAX = 15.0\n-Q2_SAFE_LIMIT = 2.58\n-COS_Q2_MIN = math.cos(Q2_SAFE_LIMIT)\n-\n-# Precomputed inertia constants\n+Q2_SAFE_MAX = 2.58\n+Q2_SAFE_MIN = 0.04\n+COS_Q2_MIN = math.cos(Q2_SAFE_MAX)\n+COS_Q2_MAX = math.cos(Q2_SAFE_MIN)\n+\n+# Precomputed inertia and gravity constants\n _A = M2 * L1 * LC2\n _C1 = I1 + M1 * LC1 * LC1 + I2 + M2 * (L1 * L1 + LC2 * LC2)\n _C2 = I2 + M2 * LC2 * LC2\n@@ -24,16 +26,18 @@\n _G2_COEFF = M2 * LC2 * G\n \n # Module-level episode state\n-_q_des = None\n+_plan = None\n _last_target = None\n+_q1_ref_prev = None\n _int_ee = [0.0, 0.0]\n _prev_t = None\n \n \n def reset(seed: int) -> None:\n-    global _q_des, _last_target, _int_ee, _prev_t\n-    _q_des = None\n+    global _plan, _last_target, _q1_ref_prev, _int_ee, _prev_t\n+    _plan = None\n     _last_target = None\n+    _q1_ref_prev = None\n     _int_ee = [0.0, 0.0]\n     _prev_t = None\n \n@@ -42,36 +46,214 @@\n     return (angle + math.pi) % (2.0 * math.pi) - math.pi\n \n \n-def _solve_ik(xt: float, zt: float, q1_curr: float, q2_curr: float) -> tuple[float, float]:\n-    r2 = xt * xt + zt * zt\n+def _fk(q1: float, q2: float) -> tuple[float, float]:\n+    return (\n+        L1 * math.cos(q1) + L2 * math.cos(q1 + q2),\n+        L1 * math.sin(q1) + L2 * math.sin(q1 + q2),\n+    )\n+\n+\n+def _ik_branch(x: float, z: float, branch: float, q1_near: float) -> tuple[float, float]:\n+    r2 = x * x + z * z\n     c2 = (r2 - L1 * L1 - L2 * L2) / (2.0 * L1 * L2)\n-    c2 = max(COS_Q2_MIN, min(1.0, c2))\n-    q2_mag = math.acos(c2)\n-    theta = math.atan2(zt, xt)\n-\n-    best_q1 = q1_curr\n-    best_q2 = q2_curr\n-    best_cost = float(\"inf\")\n-\n-    for sgn in (1.0, -1.0):\n-        q2 = sgn * q2_mag\n-        k1 = L1 + L2 * math.cos(q2)\n-        k2 = L2 * math.sin(q2)\n-        q1_raw = theta - math.atan2(k2, k1)\n-        q1 = q1_curr + _wrap_pi(q1_raw - q1_curr)\n-        dq1 = q1 - q1_curr\n-        dq2 = q2 - q2_curr\n-        cost = 2.0 * dq1 * dq1 + dq2 * dq2\n-        if cost < best_cost:\n-            best_cost = cost\n-            best_q1 = q1\n-            best_q2 = q2\n-\n-    return best_q1, best_q2\n+    c2 = max(COS_Q2_MIN, min(COS_Q2_MAX, c2))\n+    q2 = branch * math.acos(c2)\n+    theta = math.atan2(z, x)\n+    q1_raw = theta - math.atan2(L2 * math.sin(q2), L1 + L2 * math.cos(q2))\n+    q1 = q1_near + _wrap_pi(q1_raw - q1_near)\n+    return q1, q2\n+\n+\n+def _eval_bezier(\n+    p0: tuple[float, float],\n+    pm: tuple[float, float],\n+    pt: tuple[float, float],\n+    s: float,\n+) -> tuple[float, float, float, float, float, float]:\n+    u = 1.0 - s\n+    x = u * u * p0[0] + 2.0 * u * s * pm[0] + s * s * pt[0]\n+    z = u * u * p0[1] + 2.0 * u * s * pm[1] + s * s * pt[1]\n+    dx = 2.0 * u * (pm[0] - p0[0]) + 2.0 * s * (pt[0] - pm[0])\n+    dz = 2.0 * u * (pm[1] - p0[1]) + 2.0 * s * (pt[1] - pm[1])\n+    ddx = 2.0 * (p0[0] - 2.0 * pm[0] + pt[0])\n+    ddz = 2.0 * (p0[1] - 2.0 * pm[1] + pt[1])\n+    return x, z, dx, dz, ddx, ddz\n+\n+\n+def _inv_diff_kin(\n+    x: float,\n+    z: float,\n+    vx: float,\n+    vz: float,\n+    ax: float,\n+    az: float,\n+    branch: float,\n+    q1_near: float,\n+) -> tuple[float, float, float, float, float, float]:\n+    q1, q2 = _ik_branch(x, z, branch, q1_near)\n+    s1 = math.sin(q1)\n+    c1 = math.cos(q1)\n+    s2 = math.sin(q2)\n+    s12 = math.sin(q1 + q2)\n+    c12 = math.cos(q1 + q2)\n+\n+    j11 = -L1 * s1 - L2 * s12\n+    j12 = -L2 * s12\n+    j21 = L1 * c1 + L2 * c12\n+    j22 = L2 * c12\n+\n+    det = L1 * L2 * s2\n+    if abs(det) < 1e-4:\n+        det = 1e-4 if det >= 0.0 else -1e-4\n+\n+    qd1 = (j22 * vx - j12 * vz) / det\n+    qd2 = (-j21 * vx + j11 * vz) / det\n+    qd12 = qd1 + qd2\n+\n+    ax_corr = ax + L1 * c1 * qd1 * qd1 + L2 * c12 * qd12 * qd12\n+    az_corr = az + L1 * s1 * qd1 * qd1 + L2 * s12 * qd12 * qd12\n+    qdd1 = (j22 * ax_corr - j12 * az_corr) / det\n+    qdd2 = (-j21 * ax_corr + j11 * az_corr) / det\n+    return q1, q2, qd1, qd2, qdd1, qdd2\n+\n+\n+def _inv_dyn(\n+    q1: float, q2: float, qd1: float, qd2: float, qdd1: float, qdd2: float\n+) -> tuple[float, float]:\n+    c1 = math.cos(q1)\n+    s2 = math.sin(q2)\n+    c2 = math.cos(q2)\n+    c12 = math.cos(q1 + q2)\n+\n+    m11 = _C1 + 2.0 * _A * c2\n+    m12 = _C2 + _A * c2\n+    m22 = _C2\n+    h1 = -_A * s2 * (2.0 * qd1 * qd2 + qd2 * qd2)\n+    h2 = _A * s2 * (qd1 * qd1)\n+    g1 = _G1_COEFF * c1 + _G2_COEFF * c12\n+    g2 = _G2_COEFF * c12\n+\n+    tau1 = m11 * qdd1 + m12 * qdd2 + h1 + B_DAMP * qd1 + g1\n+    tau2 = m12 * qdd1 + m22 * qdd2 + h2 + B_DAMP * qd2 + g2\n+    return tau1, tau2\n+\n+\n+def _min_jerk_eval(\n+    p0: tuple[float, float],\n+    pm: tuple[float, float],\n+    pt: tuple[float, float],\n+    t_rel: float,\n+    duration: float,\n+) -> tuple[float, float, float, float, float, float]:\n+    if duration <= 1e-6 or t_rel >= duration:\n+        return pt[0], pt[1], 0.0, 0.0, 0.0, 0.0\n+    if t_rel <= 0.0:\n+        return p0[0], p0[1], 0.0, 0.0, 0.0, 0.0\n+\n+    tau = t_rel / duration\n+    tau2 = tau * tau\n+    tau3 = tau2 * tau\n+    tau4 = tau3 * tau\n+    s = tau3 * (10.0 - 15.0 * tau + 6.0 * tau2)\n+    sd = (30.0 * tau2 - 60.0 * tau3 + 30.0 * tau4) / duration\n+    sdd = (60.0 * tau - 180.0 * tau2 + 120.0 * tau3) / (duration * duration)\n+\n+    x, z, dx, dz, ddx, ddz = _eval_bezier(p0, pm, pt, s)\n+    vx = dx * sd\n+    vz = dz * sd\n+    ax = dx * sdd + ddx * sd * sd\n+    az = dz * sdd + ddz * sd * sd\n+    return x, z, vx, vz, ax, az\n+\n+\n+def _plan_trajectory(\n+    q1_0: float, q2_0: float, tx: float, tz: float, t0: float\n+) -> dict:\n+    \"\"\"Plan a smooth Cartesian trajectory staying inside the convex hull of\n+    start and target, keeping the initial elbow branch and staying within\n+    torque, velocity, and joint-limit margins.\"\"\"\n+    p0 = _fk(q1_0, q2_0)\n+    pt = (tx, tz)\n+    branch = 1.0 if q2_0 >= 0.0 else -1.0\n+\n+    r0 = math.hypot(p0[0], p0[1])\n+    rt = math.hypot(pt[0], pt[1])\n+    r_max = max(r0, rt)\n+    r_min_safe = min(0.285, min(r0, rt) - 0.002)\n+\n+    mx0 = 0.5 * (p0[0] + pt[0])\n+    mz0 = 0.5 * (p0[1] + pt[1])\n+\n+    def min_radius(pm_cand: tuple[float, float]) -> float:\n+        mr = float(\"inf\")\n+        for k in range(1, 30):\n+            x, z, _, _, _, _ = _eval_bezier(p0, pm_cand, pt, k / 30.0)\n+            mr = min(mr, math.hypot(x, z))\n+        return mr\n+\n+    pm = (mx0, mz0)\n+    if min_radius(pm) < r_min_safe:\n+        # Nudge Bezier control point toward +x while staying inside both the\n+        # [p0, pt] axis-aligned bounding box and the disk r <= max(r0, rt).\n+        x_disk = math.sqrt(max(0.0, r_max * r_max - mz0 * mz0))\n+        x_hi = min(max(p0[0], pt[0]), x_disk)\n+        lo, hi = mx0, max(mx0, x_hi)\n+        for _ in range(16):\n+            mid = 0.5 * (lo + hi)\n+            if min_radius((mid, mz0)) >= r_min_safe:\n+                hi = mid\n+            else:\n+                lo = mid\n+        pm = (hi, mz0)\n+\n+    dist = math.hypot(pt[0] - p0[0], pt[1] - p0[1])\n+    if dist < 1e-4:\n+        duration = 0.25\n+    else:\n+        def feasible(dur: float) -> bool:\n+            q1_prev = q1_0\n+            for k in range(1, 25):\n+                t_rel = dur * (k / 25.0)\n+                x, z, vx, vz, ax, az = _min_jerk_eval(p0, pm, pt, t_rel, dur)\n+                if math.hypot(vx, vz) > 1.6:\n+                    return False\n+                q1, q2, qd1, qd2, qdd1, qdd2 = _inv_diff_kin(\n+                    x, z, vx, vz, ax, az, branch, q1_prev\n+                )\n+                q1_prev = q1\n+                if max(abs(qd1), abs(qd2)) > 4.2:\n+                    return False\n+                t1, t2 = _inv_dyn(q1, q2, qd1, qd2, qdd1, qdd2)\n+                if max(abs(t1), abs(t2)) > 11.0:\n+                    return False\n+            return True\n+\n+        t_lo, t_hi = 0.45, 2.2\n+        if feasible(t_lo):\n+            duration = t_lo\n+        elif not feasible(t_hi):\n+            duration = t_hi\n+        else:\n+            for _ in range(12):\n+                mid = 0.5 * (t_lo + t_hi)\n+                if feasible(mid):\n+                    t_hi = mid\n+                else:\n+                    t_lo = mid\n+            duration = t_hi\n+\n+    return {\n+        \"p0\": p0,\n+        \"pm\": pm,\n+        \"pt\": pt,\n+        \"branch\": branch,\n+        \"t0\": t0,\n+        \"duration\": duration,\n+    }\n \n \n def control(obs: dict, t: float) -> list[float]:\n-    global _q_des, _last_target, _int_ee, _prev_t\n+    global _plan, _last_target, _q1_ref_prev, _int_ee, _prev_t\n \n     q1 = float(obs[\"q\"][0])\n     q2 = float(obs[\"q\"][1])\n@@ -85,35 +267,72 @@\n     tz = float(obs[\"target\"][1])\n \n     # Reset internal state automatically if a new episode begins without reset()\n-    if _prev_t is None or t < _prev_t:\n+    if _prev_t is None or t <= _prev_t:\n         dt = 0.02\n-        _q_des = None\n+        _plan = None\n         _last_target = None\n+        _q1_ref_prev = q1\n         _int_ee = [0.0, 0.0]\n     else:\n         dt = min(max(t - _prev_t, 0.0), 0.1)\n     _prev_t = t\n \n-    if _last_target is None or math.hypot(tx - _last_target[0], tz - _last_target[1]) > 1e-6:\n-        _q_des = _solve_ik(tx, tz, q1, q2)\n+    if (\n+        _plan is None\n+        or _last_target is None\n+        or math.hypot(tx - _last_target[0], tz - _last_target[1]) > 1e-6\n+    ):\n+        _plan = _plan_trajectory(q1, q2, tx, tz, t)\n         _last_target = (tx, tz)\n+        _q1_ref_prev = q1\n         _int_ee = [0.0, 0.0]\n \n-    # Joint errors (wrap continuous shoulder, do not wrap limited elbow)\n-    e1 = _wrap_pi(_q_des[0] - q1)\n-    e2 = _q_des[1] - q2\n-\n-    # Slightly overdamped joint-space PD with smooth velocity limiting\n+    p0 = _plan[\"p0\"]\n+    pm = _plan[\"pm\"]\n+    pt = _plan[\"pt\"]\n+    branch = _plan[\"branch\"]\n+    t_rel = t - _plan[\"t0\"]\n+    duration = _plan[\"duration\"]\n+\n+    # Current-time reference for PD position/velocity tracking\n+    x_now, z_now, vx_now, vz_now, _, _ = _min_jerk_eval(p0, pm, pt, t_rel, duration)\n+    q1_ref, q2_ref, qd1_ref, qd2_ref, _, _ = _inv_diff_kin(\n+        x_now, z_now, vx_now, vz_now, 0.0, 0.0, branch, _q1_ref_prev\n+    )\n+    _q1_ref_prev = q1_ref\n+\n+    # Half-step lookahead acceleration feedforward to compensate ZOH delay at 50 Hz\n+    x_mid, z_mid, vx_mid, vz_mid, ax_mid, az_mid = _min_jerk_eval(\n+        p0, pm, pt, t_rel + 0.5 * dt, duration\n+    )\n+    _, _, _, _, qdd1_ref, qdd2_ref = _inv_diff_kin(\n+        x_mid, z_mid, vx_mid, vz_mid, ax_mid, az_mid, branch, q1_ref\n+    )\n+\n+    # Slightly overdamped joint-space computed-torque PD\n+    e1 = _wrap_pi(q1_ref - q1)\n+    e2 = q2_ref - q2\n+    ed1 = qd1_ref - qd1\n+    ed2 = qd2_ref - qd2\n+\n     wn1, wn2 = 12.0, 14.0\n-    zeta1, zeta2 = 1.15, 1.15\n-    kp1, kd1 = wn1 * wn1, 2.0 * zeta1 * wn1\n-    kp2, kd2 = wn2 * wn2, 2.0 * zeta2 * wn2\n-    vmax1, vmax2 = 5.0, 7.0\n-\n-    v_des1 = vmax1 * math.tanh((kp1 / kd1) * e1 / vmax1)\n-    v_des2 = vmax2 * math.tanh((kp2 / kd2) * e2 / vmax2)\n-    a_des1 = kd1 * (v_des1 - qd1)\n-    a_des2 = kd2 * (v_des2 - qd2)\n+    zeta1, zeta2 = 1.05, 1.05\n+    a_des1 = qdd1_ref + (wn1 * wn1) * e1 + (2.0 * zeta1 * wn1) * ed1\n+    a_des2 = qdd2_ref + (wn2 * wn2) * e2 + (2.0 * zeta2 * wn2) * ed2\n+\n+    # Operational-space integral term after arrival for zero steady-state error\n+    ex = tx - ee_x\n+    ez = tz - ee_z\n+    dist = math.hypot(ex, ez)\n+    speed = math.hypot(ee_vx, ee_vz)\n+    if t_rel >= duration and dist < 0.15 and speed < 0.30:\n+        _int_ee[0] += ex * dt\n+        _int_ee[1] += ez * dt\n+        nrm = math.hypot(_int_ee[0], _int_ee[1])\n+        if nrm > 0.15:\n+            scale = 0.15 / nrm\n+            _int_ee[0] *= scale\n+            _int_ee[1] *= scale\n \n     # Manipulator dynamics: M(q) * qdd + h(q, qd) + B * qd + G(q) = tau\n     s1 = math.sin(q1)\n@@ -133,23 +352,6 @@\n     g1 = _G1_COEFF * c1 + _G2_COEFF * c12\n     g2 = _G2_COEFF * c12\n \n-    # Operational-space integral term for zero steady-state error under any mismatch\n-    ex = tx - ee_x\n-    ez = tz - ee_z\n-    dist = math.hypot(ex, ez)\n-    speed = math.hypot(ee_vx, ee_vz)\n-    if dist < 0.08 and speed < 0.30:\n-        _int_ee[0] += ex * dt\n-        _int_ee[1] += ez * dt\n-        nrm = math.hypot(_int_ee[0], _int_ee[1])\n-        if nrm > 0.15:\n-            scale = 0.15 / nrm\n-            _int_ee[0] *= scale\n-            _int_ee[1] *= scale\n-    elif dist > 0.30:\n-        _int_ee[0] *= 0.9\n-        _int_ee[1] *= 0.9\n-\n     # End-effector Jacobian J(q)\n     j11 = -L1 * s1 - L2 * s12\n     j12 = -L2 * s12\n",
+      "input_tokens": 71766,
+      "output_tokens": 44111,
+      "cost_usd": null,
+      "clip": "clips/5d21928c359741b6_a2.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 192,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 192,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.922089,
+          "geom_friction_scale": 1.052046,
+          "joint_damping_scale": 0.98983,
+          "actuator_gain_scale": 1.0956,
+          "sensor_noise_q_std": 0.000771,
+          "sensor_noise_qd_std": 0.00834,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.095395,
+          "geom_friction_scale": 0.841277,
+          "joint_damping_scale": 0.966553,
+          "actuator_gain_scale": 1.07379,
+          "sensor_noise_q_std": 0.000801,
+          "sensor_noise_qd_std": 0.005434,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.04434,
+          "geom_friction_scale": 1.068573,
+          "joint_damping_scale": 1.026366,
+          "actuator_gain_scale": 0.970372,
+          "sensor_noise_q_std": 0.00011,
+          "sensor_noise_qd_std": 0.001505,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.963998,
+          "geom_friction_scale": 1.087435,
+          "joint_damping_scale": 1.023281,
+          "actuator_gain_scale": 1.052017,
+          "sensor_noise_q_std": 0.00056,
+          "sensor_noise_qd_std": 0.001894,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.924349,
+          "geom_friction_scale": 0.998202,
+          "joint_damping_scale": 0.99653,
+          "actuator_gain_scale": 0.992417,
+          "sensor_noise_q_std": 0.000875,
+          "sensor_noise_qd_std": 0.002809,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.90523,
+          "geom_friction_scale": 1.184236,
+          "joint_damping_scale": 1.003205,
+          "actuator_gain_scale": 1.00612,
+          "sensor_noise_q_std": 0.000467,
+          "sensor_noise_qd_std": 0.002266,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.084607,
+          "geom_friction_scale": 1.09574,
+          "joint_damping_scale": 1.089472,
+          "actuator_gain_scale": 0.929597,
+          "sensor_noise_q_std": 0.000231,
+          "sensor_noise_qd_std": 0.000922,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.020051,
+          "geom_friction_scale": 0.952782,
+          "joint_damping_scale": 1.113385,
+          "actuator_gain_scale": 0.932673,
+          "sensor_noise_q_std": 0.00036,
+          "sensor_noise_qd_std": 0.000504,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.072833,
+          "geom_friction_scale": 0.806911,
+          "joint_damping_scale": 1.138776,
+          "actuator_gain_scale": 1.043458,
+          "sensor_noise_q_std": 0.000318,
+          "sensor_noise_qd_std": 0.004634,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.061604,
+          "geom_friction_scale": 1.035007,
+          "joint_damping_scale": 0.978374,
+          "actuator_gain_scale": 0.936656,
+          "sensor_noise_q_std": 0.000325,
+          "sensor_noise_qd_std": 0.003431,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/5d21928c359741b6_a2/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too. Progress: 3/3 seeds pass now, up from 2/3.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.46
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.04
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.34
+        }
+      ],
+      "feedback": "feedback/5d21928c359741b6_a2.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 535.45,
+  "started_at": "2026-12-28T18:22:41+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "5d21928c359741b6",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 0,
+  "max_attempts": 4,
+  "task_version": 3,
+  "task_hash": "d1e29a5efea04fd7142d5b2d1eb02098c599facdf6971cf82cbf7b66112becf2",
+  "score": 1.0,
+  "regrades": [],
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "gemini-4-neon-high",
+    "model_source": "configured",
+    "model_configured": "gemini-4-neon-high",
+    "cli_name": "agy",
+    "cli_version": "1.6.4",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "accounts.google.com",
+        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "generativelanguage.googleapis.com",
+        "oauth2.googleapis.com",
+        "www.googleapis.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "0de4003f600ae9f48afdf36cc395344f99bb9a60e27abadec9588faa72f64773",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "6200cedb3d62d1ff9754373e1ce10bb6d14ab066e379b3cbc0ba0f5364c2c4e4",
+        "report_sha256": "95b217db47f5928839150c22d349f949b99603172d6237a6029003ba74af2ead",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/5d21928c359741b6/attempt_1.json.gz",
+        "replay_sha256": "cae7fb73e2bcec652454bf5d398999dc3abe96a1a405bb167945ea99d2d8651c",
+        "truncation": "full",
+        "bytes": 20049,
+        "prev": "0de4003f600ae9f48afdf36cc395344f99bb9a60e27abadec9588faa72f64773",
+        "hash": "f809214d9e3b8d3d8b574499bad6c4f63961201704e74e15e2e27c1e077cca92"
+      },
+      {
+        "attempt": 2,
+        "controller_sha256": "74f7097f8fda0f50db0c415e35d427f042fe54d7495ec2293a79441fc3b960df",
+        "report_sha256": "3894ad73ff390c30ce0aebf94b2b98775825c91ff32692db3123fba8dde96d4d",
+        "heldout_report_sha256": "fb62801f78f74d0245001430305c78659907a52781680f7863c47fc5c275ad15",
+        "replay_file": "replays/5d21928c359741b6/attempt_2.json.gz",
+        "replay_sha256": "a222611c10bc8f4a19422caa9db4be0a7a24853a0d1d9c74357ad67c94f4daab",
+        "truncation": "full",
+        "bytes": 28414,
+        "prev": "f809214d9e3b8d3d8b574499bad6c4f63961201704e74e15e2e27c1e077cca92",
+        "hash": "cb598b899515bb6fe926edd3815a7f8a6eea2500392b6f0f51191f6d13a4a555"
+      }
+    ],
+    "head": "cb598b899515bb6fe926edd3815a7f8a6eea2500392b6f0f51191f6d13a4a555",
+    "result_sha256": "3f30b3abf30f7206afd07bd733ec28e33539fb1908158c108d3bc7a4465882b8"
+  }
+}

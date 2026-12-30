@@ -1,0 +1,437 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "so101_reach",
+  "solved": true,
+  "attempts_used": 2,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "heldout_failed"
+      ],
+      "agent_seconds": 23.35,
+      "eval_seconds": 103.11,
+      "message": "This controller passed the visible seeds but failed 1 of 10 held-out seeds.",
+      "controller_code": "\"\"\"Damped-least-squares reaching with a smooth, rate-limited joint setpoint.\"\"\"\nimport numpy as np\n\nLO = np.array([-1.91986, -1.74533, -1.69, -1.658063, -2.743847])\nHI = np.array([1.91986, 1.74533, 1.69, 1.658063, 2.841206])\n\nDT = 0.02\nMAX_STEP = 0.014      # rad per control step (0.7 rad/s)\nGAIN = 0.08           # fraction of the IK correction applied per step\nDAMPING = 0.02        # DLS damping (m/rad)\nMAX_LEAD = 0.1        # how far the setpoint may run ahead of the arm (rad)\n\n_state = {}\n\n\ndef reset(seed: int) -> None:\n    _state.clear()\n\n\ndef _solve(J, err, cmd):\n    \"\"\"DLS step; joints that would push past a limit are removed and re-solved.\"\"\"\n    active = np.ones(5, dtype=bool)\n    while True:\n        Ja = J * active\n        dq = Ja.T @ np.linalg.solve(Ja @ Ja.T + DAMPING ** 2 * np.eye(3), err)\n        blocked = active & (((cmd >= HI - 1e-3) & (dq > 0)) | ((cmd <= LO + 1e-3) & (dq < 0)))\n        if not blocked.any():\n            return dq\n        active &= ~blocked\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q = np.array(obs[\"q_rad\"][:5], dtype=float)\n    err = np.array(obs[\"target\"], dtype=float) - np.array(obs[\"ee\"], dtype=float)\n    J = np.array(obs[\"ee_jac\"], dtype=float).reshape(3, 5)\n    dist = float(np.linalg.norm(err))\n\n    if \"cmd\" not in _state:\n        _state.update(cmd=q.copy(), grip=float(obs[\"q\"][5]),\n                      best=dist, best_t=t, escape_until=-1.0, escapes=0)\n    s = _state\n    cmd = s[\"cmd\"]\n\n    # Stall detection: if stuck away from the target, re-posture and retry.\n    if dist < s[\"best\"] - 0.005:\n        s[\"best\"], s[\"best_t\"] = dist, t\n    if dist > 0.018 and t - s[\"best_t\"] > 0.8 and t >= s[\"escape_until\"]:\n        postures = [\n            [0.0, 0.0, 0.0, 0.0, 0.0],\n            [0.0, -0.5, 0.5, 0.6, 0.0],\n            [0.0, 0.4, -0.4, -0.5, 0.0],\n        ]\n        posture = np.array(postures[s[\"escapes\"] % len(postures)])\n        # Face the target with the base joint, keeping the current pan.\n        posture[0] = q[0]\n        s[\"posture\"] = posture\n        s[\"escapes\"] += 1\n        s[\"escape_until\"] = t + 0.7\n        s[\"best\"], s[\"best_t\"] = np.inf, t + 0.7\n\n    if t < s[\"escape_until\"]:\n        step = s[\"posture\"] - cmd\n    else:\n        step = GAIN * _solve(J, err, cmd)\n\n    # Scale the whole vector so the direction of motion is preserved.\n    biggest = float(np.max(np.abs(step)))\n    if biggest > MAX_STEP:\n        step = step * (MAX_STEP / biggest)\n\n    cmd = np.clip(cmd + step, q - MAX_LEAD, q + MAX_LEAD)\n    cmd = np.clip(cmd, LO, HI)\n    s[\"cmd\"] = cmd\n\n    norm = 200.0 * (cmd - LO) / (HI - LO) - 100.0\n    return [float(v) for v in norm] + [s[\"grip\"]]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,76 @@\n+\"\"\"Damped-least-squares reaching with a smooth, rate-limited joint setpoint.\"\"\"\n+import numpy as np\n+\n+LO = np.array([-1.91986, -1.74533, -1.69, -1.658063, -2.743847])\n+HI = np.array([1.91986, 1.74533, 1.69, 1.658063, 2.841206])\n+\n+DT = 0.02\n+MAX_STEP = 0.014      # rad per control step (0.7 rad/s)\n+GAIN = 0.08           # fraction of the IK correction applied per step\n+DAMPING = 0.02        # DLS damping (m/rad)\n+MAX_LEAD = 0.1        # how far the setpoint may run ahead of the arm (rad)\n+\n+_state = {}\n+\n+\n+def reset(seed: int) -> None:\n+    _state.clear()\n+\n+\n+def _solve(J, err, cmd):\n+    \"\"\"DLS step; joints that would push past a limit are removed and re-solved.\"\"\"\n+    active = np.ones(5, dtype=bool)\n+    while True:\n+        Ja = J * active\n+        dq = Ja.T @ np.linalg.solve(Ja @ Ja.T + DAMPING ** 2 * np.eye(3), err)\n+        blocked = active & (((cmd >= HI - 1e-3) & (dq > 0)) | ((cmd <= LO + 1e-3) & (dq < 0)))\n+        if not blocked.any():\n+            return dq\n+        active &= ~blocked\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 6\n+    q = np.array(obs[\"q_rad\"][:5], dtype=float)\n+    err = np.array(obs[\"target\"], dtype=float) - np.array(obs[\"ee\"], dtype=float)\n+    J = np.array(obs[\"ee_jac\"], dtype=float).reshape(3, 5)\n+    dist = float(np.linalg.norm(err))\n+\n+    if \"cmd\" not in _state:\n+        _state.update(cmd=q.copy(), grip=float(obs[\"q\"][5]),\n+                      best=dist, best_t=t, escape_until=-1.0, escapes=0)\n+    s = _state\n+    cmd = s[\"cmd\"]\n+\n+    # Stall detection: if stuck away from the target, re-posture and retry.\n+    if dist < s[\"best\"] - 0.005:\n+        s[\"best\"], s[\"best_t\"] = dist, t\n+    if dist > 0.018 and t - s[\"best_t\"] > 0.8 and t >= s[\"escape_until\"]:\n+        postures = [\n+            [0.0, 0.0, 0.0, 0.0, 0.0],\n+            [0.0, -0.5, 0.5, 0.6, 0.0],\n+            [0.0, 0.4, -0.4, -0.5, 0.0],\n+        ]\n+        posture = np.array(postures[s[\"escapes\"] % len(postures)])\n+        # Face the target with the base joint, keeping the current pan.\n+        posture[0] = q[0]\n+        s[\"posture\"] = posture\n+        s[\"escapes\"] += 1\n+        s[\"escape_until\"] = t + 0.7\n+        s[\"best\"], s[\"best_t\"] = np.inf, t + 0.7\n+\n+    if t < s[\"escape_until\"]:\n+        step = s[\"posture\"] - cmd\n+    else:\n+        step = GAIN * _solve(J, err, cmd)\n+\n+    # Scale the whole vector so the direction of motion is preserved.\n+    biggest = float(np.max(np.abs(step)))\n+    if biggest > MAX_STEP:\n+        step = step * (MAX_STEP / biggest)\n+\n+    cmd = np.clip(cmd + step, q - MAX_LEAD, q + MAX_LEAD)\n+    cmd = np.clip(cmd, LO, HI)\n+    s[\"cmd\"] = cmd\n+\n+    norm = 200.0 * (cmd - LO) / (HI - LO) - 100.0\n+    return [float(v) for v in norm] + [s[\"grip\"]]\n",
+      "input_tokens": 71724,
+      "output_tokens": 2852,
+      "cost_usd": 0.0861035,
+      "clip": "clips/d705d19512d04990_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": false,
+      "heldout_pass_rate": 0.9,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 397,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 397,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.913956,
+          "geom_friction_scale": 1.070552,
+          "joint_damping_scale": 1.020266,
+          "actuator_gain_scale": 0.925334,
+          "sensor_noise_q_std": 0.000253,
+          "sensor_noise_qd_std": 0.003052,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.90983,
+          "geom_friction_scale": 0.810576,
+          "joint_damping_scale": 0.857709,
+          "actuator_gain_scale": 0.964075,
+          "sensor_noise_q_std": 5.3e-05,
+          "sensor_noise_qd_std": 0.00237,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.971565,
+          "geom_friction_scale": 0.904865,
+          "joint_damping_scale": 1.045448,
+          "actuator_gain_scale": 1.048729,
+          "sensor_noise_q_std": 0.000244,
+          "sensor_noise_qd_std": 0.009934,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.901869,
+          "geom_friction_scale": 0.961297,
+          "joint_damping_scale": 1.176411,
+          "actuator_gain_scale": 0.906904,
+          "sensor_noise_q_std": 4.1e-05,
+          "sensor_noise_qd_std": 0.00851,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.939652,
+          "geom_friction_scale": 1.139033,
+          "joint_damping_scale": 0.892722,
+          "actuator_gain_scale": 0.941678,
+          "sensor_noise_q_std": 0.000236,
+          "sensor_noise_qd_std": 0.003636,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.070799,
+          "geom_friction_scale": 1.106082,
+          "joint_damping_scale": 1.009722,
+          "actuator_gain_scale": 0.913707,
+          "sensor_noise_q_std": 9.1e-05,
+          "sensor_noise_qd_std": 0.007222,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.083088,
+          "geom_friction_scale": 1.174554,
+          "joint_damping_scale": 0.927364,
+          "actuator_gain_scale": 1.0375,
+          "sensor_noise_q_std": 9.1e-05,
+          "sensor_noise_qd_std": 0.003296,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.083862,
+          "geom_friction_scale": 0.882891,
+          "joint_damping_scale": 1.154581,
+          "actuator_gain_scale": 0.934171,
+          "sensor_noise_q_std": 0.000214,
+          "sensor_noise_qd_std": 0.008521,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.020615,
+          "geom_friction_scale": 1.151154,
+          "joint_damping_scale": 0.87005,
+          "actuator_gain_scale": 0.907975,
+          "sensor_noise_q_std": 0.000261,
+          "sensor_noise_qd_std": 0.001867,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.945074,
+          "geom_friction_scale": 0.807005,
+          "joint_damping_scale": 1.071902,
+          "actuator_gain_scale": 1.069657,
+          "sensor_noise_q_std": 0.000189,
+          "sensor_noise_qd_std": 0.002283,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/d705d19512d04990_a1/report.json",
+      "score": 0.9819905007228328,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 visible seeds passed, but 1 of 10 hidden seeds failed, so the controller does not generalise yet.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 4.02
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 2.26
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 1.66
+        }
+      ],
+      "feedback": "feedback/d705d19512d04990_a1.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 38.35,
+      "eval_seconds": 10.61,
+      "message": "all seeds passed",
+      "controller_code": "\"\"\"Damped-least-squares reaching with a smooth, rate-limited joint setpoint.\"\"\"\nimport math\n\nimport numpy as np\n\nLO = np.array([-1.91986, -1.74533, -1.69, -1.658063, -2.743847])\nHI = np.array([1.91986, 1.74533, 1.69, 1.658063, 2.841206])\n\nDT = 0.02\nMAX_STEP = 0.024      # rad per control step (1.2 rad/s)\nGAIN = 0.11           # fraction of the IK correction applied per step\nDAMPING = 0.02        # DLS damping (m/rad)\nMAX_LEAD = 0.12       # how far the setpoint may run ahead of the arm (rad)\nPAN_X = 0.039         # approximate x position of the shoulder_pan axis (m)\n\n_state = {}\n\n\ndef reset(seed: int) -> None:\n    _state.clear()\n\n\ndef _solve(J, err, cmd):\n    \"\"\"DLS step; joints that would push past a limit are removed and re-solved.\"\"\"\n    active = np.ones(5, dtype=bool)\n    while True:\n        Ja = J * active\n        dq = Ja.T @ np.linalg.solve(Ja @ Ja.T + DAMPING ** 2 * np.eye(3), err)\n        blocked = active & (((cmd >= HI - 1e-3) & (dq > 0)) | ((cmd <= LO + 1e-3) & (dq < 0)))\n        if not blocked.any():\n            return dq\n        active &= ~blocked\n\n\ndef _pan_guess(target):\n    \"\"\"Pan angle that faces the target, or None if it is too close to the axis.\n\n    Positive pan turns toward -y. Targets come from poses with |pan| < 0.87 rad,\n    so an angle beyond 90 degrees means the arm reaches back over its base.\n    \"\"\"\n    x, y = float(target[0]) - PAN_X, float(target[1])\n    if math.hypot(x, y) < 0.06:\n        return None\n    pan = -math.atan2(y, x)\n    if abs(pan) > math.pi / 2:\n        pan -= math.copysign(math.pi, pan)\n    return pan\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q = np.array(obs[\"q_rad\"][:5], dtype=float)\n    err = np.array(obs[\"target\"], dtype=float) - np.array(obs[\"ee\"], dtype=float)\n    J = np.array(obs[\"ee_jac\"], dtype=float).reshape(3, 5)\n    dist = float(np.linalg.norm(err))\n    pan = _pan_guess(obs[\"target\"])\n\n    if \"cmd\" not in _state:\n        _state.update(cmd=q.copy(), grip=float(obs[\"q\"][5]),\n                      best=dist, best_t=t, escape_until=-1.0, escapes=0)\n    s = _state\n    cmd = s[\"cmd\"]\n\n    # Stall detection: if stuck away from the target, re-posture and retry.\n    if dist < s[\"best\"] - 0.005:\n        s[\"best\"], s[\"best_t\"] = dist, t\n    if dist > 0.018 and t - s[\"best_t\"] > 0.6 and t >= s[\"escape_until\"]:\n        # Distinct elbow/wrist configurations to restart the descent from.\n        postures = [\n            [0.0, -0.4, 0.4, 0.5, 0.0],\n            [0.0, 0.3, -0.5, 0.0, 0.0],\n            [0.0, -0.9, 0.9, -0.3, 0.0],\n            [0.0, 0.5, 0.3, 0.8, 0.0],\n            [0.0, 0.0, 0.0, -0.8, 0.0],\n        ]\n        posture = np.array(postures[s[\"escapes\"] % len(postures)])\n        posture[0] = q[0] if pan is None else pan\n        s[\"posture\"] = posture\n        s[\"escapes\"] += 1\n        s[\"escape_until\"] = t + 0.6\n        s[\"best\"], s[\"best_t\"] = np.inf, t + 0.6\n\n    if t < s[\"escape_until\"]:\n        step = s[\"posture\"] - cmd\n    elif pan is not None and dist > 0.08 and abs(pan - cmd[0]) > 0.3:\n        # Far from facing the target: turn the base, let the other joints reach.\n        J_rest = J.copy()\n        J_rest[:, 0] = 0.0\n        step = GAIN * _solve(J_rest, err, cmd)\n        step[0] = np.clip(pan - cmd[0], -MAX_STEP, MAX_STEP)\n    else:\n        step = GAIN * _solve(J, err, cmd)\n\n    # Scale the whole vector so the direction of motion is preserved.\n    biggest = float(np.max(np.abs(step)))\n    if biggest > MAX_STEP:\n        step = step * (MAX_STEP / biggest)\n\n    cmd = np.clip(cmd + step, q - MAX_LEAD, q + MAX_LEAD)\n    cmd = np.clip(cmd, LO, HI)\n    s[\"cmd\"] = cmd\n\n    norm = 200.0 * (cmd - LO) / (HI - LO) - 100.0\n    return [float(v) for v in norm] + [s[\"grip\"]]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,14 +1,17 @@\n \"\"\"Damped-least-squares reaching with a smooth, rate-limited joint setpoint.\"\"\"\n+import math\n+\n import numpy as np\n \n LO = np.array([-1.91986, -1.74533, -1.69, -1.658063, -2.743847])\n HI = np.array([1.91986, 1.74533, 1.69, 1.658063, 2.841206])\n \n DT = 0.02\n-MAX_STEP = 0.014      # rad per control step (0.7 rad/s)\n-GAIN = 0.08           # fraction of the IK correction applied per step\n+MAX_STEP = 0.024      # rad per control step (1.2 rad/s)\n+GAIN = 0.11           # fraction of the IK correction applied per step\n DAMPING = 0.02        # DLS damping (m/rad)\n-MAX_LEAD = 0.1        # how far the setpoint may run ahead of the arm (rad)\n+MAX_LEAD = 0.12       # how far the setpoint may run ahead of the arm (rad)\n+PAN_X = 0.039         # approximate x position of the shoulder_pan axis (m)\n \n _state = {}\n \n@@ -29,11 +32,27 @@\n         active &= ~blocked\n \n \n+def _pan_guess(target):\n+    \"\"\"Pan angle that faces the target, or None if it is too close to the axis.\n+\n+    Positive pan turns toward -y. Targets come from poses with |pan| < 0.87 rad,\n+    so an angle beyond 90 degrees means the arm reaches back over its base.\n+    \"\"\"\n+    x, y = float(target[0]) - PAN_X, float(target[1])\n+    if math.hypot(x, y) < 0.06:\n+        return None\n+    pan = -math.atan2(y, x)\n+    if abs(pan) > math.pi / 2:\n+        pan -= math.copysign(math.pi, pan)\n+    return pan\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n     q = np.array(obs[\"q_rad\"][:5], dtype=float)\n     err = np.array(obs[\"target\"], dtype=float) - np.array(obs[\"ee\"], dtype=float)\n     J = np.array(obs[\"ee_jac\"], dtype=float).reshape(3, 5)\n     dist = float(np.linalg.norm(err))\n+    pan = _pan_guess(obs[\"target\"])\n \n     if \"cmd\" not in _state:\n         _state.update(cmd=q.copy(), grip=float(obs[\"q\"][5]),\n@@ -44,22 +63,30 @@\n     # Stall detection: if stuck away from the target, re-posture and retry.\n     if dist < s[\"best\"] - 0.005:\n         s[\"best\"], s[\"best_t\"] = dist, t\n-    if dist > 0.018 and t - s[\"best_t\"] > 0.8 and t >= s[\"escape_until\"]:\n+    if dist > 0.018 and t - s[\"best_t\"] > 0.6 and t >= s[\"escape_until\"]:\n+        # Distinct elbow/wrist configurations to restart the descent from.\n         postures = [\n-            [0.0, 0.0, 0.0, 0.0, 0.0],\n-            [0.0, -0.5, 0.5, 0.6, 0.0],\n-            [0.0, 0.4, -0.4, -0.5, 0.0],\n+            [0.0, -0.4, 0.4, 0.5, 0.0],\n+            [0.0, 0.3, -0.5, 0.0, 0.0],\n+            [0.0, -0.9, 0.9, -0.3, 0.0],\n+            [0.0, 0.5, 0.3, 0.8, 0.0],\n+            [0.0, 0.0, 0.0, -0.8, 0.0],\n         ]\n         posture = np.array(postures[s[\"escapes\"] % len(postures)])\n-        # Face the target with the base joint, keeping the current pan.\n-        posture[0] = q[0]\n+        posture[0] = q[0] if pan is None else pan\n         s[\"posture\"] = posture\n         s[\"escapes\"] += 1\n-        s[\"escape_until\"] = t + 0.7\n-        s[\"best\"], s[\"best_t\"] = np.inf, t + 0.7\n+        s[\"escape_until\"] = t + 0.6\n+        s[\"best\"], s[\"best_t\"] = np.inf, t + 0.6\n \n     if t < s[\"escape_until\"]:\n         step = s[\"posture\"] - cmd\n+    elif pan is not None and dist > 0.08 and abs(pan - cmd[0]) > 0.3:\n+        # Far from facing the target: turn the base, let the other joints reach.\n+        J_rest = J.copy()\n+        J_rest[:, 0] = 0.0\n+        step = GAIN * _solve(J_rest, err, cmd)\n+        step[0] = np.clip(pan - cmd[0], -MAX_STEP, MAX_STEP)\n     else:\n         step = GAIN * _solve(J, err, cmd)\n \n",
+      "input_tokens": 149022,
+      "output_tokens": 5648,
+      "cost_usd": 0.15499380000000001,
+      "clip": "clips/d705d19512d04990_a2.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 385,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 385,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.913956,
+          "geom_friction_scale": 1.070552,
+          "joint_damping_scale": 1.020266,
+          "actuator_gain_scale": 0.925334,
+          "sensor_noise_q_std": 0.000253,
+          "sensor_noise_qd_std": 0.003052,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.90983,
+          "geom_friction_scale": 0.810576,
+          "joint_damping_scale": 0.857709,
+          "actuator_gain_scale": 0.964075,
+          "sensor_noise_q_std": 5.3e-05,
+          "sensor_noise_qd_std": 0.00237,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.971565,
+          "geom_friction_scale": 0.904865,
+          "joint_damping_scale": 1.045448,
+          "actuator_gain_scale": 1.048729,
+          "sensor_noise_q_std": 0.000244,
+          "sensor_noise_qd_std": 0.009934,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.901869,
+          "geom_friction_scale": 0.961297,
+          "joint_damping_scale": 1.176411,
+          "actuator_gain_scale": 0.906904,
+          "sensor_noise_q_std": 4.1e-05,
+          "sensor_noise_qd_std": 0.00851,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.939652,
+          "geom_friction_scale": 1.139033,
+          "joint_damping_scale": 0.892722,
+          "actuator_gain_scale": 0.941678,
+          "sensor_noise_q_std": 0.000236,
+          "sensor_noise_qd_std": 0.003636,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.070799,
+          "geom_friction_scale": 1.106082,
+          "joint_damping_scale": 1.009722,
+          "actuator_gain_scale": 0.913707,
+          "sensor_noise_q_std": 9.1e-05,
+          "sensor_noise_qd_std": 0.007222,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.083088,
+          "geom_friction_scale": 1.174554,
+          "joint_damping_scale": 0.927364,
+          "actuator_gain_scale": 1.0375,
+          "sensor_noise_q_std": 9.1e-05,
+          "sensor_noise_qd_std": 0.003296,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.083862,
+          "geom_friction_scale": 0.882891,
+          "joint_damping_scale": 1.154581,
+          "actuator_gain_scale": 0.934171,
+          "sensor_noise_q_std": 0.000214,
+          "sensor_noise_qd_std": 0.008521,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.020615,
+          "geom_friction_scale": 1.151154,
+          "joint_damping_scale": 0.87005,
+          "actuator_gain_scale": 0.907975,
+          "sensor_noise_q_std": 0.000261,
+          "sensor_noise_qd_std": 0.001867,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.945074,
+          "geom_friction_scale": 0.807005,
+          "joint_damping_scale": 1.071902,
+          "actuator_gain_scale": 1.069657,
+          "sensor_noise_q_std": 0.000189,
+          "sensor_noise_qd_std": 0.002283,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/d705d19512d04990_a2/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too. Still 3/3 seeds passing, same as before.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 2.56
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 2.58
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 2.56
+        }
+      ],
+      "feedback": "feedback/d705d19512d04990_a2.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 784.05,
+  "started_at": "2026-12-28T11:37:51+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "d705d19512d04990",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [
+    {
+      "attempt": 1,
+      "reason": "agent_failed",
+      "message": "agent call failed: (call timed out)",
+      "agent_seconds": 600.01,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "scrub_dropped": null
+    }
+  ],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 3,
+  "max_attempts": 4,
+  "task_version": 4,
+  "task_hash": "ccf638acee3cb6b054bbd1b39c6ea6ef3bd37314f5a3b5b954377404ff0fd4f8",
+  "score": 1.0,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "0df90a2ed1a53c87227ea8a10b258eb034a80c876532f920eec715a4cf3f8523",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "5725e45d9c324412dec24ac6c0f684b00c94c00c3e9bf057419e68fc5aeea85a",
+        "report_sha256": "c26285c2067c83c8dc6dae5fed2a57377546b17827d4783ee328f0e0c71d759c",
+        "heldout_report_sha256": "be123f5e5faf2ac18eb3ab80030920fdf1c273e7f881afc7c995ab9ee9cfc3c4",
+        "replay_file": "replays/d705d19512d04990/attempt_1.json.gz",
+        "replay_sha256": "281828217945b0becbabfaa2c257792bae395f7cab2a66be08835e01c6314efb",
+        "truncation": "full",
+        "bytes": 176816,
+        "prev": "0df90a2ed1a53c87227ea8a10b258eb034a80c876532f920eec715a4cf3f8523",
+        "hash": "1e6c133cfa1ffc04ccc747235426d8be0db0887b8b70e806368e4dde0f2a1067"
+      },
+      {
+        "attempt": 2,
+        "controller_sha256": "78a8c981741199e4a057eba86bbe5cd5a316d731c38015aa18ef5a7b3231ff40",
+        "report_sha256": "0ec0d77c175d8f0a73f3c374660d2f0271c074d4f9750865e5decd2d5e056253",
+        "heldout_report_sha256": "0c622424f8a75c946de41812e619dd61df48bb38d0a7ab1d34e92d41ea135188",
+        "replay_file": "replays/d705d19512d04990/attempt_2.json.gz",
+        "replay_sha256": "2466c231e2db6dc4d3a7e8aa3bbf24a5e4250e174d93efe012be1dd4d34c3b8d",
+        "truncation": "full",
+        "bytes": 172423,
+        "prev": "1e6c133cfa1ffc04ccc747235426d8be0db0887b8b70e806368e4dde0f2a1067",
+        "hash": "312ae61126a3558db8f991da29d2e9bfb8bdd2bb4254644ffb1e40e3a7f5292f"
+      }
+    ],
+    "head": "312ae61126a3558db8f991da29d2e9bfb8bdd2bb4254644ffb1e40e3a7f5292f",
+    "result_sha256": "8660b8237d69344f4b3be58d09e211273bf766d8db45bb008f1730dff68ebb9d"
+  }
+}

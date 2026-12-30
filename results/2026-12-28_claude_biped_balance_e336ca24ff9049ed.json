@@ -1,0 +1,407 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "biped_balance",
+  "solved": false,
+  "attempts_used": 4,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "torso_pitch"
+      ],
+      "agent_seconds": 31.64,
+      "eval_seconds": 3.04,
+      "message": "seed 0: torso pitch reached 0.50 rad at t=2.52 s (limit 0.5 rad)",
+      "controller_code": "\"\"\"Balance by ankle torque (centre of pressure control) plus a hip strategy.\n\nAngle convention: right-hand rotation about +y. A segment hanging down at absolute\nangle a points along (-sin a, -cos a); the torso points along (sin p, cos p).\n\"\"\"\nimport math\n\nKP, KV = 200.0, 10.0\nG = 9.81\nM_TORSO, M_THIGH, M_SHIN, M_FOOT = 5.5, 1.3, 1.0, 0.6  # per leg for leg parts\nTORSO_COM = 0.2  # assumed height of torso COM above the hip\nL = 0.3\n\n\ndef _clip(x, lo, hi):\n    return max(lo, min(hi, x))\n\n\ndef _com(obs):\n    \"\"\"COM x, height and x velocity relative to the ankles (averaged over legs).\"\"\"\n    p, pd = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n    q, qd = obs[\"q\"], obs[\"qd\"]\n    xs = zs = vs = 0.0\n    total = M_TORSO + 2 * (M_THIGH + M_SHIN + M_FOOT)\n    for i in (0, 3):\n        a1, w1 = p + q[i], pd + qd[i]                  # thigh\n        a2, w2 = a1 + q[i + 1], w1 + qd[i + 1]         # shin\n        # positions relative to the ankle\n        kx, kz = L * math.sin(a2), L * math.cos(a2)\n        hx, hz = kx + L * math.sin(a1), kz + L * math.cos(a1)\n        kv = L * math.cos(a2) * w2\n        hv = kv + L * math.cos(a1) * w1\n        # half of the torso is attributed to each leg\n        mt = M_TORSO / 2\n        xs += mt * (hx + TORSO_COM * math.sin(p))\n        zs += mt * (hz + TORSO_COM * math.cos(p))\n        vs += mt * (hv + TORSO_COM * math.cos(p) * pd)\n        xs += M_THIGH * (kx + hx) / 2 + M_SHIN * kx / 2\n        zs += M_THIGH * (kz + hz) / 2 + M_SHIN * kz / 2\n        vs += M_THIGH * (kv + hv) / 2 + M_SHIN * kv / 2\n    return xs / total, zs / total + 0.05, vs / total, total\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    x, z, v, mass = _com(obs)\n    w = math.sqrt(G / max(z, 0.3))\n    xi = x + v / w  # capture point\n\n    # Centre of pressure beyond the capture point, limited by the foot length.\n    cop = _clip(2.8 * xi + 0.3 * x, -0.14, 0.14)\n    tau = mass * G * cop / 2  # per ankle\n\n    # Hip strategy: bend the torso toward the fall once the capture point is far out.\n    excess = math.copysign(max(abs(xi) - 0.035, 0.0), xi)\n    pitch_des = _clip(5.0 * excess + 0.8 * xi, -0.4, 0.4)\n\n    p, pd = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n    q, qd = obs[\"q\"], obs[\"qd\"]\n    knee = 0.08\n    out = [0.0] * 6\n    for side, i in enumerate((0, 3)):\n        hip = -knee / 2 - pitch_des + 0.6 * (p - pitch_des) + 0.08 * pd\n        if obs[\"foot_contact\"][side]:\n            ankle = q[i + 2] + (tau + KV * qd[i + 2]) / KP\n        else:\n            # swinging/lifted foot: keep it level so it lands flat\n            ankle = -(p + q[i] + q[i + 1])\n        out[i] = _clip(hip, -1.2, 1.2)\n        out[i + 1] = knee\n        out[i + 2] = _clip(ankle, -0.8, 0.8)\n    return out\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,71 @@\n+\"\"\"Balance by ankle torque (centre of pressure control) plus a hip strategy.\n+\n+Angle convention: right-hand rotation about +y. A segment hanging down at absolute\n+angle a points along (-sin a, -cos a); the torso points along (sin p, cos p).\n+\"\"\"\n+import math\n+\n+KP, KV = 200.0, 10.0\n+G = 9.81\n+M_TORSO, M_THIGH, M_SHIN, M_FOOT = 5.5, 1.3, 1.0, 0.6  # per leg for leg parts\n+TORSO_COM = 0.2  # assumed height of torso COM above the hip\n+L = 0.3\n+\n+\n+def _clip(x, lo, hi):\n+    return max(lo, min(hi, x))\n+\n+\n+def _com(obs):\n+    \"\"\"COM x, height and x velocity relative to the ankles (averaged over legs).\"\"\"\n+    p, pd = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n+    q, qd = obs[\"q\"], obs[\"qd\"]\n+    xs = zs = vs = 0.0\n+    total = M_TORSO + 2 * (M_THIGH + M_SHIN + M_FOOT)\n+    for i in (0, 3):\n+        a1, w1 = p + q[i], pd + qd[i]                  # thigh\n+        a2, w2 = a1 + q[i + 1], w1 + qd[i + 1]         # shin\n+        # positions relative to the ankle\n+        kx, kz = L * math.sin(a2), L * math.cos(a2)\n+        hx, hz = kx + L * math.sin(a1), kz + L * math.cos(a1)\n+        kv = L * math.cos(a2) * w2\n+        hv = kv + L * math.cos(a1) * w1\n+        # half of the torso is attributed to each leg\n+        mt = M_TORSO / 2\n+        xs += mt * (hx + TORSO_COM * math.sin(p))\n+        zs += mt * (hz + TORSO_COM * math.cos(p))\n+        vs += mt * (hv + TORSO_COM * math.cos(p) * pd)\n+        xs += M_THIGH * (kx + hx) / 2 + M_SHIN * kx / 2\n+        zs += M_THIGH * (kz + hz) / 2 + M_SHIN * kz / 2\n+        vs += M_THIGH * (kv + hv) / 2 + M_SHIN * kv / 2\n+    return xs / total, zs / total + 0.05, vs / total, total\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 6\n+    x, z, v, mass = _com(obs)\n+    w = math.sqrt(G / max(z, 0.3))\n+    xi = x + v / w  # capture point\n+\n+    # Centre of pressure beyond the capture point, limited by the foot length.\n+    cop = _clip(2.8 * xi + 0.3 * x, -0.14, 0.14)\n+    tau = mass * G * cop / 2  # per ankle\n+\n+    # Hip strategy: bend the torso toward the fall once the capture point is far out.\n+    excess = math.copysign(max(abs(xi) - 0.035, 0.0), xi)\n+    pitch_des = _clip(5.0 * excess + 0.8 * xi, -0.4, 0.4)\n+\n+    p, pd = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n+    q, qd = obs[\"q\"], obs[\"qd\"]\n+    knee = 0.08\n+    out = [0.0] * 6\n+    for side, i in enumerate((0, 3)):\n+        hip = -knee / 2 - pitch_des + 0.6 * (p - pitch_des) + 0.08 * pd\n+        if obs[\"foot_contact\"][side]:\n+            ankle = q[i + 2] + (tau + KV * qd[i + 2]) / KP\n+        else:\n+            # swinging/lifted foot: keep it level so it lands flat\n+            ankle = -(p + q[i] + q[i + 1])\n+        out[i] = _clip(hip, -1.2, 1.2)\n+        out[i + 1] = knee\n+        out[i + 2] = _clip(ankle, -0.8, 0.8)\n+    return out\n",
+      "input_tokens": 70728,
+      "output_tokens": 4492,
+      "cost_usd": 0.1034218,
+      "clip": "clips/e336ca24ff9049ed_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 372,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.31,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "0 of 3 seeds passed; 3 seeds failed because the torso tilted too far. Failures began around t=2.48 s.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "torso_pitch",
+          "sim_time": 2.52
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "torso_pitch",
+          "sim_time": 2.4
+        },
+        {
+          "seed": 2,
+          "passed": false,
+          "failure_reason": "torso_pitch",
+          "sim_time": 2.52
+        }
+      ],
+      "feedback": "feedback/e336ca24ff9049ed_a1.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "passed": false,
+      "failure_reasons": [
+        "torso_pitch_rate"
+      ],
+      "agent_seconds": 55.02,
+      "eval_seconds": 2.6,
+      "message": "seed 0: torso pitch rate reached 7.33 rad/s at t=2.30 s (limit 6.0 rad/s)",
+      "controller_code": "\"\"\"Balance by ankle torque (centre of pressure control) plus a hip strategy.\n\nAngle convention: right-hand rotation about +y. A segment hanging down at absolute\nangle a points along (-sin a, -cos a); the torso points along (sin p, cos p).\n\"\"\"\nimport math\n\nKP, KV = 200.0, 10.0\nG = 9.81\nM_TORSO, M_THIGH, M_SHIN, M_FOOT = 5.5, 1.3, 1.0, 0.6  # per leg for leg parts\nTORSO_COM = 0.2  # assumed height of torso COM above the hip\nL = 0.3\n\n\ndef _clip(x, lo, hi):\n    return max(lo, min(hi, x))\n\n\ndef _com(obs):\n    \"\"\"COM x, height and x velocity relative to the ankles (averaged over legs).\"\"\"\n    p, pd = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n    q, qd = obs[\"q\"], obs[\"qd\"]\n    xs = zs = vs = 0.0\n    total = M_TORSO + 2 * (M_THIGH + M_SHIN + M_FOOT)\n    for i in (0, 3):\n        a1, w1 = p + q[i], pd + qd[i]                  # thigh\n        a2, w2 = a1 + q[i + 1], w1 + qd[i + 1]         # shin\n        # positions relative to the ankle\n        kx, kz = L * math.sin(a2), L * math.cos(a2)\n        hx, hz = kx + L * math.sin(a1), kz + L * math.cos(a1)\n        kv = L * math.cos(a2) * w2\n        hv = kv + L * math.cos(a1) * w1\n        # half of the torso is attributed to each leg\n        mt = M_TORSO / 2\n        xs += mt * (hx + TORSO_COM * math.sin(p))\n        zs += mt * (hz + TORSO_COM * math.cos(p))\n        vs += mt * (hv + TORSO_COM * math.cos(p) * pd)\n        xs += M_THIGH * (kx + hx) / 2 + M_SHIN * kx / 2\n        zs += M_THIGH * (kz + hz) / 2 + M_SHIN * kz / 2\n        vs += M_THIGH * (kv + hv) / 2 + M_SHIN * kv / 2\n    return xs / total, zs / total + 0.05, vs / total, total\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    x, z, v, mass = _com(obs)\n    w = math.sqrt(G / max(z, 0.3))\n    xi = x + v / w  # capture point\n\n    # Centre of pressure beyond the capture point, limited by the foot length.\n    cop = _clip(2.8 * xi + 0.3 * x, -0.14, 0.14)\n    tau = mass * G * cop / 2  # per ankle\n\n    # Hip strategy: bend the torso toward the fall once the capture point is far out.\n    excess = math.copysign(max(abs(xi) - 0.035, 0.0), xi)\n    pitch_des = _clip(5.0 * excess + 0.8 * xi, -0.38, 0.38)\n\n    p, pd = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n    # Guard: brake with the hips as the torso nears the 0.5 rad limit.\n    over = math.copysign(max(abs(p) - 0.36, 0.0), p)\n    brake = 1.3 * over + (0.05 * pd if over * pd > 0 else 0.0)\n    q, qd = obs[\"q\"], obs[\"qd\"]\n    knee = 0.08\n    out = [0.0] * 6\n    for side, i in enumerate((0, 3)):\n        hip = -knee / 2 - pitch_des + 0.6 * (p - pitch_des) + 0.08 * pd + brake\n        if obs[\"foot_contact\"][side]:\n            ankle = q[i + 2] + (tau + KV * qd[i + 2]) / KP\n        else:\n            # swinging/lifted foot: keep it level so it lands flat\n            ankle = -(p + q[i] + q[i + 1])\n        out[i] = _clip(hip, -1.2, 1.2)\n        out[i + 1] = knee\n        out[i + 2] = _clip(ankle, -0.8, 0.8)\n    return out\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -52,14 +52,17 @@\n \n     # Hip strategy: bend the torso toward the fall once the capture point is far out.\n     excess = math.copysign(max(abs(xi) - 0.035, 0.0), xi)\n-    pitch_des = _clip(5.0 * excess + 0.8 * xi, -0.4, 0.4)\n+    pitch_des = _clip(5.0 * excess + 0.8 * xi, -0.38, 0.38)\n \n     p, pd = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n+    # Guard: brake with the hips as the torso nears the 0.5 rad limit.\n+    over = math.copysign(max(abs(p) - 0.36, 0.0), p)\n+    brake = 1.3 * over + (0.05 * pd if over * pd > 0 else 0.0)\n     q, qd = obs[\"q\"], obs[\"qd\"]\n     knee = 0.08\n     out = [0.0] * 6\n     for side, i in enumerate((0, 3)):\n-        hip = -knee / 2 - pitch_des + 0.6 * (p - pitch_des) + 0.08 * pd\n+        hip = -knee / 2 - pitch_des + 0.6 * (p - pitch_des) + 0.08 * pd + brake\n         if obs[\"foot_contact\"][side]:\n             ankle = q[i + 2] + (tau + KV * qd[i + 2]) / KP\n         else:\n",
+      "input_tokens": 246902,
+      "output_tokens": 6793,
+      "cost_usd": 0.1867108,
+      "clip": "clips/e336ca24ff9049ed_a2.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 344,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.2866666666666666,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "0 of 3 seeds passed; 3 seeds failed because the torso tipped too fast. Failures began around t=2.29 s. Still 0/3 seeds passing, same as before. Partial credit fell from 0.31 to 0.29.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "torso_pitch_rate",
+          "sim_time": 2.3
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "torso_pitch_rate",
+          "sim_time": 2.28
+        },
+        {
+          "seed": 2,
+          "passed": false,
+          "failure_reason": "torso_pitch_rate",
+          "sim_time": 2.3
+        }
+      ],
+      "feedback": "feedback/e336ca24ff9049ed_a2.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 3,
+      "passed": false,
+      "failure_reasons": [
+        "torso_pitch_rate"
+      ],
+      "agent_seconds": 51.84,
+      "eval_seconds": 2.53,
+      "message": "seed 0: torso pitch rate reached 8.08 rad/s at t=2.28 s (limit 6.0 rad/s)",
+      "controller_code": "\"\"\"Balance by ankle torque (centre of pressure control) plus a hip strategy.\n\nAngle convention: right-hand rotation about +y. A segment hanging down at absolute\nangle a points along (-sin a, -cos a); the torso points along (sin p, cos p).\n\"\"\"\nimport math\n\nKP, KV = 200.0, 10.0\nG = 9.81\nM_TORSO, M_THIGH, M_SHIN, M_FOOT = 5.5, 1.3, 1.0, 0.6  # per leg for leg parts\nTORSO_COM = 0.2  # assumed height of torso COM above the hip\nL = 0.3\n\n\ndef _clip(x, lo, hi):\n    return max(lo, min(hi, x))\n\n\ndef _com(obs):\n    \"\"\"COM x, height and x velocity relative to the ankles (averaged over legs).\"\"\"\n    p, pd = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n    q, qd = obs[\"q\"], obs[\"qd\"]\n    xs = zs = vs = 0.0\n    total = M_TORSO + 2 * (M_THIGH + M_SHIN + M_FOOT)\n    for i in (0, 3):\n        a1, w1 = p + q[i], pd + qd[i]                  # thigh\n        a2, w2 = a1 + q[i + 1], w1 + qd[i + 1]         # shin\n        # positions relative to the ankle\n        kx, kz = L * math.sin(a2), L * math.cos(a2)\n        hx, hz = kx + L * math.sin(a1), kz + L * math.cos(a1)\n        kv = L * math.cos(a2) * w2\n        hv = kv + L * math.cos(a1) * w1\n        # half of the torso is attributed to each leg\n        mt = M_TORSO / 2\n        xs += mt * (hx + TORSO_COM * math.sin(p))\n        zs += mt * (hz + TORSO_COM * math.cos(p))\n        vs += mt * (hv + TORSO_COM * math.cos(p) * pd)\n        xs += M_THIGH * (kx + hx) / 2 + M_SHIN * kx / 2\n        zs += M_THIGH * (kz + hz) / 2 + M_SHIN * kz / 2\n        vs += M_THIGH * (kv + hv) / 2 + M_SHIN * kv / 2\n    return xs / total, zs / total + 0.05, vs / total, total\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    x, z, v, mass = _com(obs)\n    w = math.sqrt(G / max(z, 0.3))\n    xi = x + v / w  # capture point\n\n    # Centre of pressure beyond the capture point, limited by the foot length.\n    cop = _clip(2.8 * xi + 0.3 * x, -0.14, 0.14)\n    tau = mass * G * cop / 2  # per ankle\n\n    # Hip strategy: bend the torso toward the fall once the capture point is far out.\n    excess = math.copysign(max(abs(xi) - 0.035, 0.0), xi)\n    pitch_des = _clip(5.0 * excess + 0.8 * xi, -0.4, 0.4)\n\n    p, pd = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n    q, qd = obs[\"q\"], obs[\"qd\"]\n    knee = 0.08\n    out = [0.0] * 6\n    # Brake the torso before it reaches the 0.5 rad limit; inactive near upright.\n    lead = p + 0.06 * pd\n    brake = 0.8 * math.copysign(max(abs(lead) - 0.38, 0.0), lead)\n    for side, i in enumerate((0, 3)):\n        hip = -knee / 2 - pitch_des + 0.6 * (p - pitch_des) + 0.08 * pd + brake\n        if obs[\"foot_contact\"][side]:\n            ankle = q[i + 2] + (tau + KV * qd[i + 2]) / KP\n        else:\n            # swinging/lifted foot: keep it level so it lands flat\n            ankle = -(p + q[i] + q[i + 1])\n        out[i] = _clip(hip, -1.2, 1.2)\n        out[i + 1] = knee\n        out[i + 2] = _clip(ankle, -0.8, 0.8)\n    return out\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -52,15 +52,15 @@\n \n     # Hip strategy: bend the torso toward the fall once the capture point is far out.\n     excess = math.copysign(max(abs(xi) - 0.035, 0.0), xi)\n-    pitch_des = _clip(5.0 * excess + 0.8 * xi, -0.38, 0.38)\n+    pitch_des = _clip(5.0 * excess + 0.8 * xi, -0.4, 0.4)\n \n     p, pd = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n-    # Guard: brake with the hips as the torso nears the 0.5 rad limit.\n-    over = math.copysign(max(abs(p) - 0.36, 0.0), p)\n-    brake = 1.3 * over + (0.05 * pd if over * pd > 0 else 0.0)\n     q, qd = obs[\"q\"], obs[\"qd\"]\n     knee = 0.08\n     out = [0.0] * 6\n+    # Brake the torso before it reaches the 0.5 rad limit; inactive near upright.\n+    lead = p + 0.06 * pd\n+    brake = 0.8 * math.copysign(max(abs(lead) - 0.38, 0.0), lead)\n     for side, i in enumerate((0, 3)):\n         hip = -knee / 2 - pitch_des + 0.6 * (p - pitch_des) + 0.08 * pd + brake\n         if obs[\"foot_contact\"][side]:\n",
+      "input_tokens": 254071,
+      "output_tokens": 7211,
+      "cost_usd": 0.1926022,
+      "clip": "clips/e336ca24ff9049ed_a3.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 340,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.2833333333333333,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "0 of 3 seeds passed; 3 seeds failed because the torso tipped too fast. Failures began around t=2.27 s. Still 0/3 seeds passing, same as before.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "torso_pitch_rate",
+          "sim_time": 2.28
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "torso_pitch_rate",
+          "sim_time": 2.24
+        },
+        {
+          "seed": 2,
+          "passed": false,
+          "failure_reason": "torso_pitch_rate",
+          "sim_time": 2.28
+        }
+      ],
+      "feedback": "feedback/e336ca24ff9049ed_a3.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 4,
+      "passed": false,
+      "failure_reasons": [
+        "torso_pitch_rate"
+      ],
+      "agent_seconds": 58.17,
+      "eval_seconds": 1.7,
+      "message": "seed 0: torso pitch rate reached 6.97 rad/s at t=0.44 s (limit 6.0 rad/s)",
+      "controller_code": "\"\"\"Balance by ankle torque (centre of pressure control) plus a hip strategy.\n\nAngle convention: right-hand rotation about +y. A segment hanging down at absolute\nangle a points along (-sin a, -cos a); the torso points along (sin p, cos p).\n\"\"\"\nimport math\n\nKP, KV = 200.0, 10.0\nG = 9.81\nM_TORSO, M_THIGH, M_SHIN, M_FOOT = 5.5, 1.3, 1.0, 0.6  # per leg for leg parts\nTORSO_COM = 0.2  # assumed height of torso COM above the hip\nL = 0.3\n\n\ndef _clip(x, lo, hi):\n    return max(lo, min(hi, x))\n\n\ndef _com(obs):\n    \"\"\"COM x, height and x velocity relative to the ankles (averaged over legs).\"\"\"\n    p, pd = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n    q, qd = obs[\"q\"], obs[\"qd\"]\n    xs = zs = vs = 0.0\n    total = M_TORSO + 2 * (M_THIGH + M_SHIN + M_FOOT)\n    for i in (0, 3):\n        a1, w1 = p + q[i], pd + qd[i]                  # thigh\n        a2, w2 = a1 + q[i + 1], w1 + qd[i + 1]         # shin\n        # positions relative to the ankle\n        kx, kz = L * math.sin(a2), L * math.cos(a2)\n        hx, hz = kx + L * math.sin(a1), kz + L * math.cos(a1)\n        kv = L * math.cos(a2) * w2\n        hv = kv + L * math.cos(a1) * w1\n        # half of the torso is attributed to each leg\n        mt = M_TORSO / 2\n        xs += mt * (hx + TORSO_COM * math.sin(p))\n        zs += mt * (hz + TORSO_COM * math.cos(p))\n        vs += mt * (hv + TORSO_COM * math.cos(p) * pd)\n        xs += M_THIGH * (kx + hx) / 2 + M_SHIN * kx / 2\n        zs += M_THIGH * (kz + hz) / 2 + M_SHIN * kz / 2\n        vs += M_THIGH * (kv + hv) / 2 + M_SHIN * kv / 2\n    return xs / total, zs / total + 0.05, vs / total, total\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    x, z, v, mass = _com(obs)\n    w = math.sqrt(G / max(z, 0.3))\n    xi = x + v / w  # capture point\n\n    # Centre of pressure beyond the capture point, limited by the foot length.\n    cop = _clip(2.8 * xi + 0.3 * x, -0.14, 0.14)\n    tau = mass * G * cop / 2  # per ankle\n\n    # Hip strategy: bend the torso toward the fall once the capture point is far out.\n    excess = math.copysign(max(abs(xi) - 0.035, 0.0), xi)\n    # Capped well inside the 0.5 rad limit: the torso overshoots the target by ~0.1 rad.\n    pitch_des = _clip(5.0 * excess + 0.8 * xi, -0.3, 0.3)\n\n    p, pd = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n    q, qd = obs[\"q\"], obs[\"qd\"]\n    knee = 0.08\n    out = [0.0] * 6\n    for side, i in enumerate((0, 3)):\n        hip = -knee / 2 - pitch_des + 0.6 * (p - pitch_des) + 0.1 * pd\n        if obs[\"foot_contact\"][side]:\n            ankle = q[i + 2] + (tau + KV * qd[i + 2]) / KP\n        else:\n            # swinging/lifted foot: keep it level so it lands flat\n            ankle = -(p + q[i] + q[i + 1])\n        out[i] = _clip(hip, -1.2, 1.2)\n        out[i + 1] = knee\n        out[i + 2] = _clip(ankle, -0.8, 0.8)\n    return out\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -52,17 +52,15 @@\n \n     # Hip strategy: bend the torso toward the fall once the capture point is far out.\n     excess = math.copysign(max(abs(xi) - 0.035, 0.0), xi)\n-    pitch_des = _clip(5.0 * excess + 0.8 * xi, -0.4, 0.4)\n+    # Capped well inside the 0.5 rad limit: the torso overshoots the target by ~0.1 rad.\n+    pitch_des = _clip(5.0 * excess + 0.8 * xi, -0.3, 0.3)\n \n     p, pd = obs[\"torso_pitch\"], obs[\"torso_pitch_rate\"]\n     q, qd = obs[\"q\"], obs[\"qd\"]\n     knee = 0.08\n     out = [0.0] * 6\n-    # Brake the torso before it reaches the 0.5 rad limit; inactive near upright.\n-    lead = p + 0.06 * pd\n-    brake = 0.8 * math.copysign(max(abs(lead) - 0.38, 0.0), lead)\n     for side, i in enumerate((0, 3)):\n-        hip = -knee / 2 - pitch_des + 0.6 * (p - pitch_des) + 0.08 * pd + brake\n+        hip = -knee / 2 - pitch_des + 0.6 * (p - pitch_des) + 0.1 * pd\n         if obs[\"foot_contact\"][side]:\n             ankle = q[i + 2] + (tau + KV * qd[i + 2]) / KP\n         else:\n",
+      "input_tokens": 191804,
+      "output_tokens": 8584,
+      "cost_usd": 0.2056554,
+      "clip": "clips/e336ca24ff9049ed_a4.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 66,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.055,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "0 of 3 seeds passed; 3 seeds failed because the torso tipped too fast. Failures began around t=0.44 s. Still 0/3 seeds passing, same as before. Partial credit fell from 0.28 to 0.06.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "torso_pitch_rate",
+          "sim_time": 0.44
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "torso_pitch_rate",
+          "sim_time": 0.44
+        },
+        {
+          "seed": 2,
+          "passed": false,
+          "failure_reason": "torso_pitch_rate",
+          "sim_time": 0.44
+        }
+      ],
+      "feedback": "feedback/e336ca24ff9049ed_a4.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 808.71,
+  "started_at": "2026-12-28T10:20:08+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "e336ca24ff9049ed",
+  "heldout_passed": null,
+  "heldout_pass_rate": null,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [
+    {
+      "attempt": 2,
+      "reason": "agent_failed",
+      "message": "agent call failed: (call timed out)",
+      "agent_seconds": 600.01,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "scrub_dropped": null
+    }
+  ],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 2,
+  "max_attempts": 4,
+  "task_version": 4,
+  "task_hash": "fdc03c79a6197e19ef3ccb227bc5e3df2d54b7f4c36ca1403fd739fece0136c2",
+  "score": 0.055,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "6edad446297cd532664b29a160b7a2d35f1695b5fdb48f9a28c775c3ad738d3f",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "11f7d06241cec97796d033caff7504ea3ced4160ff05038b49e7f50a5cfe251e",
+        "report_sha256": "7383cf016f502713b1495320ba2ed9f402a89216837c420d3583ef25c420af6a",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/e336ca24ff9049ed/attempt_1.json.gz",
+        "replay_sha256": "15fa9c09f7479eab3eac6792b2ec7beb67b7c9b8605a1552d1d77a35c1fc4aff",
+        "truncation": "full",
+        "bytes": 66777,
+        "prev": "6edad446297cd532664b29a160b7a2d35f1695b5fdb48f9a28c775c3ad738d3f",
+        "hash": "c44ea6da154f70a873b71e32d3872c8dc51fd26022bc61947529c46706b100b8"
+      },
+      {
+        "attempt": 2,
+        "controller_sha256": "eb732e88d1368fd836f67dc6eb8165848580b552d4f2639bba2561616a655d7a",
+        "report_sha256": "da7c2c81005a287438e9c0505722ecc429d4ca5ede9fe3644e1df350010fad17",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/e336ca24ff9049ed/attempt_2.json.gz",
+        "replay_sha256": "0bd0b00b1eeaaa093e335e8605a9846d41ce4543bc026d87a2fae088bc50c24f",
+        "truncation": "full",
+        "bytes": 62390,
+        "prev": "c44ea6da154f70a873b71e32d3872c8dc51fd26022bc61947529c46706b100b8",
+        "hash": "b08325538ae3db1428dd07746044fca1e58bc3bd2167d1a61a59abb9431abcd1"
+      },
+      {
+        "attempt": 3,
+        "controller_sha256": "1e18a6044e9b7fb3582e4e7bc59972a9a9bf7eb95ad41c64576fe1cc9487e6e2",
+        "report_sha256": "7bd9dce6662e1ea783a8852f4210b2735e1bc11bbcab028afc43de33652e0734",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/e336ca24ff9049ed/attempt_3.json.gz",
+        "replay_sha256": "3c2c8d9ccd021d9c6f82d0ea98981069d16c4edb80dded1240950cbb193bc5ea",
+        "truncation": "full",
+        "bytes": 61576,
+        "prev": "b08325538ae3db1428dd07746044fca1e58bc3bd2167d1a61a59abb9431abcd1",
+        "hash": "71548940864070a7e6e376242cee4db64a3d8997a5ecbd8793a095bdb53d3296"
+      },
+      {
+        "attempt": 4,
+        "controller_sha256": "ddd34248ef062c6ee1dcd16b19b80d6c8093f1f20ebef4af9070427b6f1159ea",
+        "report_sha256": "8a57b69128ac22953f77d997741cc040471e4a93aeb47e4830892fd666504919",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/e336ca24ff9049ed/attempt_4.json.gz",
+        "replay_sha256": "dafea768e6be250ad55222833f884bb29d9312384474fafee8a326a3e20486a3",
+        "truncation": "full",
+        "bytes": 7002,
+        "prev": "71548940864070a7e6e376242cee4db64a3d8997a5ecbd8793a095bdb53d3296",
+        "hash": "31c27485af2b38473280cb1ccbf2e92cc3fd7eee4144ae90ed1147735d503bbc"
+      }
+    ],
+    "head": "31c27485af2b38473280cb1ccbf2e92cc3fd7eee4144ae90ed1147735d503bbc",
+    "result_sha256": "41b677bbcc1251f1091277ce4b6c90cc69fa72b82155b5baa33bc08319ab8d70"
+  }
+}

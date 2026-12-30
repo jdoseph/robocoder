@@ -1,0 +1,738 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "so101_stack",
+  "solved": false,
+  "attempts_used": 4,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": false,
+      "failure_reasons": [
+        "safety_vel_limit"
+      ],
+      "agent_seconds": 189.95,
+      "eval_seconds": 11.32,
+      "message": "seed 0: joint speed 5.09 exceeded the 5 limit at t=0.14 s (at t=0.14 s)",
+      "controller_code": "\"\"\"Scripted pick-and-stack: analytic FK, damped-least-squares IK, phase machine.\"\"\"\nimport math\nimport numpy as np\n\n\ndef _quat(w, x, y, z):\n    n = math.sqrt(w*w + x*x + y*y + z*z)\n    w, x, y, z = w/n, x/n, y/n, z/n\n    return np.array([[1-2*(y*y+z*z), 2*(x*y-w*z), 2*(x*z+w*y)],\n                     [2*(x*y+w*z), 1-2*(x*x+z*z), 2*(y*z-w*x)],\n                     [2*(x*z-w*y), 2*(y*z+w*x), 1-2*(x*x+y*y)]])\n\n\n# SO-101 kinematic chain (body position, body quaternion); every joint is about local z.\n_CHAIN = [(np.array(p), _quat(*q)) for p, q in [\n    ((0.0388353, 0.0, 0.0624), (0, 0, -1, 0)),\n    ((-0.0303992, -0.0182778, -0.0542), (0.5, -0.5, -0.5, -0.5)),\n    ((-0.11257, -0.028, 0.0), (0.707107, 0, 0, 0.707107)),\n    ((-0.1349, 0.0052, 0.0), (0.707107, 0, 0, -0.707107)),\n    ((0.0, -0.0611, 0.0181), (0.0172091, -0.0172091, 0.706897, 0.706897)),\n]]\n_SITE = np.array([-0.0079, -0.000218, -0.0981274])\n_LO = np.array([-1.91986, -1.74533, -1.69, -1.65806, -2.74385])\n_HI = np.array([1.91986, 1.74533, 1.69, 1.65806, 2.84121])\n_PAN_XY = np.array([0.0388353, 0.0])\n\n_OPEN, _CLOSED = 38.0, 0.0\n_HIGH = 0.085\n_S = {}\n\n\ndef _fk(q):\n    R = np.eye(3)\n    p = np.zeros(3)\n    for (bp, bR), a in zip(_CHAIN, q):\n        p = p + R @ bp\n        c, s = math.cos(a), math.sin(a)\n        R = R @ bR @ np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])\n    return p, R\n\n\ndef _residual(q, pos, yaw, tool):\n    p, R = _fk(q)\n    r_pos = p + R @ tool - pos\n    r_app = 0.035 * (-R[:, 2] - np.array([0.0, 0.0, -1.0]))\n    r_yaw = 0.02 * (R[:, 0] - np.array([math.cos(yaw), math.sin(yaw), 0.0]))\n    return np.concatenate([r_pos, r_app, r_yaw])\n\n\ndef _ik(pos, yaw, q0, tool, iters):\n    q = np.clip(q0, _LO, _HI)\n    for _ in range(iters):\n        r = _residual(q, pos, yaw, tool)\n        J = np.zeros((9, 5))\n        for j in range(5):\n            d = q.copy()\n            d[j] += 1e-5\n            J[:, j] = (_residual(d, pos, yaw, tool) - r) / 1e-5\n        dq = -np.linalg.solve(J.T @ J + 2e-5 * np.eye(5), J.T @ r)\n        n = np.max(np.abs(dq))\n        if n > 0.3:\n            dq *= 0.3 / n\n        q = np.clip(q + dq, _LO, _HI)\n        if n < 1e-4:\n            break\n    return q\n\n\ndef _yaw_of(quat):\n    w, x, y, z = quat\n    return math.atan2(2*(w*z + x*y), 1 - 2*(y*y + z*z))\n\n\ndef _best_yaw(pos, base_yaw, tool, q_ref):\n    \"\"\"Pick one of the four face-aligned jaw directions.\"\"\"\n    best = None\n    pan = -math.atan2(pos[1], pos[0] - _PAN_XY[0])\n    for k in range(4):\n        yaw = base_yaw + k * math.pi / 2\n        for roll in (-1.5, 1.5):\n            seed = np.array([pan, -0.2, 0.3, 1.4, roll])\n            q = _ik(pos, yaw, seed, tool, 25)  # few iterations: 0.5 s step watchdog\n            cost = (np.linalg.norm(_residual(q, pos, yaw, tool))\n                    + 0.0015 * abs(q[4] - q_ref[4]) + 0.001 * abs(q[4]))\n            if best is None or cost < best[0]:\n                best = (cost, yaw, q)\n    return best[1], best[2]\n\n\ndef _tool(side):\n    \"\"\"Held cube centre in the gripper frame; side = offset from the fixed-jaw tip.\"\"\"\n    return _SITE + np.array([side, 0.0, 0.008])\n\n\ndef reset(seed: int) -> None:\n    _S.clear()\n\n\ndef _to_cyl(p):\n    d = p[:2] - _PAN_XY\n    return np.array([math.hypot(*d), math.atan2(d[1], d[0]), p[2]])\n\n\ndef _from_cyl(c):\n    return np.array([_PAN_XY[0] + c[0]*math.cos(c[1]), _PAN_XY[1] + c[0]*math.sin(c[1]), c[2]])\n\n\ndef _smooth(u):\n    u = min(max(u, 0.0), 1.0)\n    return u*u*u*(10 - 15*u + 6*u*u)\n\n\ndef _wrap(a):\n    return math.atan2(math.sin(a), math.cos(a))\n\n\ndef _go(phase, t, goal=None, yaw=None, dur=1.0, q_end=None):\n    \"\"\"Start a new phase, moving from the current reference to goal.\"\"\"\n    _S[\"phase\"], _S[\"t0\"], _S[\"dur\"] = phase, t, dur\n    _S[\"from\"], _S[\"yaw_from\"] = _S[\"ref\"].copy(), _S[\"yaw\"]\n    _S[\"to\"] = _S[\"ref\"].copy() if goal is None else np.array(goal, float)\n    delta = 0.0 if yaw is None else _wrap(yaw - _S[\"yaw\"])\n    if q_end is not None:\n        # turn the way the joints go (pan axis points down, roll axis up),\n        # so that wrist_roll never has to wind through its limit\n        expected = -(q_end[0] - _S[\"qsol\"][0]) + (q_end[4] - _S[\"qsol\"][4])\n        delta += 2 * math.pi * round((expected - delta) / (2 * math.pi))\n    _S[\"yaw_to\"] = _S[\"yaw\"] + delta\n\n\ndef _log(obs, t, msg):\n    f = lambda v: [round(float(x), 4) for x in v]\n    p, R = _fk(np.array(obs[\"q_rad\"][:5], float))\n    print(f\"t={t:.2f} {msg} a={f(obs['cube_a'])} b={f(obs['cube_b'])} ee={f(obs['ee'])} \"\n          f\"fk_err={f(np.array(obs['ee']) - (p + R @ _SITE))} \"\n          f\"ca={[int(v) for v in obs['cube_a_contacts']]} \"\n          f\"cb={[int(v) for v in obs['cube_b_contacts']]} grip={float(obs['q'][5]):.1f}\")\n\n\ndef _start_pick(obs, t, a):\n    goal = np.array([a[0], a[1], 0.065])\n    yaw, q_end = _best_yaw(a, _yaw_of(obs[\"cube_a_quat\"]), _S[\"tool\"], _S[\"qsol\"])\n    _S[\"corr\"] = np.zeros(3)\n    if _S[\"ref\"][2] < 0.065:\n        _S[\"ref\"] = np.array([_S[\"ref\"][0], _S[\"ref\"][1], 0.065])\n    _go(\"above_a\", t, goal, yaw, dur=1.7, q_end=q_end)\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q = np.array(obs[\"q\"], float)\n    qr = np.array(obs[\"q_rad\"][:5], float)\n    a = np.array(obs[\"cube_a\"], float)\n    b = np.array(obs[\"cube_b\"], float)\n\n    p, R = _fk(qr)\n    err = np.array(obs[\"ee\"], float) - (p + R @ _SITE)\n\n    if \"phase\" not in _S:\n        _S[\"bias\"] = err.copy()\n        _S[\"integ\"] = np.zeros(5)\n        _S[\"qsol\"] = qr.copy()\n        _S[\"tool\"] = _tool(0.0165)\n        _S[\"ref\"] = p + R @ _S[\"tool\"]\n        _S[\"yaw\"] = math.atan2(R[1, 0], R[0, 0])\n        _S[\"grip\"] = _OPEN\n        _start_pick(obs, t, a)\n\n    # the exact ee observation corrects small model / sensor errors\n    _S[\"bias\"] += 0.05 * (err - _S[\"bias\"])\n\n    ph = _S[\"phase\"]\n    u = (t - _S[\"t0\"]) / _S[\"dur\"]\n    s = _smooth(u)\n    c0, c1 = _to_cyl(_S[\"from\"]), _to_cyl(_S[\"to\"])\n    ref = _from_cyl(c0 + s * (c1 - c0))\n    yaw = _S[\"yaw_from\"] + s * (_S[\"yaw_to\"] - _S[\"yaw_from\"])\n    if ph == \"lower\":\n        ref = _S[\"from\"] - np.array([0.0, 0.0, 0.0305 * _smooth(u / 0.8)])\n    _S[\"ref\"], _S[\"yaw\"] = ref, yaw\n    jaws = obs[\"cube_a_contacts\"][0] > 0 and obs[\"cube_a_contacts\"][1] > 0\n    xy = math.hypot(a[0] - b[0], a[1] - b[1])\n\n    if ph == \"above_a\":\n        _S[\"grip\"] = _OPEN\n        if u > 1.15:\n            _log(obs, t, \"descend\")\n            _go(\"descend\", t, [a[0], a[1], a[2] + 0.001], dur=1.0)\n    elif ph == \"descend\":\n        if u > 1.4:\n            _log(obs, t, \"close\")\n            _go(\"close\", t, dur=0.8)\n    elif ph == \"close\":\n        _S[\"grip\"] = max(_CLOSED, _OPEN * (1 - u / 0.6))\n        if u > 1.1:\n            _log(obs, t, \"lift\")\n            _go(\"lift\", t, [ref[0], ref[1], _HIGH], dur=0.9)\n    elif ph == \"lift\":\n        if u > 1.2:\n            if a[2] < 0.045 or not jaws:\n                _log(obs, t, \"grasp failed, retry\")\n                _S[\"grip\"] = _OPEN\n                _start_pick(obs, t, a)\n            else:\n                _log(obs, t, \"transit\")\n                goal = np.array([b[0], b[1], b[2] + 0.055])\n                yaw_b, q_end = _best_yaw(goal, _yaw_of(obs[\"cube_b_quat\"]), _S[\"tool\"], _S[\"qsol\"])\n                _go(\"transit\", t, goal, yaw_b, dur=2.0, q_end=q_end)\n    elif ph in (\"transit\", \"lower\"):\n        # servo the held cube itself onto the target above cube_b\n        h = 0.055 if ph == \"transit\" else 0.055 - 0.0305 * _smooth(u / 0.8)\n        if u > 0.9 or ph == \"lower\":\n            e = np.array([b[0], b[1], b[2] + h]) - a\n            if np.linalg.norm(e) < 0.04:\n                _S[\"corr\"] = np.clip(_S[\"corr\"] + 0.04 * e, -0.03, 0.03)\n        if a[2] < 0.03 and xy > 0.03 and not jaws:\n            _log(obs, t, \"dropped, retry\")\n            _S[\"grip\"] = _OPEN\n            _start_pick(obs, t, a)\n        elif ph == \"transit\" and u > 1.4:\n            _log(obs, t, \"lower\")\n            _go(\"lower\", t, dur=1.5)\n        elif ph == \"lower\":\n            landed = obs[\"cube_ab_contact\"] > 0 and xy < 0.008 and a[2] - b[2] < 0.027\n            if (u > 1.0 and landed) or u > 2.2:\n                _log(obs, t, f\"release xy={xy:.4f}\")\n                _go(\"release\", t, dur=0.6)\n    elif ph == \"release\":\n        _S[\"grip\"] = _OPEN * _smooth(u)\n        if u > 1.1:\n            _log(obs, t, \"backoff\")\n            # move the fixed jaw away from the cube before going up\n            goal = ref - 0.006 * np.array([R[0, 0], R[1, 0], 0.0])\n            _go(\"backoff\", t, goal, dur=0.5)\n    elif ph == \"backoff\":\n        if u > 1.1:\n            _go(\"retreat\", t, [ref[0], ref[1], _HIGH + 0.02], dur=1.0)\n    elif ph == \"retreat\":\n        if u > 1.3 and not _S.get(\"done\"):\n            _S[\"done\"] = True\n            _log(obs, t, \"done\")\n\n    target = ref + _S[\"corr\"] - _S[\"bias\"]\n    _S[\"qsol\"] = _ik(target, yaw, _S[\"qsol\"], _S[\"tool\"], 4)\n\n    # integral action against gravity sag\n    e = _S[\"qsol\"] - qr\n    near = np.abs(e) < 0.15\n    _S[\"integ\"] = np.clip(_S[\"integ\"] + 0.03 * e * near, -0.12, 0.12)\n    # rate-limit the command (3.5 rad/s) to stay clear of the speed trip\n    prev = _S.get(\"cmd\", qr)\n    cmd_rad = prev + np.clip(_S[\"qsol\"] + _S[\"integ\"] - prev, -0.07, 0.07)\n    _S[\"cmd\"] = cmd_rad\n\n    out = q.copy()\n    out[:5] = q[:5] + np.clip((cmd_rad - qr) * 200.0 / (_HI - _LO), -12.0, 12.0)\n    out[:5] = np.clip(out[:5], -100.0, 100.0)\n    out[5] = min(max(_S[\"grip\"], q[5] - 14.0, 0.0), q[5] + 14.0)\n    return [float(v) for v in out]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,258 @@\n+\"\"\"Scripted pick-and-stack: analytic FK, damped-least-squares IK, phase machine.\"\"\"\n+import math\n+import numpy as np\n+\n+\n+def _quat(w, x, y, z):\n+    n = math.sqrt(w*w + x*x + y*y + z*z)\n+    w, x, y, z = w/n, x/n, y/n, z/n\n+    return np.array([[1-2*(y*y+z*z), 2*(x*y-w*z), 2*(x*z+w*y)],\n+                     [2*(x*y+w*z), 1-2*(x*x+z*z), 2*(y*z-w*x)],\n+                     [2*(x*z-w*y), 2*(y*z+w*x), 1-2*(x*x+y*y)]])\n+\n+\n+# SO-101 kinematic chain (body position, body quaternion); every joint is about local z.\n+_CHAIN = [(np.array(p), _quat(*q)) for p, q in [\n+    ((0.0388353, 0.0, 0.0624), (0, 0, -1, 0)),\n+    ((-0.0303992, -0.0182778, -0.0542), (0.5, -0.5, -0.5, -0.5)),\n+    ((-0.11257, -0.028, 0.0), (0.707107, 0, 0, 0.707107)),\n+    ((-0.1349, 0.0052, 0.0), (0.707107, 0, 0, -0.707107)),\n+    ((0.0, -0.0611, 0.0181), (0.0172091, -0.0172091, 0.706897, 0.706897)),\n+]]\n+_SITE = np.array([-0.0079, -0.000218, -0.0981274])\n+_LO = np.array([-1.91986, -1.74533, -1.69, -1.65806, -2.74385])\n+_HI = np.array([1.91986, 1.74533, 1.69, 1.65806, 2.84121])\n+_PAN_XY = np.array([0.0388353, 0.0])\n+\n+_OPEN, _CLOSED = 38.0, 0.0\n+_HIGH = 0.085\n+_S = {}\n+\n+\n+def _fk(q):\n+    R = np.eye(3)\n+    p = np.zeros(3)\n+    for (bp, bR), a in zip(_CHAIN, q):\n+        p = p + R @ bp\n+        c, s = math.cos(a), math.sin(a)\n+        R = R @ bR @ np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])\n+    return p, R\n+\n+\n+def _residual(q, pos, yaw, tool):\n+    p, R = _fk(q)\n+    r_pos = p + R @ tool - pos\n+    r_app = 0.035 * (-R[:, 2] - np.array([0.0, 0.0, -1.0]))\n+    r_yaw = 0.02 * (R[:, 0] - np.array([math.cos(yaw), math.sin(yaw), 0.0]))\n+    return np.concatenate([r_pos, r_app, r_yaw])\n+\n+\n+def _ik(pos, yaw, q0, tool, iters):\n+    q = np.clip(q0, _LO, _HI)\n+    for _ in range(iters):\n+        r = _residual(q, pos, yaw, tool)\n+        J = np.zeros((9, 5))\n+        for j in range(5):\n+            d = q.copy()\n+            d[j] += 1e-5\n+            J[:, j] = (_residual(d, pos, yaw, tool) - r) / 1e-5\n+        dq = -np.linalg.solve(J.T @ J + 2e-5 * np.eye(5), J.T @ r)\n+        n = np.max(np.abs(dq))\n+        if n > 0.3:\n+            dq *= 0.3 / n\n+        q = np.clip(q + dq, _LO, _HI)\n+        if n < 1e-4:\n+            break\n+    return q\n+\n+\n+def _yaw_of(quat):\n+    w, x, y, z = quat\n+    return math.atan2(2*(w*z + x*y), 1 - 2*(y*y + z*z))\n+\n+\n+def _best_yaw(pos, base_yaw, tool, q_ref):\n+    \"\"\"Pick one of the four face-aligned jaw directions.\"\"\"\n+    best = None\n+    pan = -math.atan2(pos[1], pos[0] - _PAN_XY[0])\n+    for k in range(4):\n+        yaw = base_yaw + k * math.pi / 2\n+        for roll in (-1.5, 1.5):\n+            seed = np.array([pan, -0.2, 0.3, 1.4, roll])\n+            q = _ik(pos, yaw, seed, tool, 25)  # few iterations: 0.5 s step watchdog\n+            cost = (np.linalg.norm(_residual(q, pos, yaw, tool))\n+                    + 0.0015 * abs(q[4] - q_ref[4]) + 0.001 * abs(q[4]))\n+            if best is None or cost < best[0]:\n+                best = (cost, yaw, q)\n+    return best[1], best[2]\n+\n+\n+def _tool(side):\n+    \"\"\"Held cube centre in the gripper frame; side = offset from the fixed-jaw tip.\"\"\"\n+    return _SITE + np.array([side, 0.0, 0.008])\n+\n+\n+def reset(seed: int) -> None:\n+    _S.clear()\n+\n+\n+def _to_cyl(p):\n+    d = p[:2] - _PAN_XY\n+    return np.array([math.hypot(*d), math.atan2(d[1], d[0]), p[2]])\n+\n+\n+def _from_cyl(c):\n+    return np.array([_PAN_XY[0] + c[0]*math.cos(c[1]), _PAN_XY[1] + c[0]*math.sin(c[1]), c[2]])\n+\n+\n+def _smooth(u):\n+    u = min(max(u, 0.0), 1.0)\n+    return u*u*u*(10 - 15*u + 6*u*u)\n+\n+\n+def _wrap(a):\n+    return math.atan2(math.sin(a), math.cos(a))\n+\n+\n+def _go(phase, t, goal=None, yaw=None, dur=1.0, q_end=None):\n+    \"\"\"Start a new phase, moving from the current reference to goal.\"\"\"\n+    _S[\"phase\"], _S[\"t0\"], _S[\"dur\"] = phase, t, dur\n+    _S[\"from\"], _S[\"yaw_from\"] = _S[\"ref\"].copy(), _S[\"yaw\"]\n+    _S[\"to\"] = _S[\"ref\"].copy() if goal is None else np.array(goal, float)\n+    delta = 0.0 if yaw is None else _wrap(yaw - _S[\"yaw\"])\n+    if q_end is not None:\n+        # turn the way the joints go (pan axis points down, roll axis up),\n+        # so that wrist_roll never has to wind through its limit\n+        expected = -(q_end[0] - _S[\"qsol\"][0]) + (q_end[4] - _S[\"qsol\"][4])\n+        delta += 2 * math.pi * round((expected - delta) / (2 * math.pi))\n+    _S[\"yaw_to\"] = _S[\"yaw\"] + delta\n+\n+\n+def _log(obs, t, msg):\n+    f = lambda v: [round(float(x), 4) for x in v]\n+    p, R = _fk(np.array(obs[\"q_rad\"][:5], float))\n+    print(f\"t={t:.2f} {msg} a={f(obs['cube_a'])} b={f(obs['cube_b'])} ee={f(obs['ee'])} \"\n+          f\"fk_err={f(np.array(obs['ee']) - (p + R @ _SITE))} \"\n+          f\"ca={[int(v) for v in obs['cube_a_contacts']]} \"\n+          f\"cb={[int(v) for v in obs['cube_b_contacts']]} grip={float(obs['q'][5]):.1f}\")\n+\n+\n+def _start_pick(obs, t, a):\n+    goal = np.array([a[0], a[1], 0.065])\n+    yaw, q_end = _best_yaw(a, _yaw_of(obs[\"cube_a_quat\"]), _S[\"tool\"], _S[\"qsol\"])\n+    _S[\"corr\"] = np.zeros(3)\n+    if _S[\"ref\"][2] < 0.065:\n+        _S[\"ref\"] = np.array([_S[\"ref\"][0], _S[\"ref\"][1], 0.065])\n+    _go(\"above_a\", t, goal, yaw, dur=1.7, q_end=q_end)\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 6\n+    q = np.array(obs[\"q\"], float)\n+    qr = np.array(obs[\"q_rad\"][:5], float)\n+    a = np.array(obs[\"cube_a\"], float)\n+    b = np.array(obs[\"cube_b\"], float)\n+\n+    p, R = _fk(qr)\n+    err = np.array(obs[\"ee\"], float) - (p + R @ _SITE)\n+\n+    if \"phase\" not in _S:\n+        _S[\"bias\"] = err.copy()\n+        _S[\"integ\"] = np.zeros(5)\n+        _S[\"qsol\"] = qr.copy()\n+        _S[\"tool\"] = _tool(0.0165)\n+        _S[\"ref\"] = p + R @ _S[\"tool\"]\n+        _S[\"yaw\"] = math.atan2(R[1, 0], R[0, 0])\n+        _S[\"grip\"] = _OPEN\n+        _start_pick(obs, t, a)\n+\n+    # the exact ee observation corrects small model / sensor errors\n+    _S[\"bias\"] += 0.05 * (err - _S[\"bias\"])\n+\n+    ph = _S[\"phase\"]\n+    u = (t - _S[\"t0\"]) / _S[\"dur\"]\n+    s = _smooth(u)\n+    c0, c1 = _to_cyl(_S[\"from\"]), _to_cyl(_S[\"to\"])\n+    ref = _from_cyl(c0 + s * (c1 - c0))\n+    yaw = _S[\"yaw_from\"] + s * (_S[\"yaw_to\"] - _S[\"yaw_from\"])\n+    if ph == \"lower\":\n+        ref = _S[\"from\"] - np.array([0.0, 0.0, 0.0305 * _smooth(u / 0.8)])\n+    _S[\"ref\"], _S[\"yaw\"] = ref, yaw\n+    jaws = obs[\"cube_a_contacts\"][0] > 0 and obs[\"cube_a_contacts\"][1] > 0\n+    xy = math.hypot(a[0] - b[0], a[1] - b[1])\n+\n+    if ph == \"above_a\":\n+        _S[\"grip\"] = _OPEN\n+        if u > 1.15:\n+            _log(obs, t, \"descend\")\n+            _go(\"descend\", t, [a[0], a[1], a[2] + 0.001], dur=1.0)\n+    elif ph == \"descend\":\n+        if u > 1.4:\n+            _log(obs, t, \"close\")\n+            _go(\"close\", t, dur=0.8)\n+    elif ph == \"close\":\n+        _S[\"grip\"] = max(_CLOSED, _OPEN * (1 - u / 0.6))\n+        if u > 1.1:\n+            _log(obs, t, \"lift\")\n+            _go(\"lift\", t, [ref[0], ref[1], _HIGH], dur=0.9)\n+    elif ph == \"lift\":\n+        if u > 1.2:\n+            if a[2] < 0.045 or not jaws:\n+                _log(obs, t, \"grasp failed, retry\")\n+                _S[\"grip\"] = _OPEN\n+                _start_pick(obs, t, a)\n+            else:\n+                _log(obs, t, \"transit\")\n+                goal = np.array([b[0], b[1], b[2] + 0.055])\n+                yaw_b, q_end = _best_yaw(goal, _yaw_of(obs[\"cube_b_quat\"]), _S[\"tool\"], _S[\"qsol\"])\n+                _go(\"transit\", t, goal, yaw_b, dur=2.0, q_end=q_end)\n+    elif ph in (\"transit\", \"lower\"):\n+        # servo the held cube itself onto the target above cube_b\n+        h = 0.055 if ph == \"transit\" else 0.055 - 0.0305 * _smooth(u / 0.8)\n+        if u > 0.9 or ph == \"lower\":\n+            e = np.array([b[0], b[1], b[2] + h]) - a\n+            if np.linalg.norm(e) < 0.04:\n+                _S[\"corr\"] = np.clip(_S[\"corr\"] + 0.04 * e, -0.03, 0.03)\n+        if a[2] < 0.03 and xy > 0.03 and not jaws:\n+            _log(obs, t, \"dropped, retry\")\n+            _S[\"grip\"] = _OPEN\n+            _start_pick(obs, t, a)\n+        elif ph == \"transit\" and u > 1.4:\n+            _log(obs, t, \"lower\")\n+            _go(\"lower\", t, dur=1.5)\n+        elif ph == \"lower\":\n+            landed = obs[\"cube_ab_contact\"] > 0 and xy < 0.008 and a[2] - b[2] < 0.027\n+            if (u > 1.0 and landed) or u > 2.2:\n+                _log(obs, t, f\"release xy={xy:.4f}\")\n+                _go(\"release\", t, dur=0.6)\n+    elif ph == \"release\":\n+        _S[\"grip\"] = _OPEN * _smooth(u)\n+        if u > 1.1:\n+            _log(obs, t, \"backoff\")\n+            # move the fixed jaw away from the cube before going up\n+            goal = ref - 0.006 * np.array([R[0, 0], R[1, 0], 0.0])\n+            _go(\"backoff\", t, goal, dur=0.5)\n+    elif ph == \"backoff\":\n+        if u > 1.1:\n+            _go(\"retreat\", t, [ref[0], ref[1], _HIGH + 0.02], dur=1.0)\n+    elif ph == \"retreat\":\n+        if u > 1.3 and not _S.get(\"done\"):\n+            _S[\"done\"] = True\n+            _log(obs, t, \"done\")\n+\n+    target = ref + _S[\"corr\"] - _S[\"bias\"]\n+    _S[\"qsol\"] = _ik(target, yaw, _S[\"qsol\"], _S[\"tool\"], 4)\n+\n+    # integral action against gravity sag\n+    e = _S[\"qsol\"] - qr\n+    near = np.abs(e) < 0.15\n+    _S[\"integ\"] = np.clip(_S[\"integ\"] + 0.03 * e * near, -0.12, 0.12)\n+    # rate-limit the command (3.5 rad/s) to stay clear of the speed trip\n+    prev = _S.get(\"cmd\", qr)\n+    cmd_rad = prev + np.clip(_S[\"qsol\"] + _S[\"integ\"] - prev, -0.07, 0.07)\n+    _S[\"cmd\"] = cmd_rad\n+\n+    out = q.copy()\n+    out[:5] = q[:5] + np.clip((cmd_rad - qr) * 200.0 / (_HI - _LO), -12.0, 12.0)\n+    out[:5] = np.clip(out[:5], -100.0, 100.0)\n+    out[5] = min(max(_S[\"grip\"], q[5] - 14.0, 0.0), q[5] + 14.0)\n+    return [float(v) for v in out]\n",
+      "input_tokens": 301478,
+      "output_tokens": 22393,
+      "cost_usd": 0.39342010000000005,
+      "clip": "clips/a5b5b9d41b024be6_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": false,
+      "heldout_passed": null,
+      "heldout_pass_rate": null,
+      "heldout_total": null,
+      "safety": {
+        "total_steps": 74,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": [
+          "safety_vel_limit"
+        ]
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 74,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": null,
+      "heldout_report": null,
+      "score": 0.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "0 of 3 seeds passed; 3 seeds failed because a joint moved faster than allowed. Failures began around t=0.49 s.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": false,
+          "failure_reason": "safety_vel_limit",
+          "sim_time": 0.14
+        },
+        {
+          "seed": 1,
+          "passed": false,
+          "failure_reason": "safety_vel_limit",
+          "sim_time": 1.2
+        },
+        {
+          "seed": 2,
+          "passed": false,
+          "failure_reason": "safety_vel_limit",
+          "sim_time": 0.14
+        }
+      ],
+      "feedback": "feedback/a5b5b9d41b024be6_a1.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 2,
+      "passed": false,
+      "failure_reasons": [
+        "heldout_failed"
+      ],
+      "agent_seconds": 70.8,
+      "eval_seconds": 23.67,
+      "message": "This controller passed the visible seeds but failed 2 of 10 held-out seeds.",
+      "controller_code": "\"\"\"Scripted pick-and-stack: analytic FK, damped-least-squares IK, phase machine.\"\"\"\nimport math\nimport numpy as np\n\n\ndef _quat(w, x, y, z):\n    n = math.sqrt(w*w + x*x + y*y + z*z)\n    w, x, y, z = w/n, x/n, y/n, z/n\n    return np.array([[1-2*(y*y+z*z), 2*(x*y-w*z), 2*(x*z+w*y)],\n                     [2*(x*y+w*z), 1-2*(x*x+z*z), 2*(y*z-w*x)],\n                     [2*(x*z-w*y), 2*(y*z+w*x), 1-2*(x*x+y*y)]])\n\n\n# SO-101 kinematic chain (body position, body quaternion); every joint is about local z.\n_CHAIN = [(np.array(p), _quat(*q)) for p, q in [\n    ((0.0388353, 0.0, 0.0624), (0, 0, -1, 0)),\n    ((-0.0303992, -0.0182778, -0.0542), (0.5, -0.5, -0.5, -0.5)),\n    ((-0.11257, -0.028, 0.0), (0.707107, 0, 0, 0.707107)),\n    ((-0.1349, 0.0052, 0.0), (0.707107, 0, 0, -0.707107)),\n    ((0.0, -0.0611, 0.0181), (0.0172091, -0.0172091, 0.706897, 0.706897)),\n]]\n_SITE = np.array([-0.0079, -0.000218, -0.0981274])\n_LO = np.array([-1.91986, -1.74533, -1.69, -1.65806, -2.74385])\n_HI = np.array([1.91986, 1.74533, 1.69, 1.65806, 2.84121])\n_PAN_XY = np.array([0.0388353, 0.0])\n\n_OPEN, _CLOSED = 38.0, 0.0\n_HIGH = 0.085\n_S = {}\n\n\ndef _fk(q):\n    R = np.eye(3)\n    p = np.zeros(3)\n    for (bp, bR), a in zip(_CHAIN, q):\n        p = p + R @ bp\n        c, s = math.cos(a), math.sin(a)\n        R = R @ bR @ np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])\n    return p, R\n\n\ndef _residual(q, pos, yaw, tool):\n    p, R = _fk(q)\n    r_pos = p + R @ tool - pos\n    r_app = 0.035 * (-R[:, 2] - np.array([0.0, 0.0, -1.0]))\n    r_yaw = 0.02 * (R[:, 0] - np.array([math.cos(yaw), math.sin(yaw), 0.0]))\n    return np.concatenate([r_pos, r_app, r_yaw])\n\n\ndef _ik(pos, yaw, q0, tool, iters):\n    q = np.clip(q0, _LO, _HI)\n    for _ in range(iters):\n        r = _residual(q, pos, yaw, tool)\n        J = np.zeros((9, 5))\n        for j in range(5):\n            d = q.copy()\n            d[j] += 1e-5\n            J[:, j] = (_residual(d, pos, yaw, tool) - r) / 1e-5\n        dq = -np.linalg.solve(J.T @ J + 2e-5 * np.eye(5), J.T @ r)\n        n = np.max(np.abs(dq))\n        if n > 0.3:\n            dq *= 0.3 / n\n        q = np.clip(q + dq, _LO, _HI)\n        if n < 1e-4:\n            break\n    return q\n\n\ndef _yaw_of(quat):\n    w, x, y, z = quat\n    return math.atan2(2*(w*z + x*y), 1 - 2*(y*y + z*z))\n\n\ndef _best_yaw(pos, base_yaw, tool, q_ref):\n    \"\"\"Pick one of the four face-aligned jaw directions.\"\"\"\n    best = None\n    pan = -math.atan2(pos[1], pos[0] - _PAN_XY[0])\n    for k in range(4):\n        yaw = base_yaw + k * math.pi / 2\n        for roll in (-1.5, 1.5):\n            seed = np.array([pan, -0.2, 0.3, 1.4, roll])\n            q = _ik(pos, yaw, seed, tool, 25)  # few iterations: 0.5 s step watchdog\n            cost = (np.linalg.norm(_residual(q, pos, yaw, tool))\n                    + 0.0015 * abs(q[4] - q_ref[4]) + 0.001 * abs(q[4]))\n            if best is None or cost < best[0]:\n                best = (cost, yaw, q)\n    return best[1], best[2]\n\n\ndef _tool(side):\n    \"\"\"Held cube centre in the gripper frame; side = offset from the fixed-jaw tip.\"\"\"\n    return _SITE + np.array([side, 0.0, 0.008])\n\n\ndef reset(seed: int) -> None:\n    _S.clear()\n\n\ndef _to_cyl(p):\n    d = p[:2] - _PAN_XY\n    return np.array([math.hypot(*d), math.atan2(d[1], d[0]), p[2]])\n\n\ndef _from_cyl(c):\n    return np.array([_PAN_XY[0] + c[0]*math.cos(c[1]), _PAN_XY[1] + c[0]*math.sin(c[1]), c[2]])\n\n\ndef _smooth(u):\n    u = min(max(u, 0.0), 1.0)\n    return u*u*u*(10 - 15*u + 6*u*u)\n\n\ndef _wrap(a):\n    return math.atan2(math.sin(a), math.cos(a))\n\n\ndef _go(phase, t, goal=None, yaw=None, dur=1.0, q_end=None):\n    \"\"\"Start a new phase, moving from the current reference to goal.\"\"\"\n    _S[\"phase\"], _S[\"t0\"], _S[\"dur\"] = phase, t, dur\n    _S[\"from\"], _S[\"yaw_from\"] = _S[\"ref\"].copy(), _S[\"yaw\"]\n    _S[\"to\"] = _S[\"ref\"].copy() if goal is None else np.array(goal, float)\n    delta = 0.0 if yaw is None else _wrap(yaw - _S[\"yaw\"])\n    if q_end is not None:\n        # turn the way the joints go (pan axis points down, roll axis up),\n        # so that wrist_roll never has to wind through its limit\n        expected = -(q_end[0] - _S[\"qsol\"][0]) + (q_end[4] - _S[\"qsol\"][4])\n        delta += 2 * math.pi * round((expected - delta) / (2 * math.pi))\n    _S[\"yaw_to\"] = _S[\"yaw\"] + delta\n\n\ndef _log(obs, t, msg):\n    f = lambda v: [round(float(x), 4) for x in v]\n    p, R = _fk(np.array(obs[\"q_rad\"][:5], float))\n    print(f\"t={t:.2f} {msg} a={f(obs['cube_a'])} b={f(obs['cube_b'])} ee={f(obs['ee'])} \"\n          f\"fk_err={f(np.array(obs['ee']) - (p + R @ _SITE))} \"\n          f\"ca={[int(v) for v in obs['cube_a_contacts']]} \"\n          f\"cb={[int(v) for v in obs['cube_b_contacts']]} grip={float(obs['q'][5]):.1f}\")\n\n\ndef _start_pick(obs, t, a):\n    \"\"\"Move to above cube_a, interpolating in joint space (no IK jumps).\"\"\"\n    goal = np.array([a[0], a[1], _HIGH])\n    yaw, q_end = _best_yaw(goal, _yaw_of(obs[\"cube_a_quat\"]), _S[\"tool\"], _S[\"qsol\"])\n    q_end = _ik(goal, yaw, q_end, _S[\"tool\"], 30)\n    _S[\"corr\"] = np.zeros(3)\n    _S[\"q_from\"], _S[\"q_end\"] = _S[\"qsol\"].copy(), q_end\n    # min-jerk peak speed is 1.875 * distance / duration: keep it near 1.2 rad/s\n    dur = max(1.2, 1.875 * float(np.max(np.abs(q_end - _S[\"qsol\"]))) / 1.2)\n    _S[\"phase\"], _S[\"t0\"], _S[\"dur\"] = \"above_a\", t, dur\n    _S[\"from\"], _S[\"to\"], _S[\"ref\"] = goal.copy(), goal.copy(), goal.copy()\n    _S[\"yaw\"] = _S[\"yaw_from\"] = _S[\"yaw_to\"] = yaw\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q = np.array(obs[\"q\"], float)\n    qr = np.array(obs[\"q_rad\"][:5], float)\n    a = np.array(obs[\"cube_a\"], float)\n    b = np.array(obs[\"cube_b\"], float)\n\n    p, R = _fk(qr)\n    err = np.array(obs[\"ee\"], float) - (p + R @ _SITE)\n\n    if \"phase\" not in _S:\n        _S[\"bias\"] = err.copy()\n        _S[\"integ\"] = np.zeros(5)\n        _S[\"qsol\"] = qr.copy()\n        _S[\"tool\"] = _tool(0.0165)\n        _S[\"ref\"] = p + R @ _S[\"tool\"]\n        _S[\"yaw\"] = math.atan2(R[1, 0], R[0, 0])\n        _S[\"grip\"] = _OPEN\n        _start_pick(obs, t, a)\n\n    # the exact ee observation corrects small model / sensor errors\n    _S[\"bias\"] += 0.05 * (err - _S[\"bias\"])\n\n    ph = _S[\"phase\"]\n    u = (t - _S[\"t0\"]) / _S[\"dur\"]\n    s = _smooth(u)\n    c0, c1 = _to_cyl(_S[\"from\"]), _to_cyl(_S[\"to\"])\n    ref = _from_cyl(c0 + s * (c1 - c0))\n    yaw = _S[\"yaw_from\"] + s * (_S[\"yaw_to\"] - _S[\"yaw_from\"])\n    if ph == \"lower\":\n        ref = _S[\"from\"] - np.array([0.0, 0.0, 0.0305 * _smooth(u / 0.8)])\n    _S[\"ref\"], _S[\"yaw\"] = ref, yaw\n    jaws = obs[\"cube_a_contacts\"][0] > 0 and obs[\"cube_a_contacts\"][1] > 0\n    xy = math.hypot(a[0] - b[0], a[1] - b[1])\n\n    if ph == \"above_a\":\n        _S[\"grip\"] = _OPEN\n        if t - _S[\"t0\"] > _S[\"dur\"] + 0.35:\n            _log(obs, t, \"descend\")\n            _go(\"descend\", t, [a[0], a[1], a[2] + 0.001], dur=1.0)\n    elif ph == \"descend\":\n        if u > 1.4:\n            _log(obs, t, \"close\")\n            _go(\"close\", t, dur=0.8)\n    elif ph == \"close\":\n        _S[\"grip\"] = max(_CLOSED, _OPEN * (1 - u / 0.6))\n        if u > 1.1:\n            _log(obs, t, \"lift\")\n            _go(\"lift\", t, [ref[0], ref[1], _HIGH], dur=0.9)\n    elif ph == \"lift\":\n        if u > 1.2:\n            if a[2] < 0.045 or not jaws:\n                _log(obs, t, \"grasp failed, retry\")\n                _S[\"grip\"] = _OPEN\n                _start_pick(obs, t, a)\n            else:\n                _log(obs, t, \"transit\")\n                goal = np.array([b[0], b[1], b[2] + 0.055])\n                yaw_b, q_end = _best_yaw(goal, _yaw_of(obs[\"cube_b_quat\"]), _S[\"tool\"], _S[\"qsol\"])\n                _go(\"transit\", t, goal, yaw_b, dur=2.0, q_end=q_end)\n    elif ph in (\"transit\", \"lower\"):\n        # servo the held cube itself onto the target above cube_b\n        h = 0.055 if ph == \"transit\" else 0.055 - 0.0305 * _smooth(u / 0.8)\n        if u > 0.9 or ph == \"lower\":\n            e = np.array([b[0], b[1], b[2] + h]) - a\n            if np.linalg.norm(e) < 0.04:\n                _S[\"corr\"] = np.clip(_S[\"corr\"] + 0.04 * e, -0.03, 0.03)\n        if a[2] < 0.03 and xy > 0.03 and not jaws:\n            _log(obs, t, \"dropped, retry\")\n            _S[\"grip\"] = _OPEN\n            _start_pick(obs, t, a)\n        elif ph == \"transit\" and u > 1.4:\n            _log(obs, t, \"lower\")\n            _go(\"lower\", t, dur=1.5)\n        elif ph == \"lower\":\n            landed = obs[\"cube_ab_contact\"] > 0 and xy < 0.008 and a[2] - b[2] < 0.027\n            if (u > 1.0 and landed) or u > 2.2:\n                _log(obs, t, f\"release xy={xy:.4f}\")\n                _go(\"release\", t, dur=0.6)\n    elif ph == \"release\":\n        _S[\"grip\"] = _OPEN * _smooth(u)\n        if u > 1.1:\n            _log(obs, t, \"backoff\")\n            # move the fixed jaw away from the cube before going up\n            goal = ref - 0.006 * np.array([R[0, 0], R[1, 0], 0.0])\n            _go(\"backoff\", t, goal, dur=0.5)\n    elif ph == \"backoff\":\n        if u > 1.1:\n            _go(\"retreat\", t, [ref[0], ref[1], _HIGH + 0.02], dur=1.0)\n    elif ph == \"retreat\":\n        if u > 1.3 and not _S.get(\"done\"):\n            _S[\"done\"] = True\n            _log(obs, t, \"done\")\n\n    if _S[\"phase\"] == \"above_a\":\n        sq = _smooth((t - _S[\"t0\"]) / _S[\"dur\"])\n        _S[\"qsol\"] = _S[\"q_from\"] + sq * (_S[\"q_end\"] - _S[\"q_from\"])\n    else:\n        target = _S[\"ref\"] + _S[\"corr\"] - _S[\"bias\"]\n        _S[\"qsol\"] = _ik(target, _S[\"yaw\"], _S[\"qsol\"], _S[\"tool\"], 4)\n\n    # integral action against gravity sag\n    e = _S[\"qsol\"] - qr\n    near = np.abs(e) < 0.15\n    _S[\"integ\"] = np.clip(_S[\"integ\"] + 0.03 * e * near, -0.12, 0.12)\n    # rate-limit the command (1.75 rad/s) and its lead over the measured joints,\n    # so the stiff servos never build up enough error to reach the speed trip\n    prev = _S.get(\"cmd\", qr)\n    cmd_rad = prev + np.clip(_S[\"qsol\"] + _S[\"integ\"] - prev, -0.035, 0.035)\n    cmd_rad = qr + np.clip(cmd_rad - qr, -0.15, 0.15)\n    _S[\"cmd\"] = cmd_rad\n\n    out = q.copy()\n    out[:5] = q[:5] + np.clip((cmd_rad - qr) * 200.0 / (_HI - _LO), -12.0, 12.0)\n    out[:5] = np.clip(out[:5], -100.0, 100.0)\n    out[5] = min(max(_S[\"grip\"], q[5] - 14.0, 0.0), q[5] + 14.0)\n    return [float(v) for v in out]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -138,12 +138,17 @@\n \n \n def _start_pick(obs, t, a):\n-    goal = np.array([a[0], a[1], 0.065])\n-    yaw, q_end = _best_yaw(a, _yaw_of(obs[\"cube_a_quat\"]), _S[\"tool\"], _S[\"qsol\"])\n+    \"\"\"Move to above cube_a, interpolating in joint space (no IK jumps).\"\"\"\n+    goal = np.array([a[0], a[1], _HIGH])\n+    yaw, q_end = _best_yaw(goal, _yaw_of(obs[\"cube_a_quat\"]), _S[\"tool\"], _S[\"qsol\"])\n+    q_end = _ik(goal, yaw, q_end, _S[\"tool\"], 30)\n     _S[\"corr\"] = np.zeros(3)\n-    if _S[\"ref\"][2] < 0.065:\n-        _S[\"ref\"] = np.array([_S[\"ref\"][0], _S[\"ref\"][1], 0.065])\n-    _go(\"above_a\", t, goal, yaw, dur=1.7, q_end=q_end)\n+    _S[\"q_from\"], _S[\"q_end\"] = _S[\"qsol\"].copy(), q_end\n+    # min-jerk peak speed is 1.875 * distance / duration: keep it near 1.2 rad/s\n+    dur = max(1.2, 1.875 * float(np.max(np.abs(q_end - _S[\"qsol\"]))) / 1.2)\n+    _S[\"phase\"], _S[\"t0\"], _S[\"dur\"] = \"above_a\", t, dur\n+    _S[\"from\"], _S[\"to\"], _S[\"ref\"] = goal.copy(), goal.copy(), goal.copy()\n+    _S[\"yaw\"] = _S[\"yaw_from\"] = _S[\"yaw_to\"] = yaw\n \n \n def control(obs: dict, t: float) -> list[float]:\n@@ -182,7 +187,7 @@\n \n     if ph == \"above_a\":\n         _S[\"grip\"] = _OPEN\n-        if u > 1.15:\n+        if t - _S[\"t0\"] > _S[\"dur\"] + 0.35:\n             _log(obs, t, \"descend\")\n             _go(\"descend\", t, [a[0], a[1], a[2] + 0.001], dur=1.0)\n     elif ph == \"descend\":\n@@ -239,16 +244,22 @@\n             _S[\"done\"] = True\n             _log(obs, t, \"done\")\n \n-    target = ref + _S[\"corr\"] - _S[\"bias\"]\n-    _S[\"qsol\"] = _ik(target, yaw, _S[\"qsol\"], _S[\"tool\"], 4)\n+    if _S[\"phase\"] == \"above_a\":\n+        sq = _smooth((t - _S[\"t0\"]) / _S[\"dur\"])\n+        _S[\"qsol\"] = _S[\"q_from\"] + sq * (_S[\"q_end\"] - _S[\"q_from\"])\n+    else:\n+        target = _S[\"ref\"] + _S[\"corr\"] - _S[\"bias\"]\n+        _S[\"qsol\"] = _ik(target, _S[\"yaw\"], _S[\"qsol\"], _S[\"tool\"], 4)\n \n     # integral action against gravity sag\n     e = _S[\"qsol\"] - qr\n     near = np.abs(e) < 0.15\n     _S[\"integ\"] = np.clip(_S[\"integ\"] + 0.03 * e * near, -0.12, 0.12)\n-    # rate-limit the command (3.5 rad/s) to stay clear of the speed trip\n+    # rate-limit the command (1.75 rad/s) and its lead over the measured joints,\n+    # so the stiff servos never build up enough error to reach the speed trip\n     prev = _S.get(\"cmd\", qr)\n-    cmd_rad = prev + np.clip(_S[\"qsol\"] + _S[\"integ\"] - prev, -0.07, 0.07)\n+    cmd_rad = prev + np.clip(_S[\"qsol\"] + _S[\"integ\"] - prev, -0.035, 0.035)\n+    cmd_rad = qr + np.clip(cmd_rad - qr, -0.15, 0.15)\n     _S[\"cmd\"] = cmd_rad\n \n     out = q.copy()\n",
+      "input_tokens": 328692,
+      "output_tokens": 10632,
+      "cost_usd": 0.2949271,
+      "clip": "clips/a5b5b9d41b024be6_a2.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": false,
+      "heldout_pass_rate": 0.8,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 1897,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1897,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.944843,
+          "geom_friction_scale": 0.890631,
+          "joint_damping_scale": 1.026308,
+          "actuator_gain_scale": 1.034276,
+          "sensor_noise_q_std": 0.000845,
+          "sensor_noise_qd_std": 0.000544,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.001423,
+          "geom_friction_scale": 1.137282,
+          "joint_damping_scale": 0.880163,
+          "actuator_gain_scale": 1.023507,
+          "sensor_noise_q_std": 0.000379,
+          "sensor_noise_qd_std": 0.000527,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.902586,
+          "geom_friction_scale": 0.853834,
+          "joint_damping_scale": 1.174747,
+          "actuator_gain_scale": 0.983681,
+          "sensor_noise_q_std": 3.5e-05,
+          "sensor_noise_qd_std": 0.004732,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.972214,
+          "geom_friction_scale": 0.896844,
+          "joint_damping_scale": 0.899904,
+          "actuator_gain_scale": 0.963453,
+          "sensor_noise_q_std": 0.000525,
+          "sensor_noise_qd_std": 0.00379,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.975208,
+          "geom_friction_scale": 1.022534,
+          "joint_damping_scale": 1.064682,
+          "actuator_gain_scale": 0.969416,
+          "sensor_noise_q_std": 0.000166,
+          "sensor_noise_qd_std": 0.002179,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.955831,
+          "geom_friction_scale": 0.987855,
+          "joint_damping_scale": 1.137271,
+          "actuator_gain_scale": 1.053179,
+          "sensor_noise_q_std": 0.000195,
+          "sensor_noise_qd_std": 0.000556,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.084862,
+          "geom_friction_scale": 0.979312,
+          "joint_damping_scale": 1.163227,
+          "actuator_gain_scale": 0.91748,
+          "sensor_noise_q_std": 0.000563,
+          "sensor_noise_qd_std": 0.000662,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.967568,
+          "geom_friction_scale": 1.070602,
+          "joint_damping_scale": 0.904996,
+          "actuator_gain_scale": 1.054012,
+          "sensor_noise_q_std": 0.000155,
+          "sensor_noise_qd_std": 0.004239,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.988633,
+          "geom_friction_scale": 0.989198,
+          "joint_damping_scale": 1.084311,
+          "actuator_gain_scale": 0.99358,
+          "sensor_noise_q_std": 0.000597,
+          "sensor_noise_qd_std": 0.006465,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.953615,
+          "geom_friction_scale": 0.821119,
+          "joint_damping_scale": 0.940835,
+          "actuator_gain_scale": 1.055817,
+          "sensor_noise_q_std": 0.000438,
+          "sensor_noise_qd_std": 0.002158,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/a5b5b9d41b024be6_a2/report.json",
+      "score": 0.8681685504603227,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "All 3 visible seeds passed, but 2 of 10 hidden seeds failed, so the controller does not generalise yet. Progress: 3/3 seeds pass now, up from 0/3.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 11.8
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 14.26
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 11.88
+        }
+      ],
+      "feedback": "feedback/a5b5b9d41b024be6_a2.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 3,
+      "passed": false,
+      "failure_reasons": [
+        "heldout_failed"
+      ],
+      "agent_seconds": 57.09,
+      "eval_seconds": 19.93,
+      "message": "This controller passed the visible seeds but failed 1 of 10 held-out seeds.",
+      "controller_code": "\"\"\"Scripted pick-and-stack: analytic FK, damped-least-squares IK, phase machine.\"\"\"\nimport math\nimport numpy as np\n\n\ndef _quat(w, x, y, z):\n    n = math.sqrt(w*w + x*x + y*y + z*z)\n    w, x, y, z = w/n, x/n, y/n, z/n\n    return np.array([[1-2*(y*y+z*z), 2*(x*y-w*z), 2*(x*z+w*y)],\n                     [2*(x*y+w*z), 1-2*(x*x+z*z), 2*(y*z-w*x)],\n                     [2*(x*z-w*y), 2*(y*z+w*x), 1-2*(x*x+y*y)]])\n\n\n# SO-101 kinematic chain (body position, body quaternion); every joint is about local z.\n_CHAIN = [(np.array(p), _quat(*q)) for p, q in [\n    ((0.0388353, 0.0, 0.0624), (0, 0, -1, 0)),\n    ((-0.0303992, -0.0182778, -0.0542), (0.5, -0.5, -0.5, -0.5)),\n    ((-0.11257, -0.028, 0.0), (0.707107, 0, 0, 0.707107)),\n    ((-0.1349, 0.0052, 0.0), (0.707107, 0, 0, -0.707107)),\n    ((0.0, -0.0611, 0.0181), (0.0172091, -0.0172091, 0.706897, 0.706897)),\n]]\n_SITE = np.array([-0.0079, -0.000218, -0.0981274])\n_LO = np.array([-1.91986, -1.74533, -1.69, -1.65806, -2.74385])\n_HI = np.array([1.91986, 1.74533, 1.69, 1.65806, 2.84121])\n_PAN_XY = np.array([0.0388353, 0.0])\n\n_OPEN, _CLOSED = 38.0, 0.0\n_HIGH = 0.085\n_S = {}\n\n\ndef _fk(q):\n    R = np.eye(3)\n    p = np.zeros(3)\n    for (bp, bR), a in zip(_CHAIN, q):\n        p = p + R @ bp\n        c, s = math.cos(a), math.sin(a)\n        R = R @ bR @ np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])\n    return p, R\n\n\ndef _residual(q, pos, yaw, tool):\n    p, R = _fk(q)\n    r_pos = p + R @ tool - pos\n    r_app = 0.035 * (-R[:, 2] - np.array([0.0, 0.0, -1.0]))\n    r_yaw = 0.02 * (R[:, 0] - np.array([math.cos(yaw), math.sin(yaw), 0.0]))\n    return np.concatenate([r_pos, r_app, r_yaw])\n\n\ndef _ik(pos, yaw, q0, tool, iters):\n    q = np.clip(q0, _LO, _HI)\n    for _ in range(iters):\n        r = _residual(q, pos, yaw, tool)\n        J = np.zeros((9, 5))\n        for j in range(5):\n            d = q.copy()\n            d[j] += 1e-5\n            J[:, j] = (_residual(d, pos, yaw, tool) - r) / 1e-5\n        dq = -np.linalg.solve(J.T @ J + 2e-5 * np.eye(5), J.T @ r)\n        n = np.max(np.abs(dq))\n        if n > 0.3:\n            dq *= 0.3 / n\n        q = np.clip(q + dq, _LO, _HI)\n        if n < 1e-4:\n            break\n    return q\n\n\ndef _yaw_of(quat):\n    # valid for a cube resting on any face (a retry may follow a tumble)\n    R = _quat(*quat)\n    k = int(np.argmin(np.abs(R[2, :])))  # most horizontal cube axis\n    return math.atan2(R[1, k], R[0, k])\n\n\ndef _best_yaw(pos, base_yaw, tool, q_ref):\n    \"\"\"Pick one of the four face-aligned jaw directions.\"\"\"\n    best = None\n    pan = -math.atan2(pos[1], pos[0] - _PAN_XY[0])\n    for k in range(4):\n        yaw = base_yaw + k * math.pi / 2\n        for roll in (-1.5, 1.5):\n            seed = np.array([pan, -0.2, 0.3, 1.4, roll])\n            q = _ik(pos, yaw, seed, tool, 25)  # few iterations: 0.5 s step watchdog\n            cost = (np.linalg.norm(_residual(q, pos, yaw, tool))\n                    + 0.0015 * abs(q[4] - q_ref[4]) + 0.001 * abs(q[4]))\n            if best is None or cost < best[0]:\n                best = (cost, yaw, q)\n    return best[1], best[2]\n\n\ndef _tool(side):\n    \"\"\"Held cube centre in the gripper frame; side = offset from the fixed-jaw tip.\"\"\"\n    return _SITE + np.array([side, 0.0, 0.008])\n\n\ndef reset(seed: int) -> None:\n    _S.clear()\n\n\ndef _to_cyl(p):\n    d = p[:2] - _PAN_XY\n    return np.array([math.hypot(*d), math.atan2(d[1], d[0]), p[2]])\n\n\ndef _from_cyl(c):\n    return np.array([_PAN_XY[0] + c[0]*math.cos(c[1]), _PAN_XY[1] + c[0]*math.sin(c[1]), c[2]])\n\n\ndef _smooth(u):\n    u = min(max(u, 0.0), 1.0)\n    return u*u*u*(10 - 15*u + 6*u*u)\n\n\ndef _wrap(a):\n    return math.atan2(math.sin(a), math.cos(a))\n\n\ndef _go(phase, t, goal=None, yaw=None, dur=1.0, q_end=None):\n    \"\"\"Start a new phase, moving from the current reference to goal.\"\"\"\n    _S[\"phase\"], _S[\"t0\"], _S[\"dur\"] = phase, t, dur\n    _S[\"from\"], _S[\"yaw_from\"] = _S[\"ref\"].copy(), _S[\"yaw\"]\n    _S[\"to\"] = _S[\"ref\"].copy() if goal is None else np.array(goal, float)\n    delta = 0.0 if yaw is None else _wrap(yaw - _S[\"yaw\"])\n    if q_end is not None:\n        # turn the way the joints go (pan axis points down, roll axis up),\n        # so that wrist_roll never has to wind through its limit\n        expected = -(q_end[0] - _S[\"qsol\"][0]) + (q_end[4] - _S[\"qsol\"][4])\n        delta += 2 * math.pi * round((expected - delta) / (2 * math.pi))\n    _S[\"yaw_to\"] = _S[\"yaw\"] + delta\n\n\ndef _log(obs, t, msg):\n    f = lambda v: [round(float(x), 4) for x in v]\n    p, R = _fk(np.array(obs[\"q_rad\"][:5], float))\n    print(f\"t={t:.2f} {msg} a={f(obs['cube_a'])} b={f(obs['cube_b'])} ee={f(obs['ee'])} \"\n          f\"fk_err={f(np.array(obs['ee']) - (p + R @ _SITE))} \"\n          f\"ca={[int(v) for v in obs['cube_a_contacts']]} \"\n          f\"cb={[int(v) for v in obs['cube_b_contacts']]} grip={float(obs['q'][5]):.1f}\")\n\n\ndef _start_pick(obs, t, a):\n    \"\"\"Move to above cube_a, interpolating in joint space (no IK jumps).\"\"\"\n    goal = np.array([a[0], a[1], _HIGH])\n    yaw, q_end = _best_yaw(goal, _yaw_of(obs[\"cube_a_quat\"]), _S[\"tool\"], _S[\"qsol\"])\n    q_end = _ik(goal, yaw, q_end, _S[\"tool\"], 30)\n    _S[\"corr\"] = np.zeros(3)\n    _S[\"q_from\"], _S[\"q_end\"] = _S[\"qsol\"].copy(), q_end\n    # min-jerk peak speed is 1.875 * distance / duration: keep it near 1.2 rad/s\n    dur = max(1.2, 1.875 * float(np.max(np.abs(q_end - _S[\"qsol\"]))) / 1.2)\n    _S[\"phase\"], _S[\"t0\"], _S[\"dur\"] = \"above_a\", t, dur\n    _S[\"from\"], _S[\"to\"], _S[\"ref\"] = goal.copy(), goal.copy(), goal.copy()\n    _S[\"yaw\"] = _S[\"yaw_from\"] = _S[\"yaw_to\"] = yaw\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q = np.array(obs[\"q\"], float)\n    qr = np.array(obs[\"q_rad\"][:5], float)\n    a = np.array(obs[\"cube_a\"], float)\n    b = np.array(obs[\"cube_b\"], float)\n\n    p, R = _fk(qr)\n    err = np.array(obs[\"ee\"], float) - (p + R @ _SITE)\n\n    if \"phase\" not in _S:\n        _S[\"bias\"] = err.copy()\n        _S[\"integ\"] = np.zeros(5)\n        _S[\"qsol\"] = qr.copy()\n        _S[\"tool\"] = _tool(0.0165)\n        _S[\"ref\"] = p + R @ _S[\"tool\"]\n        _S[\"yaw\"] = math.atan2(R[1, 0], R[0, 0])\n        _S[\"grip\"] = _OPEN\n        _start_pick(obs, t, a)\n\n    # the exact ee observation corrects small model / sensor errors\n    _S[\"bias\"] += 0.05 * (err - _S[\"bias\"])\n\n    ph = _S[\"phase\"]\n    u = (t - _S[\"t0\"]) / _S[\"dur\"]\n    s = _smooth(u)\n    c0, c1 = _to_cyl(_S[\"from\"]), _to_cyl(_S[\"to\"])\n    ref = _from_cyl(c0 + s * (c1 - c0))\n    yaw = _S[\"yaw_from\"] + s * (_S[\"yaw_to\"] - _S[\"yaw_from\"])\n    if ph == \"lower\":\n        ref = _S[\"from\"] - np.array([0.0, 0.0, 0.0305 * _smooth(u / 0.8)])\n    _S[\"ref\"], _S[\"yaw\"] = ref, yaw\n    jaws = obs[\"cube_a_contacts\"][0] > 0 and obs[\"cube_a_contacts\"][1] > 0\n    xy = math.hypot(a[0] - b[0], a[1] - b[1])\n\n    if ph == \"above_a\":\n        _S[\"grip\"] = _OPEN\n        if t - _S[\"t0\"] > _S[\"dur\"] + 0.35:\n            _log(obs, t, \"descend\")\n            _go(\"descend\", t, [a[0], a[1], a[2] + 0.001], dur=1.0)\n    elif ph == \"descend\":\n        # close only once the tool has arrived (weak gain or latency slows it)\n        arrived = np.linalg.norm(p + R @ _S[\"tool\"] + _S[\"bias\"] - ref) < 0.006\n        if (u > 1.4 and arrived) or u > 2.0:\n            _log(obs, t, \"close\")\n            _go(\"close\", t, dur=0.8)\n    elif ph == \"close\":\n        _S[\"grip\"] = max(_CLOSED, _OPEN * (1 - u / 0.6))\n        if u > 1.1:\n            _log(obs, t, \"lift\")\n            _go(\"lift\", t, [ref[0], ref[1], _HIGH], dur=0.9)\n    elif ph == \"lift\":\n        if u > 1.2:\n            # one jaw contact may flicker; don't open the gripper in mid-air for that\n            touching = obs[\"cube_a_contacts\"][0] > 0 or obs[\"cube_a_contacts\"][1] > 0\n            if a[2] < 0.045 or not touching:\n                _log(obs, t, \"grasp failed, retry\")\n                _S[\"grip\"] = _OPEN\n                _start_pick(obs, t, a)\n            else:\n                _log(obs, t, \"transit\")\n                goal = np.array([b[0], b[1], b[2] + 0.055])\n                yaw_b, q_end = _best_yaw(goal, _yaw_of(obs[\"cube_b_quat\"]), _S[\"tool\"], _S[\"qsol\"])\n                _go(\"transit\", t, goal, yaw_b, dur=2.0, q_end=q_end)\n    elif ph in (\"transit\", \"lower\"):\n        # servo the held cube itself onto the target above cube_b\n        h = 0.055 if ph == \"transit\" else 0.055 - 0.0305 * _smooth(u / 0.8)\n        if u > 0.9 or ph == \"lower\":\n            e = np.array([b[0], b[1], b[2] + h]) - a\n            if np.linalg.norm(e) < 0.06:\n                _S[\"corr\"] = np.clip(_S[\"corr\"] + 0.04 * e, -0.03, 0.03)\n        if a[2] < 0.03 and xy > 0.03 and not jaws:\n            _log(obs, t, \"dropped, retry\")\n            _S[\"grip\"] = _OPEN\n            _start_pick(obs, t, a)\n        elif ph == \"transit\" and ((u > 1.15 and xy < 0.006) or u > 2.2):\n            # descend onto cube_b only once aligned\n            _log(obs, t, \"lower\")\n            _go(\"lower\", t, dur=1.5)\n        elif ph == \"lower\":\n            landed = obs[\"cube_ab_contact\"] > 0 and xy < 0.008 and a[2] - b[2] < 0.027\n            if (u > 1.0 and landed) or (u > 2.2 and xy < 0.010) or u > 3.0:\n                _log(obs, t, f\"release xy={xy:.4f}\")\n                _go(\"release\", t, dur=0.6)\n    elif ph == \"release\":\n        _S[\"grip\"] = _OPEN * _smooth(u)\n        if u > 1.1:\n            _log(obs, t, \"backoff\")\n            # move the fixed jaw away from the cube before going up\n            goal = ref - 0.006 * np.array([R[0, 0], R[1, 0], 0.0])\n            _go(\"backoff\", t, goal, dur=0.5)\n    elif ph == \"backoff\":\n        if u > 1.1:\n            _go(\"retreat\", t, [ref[0], ref[1], _HIGH + 0.02], dur=1.0)\n    elif ph == \"retreat\":\n        stacked = xy < 0.0145 and abs(a[2] - b[2] - 0.025) < 0.0045\n        if u > 1.3:\n            if stacked:\n                if not _S.get(\"done\"):\n                    _S[\"done\"] = True\n                    _log(obs, t, \"done\")\n            elif np.linalg.norm(obs[\"cube_a_vel\"]) < 0.02:\n                _log(obs, t, \"stack failed, retry\")\n                _start_pick(obs, t, a)\n\n    if _S[\"phase\"] == \"above_a\":\n        sq = _smooth((t - _S[\"t0\"]) / _S[\"dur\"])\n        _S[\"qsol\"] = _S[\"q_from\"] + sq * (_S[\"q_end\"] - _S[\"q_from\"])\n    else:\n        target = _S[\"ref\"] + _S[\"corr\"] - _S[\"bias\"]\n        _S[\"qsol\"] = _ik(target, _S[\"yaw\"], _S[\"qsol\"], _S[\"tool\"], 4)\n\n    # integral action against gravity sag\n    e = _S[\"qsol\"] - qr\n    near = np.abs(e) < 0.15\n    _S[\"integ\"] = np.clip(_S[\"integ\"] + 0.03 * e * near, -0.12, 0.12)\n    # rate-limit the command (1.75 rad/s) and its lead over the measured joints,\n    # so the stiff servos never build up enough error to reach the speed trip\n    prev = _S.get(\"cmd\", qr)\n    cmd_rad = prev + np.clip(_S[\"qsol\"] + _S[\"integ\"] - prev, -0.035, 0.035)\n    cmd_rad = qr + np.clip(cmd_rad - qr, -0.15, 0.15)\n    _S[\"cmd\"] = cmd_rad\n\n    out = q.copy()\n    out[:5] = q[:5] + np.clip((cmd_rad - qr) * 200.0 / (_HI - _LO), -12.0, 12.0)\n    out[:5] = np.clip(out[:5], -100.0, 100.0)\n    out[5] = min(max(_S[\"grip\"], q[5] - 14.0, 0.0), q[5] + 14.0)\n    return [float(v) for v in out]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -67,8 +67,10 @@\n \n \n def _yaw_of(quat):\n-    w, x, y, z = quat\n-    return math.atan2(2*(w*z + x*y), 1 - 2*(y*y + z*z))\n+    # valid for a cube resting on any face (a retry may follow a tumble)\n+    R = _quat(*quat)\n+    k = int(np.argmin(np.abs(R[2, :])))  # most horizontal cube axis\n+    return math.atan2(R[1, k], R[0, k])\n \n \n def _best_yaw(pos, base_yaw, tool, q_ref):\n@@ -191,7 +193,9 @@\n             _log(obs, t, \"descend\")\n             _go(\"descend\", t, [a[0], a[1], a[2] + 0.001], dur=1.0)\n     elif ph == \"descend\":\n-        if u > 1.4:\n+        # close only once the tool has arrived (weak gain or latency slows it)\n+        arrived = np.linalg.norm(p + R @ _S[\"tool\"] + _S[\"bias\"] - ref) < 0.006\n+        if (u > 1.4 and arrived) or u > 2.0:\n             _log(obs, t, \"close\")\n             _go(\"close\", t, dur=0.8)\n     elif ph == \"close\":\n@@ -201,7 +205,9 @@\n             _go(\"lift\", t, [ref[0], ref[1], _HIGH], dur=0.9)\n     elif ph == \"lift\":\n         if u > 1.2:\n-            if a[2] < 0.045 or not jaws:\n+            # one jaw contact may flicker; don't open the gripper in mid-air for that\n+            touching = obs[\"cube_a_contacts\"][0] > 0 or obs[\"cube_a_contacts\"][1] > 0\n+            if a[2] < 0.045 or not touching:\n                 _log(obs, t, \"grasp failed, retry\")\n                 _S[\"grip\"] = _OPEN\n                 _start_pick(obs, t, a)\n@@ -215,18 +221,19 @@\n         h = 0.055 if ph == \"transit\" else 0.055 - 0.0305 * _smooth(u / 0.8)\n         if u > 0.9 or ph == \"lower\":\n             e = np.array([b[0], b[1], b[2] + h]) - a\n-            if np.linalg.norm(e) < 0.04:\n+            if np.linalg.norm(e) < 0.06:\n                 _S[\"corr\"] = np.clip(_S[\"corr\"] + 0.04 * e, -0.03, 0.03)\n         if a[2] < 0.03 and xy > 0.03 and not jaws:\n             _log(obs, t, \"dropped, retry\")\n             _S[\"grip\"] = _OPEN\n             _start_pick(obs, t, a)\n-        elif ph == \"transit\" and u > 1.4:\n+        elif ph == \"transit\" and ((u > 1.15 and xy < 0.006) or u > 2.2):\n+            # descend onto cube_b only once aligned\n             _log(obs, t, \"lower\")\n             _go(\"lower\", t, dur=1.5)\n         elif ph == \"lower\":\n             landed = obs[\"cube_ab_contact\"] > 0 and xy < 0.008 and a[2] - b[2] < 0.027\n-            if (u > 1.0 and landed) or u > 2.2:\n+            if (u > 1.0 and landed) or (u > 2.2 and xy < 0.010) or u > 3.0:\n                 _log(obs, t, f\"release xy={xy:.4f}\")\n                 _go(\"release\", t, dur=0.6)\n     elif ph == \"release\":\n@@ -240,9 +247,15 @@\n         if u > 1.1:\n             _go(\"retreat\", t, [ref[0], ref[1], _HIGH + 0.02], dur=1.0)\n     elif ph == \"retreat\":\n-        if u > 1.3 and not _S.get(\"done\"):\n-            _S[\"done\"] = True\n-            _log(obs, t, \"done\")\n+        stacked = xy < 0.0145 and abs(a[2] - b[2] - 0.025) < 0.0045\n+        if u > 1.3:\n+            if stacked:\n+                if not _S.get(\"done\"):\n+                    _S[\"done\"] = True\n+                    _log(obs, t, \"done\")\n+            elif np.linalg.norm(obs[\"cube_a_vel\"]) < 0.02:\n+                _log(obs, t, \"stack failed, retry\")\n+                _start_pick(obs, t, a)\n \n     if _S[\"phase\"] == \"above_a\":\n         sq = _smooth((t - _S[\"t0\"]) / _S[\"dur\"])\n",
+      "input_tokens": 298092,
+      "output_tokens": 7130,
+      "cost_usd": 0.23031930000000003,
+      "clip": "clips/a5b5b9d41b024be6_a3.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": false,
+      "heldout_pass_rate": 0.9,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 1760,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1760,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.944843,
+          "geom_friction_scale": 0.890631,
+          "joint_damping_scale": 1.026308,
+          "actuator_gain_scale": 1.034276,
+          "sensor_noise_q_std": 0.000845,
+          "sensor_noise_qd_std": 0.000544,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.001423,
+          "geom_friction_scale": 1.137282,
+          "joint_damping_scale": 0.880163,
+          "actuator_gain_scale": 1.023507,
+          "sensor_noise_q_std": 0.000379,
+          "sensor_noise_qd_std": 0.000527,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.902586,
+          "geom_friction_scale": 0.853834,
+          "joint_damping_scale": 1.174747,
+          "actuator_gain_scale": 0.983681,
+          "sensor_noise_q_std": 3.5e-05,
+          "sensor_noise_qd_std": 0.004732,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.972214,
+          "geom_friction_scale": 0.896844,
+          "joint_damping_scale": 0.899904,
+          "actuator_gain_scale": 0.963453,
+          "sensor_noise_q_std": 0.000525,
+          "sensor_noise_qd_std": 0.00379,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.975208,
+          "geom_friction_scale": 1.022534,
+          "joint_damping_scale": 1.064682,
+          "actuator_gain_scale": 0.969416,
+          "sensor_noise_q_std": 0.000166,
+          "sensor_noise_qd_std": 0.002179,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.955831,
+          "geom_friction_scale": 0.987855,
+          "joint_damping_scale": 1.137271,
+          "actuator_gain_scale": 1.053179,
+          "sensor_noise_q_std": 0.000195,
+          "sensor_noise_qd_std": 0.000556,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.084862,
+          "geom_friction_scale": 0.979312,
+          "joint_damping_scale": 1.163227,
+          "actuator_gain_scale": 0.91748,
+          "sensor_noise_q_std": 0.000563,
+          "sensor_noise_qd_std": 0.000662,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.967568,
+          "geom_friction_scale": 1.070602,
+          "joint_damping_scale": 0.904996,
+          "actuator_gain_scale": 1.054012,
+          "sensor_noise_q_std": 0.000155,
+          "sensor_noise_qd_std": 0.004239,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.988633,
+          "geom_friction_scale": 0.989198,
+          "joint_damping_scale": 1.084311,
+          "actuator_gain_scale": 0.99358,
+          "sensor_noise_q_std": 0.000597,
+          "sensor_noise_qd_std": 0.006465,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.953615,
+          "geom_friction_scale": 0.821119,
+          "joint_damping_scale": 0.940835,
+          "actuator_gain_scale": 1.055817,
+          "sensor_noise_q_std": 0.000438,
+          "sensor_noise_qd_std": 0.002158,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/a5b5b9d41b024be6_a3/report.json",
+      "score": 0.9368085789891467,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "All 3 visible seeds passed, but 1 of 10 hidden seeds failed, so the controller does not generalise yet. Still 3/3 seeds passing, same as before.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 11.54
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 12.06
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 11.6
+        }
+      ],
+      "feedback": "feedback/a5b5b9d41b024be6_a3.md",
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 4,
+      "passed": false,
+      "failure_reasons": [
+        "heldout_failed"
+      ],
+      "agent_seconds": 41.66,
+      "eval_seconds": 25.31,
+      "message": "This controller passed the visible seeds but failed 1 of 10 held-out seeds.",
+      "controller_code": "\"\"\"Scripted pick-and-stack: analytic FK, damped-least-squares IK, phase machine.\"\"\"\nimport math\nimport numpy as np\n\n\ndef _quat(w, x, y, z):\n    n = math.sqrt(w*w + x*x + y*y + z*z)\n    w, x, y, z = w/n, x/n, y/n, z/n\n    return np.array([[1-2*(y*y+z*z), 2*(x*y-w*z), 2*(x*z+w*y)],\n                     [2*(x*y+w*z), 1-2*(x*x+z*z), 2*(y*z-w*x)],\n                     [2*(x*z-w*y), 2*(y*z+w*x), 1-2*(x*x+y*y)]])\n\n\n# SO-101 kinematic chain (body position, body quaternion); every joint is about local z.\n_CHAIN = [(np.array(p), _quat(*q)) for p, q in [\n    ((0.0388353, 0.0, 0.0624), (0, 0, -1, 0)),\n    ((-0.0303992, -0.0182778, -0.0542), (0.5, -0.5, -0.5, -0.5)),\n    ((-0.11257, -0.028, 0.0), (0.707107, 0, 0, 0.707107)),\n    ((-0.1349, 0.0052, 0.0), (0.707107, 0, 0, -0.707107)),\n    ((0.0, -0.0611, 0.0181), (0.0172091, -0.0172091, 0.706897, 0.706897)),\n]]\n_SITE = np.array([-0.0079, -0.000218, -0.0981274])\n_LO = np.array([-1.91986, -1.74533, -1.69, -1.65806, -2.74385])\n_HI = np.array([1.91986, 1.74533, 1.69, 1.65806, 2.84121])\n_PAN_XY = np.array([0.0388353, 0.0])\n\n_OPEN, _CLOSED = 38.0, 0.0\n_HIGH = 0.085\n_S = {}\n\n\ndef _fk(q):\n    R = np.eye(3)\n    p = np.zeros(3)\n    for (bp, bR), a in zip(_CHAIN, q):\n        p = p + R @ bp\n        c, s = math.cos(a), math.sin(a)\n        R = R @ bR @ np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])\n    return p, R\n\n\ndef _residual(q, pos, yaw, tool):\n    p, R = _fk(q)\n    r_pos = p + R @ tool - pos\n    r_app = 0.035 * (-R[:, 2] - np.array([0.0, 0.0, -1.0]))\n    r_yaw = 0.02 * (R[:, 0] - np.array([math.cos(yaw), math.sin(yaw), 0.0]))\n    return np.concatenate([r_pos, r_app, r_yaw])\n\n\ndef _ik(pos, yaw, q0, tool, iters):\n    q = np.clip(q0, _LO, _HI)\n    for _ in range(iters):\n        r = _residual(q, pos, yaw, tool)\n        J = np.zeros((9, 5))\n        for j in range(5):\n            d = q.copy()\n            d[j] += 1e-5\n            J[:, j] = (_residual(d, pos, yaw, tool) - r) / 1e-5\n        dq = -np.linalg.solve(J.T @ J + 2e-5 * np.eye(5), J.T @ r)\n        n = np.max(np.abs(dq))\n        if n > 0.3:\n            dq *= 0.3 / n\n        q = np.clip(q + dq, _LO, _HI)\n        if n < 1e-4:\n            break\n    return q\n\n\ndef _yaw_of(quat):\n    # valid for a cube resting on any face (a retry may follow a tumble)\n    R = _quat(*quat)\n    k = int(np.argmin(np.abs(R[2, :])))  # most horizontal cube axis\n    return math.atan2(R[1, k], R[0, k])\n\n\ndef _best_yaw(pos, base_yaw, tool, q_ref):\n    \"\"\"Pick one of the four face-aligned jaw directions.\"\"\"\n    best = None\n    pan = -math.atan2(pos[1], pos[0] - _PAN_XY[0])\n    for k in range(4):\n        yaw = base_yaw + k * math.pi / 2\n        for roll in (-1.5, 1.5):\n            seed = np.array([pan, -0.2, 0.3, 1.4, roll])\n            q = _ik(pos, yaw, seed, tool, 25)  # few iterations: 0.5 s step watchdog\n            cost = (np.linalg.norm(_residual(q, pos, yaw, tool))\n                    + 0.0015 * abs(q[4] - q_ref[4]) + 0.001 * abs(q[4]))\n            if best is None or cost < best[0]:\n                best = (cost, yaw, q)\n    return best[1], best[2]\n\n\ndef _tool(side):\n    \"\"\"Held cube centre in the gripper frame; side = offset from the fixed-jaw tip.\"\"\"\n    return _SITE + np.array([side, 0.0, 0.008])\n\n\ndef reset(seed: int) -> None:\n    _S.clear()\n\n\ndef _to_cyl(p):\n    d = p[:2] - _PAN_XY\n    return np.array([math.hypot(*d), math.atan2(d[1], d[0]), p[2]])\n\n\ndef _from_cyl(c):\n    return np.array([_PAN_XY[0] + c[0]*math.cos(c[1]), _PAN_XY[1] + c[0]*math.sin(c[1]), c[2]])\n\n\ndef _smooth(u):\n    u = min(max(u, 0.0), 1.0)\n    return u*u*u*(10 - 15*u + 6*u*u)\n\n\ndef _wrap(a):\n    return math.atan2(math.sin(a), math.cos(a))\n\n\ndef _go(phase, t, goal=None, yaw=None, dur=1.0, q_end=None):\n    \"\"\"Start a new phase, moving from the current reference to goal.\"\"\"\n    _S[\"phase\"], _S[\"t0\"], _S[\"dur\"] = phase, t, dur\n    _S[\"from\"], _S[\"yaw_from\"] = _S[\"ref\"].copy(), _S[\"yaw\"]\n    _S[\"to\"] = _S[\"ref\"].copy() if goal is None else np.array(goal, float)\n    delta = 0.0 if yaw is None else _wrap(yaw - _S[\"yaw\"])\n    if q_end is not None:\n        # turn the way the joints go (pan axis points down, roll axis up),\n        # so that wrist_roll never has to wind through its limit\n        expected = -(q_end[0] - _S[\"qsol\"][0]) + (q_end[4] - _S[\"qsol\"][4])\n        delta += 2 * math.pi * round((expected - delta) / (2 * math.pi))\n    _S[\"yaw_to\"] = _S[\"yaw\"] + delta\n\n\ndef _log(obs, t, msg):\n    f = lambda v: [round(float(x), 4) for x in v]\n    p, R = _fk(np.array(obs[\"q_rad\"][:5], float))\n    print(f\"t={t:.2f} {msg} a={f(obs['cube_a'])} b={f(obs['cube_b'])} ee={f(obs['ee'])} \"\n          f\"fk_err={f(np.array(obs['ee']) - (p + R @ _SITE))} \"\n          f\"ca={[int(v) for v in obs['cube_a_contacts']]} \"\n          f\"cb={[int(v) for v in obs['cube_b_contacts']]} grip={float(obs['q'][5]):.1f}\")\n\n\ndef _start_pick(obs, t, a):\n    \"\"\"Move to above cube_a, interpolating in joint space (no IK jumps).\"\"\"\n    goal = np.array([a[0], a[1], _HIGH])\n    yaw, q_end = _best_yaw(goal, _yaw_of(obs[\"cube_a_quat\"]), _S[\"tool\"], _S[\"qsol\"])\n    q_end = _ik(goal, yaw, q_end, _S[\"tool\"], 30)\n    _S[\"corr\"] = np.zeros(3)\n    _S[\"q_from\"], _S[\"q_end\"] = _S[\"qsol\"].copy(), q_end\n    # min-jerk peak speed is 1.875 * distance / duration: keep it near 1.2 rad/s\n    dur = max(1.2, 1.875 * float(np.max(np.abs(q_end - _S[\"qsol\"]))) / 1.2)\n    _S[\"phase\"], _S[\"t0\"], _S[\"dur\"] = \"above_a\", t, dur\n    _S[\"from\"], _S[\"to\"], _S[\"ref\"] = goal.copy(), goal.copy(), goal.copy()\n    _S[\"yaw\"] = _S[\"yaw_from\"] = _S[\"yaw_to\"] = yaw\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    q = np.array(obs[\"q\"], float)\n    qr = np.array(obs[\"q_rad\"][:5], float)\n    a = np.array(obs[\"cube_a\"], float)\n    b = np.array(obs[\"cube_b\"], float)\n\n    p, R = _fk(qr)\n    err = np.array(obs[\"ee\"], float) - (p + R @ _SITE)\n\n    if \"phase\" not in _S:\n        _S[\"bias\"] = err.copy()\n        _S[\"integ\"] = np.zeros(5)\n        _S[\"qsol\"] = qr.copy()\n        _S[\"tool\"] = _tool(0.0165)\n        _S[\"ref\"] = p + R @ _S[\"tool\"]\n        _S[\"yaw\"] = math.atan2(R[1, 0], R[0, 0])\n        _S[\"grip\"] = _OPEN\n        _start_pick(obs, t, a)\n\n    # the exact ee observation corrects small model / sensor errors\n    _S[\"bias\"] += 0.05 * (err - _S[\"bias\"])\n\n    ph = _S[\"phase\"]\n    u = (t - _S[\"t0\"]) / _S[\"dur\"]\n    s = _smooth(u)\n    c0, c1 = _to_cyl(_S[\"from\"]), _to_cyl(_S[\"to\"])\n    ref = _from_cyl(c0 + s * (c1 - c0))\n    yaw = _S[\"yaw_from\"] + s * (_S[\"yaw_to\"] - _S[\"yaw_from\"])\n    if ph == \"lower\":\n        ref = _S[\"from\"] - np.array([0.0, 0.0, 0.0305 * _smooth(u / 0.8)])\n    _S[\"ref\"], _S[\"yaw\"] = ref, yaw\n    jaws = obs[\"cube_a_contacts\"][0] > 0 and obs[\"cube_a_contacts\"][1] > 0\n    xy = math.hypot(a[0] - b[0], a[1] - b[1])\n\n    if ph == \"above_a\":\n        _S[\"grip\"] = _OPEN\n        if t - _S[\"t0\"] > _S[\"dur\"] + 0.35:\n            _log(obs, t, \"descend\")\n            _go(\"descend\", t, [a[0], a[1], a[2] + 0.001], dur=1.0)\n    elif ph == \"descend\":\n        # close only once the tool has arrived (weak gain or latency slows it)\n        arrived = np.linalg.norm(p + R @ _S[\"tool\"] + _S[\"bias\"] - ref) < 0.006\n        if (u > 1.4 and arrived) or u > 2.0:\n            _log(obs, t, \"close\")\n            _go(\"close\", t, dur=0.8)\n    elif ph == \"close\":\n        _S[\"grip\"] = max(_CLOSED, _OPEN * (1 - u / 0.6))\n        if u > 1.1:\n            _log(obs, t, \"lift\")\n            _go(\"lift\", t, [ref[0], ref[1], _HIGH], dur=0.9)\n    elif ph == \"lift\":\n        if u > 1.2:\n            # one jaw contact may flicker; don't open the gripper in mid-air for that\n            touching = obs[\"cube_a_contacts\"][0] > 0 or obs[\"cube_a_contacts\"][1] > 0\n            if a[2] < 0.045 or not touching:\n                _log(obs, t, \"grasp failed, retry\")\n                _S[\"grip\"] = _OPEN\n                _start_pick(obs, t, a)\n            else:\n                _log(obs, t, \"transit\")\n                goal = np.array([b[0], b[1], b[2] + 0.055])\n                yaw_b, q_end = _best_yaw(goal, _yaw_of(obs[\"cube_b_quat\"]), _S[\"tool\"], _S[\"qsol\"])\n                _go(\"transit\", t, goal, yaw_b, dur=2.0, q_end=q_end)\n    elif ph in (\"transit\", \"lower\"):\n        # servo the held cube itself onto the target above cube_b\n        h = 0.055 if ph == \"transit\" else 0.055 - 0.0305 * _smooth(u / 0.8)\n        if u > 0.9 or ph == \"lower\":\n            e = np.array([b[0], b[1], b[2] + h]) - a\n            if np.linalg.norm(e) < 0.06:\n                _S[\"corr\"] = np.clip(_S[\"corr\"] + 0.04 * e, -0.03, 0.03)\n        if a[2] < 0.03 and xy > 0.03 and not jaws:\n            _log(obs, t, \"dropped, retry\")\n            _S[\"grip\"] = _OPEN\n            _start_pick(obs, t, a)\n        elif ph == \"transit\" and ((u > 1.15 and xy < 0.006) or u > 2.2):\n            # descend onto cube_b only once aligned\n            _log(obs, t, \"lower\")\n            _go(\"lower\", t, dur=1.5)\n        elif ph == \"lower\":\n            landed = obs[\"cube_ab_contact\"] > 0 and xy < 0.008 and a[2] - b[2] < 0.027\n            seated = xy < 0.010 and a[2] - b[2] < 0.029\n            # badly placed and time left: go back up and realign, don't drop it\n            if u > 2.2 and xy >= 0.012 and t < 12.5 and _S.get(\"realigns\", 0) < 2:\n                _S[\"realigns\"] = _S.get(\"realigns\", 0) + 1\n                _log(obs, t, f\"realign xy={xy:.4f}\")\n                _go(\"transit\", t, [b[0], b[1], b[2] + 0.055], dur=1.0)\n            elif (u > 1.0 and landed) or (u > 2.2 and seated) or u > 3.0:\n                _log(obs, t, f\"release xy={xy:.4f}\")\n                _go(\"release\", t, dur=0.6)\n    elif ph == \"release\":\n        _S[\"grip\"] = _OPEN * _smooth(u)\n        if u > 1.1:\n            _log(obs, t, \"backoff\")\n            # move the fixed jaw away from the cube before going up\n            goal = ref - 0.006 * np.array([R[0, 0], R[1, 0], 0.0])\n            _go(\"backoff\", t, goal, dur=0.5)\n    elif ph == \"backoff\":\n        if u > 1.1:\n            _go(\"retreat\", t, [ref[0], ref[1], _HIGH + 0.02], dur=1.0)\n    elif ph == \"retreat\":\n        stacked = xy < 0.0145 and abs(a[2] - b[2] - 0.025) < 0.0045\n        if u > 1.3:\n            if stacked:\n                if not _S.get(\"done\"):\n                    _S[\"done\"] = True\n                    _log(obs, t, \"done\")\n            elif np.linalg.norm(obs[\"cube_a_vel\"]) < 0.02:\n                _log(obs, t, \"stack failed, retry\")\n                _start_pick(obs, t, a)\n\n    if _S[\"phase\"] == \"above_a\":\n        sq = _smooth((t - _S[\"t0\"]) / _S[\"dur\"])\n        _S[\"qsol\"] = _S[\"q_from\"] + sq * (_S[\"q_end\"] - _S[\"q_from\"])\n    else:\n        target = _S[\"ref\"] + _S[\"corr\"] - _S[\"bias\"]\n        _S[\"qsol\"] = _ik(target, _S[\"yaw\"], _S[\"qsol\"], _S[\"tool\"], 4)\n\n    # integral action against gravity sag\n    e = _S[\"qsol\"] - qr\n    near = np.abs(e) < 0.15\n    _S[\"integ\"] = np.clip(_S[\"integ\"] + 0.03 * e * near, -0.12, 0.12)\n    # rate-limit the command (1.75 rad/s) and its lead over the measured joints,\n    # so the stiff servos never build up enough error to reach the speed trip\n    prev = _S.get(\"cmd\", qr)\n    cmd_rad = prev + np.clip(_S[\"qsol\"] + _S[\"integ\"] - prev, -0.035, 0.035)\n    cmd_rad = qr + np.clip(cmd_rad - qr, -0.15, 0.15)\n    _S[\"cmd\"] = cmd_rad\n\n    # command the absolute target, so that joint sensor noise is not fed through;\n    # stay within the per-step envelope around the measured position\n    out = q.copy()\n    target_norm = (cmd_rad - _LO) * 200.0 / (_HI - _LO) - 100.0\n    out[:5] = q[:5] + np.clip(target_norm - q[:5], -12.0, 12.0)\n    out[:5] = np.clip(out[:5], -100.0, 100.0)\n    out[5] = min(max(_S[\"grip\"], q[5] - 14.0, 0.0), q[5] + 14.0)\n    return [float(v) for v in out]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -233,7 +233,13 @@\n             _go(\"lower\", t, dur=1.5)\n         elif ph == \"lower\":\n             landed = obs[\"cube_ab_contact\"] > 0 and xy < 0.008 and a[2] - b[2] < 0.027\n-            if (u > 1.0 and landed) or (u > 2.2 and xy < 0.010) or u > 3.0:\n+            seated = xy < 0.010 and a[2] - b[2] < 0.029\n+            # badly placed and time left: go back up and realign, don't drop it\n+            if u > 2.2 and xy >= 0.012 and t < 12.5 and _S.get(\"realigns\", 0) < 2:\n+                _S[\"realigns\"] = _S.get(\"realigns\", 0) + 1\n+                _log(obs, t, f\"realign xy={xy:.4f}\")\n+                _go(\"transit\", t, [b[0], b[1], b[2] + 0.055], dur=1.0)\n+            elif (u > 1.0 and landed) or (u > 2.2 and seated) or u > 3.0:\n                 _log(obs, t, f\"release xy={xy:.4f}\")\n                 _go(\"release\", t, dur=0.6)\n     elif ph == \"release\":\n@@ -275,8 +281,11 @@\n     cmd_rad = qr + np.clip(cmd_rad - qr, -0.15, 0.15)\n     _S[\"cmd\"] = cmd_rad\n \n+    # command the absolute target, so that joint sensor noise is not fed through;\n+    # stay within the per-step envelope around the measured position\n     out = q.copy()\n-    out[:5] = q[:5] + np.clip((cmd_rad - qr) * 200.0 / (_HI - _LO), -12.0, 12.0)\n+    target_norm = (cmd_rad - _LO) * 200.0 / (_HI - _LO) - 100.0\n+    out[:5] = q[:5] + np.clip(target_norm - q[:5], -12.0, 12.0)\n     out[:5] = np.clip(out[:5], -100.0, 100.0)\n     out[5] = min(max(_S[\"grip\"], q[5] - 14.0, 0.0), q[5] + 14.0)\n     return [float(v) for v in out]\n",
+      "input_tokens": 212901,
+      "output_tokens": 4806,
+      "cost_usd": 0.1895202,
+      "clip": "clips/a5b5b9d41b024be6_a4.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": false,
+      "heldout_pass_rate": 0.9,
+      "heldout_total": 10,
+      "safety": {
+        "total_steps": 1760,
+        "clamped_steps": 0,
+        "clamp_pct": 0.0,
+        "trip_reasons": []
+      },
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1760,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.944843,
+          "geom_friction_scale": 0.890631,
+          "joint_damping_scale": 1.026308,
+          "actuator_gain_scale": 1.034276,
+          "sensor_noise_q_std": 0.000845,
+          "sensor_noise_qd_std": 0.000544,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.001423,
+          "geom_friction_scale": 1.137282,
+          "joint_damping_scale": 0.880163,
+          "actuator_gain_scale": 1.023507,
+          "sensor_noise_q_std": 0.000379,
+          "sensor_noise_qd_std": 0.000527,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.902586,
+          "geom_friction_scale": 0.853834,
+          "joint_damping_scale": 1.174747,
+          "actuator_gain_scale": 0.983681,
+          "sensor_noise_q_std": 3.5e-05,
+          "sensor_noise_qd_std": 0.004732,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.972214,
+          "geom_friction_scale": 0.896844,
+          "joint_damping_scale": 0.899904,
+          "actuator_gain_scale": 0.963453,
+          "sensor_noise_q_std": 0.000525,
+          "sensor_noise_qd_std": 0.00379,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.975208,
+          "geom_friction_scale": 1.022534,
+          "joint_damping_scale": 1.064682,
+          "actuator_gain_scale": 0.969416,
+          "sensor_noise_q_std": 0.000166,
+          "sensor_noise_qd_std": 0.002179,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.955831,
+          "geom_friction_scale": 0.987855,
+          "joint_damping_scale": 1.137271,
+          "actuator_gain_scale": 1.053179,
+          "sensor_noise_q_std": 0.000195,
+          "sensor_noise_qd_std": 0.000556,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.084862,
+          "geom_friction_scale": 0.979312,
+          "joint_damping_scale": 1.163227,
+          "actuator_gain_scale": 0.91748,
+          "sensor_noise_q_std": 0.000563,
+          "sensor_noise_qd_std": 0.000662,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.967568,
+          "geom_friction_scale": 1.070602,
+          "joint_damping_scale": 0.904996,
+          "actuator_gain_scale": 1.054012,
+          "sensor_noise_q_std": 0.000155,
+          "sensor_noise_qd_std": 0.004239,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.988633,
+          "geom_friction_scale": 0.989198,
+          "joint_damping_scale": 1.084311,
+          "actuator_gain_scale": 0.99358,
+          "sensor_noise_q_std": 0.000597,
+          "sensor_noise_qd_std": 0.006465,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.953615,
+          "geom_friction_scale": 0.821119,
+          "joint_damping_scale": 0.940835,
+          "actuator_gain_scale": 1.055817,
+          "sensor_noise_q_std": 0.000438,
+          "sensor_noise_qd_std": 0.002158,
+          "latency_steps": 0
+        }
+      ],
+      "heldout_report": "r20261228/a5b5b9d41b024be6_a4/report.json",
+      "score": 0.9350972513414966,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "explanation": "All 3 visible seeds passed, but 1 of 10 hidden seeds failed, so the controller does not generalise yet. Still 3/3 seeds passing, same as before.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 11.54
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 12.06
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 11.6
+        }
+      ],
+      "feedback": "feedback/a5b5b9d41b024be6_a4.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 2805.76,
+  "started_at": "2026-12-28T14:26:05+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "a5b5b9d41b024be6",
+  "heldout_passed": false,
+  "heldout_pass_rate": 0.9,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [
+    {
+      "attempt": 1,
+      "reason": "agent_failed",
+      "message": "agent call failed: (call timed out)",
+      "agent_seconds": 658.99,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 1,
+      "reason": "agent_failed",
+      "message": "agent call failed: (call timed out)",
+      "agent_seconds": 600.02,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "scrub_dropped": null
+    },
+    {
+      "attempt": 3,
+      "reason": "agent_failed",
+      "message": "agent call failed: (call timed out)",
+      "agent_seconds": 664.68,
+      "input_tokens": null,
+      "output_tokens": null,
+      "cost_usd": null,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 2
+        }
+      },
+      "scrub_dropped": null
+    }
+  ],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 4,
+  "max_attempts": 4,
+  "task_version": 1,
+  "task_hash": "df6434445d711458dd51880b796e94e228e0b553178f6073d02fea85e3786888",
+  "score": 0.9350972513414966,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "d53f1c8989ad4b56bad1077a158ee0ec19af6a458b5d0d34167df70aacf36604",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "f105e7fa624be50b6afe41057d1ad4a969acc7c398e2c3e521d788ac520a634f",
+        "report_sha256": "31c9732a008c3f565ee66c00ff2e52b9ad8577281aaa13285ac080abf21a1007",
+        "heldout_report_sha256": null,
+        "replay_file": "replays/a5b5b9d41b024be6/attempt_1.json.gz",
+        "replay_sha256": "83cc7ad58c000b27ba0320f6869ae227ccf2f764d300d08598e8f1e7e4d7951c",
+        "truncation": "full",
+        "bytes": 38788,
+        "prev": "d53f1c8989ad4b56bad1077a158ee0ec19af6a458b5d0d34167df70aacf36604",
+        "hash": "b8773779f113996c2d7d24df6698c12dd3b823a8347c3c58a2da71add6640950"
+      },
+      {
+        "attempt": 2,
+        "controller_sha256": "b2f964e8111c7cdcc14069bdc2c74149ba63d9b24855c764941040fce0cdeddf",
+        "report_sha256": "bc21621bc56d171c3a58b9b148bd5ffffda410b22566d3bebfc23ca8e342601e",
+        "heldout_report_sha256": "de1a705e21c5e48b6aa922d24feab6fe3eeb3461244f4a18df3f39118c967fb1",
+        "replay_file": "replays/a5b5b9d41b024be6/attempt_2.json.gz",
+        "replay_sha256": "545c702bb5bf126dcfb7db1c35685912a9bee3c57dc361cda9944beb36d47d36",
+        "truncation": "sampled",
+        "bytes": 165827,
+        "prev": "b8773779f113996c2d7d24df6698c12dd3b823a8347c3c58a2da71add6640950",
+        "hash": "d3191caf6e2c4de2c28b360ea062f1a1a89b3e629abf1cdbcb362265292c723c"
+      },
+      {
+        "attempt": 3,
+        "controller_sha256": "1313e8cee5670efe95aef4dd0f4b20735ba141d5c8d73711c2f12f84a263bd30",
+        "report_sha256": "96d09ba52a9660f19e2db43f78600fef43187183c9ffa7969c4ed1cd87bd4587",
+        "heldout_report_sha256": "c40d44aa8053e7f5dc851ec570a82863731b613c8e1b850a35d97022c3384242",
+        "replay_file": "replays/a5b5b9d41b024be6/attempt_3.json.gz",
+        "replay_sha256": "b0ac6052c3e064a5d1ce349e382527ff9b3e047b35feb42b6c21bab03884ee8a",
+        "truncation": "sampled",
+        "bytes": 159125,
+        "prev": "d3191caf6e2c4de2c28b360ea062f1a1a89b3e629abf1cdbcb362265292c723c",
+        "hash": "4a3da92a40f822bf021919fbaf2119e5e72fb4851a9669b545ee35c096ee386c"
+      },
+      {
+        "attempt": 4,
+        "controller_sha256": "48115e4700f4841cecdc770150a4caff7a95a5259778965e036f6905406308c9",
+        "report_sha256": "3e3ccd993fa5b7c67a867396561446d1b7755ba8c65bcde8759b415176d8e813",
+        "heldout_report_sha256": "341c583cabe276210839489319ba993713264528f6e4159702f49b3bc18d69ad",
+        "replay_file": "replays/a5b5b9d41b024be6/attempt_4.json.gz",
+        "replay_sha256": "651b6d770de11aba036427bfcf208a41cab4bbf71d1860d9bdb2f7ac5a8e77fe",
+        "truncation": "sampled",
+        "bytes": 159191,
+        "prev": "4a3da92a40f822bf021919fbaf2119e5e72fb4851a9669b545ee35c096ee386c",
+        "hash": "1d74025bb945511729cc12563bd053136c00a7087146257e274fe95b6b8dd925"
+      }
+    ],
+    "head": "1d74025bb945511729cc12563bd053136c00a7087146257e274fe95b6b8dd925",
+    "result_sha256": "20b7bea05445824f00a56165ba0b611a2b4d18b6e1a15ff5f42186fbec2c2c0c"
+  }
+}

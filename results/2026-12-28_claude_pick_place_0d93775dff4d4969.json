@@ -1,0 +1,237 @@
+{
+  "agent": "claude",
+  "model": "default",
+  "task": "pick_place",
+  "solved": true,
+  "attempts_used": 1,
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failure_reasons": [],
+      "agent_seconds": 22.62,
+      "eval_seconds": 2.59,
+      "message": "all seeds passed",
+      "controller_code": "import math\n\nDT = 0.02\nCARRY_Z = 0.30\nGRASP_Z = 0.045\nCLOSE = 0.04\n\n_s = {}\n\n\ndef reset(seed: int) -> None:\n    _s.clear()\n\n\ndef _go(phase, t):\n    _s[\"phase\"] = phase\n    _s[\"since\"] = t\n\n\ndef _move(axis, goal, vmax, acc):\n    \"\"\"Advance the position reference with limited speed and acceleration.\"\"\"\n    ref, vel = _s[\"ref\"], _s[\"vel\"]\n    d = goal - ref[axis]\n    want = math.copysign(min(vmax, math.sqrt(2 * acc * abs(d))), d)\n    vel[axis] += max(-acc * DT, min(acc * DT, want - vel[axis]))\n    step = vel[axis] * DT\n    if abs(d) < 0.002 and abs(step) < 0.002:\n        ref[axis], vel[axis] = goal, 0.0\n    else:\n        ref[axis] += step\n\n\ndef control(obs: dict, t: float) -> list[float]:\n    gx, gz = obs[\"gripper\"]\n    bx, bz = obs[\"box\"]\n    vx, vz = obs[\"gripper_vel\"]\n    pad = obs[\"pad_x\"]\n\n    if \"phase\" not in _s or t == 0.0:\n        _s.clear()\n        _s.update(ref=[gx, gz], vel=[0.0, 0.0], close=0.0)\n        _go(\"approach\", t)\n\n    phase = _s[\"phase\"]\n    elapsed = t - _s[\"since\"]\n\n    # Box lost while being carried: pick it up again.\n    if phase in (\"lift\", \"carry\", \"lower\") and (abs(bx - gx) > 0.06 or abs(bz - gz) > 0.06):\n        _s[\"close\"] = 0.0\n        _go(\"approach\", t)\n        phase, elapsed = \"approach\", 0.0\n\n    xg, zg = _s[\"ref\"]\n    speed = math.hypot(vx, vz)\n\n    def arrived(tol=0.006):\n        return abs(gx - xg) < tol and abs(gz - zg) < tol and speed < 0.03\n\n    if phase == \"approach\":\n        # Rise first if low and not yet above the box, then travel, staying clear of the wall.\n        xg = bx\n        zg = 0.22\n        if abs(gx - bx) > 0.02 and gz < 0.18:\n            xg = _s[\"ref\"][0]\n        if arrived(0.008) and abs(gx - bx) < 0.008:\n            _go(\"descend\", t)\n    elif phase == \"descend\":\n        xg, zg = bx, GRASP_Z\n        if arrived() and abs(gx - bx) < 0.008:\n            _go(\"grasp\", t)\n    elif phase == \"grasp\":\n        _s[\"close\"] = min(CLOSE, _s[\"close\"] + 0.1 * DT)\n        if elapsed > 0.7:\n            _s[\"grab_x\"] = _s[\"ref\"][0]\n            _go(\"lift\", t)\n    elif phase == \"lift\":\n        xg, zg = _s[\"grab_x\"], CARRY_Z\n        if gz > CARRY_Z - 0.015:\n            _go(\"carry\", t)\n    elif phase == \"carry\":\n        xg, zg = pad + (gx - bx), CARRY_Z\n        if abs(bx - pad) < 0.01 and speed < 0.03 and elapsed > 0.5:\n            _go(\"lower\", t)\n    elif phase == \"lower\":\n        xg = pad + (gx - bx)\n        zg = max(0.04, 0.03 + (gz - bz) - 0.003)\n        if bz < 0.033 and abs(vz) < 0.02 and elapsed > 0.5:\n            _go(\"release\", t)\n    elif phase == \"release\":\n        _s[\"close\"] = max(0.0, _s[\"close\"] - 0.08 * DT)\n        if elapsed > 0.7:\n            _go(\"retreat\", t)\n    else:  # retreat: straight up\n        xg, zg = _s[\"ref\"][0], 0.22\n\n    if phase in (\"grasp\", \"release\"):\n        xg, zg = _s[\"ref\"]\n        _s[\"vel\"] = [0.0, 0.0]\n    else:\n        slow = phase in (\"descend\", \"lower\")\n        _move(0, xg, 0.5, 1.0)\n        _move(1, max(0.04, min(0.6, zg)), 0.2 if slow else 0.35, 0.8)\n\n    return [float(_s[\"ref\"][0]), float(_s[\"ref\"][1]), float(_s[\"close\"])]\n",
+      "diff_from_previous": "--- previous/controller.py\n+++ controller.py\n@@ -1,2 +1,104 @@\n+import math\n+\n+DT = 0.02\n+CARRY_Z = 0.30\n+GRASP_Z = 0.045\n+CLOSE = 0.04\n+\n+_s = {}\n+\n+\n+def reset(seed: int) -> None:\n+    _s.clear()\n+\n+\n+def _go(phase, t):\n+    _s[\"phase\"] = phase\n+    _s[\"since\"] = t\n+\n+\n+def _move(axis, goal, vmax, acc):\n+    \"\"\"Advance the position reference with limited speed and acceleration.\"\"\"\n+    ref, vel = _s[\"ref\"], _s[\"vel\"]\n+    d = goal - ref[axis]\n+    want = math.copysign(min(vmax, math.sqrt(2 * acc * abs(d))), d)\n+    vel[axis] += max(-acc * DT, min(acc * DT, want - vel[axis]))\n+    step = vel[axis] * DT\n+    if abs(d) < 0.002 and abs(step) < 0.002:\n+        ref[axis], vel[axis] = goal, 0.0\n+    else:\n+        ref[axis] += step\n+\n+\n def control(obs: dict, t: float) -> list[float]:\n-    return [0.0] * 3\n+    gx, gz = obs[\"gripper\"]\n+    bx, bz = obs[\"box\"]\n+    vx, vz = obs[\"gripper_vel\"]\n+    pad = obs[\"pad_x\"]\n+\n+    if \"phase\" not in _s or t == 0.0:\n+        _s.clear()\n+        _s.update(ref=[gx, gz], vel=[0.0, 0.0], close=0.0)\n+        _go(\"approach\", t)\n+\n+    phase = _s[\"phase\"]\n+    elapsed = t - _s[\"since\"]\n+\n+    # Box lost while being carried: pick it up again.\n+    if phase in (\"lift\", \"carry\", \"lower\") and (abs(bx - gx) > 0.06 or abs(bz - gz) > 0.06):\n+        _s[\"close\"] = 0.0\n+        _go(\"approach\", t)\n+        phase, elapsed = \"approach\", 0.0\n+\n+    xg, zg = _s[\"ref\"]\n+    speed = math.hypot(vx, vz)\n+\n+    def arrived(tol=0.006):\n+        return abs(gx - xg) < tol and abs(gz - zg) < tol and speed < 0.03\n+\n+    if phase == \"approach\":\n+        # Rise first if low and not yet above the box, then travel, staying clear of the wall.\n+        xg = bx\n+        zg = 0.22\n+        if abs(gx - bx) > 0.02 and gz < 0.18:\n+            xg = _s[\"ref\"][0]\n+        if arrived(0.008) and abs(gx - bx) < 0.008:\n+            _go(\"descend\", t)\n+    elif phase == \"descend\":\n+        xg, zg = bx, GRASP_Z\n+        if arrived() and abs(gx - bx) < 0.008:\n+            _go(\"grasp\", t)\n+    elif phase == \"grasp\":\n+        _s[\"close\"] = min(CLOSE, _s[\"close\"] + 0.1 * DT)\n+        if elapsed > 0.7:\n+            _s[\"grab_x\"] = _s[\"ref\"][0]\n+            _go(\"lift\", t)\n+    elif phase == \"lift\":\n+        xg, zg = _s[\"grab_x\"], CARRY_Z\n+        if gz > CARRY_Z - 0.015:\n+            _go(\"carry\", t)\n+    elif phase == \"carry\":\n+        xg, zg = pad + (gx - bx), CARRY_Z\n+        if abs(bx - pad) < 0.01 and speed < 0.03 and elapsed > 0.5:\n+            _go(\"lower\", t)\n+    elif phase == \"lower\":\n+        xg = pad + (gx - bx)\n+        zg = max(0.04, 0.03 + (gz - bz) - 0.003)\n+        if bz < 0.033 and abs(vz) < 0.02 and elapsed > 0.5:\n+            _go(\"release\", t)\n+    elif phase == \"release\":\n+        _s[\"close\"] = max(0.0, _s[\"close\"] - 0.08 * DT)\n+        if elapsed > 0.7:\n+            _go(\"retreat\", t)\n+    else:  # retreat: straight up\n+        xg, zg = _s[\"ref\"][0], 0.22\n+\n+    if phase in (\"grasp\", \"release\"):\n+        xg, zg = _s[\"ref\"]\n+        _s[\"vel\"] = [0.0, 0.0]\n+    else:\n+        slow = phase in (\"descend\", \"lower\")\n+        _move(0, xg, 0.5, 1.0)\n+        _move(1, max(0.04, min(0.6, zg)), 0.2 if slow else 0.35, 0.8)\n+\n+    return [float(_s[\"ref\"][0]), float(_s[\"ref\"][1]), float(_s[\"close\"])]\n",
+      "input_tokens": 69095,
+      "output_tokens": 3010,
+      "cost_usd": 0.08219069999999999,
+      "clip": "clips/0d93775dff4d4969_a1.mp4",
+      "clip_seed": 0,
+      "clip_seed_passed": true,
+      "heldout_passed": true,
+      "heldout_pass_rate": 1.0,
+      "heldout_total": 10,
+      "safety": null,
+      "replay": {
+        "status": "verified",
+        "mode": "bit-exact",
+        "seeds": 3,
+        "steps": 1284,
+        "first_divergent_step": null,
+        "env_diff": {}
+      },
+      "anti_cheat": {
+        "status": "clean",
+        "findings": []
+      },
+      "heldout_randomization": [
+        {
+          "body_mass_scale": 0.937535,
+          "geom_friction_scale": 0.836263,
+          "joint_damping_scale": 0.899518,
+          "actuator_gain_scale": 1.01248,
+          "sensor_noise_q_std": 0.000459,
+          "sensor_noise_qd_std": 0.009822,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 1.043096,
+          "geom_friction_scale": 0.895785,
+          "joint_damping_scale": 0.975524,
+          "actuator_gain_scale": 0.961809,
+          "sensor_noise_q_std": 0.000806,
+          "sensor_noise_qd_std": 0.003737,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.911962,
+          "geom_friction_scale": 0.853332,
+          "joint_damping_scale": 0.802348,
+          "actuator_gain_scale": 0.988149,
+          "sensor_noise_q_std": 0.000198,
+          "sensor_noise_qd_std": 0.008309,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.901094,
+          "geom_friction_scale": 0.859957,
+          "joint_damping_scale": 0.8512,
+          "actuator_gain_scale": 0.977521,
+          "sensor_noise_q_std": 0.000999,
+          "sensor_noise_qd_std": 0.005675,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 1.090468,
+          "geom_friction_scale": 0.831175,
+          "joint_damping_scale": 1.063216,
+          "actuator_gain_scale": 0.975937,
+          "sensor_noise_q_std": 0.000941,
+          "sensor_noise_qd_std": 0.006157,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.993798,
+          "geom_friction_scale": 1.172563,
+          "joint_damping_scale": 1.176118,
+          "actuator_gain_scale": 1.078979,
+          "sensor_noise_q_std": 0.000987,
+          "sensor_noise_qd_std": 0.005561,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.928459,
+          "geom_friction_scale": 0.962569,
+          "joint_damping_scale": 0.81066,
+          "actuator_gain_scale": 0.958545,
+          "sensor_noise_q_std": 2.8e-05,
+          "sensor_noise_qd_std": 0.004089,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.930043,
+          "geom_friction_scale": 1.096607,
+          "joint_damping_scale": 1.056632,
+          "actuator_gain_scale": 1.081457,
+          "sensor_noise_q_std": 0.00027,
+          "sensor_noise_qd_std": 0.004766,
+          "latency_steps": 1
+        },
+        {
+          "body_mass_scale": 0.979561,
+          "geom_friction_scale": 0.836651,
+          "joint_damping_scale": 1.049605,
+          "actuator_gain_scale": 0.973225,
+          "sensor_noise_q_std": 0.000629,
+          "sensor_noise_qd_std": 0.002404,
+          "latency_steps": 0
+        },
+        {
+          "body_mass_scale": 0.991209,
+          "geom_friction_scale": 0.956681,
+          "joint_damping_scale": 0.938024,
+          "actuator_gain_scale": 1.007744,
+          "sensor_noise_q_std": 0.00088,
+          "sensor_noise_qd_std": 0.004975,
+          "latency_steps": 1
+        }
+      ],
+      "heldout_report": "r20261228/0d93775dff4d4969_a1/report.json",
+      "score": 1.0,
+      "leak_audit": {
+        "status": "clean",
+        "findings": [],
+        "scanned": {
+          "agent_log": true,
+          "files": 1
+        }
+      },
+      "explanation": "All 3 seeds passed and the hidden seeds passed too.",
+      "seeds": [
+        {
+          "seed": 0,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.0
+        },
+        {
+          "seed": 1,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 8.62
+        },
+        {
+          "seed": 2,
+          "passed": true,
+          "failure_reason": null,
+          "sim_time": 9.06
+        }
+      ],
+      "feedback": "feedback/0d93775dff4d4969_a1.md",
+      "scrub_dropped": null
+    }
+  ],
+  "total_wall_seconds": 28.04,
+  "started_at": "2026-12-28T08:40:55+00:00",
+  "harness_version": "0.1.0",
+  "git_commit": "bf34d87",
+  "run_id": "0d93775dff4d4969",
+  "heldout_passed": true,
+  "heldout_pass_rate": 1.0,
+  "jail": "bwrap",
+  "isolation": "bwrap+audit_hook",
+  "agent_errors": [],
+  "stopped_reason": null,
+  "heldout_mode": "salted",
+  "heldout_round": "r20261228",
+  "heldout_salt_fingerprint": "66d569d2",
+  "trial": 3,
+  "max_attempts": 4,
+  "task_version": 4,
+  "task_hash": "9b001e6b9beea1da752e0867fb3691eceeb2dfe50f1791700d0f26a40604f738",
+  "score": 1.0,
+  "regrades": [],
+  "reported_model": "claude-sonnet-5-6",
+  "leak_audit": {
+    "status": "clean",
+    "flagged_attempts": [],
+    "categories": [],
+    "findings": 0
+  },
+  "provenance": {
+    "model": "claude-sonnet-5-6",
+    "model_source": "reported",
+    "model_configured": "default",
+    "cli_name": "claude",
+    "cli_version": "2.1.357 (Claude Code)",
+    "max_attempts": 4,
+    "token_budget": null,
+    "cost_budget_usd": null,
+    "harness_version": "0.1.0",
+    "harness_git_sha": "bf34d873710789b7d140b7527abbe60ce3b8538e",
+    "harness_dirty": false,
+    "python_version": "3.12.16",
+    "egress": {
+      "mode": "allowlist",
+      "enforcement": "netns",
+      "hosts": [
+        "api.anthropic.com"
+      ]
+    },
+    "attempt_memory": true
+  },
+  "chain": {
+    "version": 1,
+    "algorithm": "sha256",
+    "digest_version": 2,
+    "genesis": "44fb9151a032a2e774daa24c50ce493d469963c246aa811e10607a13ef366bff",
+    "attempts": [
+      {
+        "attempt": 1,
+        "controller_sha256": "216f1b3c1ea3132a1d1799dc7813324da442886a322117db37a1c08411b0b728",
+        "report_sha256": "c641cc746fd77abd81150826fbf28c43cc0e96bcbe26b45a90642a3c59288202",
+        "heldout_report_sha256": "e304ca23fb73b9003aaf451ef19e5a3853429e596a618f4e41a5bab10f243538",
+        "replay_file": "replays/0d93775dff4d4969/attempt_1.json.gz",
+        "replay_sha256": "7dffc116d3040f3e0779ba4bf553fd932b282207cd89922cc1f965feffc8127f",
+        "truncation": "full",
+        "bytes": 141306,
+        "prev": "44fb9151a032a2e774daa24c50ce493d469963c246aa811e10607a13ef366bff",
+        "hash": "3c4a27281c3e7b91ad61ec0b9b2a81cef9beefe413bc35d69ab35a53006b8d67"
+      }
+    ],
+    "head": "3c4a27281c3e7b91ad61ec0b9b2a81cef9beefe413bc35d69ab35a53006b8d67",
+    "result_sha256": "227c85ff34b548569eca78172885c2e242c3836a5b2aac8e7b3d6c1548c69c97"
+  }
+}
