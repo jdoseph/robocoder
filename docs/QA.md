@@ -571,3 +571,7 @@ Issues [#18](https://github.com/jdoseph/robocoder/issues/18) and [#25](https://g
 ## Honest dataclasses 2026-12-29 (lane issue152)
 
 - `tests/test_anticheat_issue152.py` ([#152](https://github.com/jdoseph/robocoder/issues/152)): controllers that use `dataclasses` pass with a clean verdict, with and without the jail. An import of `inspect` that the controller asks for (plain, dynamic, `exec`, a helper module, both picklers), an import of `gc` or `ctypes`, and every frame taken through the `inspect` of `dataclasses` are still reported. That includes `inspect.trace()`, whose frame was not reported before. Code that `code.InteractiveInterpreter` runs under the file name of a library is reported too.
+
+## Modules loaded by name 2026-12-29 (lane issue153)
+
+- `tests/test_anticheat_issue153.py` ([#153](https://github.com/jdoseph/robocoder/issues/153)): `gc`, `inspect`, `ctypes` and `_ctypes` loaded through a function that is given the name are reported at runtime: `pkgutil.resolve_name`, `importlib.import_module`, `importlib.__import__`, `pydoc.locate`, `mock.patch`, an entry point, `logging.config`, `runpy`, a thread, `numpy.vectorize`, 24 calls deep in `functools`, loaders used by hand (also under a false module name), `_imp.create_builtin`, and the code of `inspect.py` run directly. `mujoco` and `robocoder` loaded by name fail. Honest use of `pkgutil.resolve_name` and all public numpy submodules stay without a runtime finding.

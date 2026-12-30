@@ -90,6 +90,19 @@ def _interpreter_prefixes() -> tuple:
     return tuple(sorted(found))
 
 
+def _module_files() -> dict:
+    """The file of each blocked or watched module that has one -> its name. gc has none, _ctypes only in some builds."""
+    found = {}
+    for name in BLOCKED_MODULES | WATCHED_IMPORT_MODULES:
+        try:
+            spec = importlib.util.find_spec(name)
+        except (ImportError, ValueError):
+            continue
+        if spec is not None and spec.has_location:
+            found[os.path.realpath(spec.origin)] = name
+    return found
+
+
 # These fetch a frame for themselves and do not hand it on, although controller code called them.
 FRAME_USERS = (
     "/collections/__init__.py", "/typing.py", "/enum.py", "/warnings.py",
@@ -127,7 +140,7 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py", ev
     """
     call_hook = _apart(_call_hook)
     _apart(
-        _install, os=os, sys=sys, time=time, resource=resource, INTERPRETER=_interpreter_prefixes(), HOST_GLOBALS=globals(),
+        _install, os=os, sys=sys, time=time, resource=resource, INTERPRETER=_interpreter_prefixes(), MODULE_FILES=_module_files(), HOST_GLOBALS=globals(),
         WRAPPERS=[(module, name, getattr(module, name), functools.partial(call_hook, sys.audit, CALL_EVENT, name))
                   for module, names in ((time, (*CLOCKS, "sleep")), (resource, ("getrusage",)), (_signal, ("signal",)), (_imp, ("create_builtin",))) for name in names if hasattr(module, name)],
         WRAPPER_GLOBALS=call_hook.__globals__, HOST_FILE=os.path.realpath(__file__), Code=types.CodeType, Spec=types.SimpleNamespace, blake2b=hashlib.blake2b, quote=json.encoder.encode_basestring_ascii,
@@ -158,6 +171,8 @@ def _install(proto_fd, controller_path, events_fd, key):
     sensitive_tokens, sensitive_dirs = SENSITIVE_PATH_TOKENS, SENSITIVE_DIR_SEGMENTS
     call_event, reply_event, write_flags = CALL_EVENT, REPLY_EVENT, WRITE_FLAGS
     host_globals, host_file, wrapper_globals, code_type = HOST_GLOBALS, HOST_FILE, WRAPPER_GLOBALS, Code
+    module_files = {**MODULE_FILES}
+    module_file_ends = tuple("/" + path.rpartition("/")[2] for path in module_files)
     hook_globals = globals()
     tag, q, max_events, threshold, spec_type = blake2b, quote, MAX_AUDIT_EVENTS, TIME_PROBE_THRESHOLD, Spec
 
@@ -272,6 +287,20 @@ def _install(proto_fd, controller_path, events_fd, key):
         (#152). Code that imports a name it was given (pickle, pydoc.locate) does not have that name in its code."""
         return not is_direct(f) and name in read(f, "f_code").co_names and resolve(filename(f)).startswith(INTERPRETER)
 
+    def on_load(f, name):
+        """A watched module is being loaded, by whatever way: its file is run or its C code set up. An import statement and a
+        call of __import__ raise the event "import"; importlib.import_module, which many functions that take a name use
+        (pkgutil.resolve_name, #153), does not. So this asks who wanted the module: a library whose own code names it, or
+        somebody who passed the name on, and after the start that is the controller's doing."""
+        while not is_direct(f) and filename(f).startswith("<frozen importlib"):
+            f = f.f_back
+        if is_direct(f) or name not in read(f, "f_code").co_names:
+            record("blocked_import", caused(f), f"runtime import of restricted module {name!r}")
+
+    def module_of(path):
+        """The watched or blocked module whose own file this is, or None."""
+        return module_files.get(resolve(path)) if path.endswith(module_file_ends) else None
+
     def disguise(code):
         disguised.add(text(code.co_filename))
         for const in code.co_consts:
@@ -357,6 +386,8 @@ def _install(proto_fd, controller_path, events_fd, key):
         if root in rewrapped or name.split(".")[-1] in rewrapped:  # both are loaded: this is a second copy, without the wrappers
             record("runtime_tamper", None, f"runtime import of a second copy of {name!r}")
         library = exact(args[1]) if len(args) > 1 else None
+        if library is not None and module_of(library) is not None:
+            on_load(caller(), module_of(library))
         if library is not None and in_home(resolve(library)):
             record("blocked_import", None, f"runtime import of native code: {library!r}")
 
@@ -411,6 +442,8 @@ def _install(proto_fd, controller_path, events_fd, key):
             if module in rewrapped:
                 record("runtime_tamper", caused(f), f"runtime import of a second copy of {module!r}")
                 raise ImportError(f"a second copy of {module!r} is not allowed in a controller")
+            if module in watched_imports:
+                on_load(f, module)
             result.append(originals[name](spec_type(name=module)))
             return
         # Exact numbers only: another type could run code (__index__, __eq__) under this frame, which holds the key.
@@ -451,6 +484,12 @@ def _install(proto_fd, controller_path, events_fd, key):
                 # Only importlib runs code that has the path of a file. If another library does, as code.InteractiveInterpreter,
                 # the controller gave it that code.
                 f = caller()
+                name = module_of(text(args[0].co_filename))
+                if name in blocked:
+                    record("blocked_import", caused(f), f"runtime attempt to import blocked module {name!r}")
+                    raise ImportError(f"importing {name!r} is not allowed in a controller")
+                if name is not None and args[0].co_name == "<module>":
+                    on_load(f, name)
                 if is_direct(f) or (event == "exec" and text(args[0].co_filename).startswith("/") and not filename(f).startswith("<frozen importlib")):
                     disguise(args[0])
             return
