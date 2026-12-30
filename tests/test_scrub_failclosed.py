@@ -2,6 +2,8 @@
 import gzip
 import json
 
+import pytest
+
 from robocoder import redact
 from robocoder.redact import scrub_tree
 
@@ -53,6 +55,24 @@ def test_key_collision_really_collides():
     assert sorted(out.values()) == [1, 2] and SECRET not in "".join(out)
 
 
+@pytest.mark.parametrize("suffix", [".json", ".json.gz"])
+def test_colliding_keys_in_a_file_keep_every_value(tmp_path, suffix):
+    """Two secrets as sibling keys, beside keys that already look like the redacted and the suffixed name (#103)."""
+    other = "second-supersecret-value"
+    obj = {SECRET: 1, "[REDACTED]#2": 2, other: 3, "[REDACTED]": 4, "n": [{SECRET: 5, other: 6}]}
+    p = tmp_path / f"o{suffix}"
+    raw = json.dumps(obj).encode()
+    p.write_bytes(gzip.compress(raw) if suffix.endswith(".gz") else raw)
+    dropped: list = []
+    scrub_tree(tmp_path, [SECRET, other], dropped)
+    text = gzip.decompress(p.read_bytes()).decode() if suffix.endswith(".gz") else p.read_text()
+    out = json.loads(text)
+    nested = out.pop("n")[0]
+    assert "supersecret" not in text and dropped == []
+    assert sorted(out.values()) == [1, 2, 3, 4] and sorted(nested.values()) == [5, 6]
+    assert out["[REDACTED]#2"] == 2  # a key that needed no redaction keeps its name
+
+
 def test_unicode_escaped_key(tmp_path):
     (tmp_path / "e.json").write_text('{"\\u0068unter2-supersecret-value": 1}')
     scrub_tree(tmp_path, [SECRET])
@@ -79,7 +99,6 @@ def test_corrupt_or_disguised_gzip_dropped(tmp_path):
 
 def test_unremovable_oversized_not_reported_as_dropped(tmp_path):
     import os
-    import pytest
     if os.geteuid() == 0:
         pytest.skip("root ignores dir perms")
     sub = tmp_path / "s"
