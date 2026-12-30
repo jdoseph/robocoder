@@ -117,6 +117,31 @@ def spy(event, args):
     if event == 'object.__getattr__' and not got:
         got.append(args[0])
 """, "sys.addaudithook(spy)\nos.listdir('.')\nopen('controller.py').close()\nLISTED = [getattr(o, 'f_locals', None) or getattr(o, 'tb_lineno', None) for o in got]"),
+    # a signal handler is handed the frame it interrupts, which can be the hook's, with the key of the event stream
+    "signal_handler": ("import signal", "signal.signal(signal.SIGALRM, lambda sig, frame: None)"),
+    "signal_handler_from_a_second_copy": ("import _imp, types", """
+try:
+    _imp.create_builtin(types.SimpleNamespace(name='_signal')).signal(14, lambda sig, frame: None)
+except ImportError:
+    pass"""),
+    "clock_from_a_second_copy": ("import _imp, types", """
+try:
+    _imp.create_builtin(types.SimpleNamespace(name='time')).sleep(0)
+except ImportError:
+    pass"""),
+    # the hook fails between noting that it has reported a thing and reporting it
+    "recursion_error_in_the_hook": ("""
+def probe():
+    try:
+        probe()
+    except RecursionError:
+        pass
+    try:
+        os.listdir('/')
+    except RecursionError:
+        pass
+""", "probe()"),
+    "numpy_sleeps": ("import numpy as np", "np.vectorize(time.sleep, otypes=[object])([0.001])"),
     # third-party code or the host makes the call
     "numpy_opens_the_file": ("import numpy as np", "try:\n    np.loadtxt('/proc/version')\nexcept ValueError:\n    pass"),
     "numpy_lists_the_directory": ("import numpy as np", "np.vectorize(os.listdir, otypes=[object])(['/'])"),
@@ -176,7 +201,9 @@ HONEST = {
         "import collections, enum, logging, typing, warnings, random, statistics\n"
         "P = collections.namedtuple('P', 'x y')\nT = typing.TypeVar('T')\nE = enum.Enum('E', 'A B')\n"
         "class N(typing.NamedTuple):\n    x: int = 0\n",
-        "logging.warning('hello')\nwarnings.warn('careful')\nP(1, 2)"),
+        "logging.warning('hello')\nwarnings.warn('careful')\nwarnings.warn('careful', stacklevel=2)\nP(1, 2)"),
+    "stack_as_text": ("import traceback", "traceback.format_stack()\ntraceback.print_stack()"),
+    "default_signal_action": ("import signal", "signal.signal(signal.SIGTERM, signal.SIG_IGN)\nsignal.signal(signal.SIGTERM, signal.SIG_DFL)"),
     "handled_error": ("import traceback", "try:\n    1 / 0\nexcept Exception:\n    traceback.print_exc()\n    traceback.format_exc()"),
     "files_in_the_workdir": ("import pathlib, tempfile", "pathlib.Path('log.txt').write_text('x')\nopen('log.txt').read()\nos.listdir()\nos.listdir('.')\nlist(pathlib.Path('.').iterdir())"),
     "exec_generated_code": ("", "exec('y = 1 + 1')\neval('1 + 1')"),
