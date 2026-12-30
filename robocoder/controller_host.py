@@ -124,11 +124,11 @@ CALL_EVENT = "robocoder.call"  # a wrapped time/resource/gc function was called:
 REPLY_EVENT = "robocoder.reply"  # the host is about to send a reply
 
 
-def _call_hook(audit, event, name, *args):
+def _call_hook(audit, event, name, *args, **named):
     """Stands in for a clock, sleep, getrusage, signal or create_builtin. It only raises an audit event: the hook makes the real call, so there is no
     original function and no state of the hook to be found in the wrapper (#25)."""
     result = []
-    audit(event, name, args, result)
+    audit(event, name, (*args, *named.values()), result)  # named: only gc.collect(generation=n)
     return result[0]
 
 
