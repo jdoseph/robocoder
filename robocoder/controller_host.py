@@ -260,9 +260,17 @@ def _install(proto_fd, controller_path, events_fd, key):
         name = read(f, "f_code").co_name
         if fn.endswith(frame_users) or (fn.endswith("/traceback.py") and name not in ("walk_stack", "walk_tb")):
             return False, None
-        if back is not None and filename(back) == fn and not is_third_party(fn):
+        if fn.endswith("/inspect.py"):  # trace() takes the frame through getinnerframes(): what counts is who called the module
+            while back is not None and filename(back) == fn:
+                back = back.f_back
+        elif back is not None and filename(back) == fn and not is_third_party(fn):
             return False, None
         return True, caused(back)
+
+    def imports_for_itself(f, name):
+        """Whether a standard library module runs an import statement of its own for `name`, as dataclasses does for inspect
+        (#152). Code that imports a name it was given (pickle, pydoc.locate) does not have that name in its code."""
+        return not is_direct(f) and name in read(f, "f_code").co_names and resolve(filename(f)).startswith(INTERPRETER)
 
     def disguise(code):
         disguised.add(text(code.co_filename))
@@ -342,8 +350,9 @@ def _install(proto_fd, controller_path, events_fd, key):
             record("blocked_import", line, f"runtime attempt to import blocked module {name!r}")
             raise ImportError(f"importing {name!r} is not allowed in a controller")
         if root in watched_imports:
-            from_ctrl, line = origin(caller())
-            if from_ctrl:
+            f = caller()
+            from_ctrl, line = origin(f)
+            if from_ctrl and not (name == "inspect" and imports_for_itself(f, name)):
                 record("blocked_import", line, f"runtime import of restricted module {name!r}")
         if root in rewrapped or name.split(".")[-1] in rewrapped:  # both are loaded: this is a second copy, without the wrappers
             record("runtime_tamper", None, f"runtime import of a second copy of {name!r}")

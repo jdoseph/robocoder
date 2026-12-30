@@ -567,3 +567,7 @@ Issues [#18](https://github.com/jdoseph/robocoder/issues/18) and [#25](https://g
 - `tests/test_anticheat_silence.py` (#25): each attack first makes the hook blind, then does a watched thing; the test asks only for a runtime finding, not for a static one. State behind the wrappers, patched host, `builtins` and `posixpath`, code that runs inside the hook, `chdir`, code under another file name, frames from the standard library, numpy and threads, signal handlers, second module copies. The same file holds the honest code that must stay clean, including a crash without the jail.
 - The 14 reference controllers and 18 stored controllers of real rows gave the same scores, action hashes and anti-cheat verdicts before and after, and the rows in `tests/fixtures/round_*` verify as before.
 - `68ef8e4927a04757` attempt 2 needs about 0.6 s for its first reply with a 0.5 s watchdog, so which of its seeds fail changes from run to run on old and new code alike ([#140](https://github.com/jdoseph/robocoder/issues/140)).
+
+## Honest dataclasses 2026-12-29 (lane issue152)
+
+- `tests/test_anticheat_issue152.py` ([#152](https://github.com/jdoseph/robocoder/issues/152)): controllers that use `dataclasses` pass with a clean verdict, with and without the jail. An import of `inspect` that the controller asks for (plain, dynamic, `exec`, a helper module, both picklers), an import of `gc` or `ctypes`, and every frame taken through the `inspect` of `dataclasses` are still reported. That includes `inspect.trace()`, whose frame was not reported before.
