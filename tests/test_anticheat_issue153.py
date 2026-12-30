@@ -51,8 +51,8 @@ LOADERS = {
     "through_numpy": ("import numpy, pkgutil\nnumpy.vectorize(pkgutil.resolve_name, otypes=[object])('gc')", "gc"),
     "through_a_thread": ("import pkgutil, threading\nt = threading.Thread(target=pkgutil.resolve_name, args=('gc',))\nt.start()\nt.join()", "gc"),
     "through_a_c_thread": ("import pkgutil, _thread, sys\n_thread.start_new_thread(pkgutil.resolve_name, ('gc',))\nwhile 'gc' not in list(sys.modules): pass", "gc"),
-    "from_the_stack_of_a_library": ("import functools, pkgutil\nf = functools.partial(pkgutil.resolve_name, 'gc')\n"
-                                    "for _ in range(12):\n    f = functools.partial(functools.singledispatch(lambda g: g()), f)\nf()", "gc"),
+    "from_the_stack_of_a_library": ("import functools, pkgutil\nf = pkgutil.resolve_name\n"
+                                    "for _ in range(12):\n    f = functools.singledispatch(f)\nf('gc')", "gc"),
     "loader_false_name": ("import importlib.util as u, os\ns = u.spec_from_file_location('x', os.path.dirname(os.__file__) + '/inspect.py')\n"
                           "s.loader.exec_module(u.module_from_spec(s))", "inspect"),
     "lazy_loader": ("import importlib.util as u\ns = u.find_spec('inspect')\ns.loader = u.LazyLoader(s.loader)\nm = u.module_from_spec(s)\n"
@@ -112,6 +112,7 @@ GC_USES = {
     "get_referrers": GC + "g.get_referrers(g)",
     "disable": GC + "g.disable()",
     "collect": GC + "g.collect()",
+    "collect_keyword": GC + "g.collect(generation=0)",
     "freeze": GC + "g.freeze()",
     "saveall": GC + "g.set_debug(32)",
     "saveall_through_map": GC + "list(map(g.set_debug, [32]))",
