@@ -447,8 +447,12 @@ def _install(proto_fd, controller_path, events_fd, key):
         if event == "import":
             return on_import(args)
         if event == "exec" or event == "function.__new__":
-            if kind(args[0]) is code_type and is_direct(caller()):
-                disguise(args[0])
+            if kind(args[0]) is code_type:
+                # Only importlib runs code that has the path of a file. If another library does, as code.InteractiveInterpreter,
+                # the controller gave it that code.
+                f = caller()
+                if is_direct(f) or (event == "exec" and text(args[0].co_filename).startswith("/") and not filename(f).startswith("<frozen importlib")):
+                    disguise(args[0])
             return
         if event == "sys.addaudithook":
             # A second hook would be handed the objects that this one reads, and with them its frames and the key.
