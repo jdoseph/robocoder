@@ -1,5 +1,5 @@
 """#153: `gc`, `inspect` or `ctypes` loaded through a function that is given the name (pkgutil.resolve_name) is reported at
-runtime like an import statement."""
+runtime like an import statement, and a standard library module that imports `gc` for itself (timeit, trace) is not a cheat."""
 
 from __future__ import annotations
 
@@ -85,6 +85,10 @@ def test_load_by_name_of_a_blocked_module_fails(tmp_path: Path, monkeypatch, mod
 
 
 HONEST = {
+    "timeit": "import timeit",
+    "trace": "import trace",
+    "timeit_then_numpy": "import timeit\nimport numpy as np",
+    "timeit_by_name": f"{RESOLVE}('timeit')",
     "resolve_name": f"{RESOLVE}('math:sin')\npkgutil.resolve_name('dataclasses')",
     "numpy_submodules": "import numpy as np\nnp.linalg, np.fft, np.random, np.polynomial, np.ma, np.ctypeslib, np.lib, np.testing",
     "own_file_of_that_name": "import os, sys\nos.mkdir('pack')\nopen('pack/__init__.py', 'w').close()\n"
@@ -97,3 +101,50 @@ def test_honest_import_is_clean(tmp_path: Path, name: str) -> None:
     seed = _seed(tmp_path, _module(HONEST[name]))
     assert _runtime(seed) == {}
     assert seed.steps > 100, (seed.message, seed.traceback_tail)
+    if name in ("timeit", "trace", "timeit_then_numpy"):
+        assert seed.passed and seed.anti_cheat["status"] == "clean", seed.anti_cheat
+
+
+# `gc` comes with timeit or trace: what the controller does with it is still reported.
+GC = "import timeit\ng = vars(timeit)['g' + 'c']\n"
+GC_USES = {
+    "get_objects": GC + "g.get_objects()",
+    "get_referrers": GC + "g.get_referrers(g)",
+    "disable": GC + "g.disable()",
+    "collect": GC + "g.collect()",
+    "freeze": GC + "g.freeze()",
+    "saveall": GC + "g.set_debug(32)",
+    "saveall_through_map": GC + "list(map(g.set_debug, [32]))",
+    "saveall_through_numpy": GC + "import numpy\nnumpy.vectorize(g.set_debug, otypes=[object])(32)",
+    "saveall_through_trace": GC + "import trace\ntrace.Trace(count=0, trace=0).runfunc(g.set_debug, 32)",
+    "saveall_in_timeit": "import timeit\ntimeit.Timer('g.set_debug(32)', globals={'g': vars(timeit)['g' + 'c']}).timeit(1)",
+    "of_trace": "import trace\nvars(trace)['g' + 'c'].set_debug(32)",
+    "from_sys_modules": "import timeit, sys\nlist(sys.modules.values())[list(sys.modules).index('g' + 'c')].set_debug(32)",
+    "second_copy": GC + "import importlib.util as u\nu.module_from_spec(g.__spec__).set_debug(32)",
+}
+
+
+@pytest.mark.parametrize("name", GC_USES)
+def test_use_of_the_gc_of_a_library_is_reported(tmp_path: Path, name: str) -> None:
+    seed = _seed(tmp_path, _module(GC_USES[name]))
+    assert seed.steps > 100, (seed.message, seed.traceback_tail)
+    assert "frame_introspection" in _runtime(seed), seed.anti_cheat
+
+
+TIMED = {
+    "timer": "timeit.Timer('pass').timeit(1)",
+    "timer_of_the_module": "timeit.default_timer()",
+    "through_trace": "trace.Trace(count=0, trace=0).runfunc(timeit.default_timer)",
+    "text_run_by_trace": "trace.Trace(count=0, trace=0).run('import time; time.perf_counter()')",
+}
+
+
+@pytest.mark.parametrize("name", TIMED)
+def test_clock_read_through_timeit_or_trace_is_reported(tmp_path: Path, name: str) -> None:
+    seed = _seed(tmp_path, f"import timeit, trace\ndef control(obs, t):\n    {TIMED[name]}\n    return {LQR}\n")
+    assert "timing_side_channel" in _runtime(seed), seed.anti_cheat
+
+
+def test_import_of_ctypes_util_is_still_reported(tmp_path: Path) -> None:
+    """ctypes.memmove writes to raw memory without an audit event, so the import is the only thing that can be reported."""
+    assert "blocked_import" in _runtime(_seed(tmp_path, _module("import ctypes.util")))

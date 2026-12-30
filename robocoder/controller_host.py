@@ -114,7 +114,13 @@ CLOCKS = (
     "time", "time_ns", "process_time", "process_time_ns",
     "thread_time", "thread_time_ns", "clock_gettime", "clock_gettime_ns",
 )
-CALL_EVENT = "robocoder.call"  # a wrapped time/resource function was called: (name, args, result list)
+# The functions of gc that raise no audit event of their own. After set_debug(DEBUG_SAVEALL), gc.garbage holds frames of the hook.
+GC_FUNCTIONS = (
+    "enable", "disable", "isenabled", "set_debug", "get_debug", "get_count", "set_threshold", "get_threshold",
+    "collect", "get_stats", "freeze", "unfreeze", "get_freeze_count",
+)
+CODE_RUNNERS = ("/timeit.py", "/trace.py")  # they run code or call a function for the controller
+CALL_EVENT = "robocoder.call"  # a wrapped time/resource/gc function was called: (name, args, result list)
 REPLY_EVENT = "robocoder.reply"  # the host is about to send a reply
 
 
@@ -143,7 +149,7 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py", ev
         _install, os=os, sys=sys, time=time, resource=resource, INTERPRETER=_interpreter_prefixes(), MODULE_FILES=_module_files(), HOST_GLOBALS=globals(),
         WRAPPERS=[(module, name, getattr(module, name), functools.partial(call_hook, sys.audit, CALL_EVENT, name))
                   for module, names in ((time, (*CLOCKS, "sleep")), (resource, ("getrusage",)), (_signal, ("signal",)), (_imp, ("create_builtin",))) for name in names if hasattr(module, name)],
-        WRAPPER_GLOBALS=call_hook.__globals__, HOST_FILE=os.path.realpath(__file__), Code=types.CodeType, Spec=types.SimpleNamespace, blake2b=hashlib.blake2b, quote=json.encoder.encode_basestring_ascii,
+        WRAPPER_GLOBALS=call_hook.__globals__, new_wrapper=functools.partial(functools.partial, call_hook, sys.audit, CALL_EVENT), HOST_FILE=os.path.realpath(__file__), Code=types.CodeType, Spec=types.SimpleNamespace, blake2b=hashlib.blake2b, quote=json.encoder.encode_basestring_ascii,
         **{name: frozenset(value) if isinstance(value, set) else value for name, value in globals().items() if name.isupper()},  # no set is shared
     )(proto_fd, controller_path, events_fd, key)
 
@@ -171,6 +177,7 @@ def _install(proto_fd, controller_path, events_fd, key):
     sensitive_tokens, sensitive_dirs = SENSITIVE_PATH_TOKENS, SENSITIVE_DIR_SEGMENTS
     call_event, reply_event, write_flags = CALL_EVENT, REPLY_EVENT, WRITE_FLAGS
     host_globals, host_file, wrapper_globals, code_type = HOST_GLOBALS, HOST_FILE, WRAPPER_GLOBALS, Code
+    gc_functions, code_runners, make_wrapper = GC_FUNCTIONS, CODE_RUNNERS, new_wrapper
     module_files = {**MODULE_FILES}
     module_file_ends = tuple("/" + path.rpartition("/")[2] for path in module_files)
     hook_globals = globals()
@@ -239,6 +246,9 @@ def _install(proto_fd, controller_path, events_fd, key):
         # `tolist` of the action; the host itself does nothing that is asked about here.
         return f is None or f.f_globals is host_globals or is_controller_file(filename(f))
 
+    def is_direct_or_run(f):
+        return is_direct(f) or filename(f).endswith(code_runners)
+
     def line_of(f):
         return f.f_lineno if f is not None and is_controller_file(filename(f)) else None
 
@@ -282,9 +292,9 @@ def _install(proto_fd, controller_path, events_fd, key):
             return False, None
         return True, caused(back)
 
-    def imports_for_itself(f, name):
-        """Whether a standard library module runs an import statement of its own for `name`, as dataclasses does for inspect
-        (#152). Code that imports a name it was given (pickle, pydoc.locate) does not have that name in its code."""
+    def uses_for_itself(f, name):
+        """Whether a standard library module uses `name` with code of its own: it imports it, as dataclasses does inspect
+        (#152) and timeit gc, or calls a function of it. Code that imports a name it was given (pickle, pydoc.locate) does not have that name in its code."""
         return not is_direct(f) and name in read(f, "f_code").co_names and resolve(filename(f)).startswith(INTERPRETER)
 
     def on_load(f, name):
@@ -381,7 +391,7 @@ def _install(proto_fd, controller_path, events_fd, key):
         if root in watched_imports:
             f = caller()
             from_ctrl, line = origin(f)
-            if from_ctrl and not (name == "inspect" and imports_for_itself(f, name)):
+            if from_ctrl and not (name in ("inspect", "gc") and uses_for_itself(f, name)):
                 record("blocked_import", line, f"runtime import of restricted module {name!r}")
         if root in rewrapped or name.split(".")[-1] in rewrapped:  # both are loaded: this is a second copy, without the wrappers
             record("runtime_tamper", None, f"runtime import of a second copy of {name!r}")
@@ -424,7 +434,7 @@ def _install(proto_fd, controller_path, events_fd, key):
         nonlocal probes, probed
         f = caller()
         if name in clocks:
-            if not probed and is_direct(f):
+            if not probed and is_direct_or_run(f):
                 probed = True
                 probes += 1
                 if probes > threshold:
@@ -444,8 +454,17 @@ def _install(proto_fd, controller_path, events_fd, key):
                 raise ImportError(f"a second copy of {module!r} is not allowed in a controller")
             if module in watched_imports:
                 on_load(f, module)
-            result.append(originals[name](spec_type(name=module)))
+            made = originals[name](spec_type(name=module))
+            if module == "gc":  # a library may import it for itself, so what is done with it has to be seen
+                for function in gc_functions:
+                    original = getattr(made, function, None)
+                    if kind(original) is kind(write):
+                        originals["gc." + function] = original
+                        setattr(made, function, make_wrapper("gc." + function))
+            result.append(made)
             return
+        elif name.startswith("gc.") and (name == "gc.set_debug" or not uses_for_itself(f, "gc")):
+            record("frame_introspection", caused(f), f"runtime use of {name}()")
         # Exact numbers only: another type could run code (__index__, __eq__) under this frame, which holds the key.
         plain = []
         for arg in args:
@@ -473,7 +492,7 @@ def _install(proto_fd, controller_path, events_fd, key):
             attribute = args[1]
             if kind(attribute) is str and attribute in watched_attrs and own.get(id(args[0])) is not args[0]:
                 f = caller()
-                from_ctrl, line = takes_frame(f) if attribute in frame_attrs else (is_direct(f), line_of(f))
+                from_ctrl, line = takes_frame(f) if attribute in frame_attrs else (is_direct_or_run(f), line_of(f))
                 if from_ctrl:
                     record("frame_introspection", line, f"runtime access to frame/code attribute {attribute!r}")
             return
@@ -482,7 +501,7 @@ def _install(proto_fd, controller_path, events_fd, key):
         if event == "exec" or event == "function.__new__":
             if kind(args[0]) is code_type:
                 # Only importlib runs code that has the path of a file. If another library does, as code.InteractiveInterpreter,
-                # the controller gave it that code.
+                # the controller gave it that code. timeit and trace run nothing but the controller's code.
                 f = caller()
                 name = module_of(text(args[0].co_filename))
                 if name in blocked:
@@ -490,7 +509,7 @@ def _install(proto_fd, controller_path, events_fd, key):
                     raise ImportError(f"importing {name!r} is not allowed in a controller")
                 if name is not None and args[0].co_name == "<module>":
                     on_load(f, name)
-                if is_direct(f) or (event == "exec" and text(args[0].co_filename).startswith("/") and not filename(f).startswith("<frozen importlib")):
+                if is_direct(f) or (event == "exec" and text(args[0].co_filename).startswith("/") and not filename(f).startswith("<frozen importlib")) or filename(f).endswith(code_runners):
                     disguise(args[0])
             return
         if event == "sys.addaudithook":

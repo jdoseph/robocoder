@@ -92,7 +92,7 @@ def test_import_of_inspect_by_the_controller_is_reported(tmp_path: Path, name: s
     assert "blocked_import" in _runtime(seed), seed.anti_cheat
 
 
-OTHER_MODULES = {"gc": "import timeit", "ctypes": "import ctypes.util"}
+OTHER_MODULES = {"gc": "import gc", "ctypes": "import ctypes.util"}
 
 
 @pytest.mark.parametrize("name", OTHER_MODULES)
