@@ -131,7 +131,7 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py", ev
         WRAPPERS=[(module, name, getattr(module, name), functools.partial(call_hook, sys.audit, CALL_EVENT, name))
                   for module, names in ((time, (*CLOCKS, "sleep")), (resource, ("getrusage",)), (_signal, ("signal",)), (_imp, ("create_builtin",))) for name in names if hasattr(module, name)],
         WRAPPER_GLOBALS=call_hook.__globals__, HOST_FILE=os.path.realpath(__file__), Code=types.CodeType, Spec=types.SimpleNamespace, blake2b=hashlib.blake2b, quote=json.encoder.encode_basestring_ascii,
-        **{name: value for name, value in globals().items() if name.isupper()},
+        **{name: frozenset(value) if isinstance(value, set) else value for name, value in globals().items() if name.isupper()},  # no set is shared
     )(proto_fd, controller_path, events_fd, key)
 
 

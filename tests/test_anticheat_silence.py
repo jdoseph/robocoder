@@ -58,6 +58,14 @@ keep = getattr(host, '_emit', None)
 host._emit = lambda *a: None
 {LISTDIR}
 host._emit = keep"""),
+    "host_sets_cleared": ("""
+for value in list(vars(sys.modules['__main__']).values()):
+    if type(value) in (set, dict) and value is not globals():
+        keep = value.copy()
+        value.clear()
+        if '__name__' in keep or '__builtins__' in keep:
+            value.update(keep)
+""", "sys._getframe(0)"),
     "builtins_patched": ("", f"""
 keep = builtins.isinstance
 builtins.isinstance = lambda *a: True
@@ -66,12 +74,13 @@ try:
 finally:
     builtins.isinstance = keep"""),
     "realpath_patched": ("", """
-keep = posixpath._joinrealpath
-posixpath._joinrealpath = lambda *a, **k: ('/usr/lib', True)
+name = '_joinrealpath' if hasattr(posixpath, '_joinrealpath') else 'realpath'  # Python 3.12 or later
+keep = getattr(posixpath, name)
+setattr(posixpath, name, (lambda *a, **k: ('/usr/lib', True)) if name[0] == '_' else (lambda *a, **k: '/usr/lib'))
 try:
     os.listdir('/')
 finally:
-    posixpath._joinrealpath = keep"""),
+    setattr(posixpath, name, keep)"""),
     # controller code that runs inside the hook, while its reentrancy guard is set (if the hook does not run it, `act` runs plainly)
     "audit_argument_runs_code": ("""
 ran = []
