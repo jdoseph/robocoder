@@ -12,6 +12,7 @@ import io
 import json
 import os
 import re
+import stat
 import tempfile
 
 # Common provider key shapes (not preceded by a word char, so "task-x" is safe): sk-... (Anthropic, OpenAI, DeepSeek, OpenRouter),
@@ -111,6 +112,23 @@ def _drop(p: Path, dropped: list | None) -> bool:
     return True
 
 
+def _open_dirs(root: Path) -> None:
+    """Give the owner rwx on every directory under root (never through a symlink). In a read-only directory a file cannot
+    be removed, and one that cannot be listed hides its files: an agent could leave a secret behind either way."""
+    def unlock(d: str) -> None:
+        try:
+            mode = os.lstat(d).st_mode
+            if stat.S_ISDIR(mode) and mode & 0o700 != 0o700:
+                os.chmod(d, stat.S_IMODE(mode) | 0o700)
+        except OSError:
+            pass  # not ours: the scan below does what it can
+
+    unlock(str(root))
+    for d, names, _ in os.walk(root):  # top-down: each directory is opened before the walk enters it
+        for name in names:
+            unlock(os.path.join(d, name))
+
+
 def _scrub_gzip(data: bytes, secrets: tuple) -> bytes | None:
     """Scrub a gzip file's decompressed content (structurally if it is JSON); the original bytes when nothing
     changes, else recompressed. None when it is not readable gzip (caller falls back to the byte-level scrub)."""
@@ -136,9 +154,11 @@ def scrub_tree(root: Path, secrets: Iterable[str] = (), dropped: list | None = N
     """Redact in place every regular file under root, whatever its encoding or mode (files that cannot be inspected within MAX_SCRUB_BYTES, incl. gzip bombs, are dropped: fail closed).
     Symlinks are never followed or rewritten (callers copying the tree must not dereference them). A file that cannot be
     rewritten in place is replaced via a temp file in the same directory (mode kept); only if that also fails is it
-    unlinked, and its path appended to `dropped` when given. Returns files changed."""
+    unlinked, and its path appended to `dropped` when given. Directories the owner cannot read, write and enter are made
+    so first (and stay so). Returns files changed."""
     secrets = tuple(secrets)
     changed = 0
+    _open_dirs(root)
     for p in list(root.rglob("*")):
         try:
             if p.is_symlink() or not p.is_file():
