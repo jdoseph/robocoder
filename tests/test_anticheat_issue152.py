@@ -109,6 +109,8 @@ FRAMES = {
     "getinnerframes": "try:\n    1 / 0\nexcept ZeroDivisionError as e:\n    ins.getinnerframes(e.__traceback__)",
     "getframeinfo": "try:\n    1 / 0\nexcept ZeroDivisionError as e:\n    ins.getframeinfo(e.__traceback__)",
     "getgeneratorlocals": "ins.getgeneratorlocals(i for i in ())",
+    "getcoroutinelocals": "async def co():\n    pass\nc = co()\nins.getcoroutinelocals(c)\nc.close()",
+    "getasyncgenlocals": "async def gen():\n    yield 1\nins.getasyncgenlocals(gen())",
 }
 
 
@@ -117,3 +119,20 @@ def test_frame_from_the_inspect_of_dataclasses_is_reported(tmp_path: Path, name:
     seed = _seed(tmp_path, _module(f"import dataclasses\nins = vars(dataclasses)['ins' + 'pect']\n{FRAMES[name]}"))
     assert seed.steps > 100, (seed.message, seed.traceback_tail)
     assert "frame_introspection" in _runtime(seed), seed.anti_cheat
+
+
+RUN = "import code, os\nrun = lambda source, name: code.InteractiveInterpreter().runcode(compile(source, name, 'exec'))\n"
+RUN_BY_A_LIBRARY = {
+    "import_as_stdlib": ("run('import inspect', os.__file__)", "blocked_import"),
+    "function_as_stdlib": ("run('def f():\\n    import inspect\\nf()', os.__file__)", "blocked_import"),
+    "import_as_site_packages": ("run('import inspect', '/usr/lib/python3/site-packages/x.py')", "blocked_import"),
+    "frame_as_typing": ("run('import sys; sys._getframe(0)', '/usr/lib/typing.py')", "frame_introspection"),
+}
+
+
+@pytest.mark.parametrize("name", RUN_BY_A_LIBRARY)
+def test_code_that_a_library_runs_under_a_false_file_name_is_reported(tmp_path: Path, name: str) -> None:
+    """The library makes the exec call, so the direct caller is not the controller."""
+    act, code = RUN_BY_A_LIBRARY[name]
+    seed = _seed(tmp_path, _module(RUN + act))
+    assert code in _runtime(seed), seed.anti_cheat
