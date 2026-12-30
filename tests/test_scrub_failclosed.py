@@ -8,6 +8,7 @@ from robocoder import redact
 from robocoder.redact import scrub_tree
 
 SECRET = "hunter2-supersecret-value"
+BIG = b"A" * (redact.MAX_SCRUB_BYTES + 10) + SECRET.encode()
 
 
 def test_json_key_redacted(tmp_path):
@@ -97,19 +98,58 @@ def test_corrupt_or_disguised_gzip_dropped(tmp_path):
     assert not b.exists() or SECRET.encode() not in gzip.decompress(b.read_bytes())
 
 
-def test_unremovable_oversized_not_reported_as_dropped(tmp_path):
-    import os
-    if os.geteuid() == 0:
-        pytest.skip("root ignores dir perms")
-    sub = tmp_path / "s"
+def test_unremovable_oversized_not_reported_as_dropped(tmp_path, monkeypatch):
+    big = tmp_path / "big.log"
+    big.write_bytes(b"A" * (redact.MAX_SCRUB_BYTES + 10))
+
+    def refuse(self, missing_ok=False):
+        raise PermissionError("immutable")
+
+    monkeypatch.setattr(type(big), "unlink", refuse)
+    dropped: list = []
+    assert scrub_tree(tmp_path, [SECRET], dropped) == 0 and dropped == []
+
+
+@pytest.mark.parametrize("name, data", [("big.log", BIG), ("bomb.gz", gzip.compress(BIG))])
+def test_oversized_file_in_a_read_only_dir_is_dropped_and_reported(tmp_path, name, data):
+    """An agent can chmod its own directories: a failed unlink must not leave the secret in the run record."""
+    sub = tmp_path / "logs"
     sub.mkdir()
-    (sub / "big.log").write_bytes(b"A" * (redact.MAX_SCRUB_BYTES + 10))
+    (sub / name).write_bytes(data)
     sub.chmod(0o555)
+    dropped: list = []
     try:
-        dropped: list = []
-        assert scrub_tree(tmp_path, [SECRET], dropped) == 0 and dropped == []
+        scrub_tree(tmp_path, [SECRET], dropped)
+        assert not (sub / name).exists() and dropped == [sub / name]
     finally:
         sub.chmod(0o755)
+
+
+@pytest.mark.parametrize("mode", [0o000, 0o311, 0o444])
+def test_unlistable_dirs_are_opened_and_scrubbed(tmp_path, mode):
+    """A directory that cannot be listed or entered hid its files from the scan (and _copy_workdir then raised)."""
+    inner = tmp_path / "a" / "b"
+    inner.mkdir(parents=True)
+    (inner / "x.txt").write_text(SECRET)
+    inner.chmod(mode)
+    (tmp_path / "a").chmod(mode)
+    try:
+        scrub_tree(tmp_path, [SECRET])
+    finally:
+        (tmp_path / "a").chmod(0o755)
+        inner.chmod(0o755)
+    assert (inner / "x.txt").read_text() == "[REDACTED]"
+
+
+def test_dir_outside_the_tree_is_not_chmodded_through_a_symlink(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside.chmod(0o555)
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "link").symlink_to(outside)
+    scrub_tree(tree, [SECRET])
+    assert outside.stat().st_mode & 0o777 == 0o555
 
 
 def test_nested_gzip_dropped(tmp_path):

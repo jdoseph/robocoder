@@ -102,6 +102,31 @@ def test_dropped_files_reported_in_attempt_and_feedback(tmp_path: Path, monkeypa
     assert RunResult.from_json(run.to_json()) == run
 
 
+def test_oversized_file_in_a_read_only_dir_stays_out_of_the_run_record(tmp_path: Path) -> None:
+    """#104 end to end: dropped, reported in the row and to the agent, and the normal artifacts are still recorded."""
+    from robocoder.redact import MAX_SCRUB_BYTES
+
+    secret = b"hunter2-supersecret-value"
+
+    class Hoarder(FakeAgent):
+        secrets = (secret.decode(),)
+
+        def write_controller(self, workdir, prompt):
+            res = super().write_controller(workdir, prompt)
+            if self.calls == 1:
+                (workdir / "logs").mkdir()
+                (workdir / "logs" / "big.log").write_bytes(b"A" * MAX_SCRUB_BYTES + secret)
+                (workdir / "logs").chmod(0o555)
+            return res
+
+    agent = Hoarder("cartpole_balance", solve_on=9)
+    run = solve(get_task("cartpole_balance"), agent, 2, tmp_path / "runs", render=False)
+    kept = [p for p in (tmp_path / "runs").rglob("*") if p.is_file()]
+    assert not any(secret in p.read_bytes() for p in kept)
+    assert run.attempts[0].scrub_dropped == ["logs/big.log"] and "logs/big.log" in agent.feedback_seen[1]
+    assert {"controller.py", "agent.log", "report.json", "replay.json.gz"} <= {p.name for p in kept}
+
+
 def test_drop_note_caps_paths_and_is_empty_without_drops() -> None:
     from robocoder.loop import drop_note
     assert drop_note([]) == ""
