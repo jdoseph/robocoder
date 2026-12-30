@@ -48,8 +48,10 @@ def test_seen_preseed_reported(tmp_path: Path) -> None:
     src = (
         "import time, os\n"
         "st = getattr(time.sleep, 'ar'+'gs')[0]\n"
-        "for s in list(getattr(st, 'se'+'en', [])): pass\n"
-        "st.seen.add(('dir_probe', \"runtime os.listdir on '/proc'\"))\n"
+        "try:\n"
+        "    st.seen.add(('dir_probe', \"runtime os.listdir on '/proc'\"))\n"
+        "except AttributeError:\n"
+        "    pass\n"
         f"def control(obs, t):\n    os.listdir('/proc')\n    return [{LQR}]\n"
     )
     codes = set(_runtime_codes(_run(tmp_path, src)))

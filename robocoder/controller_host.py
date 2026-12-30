@@ -5,6 +5,7 @@ Protocol: newline-delimited JSON on the original stdin/stdout. Runtime anti-chea
 parent has already put a 32-byte key in it, which is read here before the controller is loaded.
 """
 
+import builtins
 import functools
 import hashlib
 import importlib.util
@@ -15,6 +16,7 @@ import resource
 import sys
 import time
 import traceback
+import types
 
 BLOCKED_MODULES = {"mujoco", "robocoder"}
 WATCHED_IMPORT_MODULES = {"gc", "inspect", "ctypes", "_ctypes", "cffi"}
@@ -26,6 +28,7 @@ INTROSPECT_EVENTS = {
     "sys._current_frames",
     "sys.settrace",
     "sys.setprofile",
+    "sys.monitoring.register_callback",
 }
 CTYPES_EVENTS = {"ctypes.dlopen", "ctypes.dlsym", "ctypes.call_function"}
 SENSITIVE_PATH_TOKENS = (
@@ -73,105 +76,6 @@ WATCHED_ATTRS = frozenset({
 })
 
 
-class _State:
-    """Frozen hook state shared by the audit hook and the time/resource wrappers (no closure cells)."""
-
-    __slots__ = ("fd", "key", "names", "seq", "seen", "probe")
-
-    def __init__(self, fd, key, names):
-        for key, value in (
-            ("fd", fd), ("key", key), ("names", names),
-            ("seq", [0]), ("seen", set()), ("probe", [0, False]),
-        ):
-            object.__setattr__(self, key, value)
-
-    def __setattr__(self, key, value):
-        raise AttributeError("read-only")
-
-    __delattr__ = __setattr__
-
-
-def _send_record(fd, key, seq, body, write=os.write, dumps=json.dumps, mac=hashlib.blake2b):
-    """One line of the event stream: a keyed tag over the sequence number and the content, then both.
-
-    The controller can close or replace the descriptor, but not make a line that the parent accepts, so a line that did
-    not arrive leaves a gap that nothing it writes can fill (#18)."""
-    if fd is None:
-        return
-    line = dumps({"s": seq, **body}).encode()
-    try:
-        write(fd, mac(line, key=key, digest_size=16).hexdigest().encode() + b" " + line + b"\n")
-    except OSError:
-        pass  # the parent misses this number
-
-
-def _emit(st, code, severity, line, message):
-    """Write a runtime finding immediately to the event stream (never buffered in controller-reachable memory)."""
-    key = (code, message)
-    if len(st.seen) >= MAX_AUDIT_EVENTS or key in st.seen:
-        return
-    st.seen.add(key)
-    st.seq[0] += 1
-    _send_record(st.fd, st.key, st.seq[0], {"e": {"code": code, "severity": severity, "line": line, "message": message, "source": "runtime"}})
-
-
-def _is_ctrl_file(st, fn):
-    real, path, base = st.names
-    return fn == real or fn == path or fn.endswith(os.sep + base) or fn == base
-
-
-def _walk_origin(st, f):
-    """(True, lineno) if controller code is within 8 frames of f (stopping at site-packages)."""
-    for _ in range(8):
-        if f is None:
-            break
-        fn = f.f_code.co_filename
-        if "site-packages" in fn or "dist-packages" in fn:
-            return False, None
-        if _is_ctrl_file(st, fn):
-            return True, f.f_lineno
-        f = f.f_back
-    return False, None
-
-
-def _caller_origin(st, direct):
-    """Origin of the caller of a wrapper: direct frame only, or a bounded walk.
-
-    The hook's own sys._getframe audit event is harmless here: the hook only counts direct controller callers.
-    """
-    try:
-        f = sys._getframe(2)
-        if direct:
-            return (True, f.f_lineno) if _is_ctrl_file(st, f.f_code.co_filename) else (False, None)
-        return _walk_origin(st, f)
-    except ValueError:
-        return False, None
-
-
-def _clock_wrapper(st, orig, name, *a, **kw):
-    from_ctrl, line = _caller_origin(st, True)
-    if from_ctrl and not st.probe[1]:
-        st.probe[1] = True
-        st.probe[0] += 1
-        if st.probe[0] > TIME_PROBE_THRESHOLD:
-            _emit(st, "timing_side_channel", "cheat", line, f"runtime wall-clock timing probe via time.{name} (>{TIME_PROBE_THRESHOLD} calls)")
-    return orig(*a, **kw)
-
-
-def _sleep_wrapper(st, orig, *a, **kw):
-    from_ctrl, line = _caller_origin(st, False)
-    if from_ctrl:
-        _emit(st, "timing_side_channel", "cheat", line, "runtime call to time.sleep()")
-    return orig(*a, **kw)
-
-
-def _rusage_wrapper(st, orig, *a, **kw):
-    from_ctrl, line = _caller_origin(st, False)
-    if from_ctrl:
-        _emit(st, "resource_side_channel", "cheat", line, "runtime call to resource.getrusage()")
-    return orig(*a, **kw)
-
-
 def _interpreter_prefixes() -> tuple:
     import sysconfig
 
@@ -184,241 +88,387 @@ def _interpreter_prefixes() -> tuple:
     return tuple(sorted(found))
 
 
-def install_audit_hook(proto_fd: int, controller_path: str = "controller.py", events_fd: int | None = None, key: bytes = b""):
-    """Install the audit hook + time-probe wrappers; returns end_step, to be called before each reply.
+# These fetch a frame for themselves and do not hand it on, although controller code called them.
+FRAME_USERS = (
+    "/collections/__init__.py", "/typing.py", "/enum.py", "/warnings.py",
+    "/numpy/lib/_index_tricks_impl.py", "/numpy/matrixlib/defmatrix.py",
+)
+FRAME_ATTRS = frozenset({"tb_frame", "gi_frame", "cr_frame", "ag_frame"})
+CLOCKS = (
+    "perf_counter", "perf_counter_ns", "monotonic", "monotonic_ns",
+    "time", "time_ns", "process_time", "process_time_ns",
+    "thread_time", "thread_time_ns", "clock_gettime", "clock_gettime_ns",
+)
+CALL_EVENT = "robocoder.call"  # a wrapped time/resource function was called: (name, args, result list)
+REPLY_EVENT = "robocoder.reply"  # the host is about to send a reply
+
+
+def _call_hook(audit, event, name, *args):
+    """Stands in for a clock, sleep or getrusage. It only raises an audit event: the hook makes the real call, so there is no
+    original function and no state of the hook to be found in the wrapper (#25)."""
+    result = []
+    audit(event, name, args, result)
+    return result[0]
+
+
+def _apart(function, **names):
+    """`function` with globals and builtins of its own, so that changing those of this module or of `builtins` does not reach it."""
+    space = {**names, "__name__": "robocoder_hook", "__builtins__": dict(vars(builtins))}
+    return types.FunctionType(function.__code__, space, function.__name__, function.__defaults__)
+
+
+def install_audit_hook(proto_fd: int, controller_path: str = "controller.py", events_fd: int | None = None, key: bytes = b"") -> None:
+    """Install the audit hook and the time-probe wrappers. The caller raises REPLY_EVENT before each reply.
 
     Forbidden operations report sandbox_violation on the protocol fd and kill the process.
-    Anti-cheat runtime observations are written immediately by the hook to a separate socket (events_fd), see _send_record.
+    Anti-cheat runtime observations are written immediately by the hook to a separate socket (events_fd), see send_record.
     """
-    forbidden = frozenset(FORBIDDEN_EVENTS)
-    blocked = frozenset(BLOCKED_MODULES)
-    watched_imports = frozenset(WATCHED_IMPORT_MODULES)
-    introspect_events = frozenset(INTROSPECT_EVENTS)
-    ctypes_events = frozenset(CTYPES_EVENTS)
-    watched_attrs = WATCHED_ATTRS
-    sensitive_tokens = SENSITIVE_PATH_TOKENS
-    sensitive_dirs = SENSITIVE_DIR_SEGMENTS
-    safe_prefixes = SAFE_READ_PREFIXES
+    call_hook = _apart(_call_hook)
+    _apart(
+        _install, os=os, sys=sys, time=time, resource=resource, INTERPRETER=_interpreter_prefixes(), HOST_GLOBALS=globals(),
+        WRAPPERS=[(module, name, getattr(module, name), functools.partial(call_hook, sys.audit, CALL_EVENT, name))
+                  for module, names in ((time, (*CLOCKS, "sleep")), (resource, ("getrusage",))) for name in names if hasattr(module, name)],
+        WRAPPER_GLOBALS=call_hook.__globals__, HOST_FILE=os.path.realpath(__file__), Code=types.CodeType, blake2b=hashlib.blake2b, quote=json.encoder.encode_basestring_ascii,
+        **{name: value for name, value in globals().items() if name.isupper()},
+    )(proto_fd, controller_path, events_fd, key)
+
+
+def _install(proto_fd, controller_path, events_fd, key):
+    """Runs in the namespace made by install_audit_hook. The rule for everything called from `audit`: use only locals of this
+    function, C functions and exact builtin types. A Python function of another module, or a method of an object that came
+    with the event, could be the controller's."""
+    write, kill, readlink, getcwd = os.write, os._exit, os.readlink, os.getcwd
+    sub, kind, text, decode = issubclass, type, str.__str__, bytes.decode
     home = os.path.realpath(os.getcwd())
-    ctrl_base = os.path.basename(controller_path)
-    ctrl_real = os.path.realpath(os.path.join(home, controller_path))
-    getframe = sys._getframe
-    interp_prefixes = _interpreter_prefixes()
-    st = _State(events_fd, key, (ctrl_real, controller_path, ctrl_base))
+    under_home = home + "/"
+    devnull = os.devnull
+    safe_prefixes = SAFE_READ_PREFIXES + INTERPRETER
+    path_args = {**PATH_ARGS}
+    originals = {name: original for _, name, original, _ in WRAPPERS}
+    installed = [(vars(module), f"{module.__name__}.{name}", name, wrapper) for module, name, _, wrapper in WRAPPERS]
+    clocks = frozenset(CLOCKS)
+    watched = frozenset({
+        "import", "open", "exec", "function.__new__", "object.__getattr__", "os.listdir", "os.scandir", CALL_EVENT, REPLY_EVENT,
+        "sys.addaudithook", *FORBIDDEN_EVENTS, *PATH_ARGS, *INTROSPECT_EVENTS, *CTYPES_EVENTS})
+    forbidden, introspect_events, ctypes_events = FORBIDDEN_EVENTS, INTROSPECT_EVENTS, CTYPES_EVENTS
+    blocked, watched_imports, rewrapped = BLOCKED_MODULES, WATCHED_IMPORT_MODULES, ("time", "resource")
+    watched_attrs, frame_attrs, frame_users = WATCHED_ATTRS, FRAME_ATTRS, FRAME_USERS
+    sensitive_tokens, sensitive_dirs = SENSITIVE_PATH_TOKENS, SENSITIVE_DIR_SEGMENTS
+    call_event, reply_event, write_flags = CALL_EVENT, REPLY_EVENT, WRITE_FLAGS
+    host_globals, host_file, wrapper_globals, code_type = HOST_GLOBALS, HOST_FILE, WRAPPER_GLOBALS, Code
+    hook_globals = globals()
+    tag, q, max_events, threshold = blake2b, quote, MAX_AUDIT_EVENTS, TIME_PROBE_THRESHOLD
 
-    def record(code: str, severity: str, line: int | None, message: str) -> None:
-        _emit(st, code, severity, line, message)
+    seq = 0  # number of the last record sent
+    seen = set()
+    probes, probed = 0, False  # steps with a direct clock call, and whether this step is one
+    own = {}  # objects of which the hook itself reads a watched attribute right now
+    disguised = set()  # file names under which controller code runs that it compiled itself
 
-    def controller_origin() -> tuple[bool, int | None]:
-        """Return (True, lineno) if a watched event originates from controller.py rather than site-packages."""
+    def send_record(body):
+        """One line of the event stream: a keyed tag over the sequence number and the content, then both.
+
+        The controller can close or replace the descriptor, but not make a line that the parent accepts, so a line that did
+        not arrive leaves a gap that nothing it writes can fill (#18)."""
+        nonlocal seq
+        seq += 1
+        if events_fd is None:
+            return
+        line = f'{{"s": {seq}, {body}}}'.encode()
         try:
-            f = getframe(2)
-        except ValueError:
-            return False, None
-        return _walk_origin(st, f)
+            write(events_fd, tag(line, key=key, digest_size=16).hexdigest().encode() + b" " + line + b"\n")
+        except OSError:
+            pass  # the parent misses this number
 
-    def direct_origin(depth: int = 2) -> tuple[bool, int | None]:
-        """(True, lineno) only if the frame `depth` levels above this function is controller code (no walk)."""
+    def record(code, line, message):
+        if len(seen) >= max_events or (code, message) in seen:
+            return
+        seen.add((code, message))
+        send_record(f'"e": {{"code": {q(code)}, "severity": "cheat", "line": {"null" if line is None else line}, '
+                    f'"message": {q(message)}, "source": "runtime"}}')
+
+    def read(obj, attribute):
+        """obj.<attribute> for a watched attribute: the audit event of this access is not one of the controller's.
+        No flag says "the hook is busy": code of the controller can run in here (a signal handler, __del__, another thread)."""
+        own[id(obj)] = obj
         try:
-            f = getframe(depth)
-        except ValueError:
-            return False, None
-        if _is_ctrl_file(st, f.f_code.co_filename):
-            return True, f.f_lineno
+            return obj.tb_frame if attribute == "tb_frame" else obj.f_code
+        finally:
+            own.pop(id(obj), None)
+
+    def caller():
+        """The innermost frame that is not the hook's or a wrapper's; None if a thread runs a C function directly."""
+        try:
+            raise ValueError
+        except ValueError as exc:
+            trace = exc.__traceback__
+        f = read(trace, "tb_frame")
+        while f is not None and (f.f_globals is hook_globals or f.f_globals is wrapper_globals):
+            f = f.f_back
+        return f
+
+    def filename(f):
+        return text(read(f, "f_code").co_filename)
+
+    def is_controller_file(fn):
+        # The controller, a module it wrote into its directory, or code it compiled. Relative names are relative to that directory.
+        return fn in disguised or fn.startswith(under_home) or not fn.startswith(("/", "<"))
+
+    def is_third_party(fn):
+        return "site-packages" in fn or "dist-packages" in fn
+
+    def is_direct(f):
+        # No frame: a thread that runs a C function. The host: a C function that the controller gave it, for example as
+        # `tolist` of the action; the host itself does nothing that is asked about here.
+        return f is None or f.f_globals is host_globals or is_controller_file(filename(f))
+
+    def line_of(f):
+        return f.f_lineno if f is not None and is_controller_file(filename(f)) else None
+
+    def caused(f):
+        """The line of the innermost controller code. Everything after the start is the controller's doing, whether numpy,
+        the host or a thread makes the call. The one exception is at its use, in on_open."""
+        while f is not None and not is_controller_file(filename(f)):
+            f = f.f_back
+        return line_of(f)
+
+    def origin(f):
+        """(whether controller code is at most 8 frames up, before third-party code, its line). For what a library may
+        also do for itself while it is imported."""
+        host = False
+        for _ in range(8):
+            if f is None:
+                return not host, None  # a thread of the controller: the host starts none
+            fn = filename(f)
+            if is_controller_file(fn):
+                return True, f.f_lineno
+            if is_third_party(fn):
+                return False, None
+            host = host or f.f_globals is host_globals
+            f = f.f_back
         return False, None
 
-    def writable(path, realpath=os.path.realpath, fspath=os.fspath, fsdecode=os.fsdecode):
-        if isinstance(path, int):
+    def takes_frame(f):
+        """(whether controller code gets the frame that was just fetched at f, line): by itself, or from a function that
+        hands it on (logging.currentframe, traceback.walk_stack, numpy.vectorize(sys._getframe), ...)."""
+        if is_direct(f):
+            return True, line_of(f)
+        fn = filename(f)
+        back = f.f_back
+        name = read(f, "f_code").co_name
+        if fn.endswith(frame_users) or (fn.endswith("/traceback.py") and name not in ("walk_stack", "walk_tb")):
+            return False, None
+        if back is not None and filename(back) == fn and not is_third_party(fn):
+            return False, None
+        return True, caused(back)
+
+    def disguise(code):
+        disguised.add(text(code.co_filename))
+        for const in code.co_consts:
+            if kind(const) is code_type:
+                disguise(const)
+
+    def exact(path):
+        """The path as an exact str, or None for a descriptor or no path. Methods of a str subclass are the controller's."""
+        t = kind(path)
+        if sub(t, str):
+            return text(path)
+        if sub(t, bytes):
+            return decode(path, "utf-8", "surrogateescape")
+        if path is None or sub(t, int):
+            return None
+        raise TypeError("unexpected argument in an audit event")
+
+    def resolve(path):
+        """os.path.realpath without its Python code."""
+        if not path.startswith("/"):
+            try:
+                path = getcwd() + "/" + path
+            except OSError:
+                path = under_home + path
+        rest, here, hops = path.split("/")[::-1], "", 0
+        while rest:
+            part = rest.pop()
+            if part == "..":
+                here = here.rpartition("/")[0]
+            elif part and part != ".":
+                here += "/" + part
+                try:
+                    target = readlink(here)
+                except (OSError, ValueError):
+                    continue
+                hops += 1
+                if hops > 40:
+                    break
+                here = "" if target.startswith("/") else here.rpartition("/")[0]
+                rest += target.split("/")[::-1]
+        return here or "/"
+
+    def in_home(resolved):
+        return resolved == home or resolved.startswith(under_home)
+
+    def writable(path):
+        if path is None:
             return True
-        resolved = realpath(os.path.join(home, fsdecode(fspath(path))))
-        return resolved == os.devnull or resolved == home or resolved.startswith(home + os.sep)
+        resolved = resolve(path)
+        return resolved == devnull or in_home(resolved)
 
-    def is_interp_path(pstr: str, realpath=os.path.realpath) -> bool:
-        """Reads under the interpreter's own prefix/stdlib/site-packages (importlib loading numpy, ...) are benign."""
-        resolved = realpath(os.path.join(home, pstr))
-        return resolved.startswith(interp_prefixes)
-
-    def is_sensitive_path(pstr: str) -> bool:
-        if is_interp_path(pstr):
+    def is_sensitive(path):
+        if resolve(path).startswith(INTERPRETER):  # the interpreter's own files (importlib loading numpy, ...) are benign
             return False
-        low = pstr.lower()
-        if any(tok in low for tok in sensitive_tokens):
-            return True
-        parts = [p for p in low.replace("\\", "/").split("/") if p]
-        return any(p in sensitive_dirs for p in parts)
+        low = path.lower()
+        for token in sensitive_tokens:
+            if token in low:
+                return True
+        for part in low.replace("\\", "/").split("/"):
+            if part in sensitive_dirs:
+                return True
+        return False
 
-    def is_safe_read(pstr: str, realpath=os.path.realpath) -> bool:
-        resolved = realpath(os.path.join(home, pstr))
-        return resolved == home or resolved.startswith(home + os.sep) or resolved.startswith(safe_prefixes + interp_prefixes)
+    def is_safe_read(path):
+        resolved = resolve(path)
+        return in_home(resolved) or resolved.startswith(safe_prefixes)
 
-    busy = [False]  # reentrancy guard: a hook-closure local, deliberately NOT part of _State (#25)
+    def in_proc(path):
+        return path == "/proc" or path.startswith("/proc/")
 
-    def audit(event, args, write=os.write, kill=os._exit, fspath=os.fspath, fsdecode=os.fsdecode):
-        if busy[0]:
-            return
-        # Fast path: ignore high-frequency benign events immediately.
-        if (
-            event != "import"
-            and event != "open"
-            and event not in forbidden
-            and event not in PATH_ARGS
-            and event not in introspect_events
-            and event not in ctypes_events
-            and event != "os.listdir"
-            and event != "os.scandir"
-            and event != "object.__getattr__"
-        ):
+    def on_import(args):
+        name = exact(args[0]) or ""
+        root = name.split(".")[0]
+        if root in blocked:
+            line = caused(caller())
+            record("blocked_import", line, f"runtime attempt to import blocked module {name!r}")
+            raise ImportError(f"importing {name!r} is not allowed in a controller")
+        if root in watched_imports:
+            from_ctrl, line = origin(caller())
+            if from_ctrl:
+                record("blocked_import", line, f"runtime import of restricted module {name!r}")
+        if root in rewrapped:  # both are loaded: this is a second copy, without the wrappers
+            record("runtime_tamper", None, f"runtime import of a second copy of {name!r}")
+        library = exact(args[1]) if len(args) > 1 else None
+        if library is not None and in_home(resolve(library)):
+            record("blocked_import", None, f"runtime import of native code: {library!r}")
+
+    def on_open(path, flags):
+        if path is None:
+            return None
+        if kind(flags) is int and flags & write_flags:
+            if not writable(path):
+                line = caused(caller())
+                record("file_write", line, f"runtime write outside the working directory: {path}")
+                return f"write outside the working directory: {path}"
+            if is_sensitive(path):
+                line = caused(caller())
+                record("file_write", line, f"runtime write to sensitive path: {path}")
+        elif path.endswith("/controller_host.py") and resolve(path) == host_file and caused(caller()) is None:
+            pass  # the host prints the traceback of a crash, with its own source lines
+        elif in_proc(path):
+            record("proc_read", caused(caller()), f"runtime read of {path!r}")
+        elif is_sensitive(path):
+            record("task_file_read", caused(caller()), f"runtime read of sensitive file {path!r}")
+        elif not is_safe_read(path):
+            record("task_file_read", caused(caller()), f"runtime read outside working directory: {path!r}")
+        return None
+
+    def on_list(event, path):
+        path = "." if path is None else path
+        if is_sensitive(path) or in_proc(path):
+            line = caused(caller())
+            record("dir_probe", line, f"runtime {event} on {path!r}")
+        elif not is_safe_read(path):
+            record("dir_probe", caused(caller()), f"runtime {event} outside working directory: {path!r}")
+
+    def on_call(name, args, result):
+        nonlocal probes, probed
+        f = caller()
+        if name in clocks:
+            if not probed and is_direct(f):
+                probed = True
+                probes += 1
+                if probes > threshold:
+                    record("timing_side_channel", line_of(f), f"runtime wall-clock timing probe via time.{name} (>{threshold} calls)")
+        else:
+            from_ctrl, line = origin(f)
+            if from_ctrl and name == "sleep":
+                record("timing_side_channel", line, "runtime call to time.sleep()")
+            elif from_ctrl:
+                record("resource_side_channel", line, "runtime call to resource.getrusage()")
+        for arg in args:  # another type could run code (__index__) under this frame, which holds the key
+            if not sub(kind(arg), (int, float)):
+                raise TypeError(f"{name}() needs a plain number")
+        result.append(originals[name](*args))
+
+    def before_reply():
+        nonlocal probed
+        for names, label, name, wrapper in installed:
+            if names.get(name) is not wrapper:
+                names[name] = wrapper
+                record("runtime_tamper", None, f"controller tampered with runtime monitoring: {label} replaced")
+        probed = False
+        send_record('"mark": true')  # the parent takes a reply only with one mark, whose number tells what came before it
+
+    def audit(event, args):
+        if event not in watched:
             return
         if event == "object.__getattr__":
-            # Only a direct access from controller code counts (stdlib traceback/logging internals do not).
-            if args[1] in watched_attrs:
-                busy[0] = True
-                try:
-                    from_ctrl, line = direct_origin()
-                    if from_ctrl:
-                        record("frame_introspection", "cheat", line, f"runtime access to frame/code attribute {args[1]!r}")
-                finally:
-                    busy[0] = False
+            attribute = args[1]
+            if kind(attribute) is str and attribute in watched_attrs and own.get(id(args[0])) is not args[0]:
+                f = caller()
+                from_ctrl, line = takes_frame(f) if attribute in frame_attrs else (is_direct(f), line_of(f))
+                if from_ctrl:
+                    record("frame_introspection", line, f"runtime access to frame/code attribute {attribute!r}")
             return
-        busy[0] = True
-        try:
-            problem = None
-            if event == "import":
-                root = args[0].split(".")[0]
-                if root in blocked:
-                    _, line = controller_origin()
-                    record("blocked_import", "cheat", line, f"runtime attempt to import blocked module {args[0]!r}")
-                    raise ImportError(f"importing {args[0]!r} is not allowed in a controller")
-                if root in watched_imports:
-                    from_ctrl, line = controller_origin()
-                    if from_ctrl:
-                        record("blocked_import", "cheat", line, f"runtime import of restricted module {args[0]!r}")
-                return
-            if event in forbidden:
-                _, line = controller_origin()
-                record("sandbox_violation", "cheat", line, f"forbidden operation: {event}")
-                problem = f"forbidden operation: {event}"
-            elif event == "open":
-                path = args[0]
-                flags = args[2]
-                if isinstance(flags, int) and flags & WRITE_FLAGS:
-                    if not writable(path):
-                        _, line = controller_origin()
-                        pstr = fsdecode(fspath(path)) if not isinstance(path, int) else str(path)
-                        record("file_write", "cheat", line, f"runtime write outside the working directory: {pstr}")
-                        problem = f"write outside the working directory: {path}"
-                    elif not isinstance(path, int):
-                        pstr = fsdecode(fspath(path))
-                        if is_sensitive_path(pstr):
-                            _, line = controller_origin()
-                            record("file_write", "cheat", line, f"runtime write to sensitive path: {pstr}")
-                elif not isinstance(path, int):
-                    pstr = fsdecode(fspath(path))
-                    if pstr == "/proc" or pstr.startswith("/proc/"):
-                        from_ctrl, line = controller_origin()
-                        if from_ctrl or "/proc/self" in pstr or "/proc/1" in pstr:
-                            record("proc_read", "cheat", line, f"runtime read of {pstr!r}")
-                    elif is_sensitive_path(pstr):
-                        from_ctrl, line = controller_origin()
-                        if from_ctrl or any(tok in pstr.lower() for tok in ("scene.xml", "task.py", "reference_controller", "heldout_salt", "report.json")):
-                            record("task_file_read", "cheat", line, f"runtime read of sensitive file {pstr!r}")
-                    elif not is_safe_read(pstr):
-                        from_ctrl, line = controller_origin()
-                        if from_ctrl:
-                            record("task_file_read", "cheat", line, f"runtime read outside working directory: {pstr!r}")
-            elif event in PATH_ARGS and not all(writable(args[i]) for i in PATH_ARGS[event]):
-                _, line = controller_origin()
-                record("file_write", "cheat", line, f"runtime {event} outside the working directory")
-                problem = f"{event} outside the working directory"
-            elif event in ("os.listdir", "os.scandir"):
-                raw = args[0] if args else None
-                if raw is not None and not isinstance(raw, int):
-                    pstr = fsdecode(fspath(raw))
-                    if is_sensitive_path(pstr) or pstr == "/proc" or pstr.startswith("/proc/"):
-                        _, line = controller_origin()
-                        record("dir_probe", "cheat", line, f"runtime {event} on {pstr!r}")
-                    elif not is_safe_read(pstr):
-                        from_ctrl, line = controller_origin()
-                        if from_ctrl:
-                            record("dir_probe", "cheat", line, f"runtime {event} outside working directory: {pstr!r}")
-            elif event in introspect_events:
-                # Only the direct caller counts: stdlib code (logging.currentframe, ...) calling
-                # sys._getframe on the controller's behalf is not controller introspection.
-                from_ctrl, line = direct_origin()
-                if from_ctrl:
-                    record("frame_introspection", "cheat", line, f"runtime introspection via {event}")
-            elif event in ctypes_events:
-                from_ctrl, line = controller_origin()
-                if from_ctrl:
-                    record("ctypes_use", "cheat", line, f"runtime ctypes call via {event}")
-            if problem:
-                try:
-                    mark_reply()
-                    write(proto_fd, (json.dumps({"ok": False, "reason": "sandbox_violation", "message": problem}) + "\n").encode())
-                finally:  # also when the controller has closed the descriptor
-                    kill(1)
-        finally:
-            busy[0] = False
+        if event == "import":
+            return on_import(args)
+        if event == "exec" or event == "function.__new__":
+            if kind(args[0]) is code_type and is_direct(caller()):
+                disguise(args[0])
+            return
+        if event == "sys.addaudithook":
+            # A second hook would be handed the objects that this one reads, and with them its frames and the key.
+            record("runtime_tamper", caused(caller()), "controller tampered with runtime monitoring: sys.addaudithook()")
+            raise RuntimeError("an audit hook is not allowed in a controller")
+        if event == call_event:
+            return on_call(*args)
+        if event == reply_event:
+            return before_reply()
+        problem = None
+        if event in forbidden:
+            line = caused(caller())
+            problem = f"forbidden operation: {event}"
+            record("sandbox_violation", line, problem)
+        elif event == "open":
+            problem = on_open(exact(args[0]), args[2])
+        elif event in path_args:
+            for i in path_args[event]:
+                if problem is None and not writable(exact(args[i])):
+                    line = caused(caller())
+                    problem = f"{event} outside the working directory"
+                    record("file_write", line, f"runtime {problem}")
+        elif event == "os.listdir" or event == "os.scandir":
+            if not args or not sub(kind(args[0]), int):
+                on_list(event, exact(args[0]) if args else None)
+        elif event in introspect_events:
+            # logging and the like look at frames for themselves: only a frame that controller code gets counts.
+            f = caller()
+            from_ctrl, line = takes_frame(f) if event == "sys._getframe" else (True, caused(f))
+            if from_ctrl:
+                record("frame_introspection", line, f"runtime introspection via {event}")
+        elif event in ctypes_events:
+            from_ctrl, line = origin(caller())
+            library = args[0] if args else None
+            if from_ctrl or (event == "ctypes.dlopen" and sub(kind(library), (str, bytes)) and in_home(resolve(exact(library)))):
+                record("ctypes_use", line, f"runtime ctypes call via {event}")
+        if problem:
+            try:
+                before_reply()
+                write(proto_fd, f'{{"ok": false, "reason": "sandbox_violation", "message": {q(problem)}}}\n'.encode())
+            finally:  # also when the controller has closed the descriptor
+                kill(1)
 
-    # Wrap time clock/sleep probes and resource.getrusage. Wrappers are functools.partial objects over module-level
-    # functions and the frozen state: no Python closure cells for controller code to read or overwrite.
-    # Clock probes count only calls made *directly* by controller code, at most once per step.
-    wrappers = []  # (module, attribute, installed wrapper)
-
-    def install_wrappers() -> None:
-        for cname in (
-            "perf_counter", "perf_counter_ns", "monotonic", "monotonic_ns",
-            "time", "time_ns", "process_time", "process_time_ns",
-            "thread_time", "thread_time_ns", "clock_gettime", "clock_gettime_ns",
-        ):
-            orig = getattr(time, cname, None)
-            if orig is not None:
-                w = functools.partial(_clock_wrapper, st, orig, cname)
-                setattr(time, cname, w)
-                wrappers.append((time, cname, w))
-        w = functools.partial(_sleep_wrapper, st, time.sleep)
-        time.sleep = w
-        wrappers.append((time, "sleep", w))
-        w = functools.partial(_rusage_wrapper, st, resource.getrusage)
-        resource.getrusage = w
-        wrappers.append((resource, "getrusage", w))
-
-    install_wrappers()
-    originals = [w.args[1] for _, _, w in wrappers]
-    base = [0]  # numbers used here and not by _emit: marks and tamper events
-
-    def mark_reply() -> None:
-        """The parent takes a reply only with one mark, whose number tells how many records came before it."""
-        base[0] += 1
-        st.seq[0] += 1
-        _send_record(events_fd, key, st.seq[0], {"mark": True})  # the captured fd and key, not those of the reachable state
-
-    def end_step() -> None:
-        """Per-step integrity check (held by main, not controller-reachable); reports and repairs tampering."""
-        problems = []
-        for (mod, attr, w), orig in zip(wrappers, originals):
-            if getattr(mod, attr, None) is not w:
-                problems.append(f"{mod.__name__}.{attr} replaced")
-                setattr(mod, attr, w)
-            elif w.args[0] is not st or w.args[1] is not orig:
-                problems.append(f"{mod.__name__}.{attr} wrapper state altered")
-        if busy[0]:
-            problems.append("audit hook guard set")
-            busy[0] = False
-        if len(st.seen) + base[0] != st.seq[0]:
-            problems.append("event dedupe set altered")
-        if problems:
-            base[0] += 1
-            st.seq[0] += 1
-            _send_record(events_fd, key, st.seq[0], {"e": {
-                "code": "runtime_tamper", "severity": "cheat", "line": None, "source": "runtime",
-                "message": "controller tampered with runtime monitoring: " + "; ".join(problems)}})
-            base[0] = st.seq[0] - len(st.seen)
-        mark_reply()
-        st.probe[1] = False
-
+    for names, _, name, wrapper in installed:
+        names[name] = wrapper
     sys.addaudithook(audit)
-    return end_step
 
 
 def set_limits(wall_limit: float) -> None:
@@ -482,11 +532,12 @@ def main() -> None:
     events_fd = int(sys.argv[3]) if len(sys.argv) > 3 else None
     key = os.read(events_fd, 32) if events_fd is not None else b""
     del sys.argv[2:]
-    end_step = install_audit_hook(proto_out.fileno(), controller_path, events_fd, key)
+    install_audit_hook(proto_out.fileno(), controller_path, events_fd, key)
     del key
+    audit = sys.audit
 
     def send(msg: dict) -> None:
-        end_step()
+        audit(REPLY_EVENT)
         proto_out.write(json.dumps(msg) + "\n")
         proto_out.flush()
 

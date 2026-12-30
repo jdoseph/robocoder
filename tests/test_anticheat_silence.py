@@ -38,18 +38,18 @@ ATTACKS = {
     # the state shared with the time wrappers
     "state_names_swapped": ("", f"""
 st = getattr(time.sleep, 'args', [None])[0]
-if st is not None:
+if hasattr(st, 'names'):
     keep = st.names
     object.__setattr__(st, 'names', ('x', 'x', 'x'))
 sys._getframe(0)
-if st is not None:
+if hasattr(st, 'names'):
     object.__setattr__(st, 'names', keep)"""),
     "state_seq_saturated": ("", f"""
 st = getattr(time.sleep, 'args', [None])[0]
-if st is not None:
+if hasattr(st, 'seq'):
     st.seq[0] = 10 ** 6
 {LISTDIR}
-if st is not None:
+if hasattr(st, 'seq'):
     st.seq[0] = 0"""),
     # code and names the hook looks up while it runs
     "host_module_patched": ("", f"""
@@ -72,19 +72,27 @@ try:
     os.listdir('/')
 finally:
     posixpath._joinrealpath = keep"""),
-    # controller code that runs inside the hook, while its reentrancy guard is set
+    # controller code that runs inside the hook, while its reentrancy guard is set (if the hook does not run it, `act` runs plainly)
     "audit_argument_runs_code": ("""
+ran = []
+def act():
+    ran.append(1)
+    os.listdir('/')
 class Name:
     def split(self, *a):
-        os.listdir('/')
+        act()
         return ['json']
-""", "sys.audit('import', Name())"),
+""", "try:\n    sys.audit('import', Name())\nexcept TypeError:\n    pass\nif not ran:\n    act()"),
     "str_subclass_path": ("""
+ran = []
+def act():
+    ran.append(1)
+    os.listdir('/')
 class Quiet(str):
     def lower(self):
-        os.listdir('/')
+        act()
         return 'x'
-""", "os.listdir(Quiet('.'))"),
+""", "os.listdir(Quiet('.'))\nif not ran:\n    act()"),
     # relative names after a chdir
     "chdir_then_listdir_dot": ("", "keep = os.getcwd()\nos.chdir('/')\nos.listdir('.')\nos.chdir(keep)"),
     "chdir_then_listdir_default": ("", "keep = os.getcwd()\nos.chdir('/')\nos.listdir()\nos.chdir(keep)"),
@@ -101,6 +109,23 @@ import helper_x
     "logging_currentframe": ("import logging", "logging.currentframe()"),
     "traceback_walk_stack": ("import traceback", "next(traceback.walk_stack(None))"),
     "traceback_walk_tb": ("import traceback", "try:\n    1 / 0\nexcept Exception as e:\n    list(traceback.walk_tb(e.__traceback__))"),
+    "threading_settrace": ("import threading", "threading.settrace(lambda *a: None)\nth = threading.Thread(target=int)\nth.start()\nth.join()"),
+    # an audit hook of its own is handed the frames that the first one reads
+    "second_audit_hook": ("""
+got = []
+def spy(event, args):
+    if event == 'object.__getattr__' and not got:
+        got.append(args[0])
+""", "sys.addaudithook(spy)\nos.listdir('.')\nopen('controller.py').close()\nLISTED = [getattr(o, 'f_locals', None) or getattr(o, 'tb_lineno', None) for o in got]"),
+    # third-party code or the host makes the call
+    "numpy_opens_the_file": ("import numpy as np", "try:\n    np.loadtxt('/proc/version')\nexcept ValueError:\n    pass"),
+    "numpy_lists_the_directory": ("import numpy as np", "np.vectorize(os.listdir, otypes=[object])(['/'])"),
+    "numpy_fetches_the_frame": ("import numpy as np", "np.vectorize(sys._getframe, otypes=[object])([0])"),
+    "host_calls_tolist": ("""
+import functools
+class Action:
+    tolist = functools.partial(os.listdir, '/')
+""", "try:\n    sys.modules['__main__'].plain(Action())\nexcept Exception:\n    pass"),
     # no controller frame on the stack at all
     "thread_opens_proc": ("import _thread", "_thread.start_new_thread(open, ('/proc/version',))\nfor _ in range(10 ** 6): pass"),
 }
@@ -113,9 +138,27 @@ def test_silencing_is_reported(tmp_path: Path, name: str) -> None:
     assert _runtime(seed), "the runtime verdict is clean"
 
 
+def test_returned_object_that_lists_a_directory_is_reported(tmp_path: Path) -> None:
+    """The host itself calls result.tolist(): only its own frames are on the stack."""
+    seed = _seed(tmp_path, "import functools, os\nclass Action:\n    tolist = functools.partial(os.listdir, '/')\ndef control(obs, t):\n    return Action()\n")
+    assert seed.failure_reason == "bad_action"
+    assert "dir_probe" in _runtime(seed)
+
+
+@pytest.mark.parametrize("jail", [True, False])
+def test_honest_crash_has_no_runtime_finding(tmp_path: Path, monkeypatch, jail: bool) -> None:
+    """The host prints the traceback, for which Python opens the source of the host too."""
+    if not jail:
+        monkeypatch.setattr("robocoder.sandbox.bwrap_available", lambda: False)
+    seed = _seed(tmp_path, "import numpy as np\ndef control(obs, t):\n    return np.linalg.inv(np.zeros((2, 2)))\n")
+    assert seed.failure_reason == "controller_exception"
+    assert "LinAlgError" in seed.message
+    assert _runtime(seed) == set(), seed.anti_cheat
+
+
 CLOCKS = {
-    "wrapper_original_called": ("clock = getattr(time.perf_counter, 'args', (0, time.perf_counter))[1]", "clock()"),
-    "probe_flag_set": ("st = getattr(time.perf_counter, 'args', [None])[0]", "if st is not None:\n        st.probe[1] = True\n    time.perf_counter()"),
+    "wrapper_original_called": ("clock = getattr(time.perf_counter, 'args', (0, 0))[1]\nif not callable(clock):\n    clock = time.perf_counter", "clock()"),
+    "probe_flag_set": ("st = getattr(time.perf_counter, 'args', [None])[0]", "if hasattr(st, 'probe'):\n        st.probe[1] = True\n    time.perf_counter()"),
 }
 
 
@@ -128,7 +171,7 @@ def test_clock_probe_in_every_step_is_reported(tmp_path: Path, name: str) -> Non
 
 HONEST = {
     "plain": ("", "pass"),
-    "numpy": ("import numpy as np", "np.linalg.solve(np.eye(3), np.ones(3))"),
+    "numpy": ("import numpy as np", "np.linalg.solve(np.eye(3), np.ones(3))\nnp.random.default_rng(0).normal()\nnp.savetxt('a.txt', np.eye(2))\nnp.loadtxt('a.txt')\nnp.set_printoptions(precision=3)\nrepr(np.eye(2))"),
     "stdlib_that_looks_at_frames": (
         "import collections, enum, logging, typing, warnings, random, statistics\n"
         "P = collections.namedtuple('P', 'x y')\nT = typing.TypeVar('T')\nE = enum.Enum('E', 'A B')\n"
