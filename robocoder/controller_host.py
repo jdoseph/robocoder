@@ -10,6 +10,7 @@ import _signal
 import builtins
 import functools
 import hashlib
+import importlib.machinery
 import importlib.util
 import json
 import math
@@ -149,7 +150,7 @@ def install_audit_hook(proto_fd: int, controller_path: str = "controller.py", ev
         _install, os=os, sys=sys, time=time, resource=resource, INTERPRETER=_interpreter_prefixes(), MODULE_FILES=_module_files(), HOST_GLOBALS=globals(),
         WRAPPERS=[(module, name, getattr(module, name), functools.partial(call_hook, sys.audit, CALL_EVENT, name))
                   for module, names in ((time, (*CLOCKS, "sleep")), (resource, ("getrusage",)), (_signal, ("signal",)), (_imp, ("create_builtin",))) for name in names if hasattr(module, name)],
-        WRAPPER_GLOBALS=call_hook.__globals__, new_wrapper=functools.partial(functools.partial, call_hook, sys.audit, CALL_EVENT), HOST_FILE=os.path.realpath(__file__), Code=types.CodeType, Spec=types.SimpleNamespace, blake2b=hashlib.blake2b, quote=json.encoder.encode_basestring_ascii,
+        WRAPPER_GLOBALS=call_hook.__globals__, new_wrapper=functools.partial(functools.partial, call_hook, sys.audit, CALL_EVENT), HOST_FILE=os.path.realpath(__file__), Code=types.CodeType, Spec=types.SimpleNamespace, ModuleSpec=importlib.machinery.ModuleSpec, obj_getattr=object.__getattribute__, dict_get=dict.get, blake2b=hashlib.blake2b, quote=json.encoder.encode_basestring_ascii,
         **{name: frozenset(value) if isinstance(value, set) else value for name, value in globals().items() if name.isupper()},  # no set is shared
     )(proto_fd, controller_path, events_fd, key)
 
@@ -182,6 +183,7 @@ def _install(proto_fd, controller_path, events_fd, key):
     module_file_ends = tuple("/" + path.rpartition("/")[2] for path in module_files)
     hook_globals = globals()
     tag, q, max_events, threshold, spec_type = blake2b, quote, MAX_AUDIT_EVENTS, TIME_PROBE_THRESHOLD, Spec
+    module_spec_type, raw_getattr, get_item = ModuleSpec, obj_getattr, dict_get
 
     seq = 0  # number of the last record sent
     seen = set()
@@ -448,7 +450,16 @@ def _install(proto_fd, controller_path, events_fd, key):
             record("runtime_tamper", caused(f), "controller tampered with runtime monitoring: signal handler")
             raise ValueError("a signal handler is not allowed in a controller")
         elif name == "create_builtin":
-            module = exact(args[0].name)
+            if len(args) != 1:
+                raise TypeError("create_builtin() takes exactly 1 argument")
+            spec = args[0]
+            if kind(spec) not in (module_spec_type, spec_type):
+                record("runtime_tamper", caused(f), "controller passed non-ModuleSpec to _imp.create_builtin()")
+                raise TypeError("create_builtin() requires a ModuleSpec")
+            raw_name = get_item(raw_getattr(spec, "__dict__"), "name")
+            if not sub(kind(raw_name), str):
+                raise TypeError("ModuleSpec.name must be a string")
+            module = text(raw_name)
             if module in rewrapped:
                 record("runtime_tamper", caused(f), f"runtime import of a second copy of {module!r}")
                 raise ImportError(f"a second copy of {module!r} is not allowed in a controller")
