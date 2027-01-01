@@ -290,3 +290,69 @@ def test_cpu_used_compares_tree_totals(monkeypatch: pytest.MonkeyPatch) -> None:
     assert proc._cpu_used({1: 1.0, 2: 0.5}) == pytest.approx(0.1)
     monkeypatch.setattr(sb, "process_tree_cpu", lambda root: {1: 1.0, 3: 0.2})  # new pid counts fully
     assert proc._cpu_used({1: 1.0}) == pytest.approx(0.2)
+
+
+def test_set_limits_clamps_to_stricter_outer_hard_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When an outer container/ulimit enforces a tighter hard limit, set_limits clamps instead of raising ValueError."""
+    import importlib.util
+    import resource
+
+    host_path = Path(__file__).resolve().parents[1] / "robocoder" / "controller_host.py"
+    spec = importlib.util.spec_from_file_location("_test_controller_host_limits", host_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    hard_limits = {
+        resource.RLIMIT_AS: (512 * 2**20, 512 * 2**20),
+        resource.RLIMIT_CPU: (10, 10),
+        resource.RLIMIT_NOFILE: (32, 32),
+        resource.RLIMIT_FSIZE: (2**20, 2**20),
+    }
+    applied: dict[int, tuple[int, int]] = {}
+
+    def fake_getrlimit(res: int) -> tuple[int, int]:
+        return hard_limits[res]
+
+    def fake_setrlimit(res: int, lim: tuple[int, int]) -> None:
+        _, h = hard_limits[res]
+        if lim[0] > h or lim[1] > h:
+            raise ValueError("not allowed to raise maximum limit")
+        applied[res] = lim
+
+    monkeypatch.setattr(mod.resource, "getrlimit", fake_getrlimit)
+    monkeypatch.setattr(mod.resource, "setrlimit", fake_setrlimit)
+    mod.set_limits(30.0)
+    assert applied == {
+        resource.RLIMIT_AS: (512 * 2**20, 512 * 2**20),
+        resource.RLIMIT_CPU: (10, 10),
+        resource.RLIMIT_NOFILE: (32, 32),
+        resource.RLIMIT_FSIZE: (2**20, 2**20),
+    }
+
+
+def test_cap_memory_darwin_baseline_enforces_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On macOS arm64 where RLIMIT_AS rejects values below baseline VSZ (~392 GiB), _cap_memory caps at baseline + 1 GiB."""
+    import importlib.util
+    import resource
+
+    host_path = Path(__file__).resolve().parents[1] / "robocoder" / "controller_host.py"
+    spec = importlib.util.spec_from_file_location("_test_controller_host_darwin", host_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    vsz = 392 * 2**30
+    final: list[tuple[int, int]] = []
+
+    monkeypatch.setattr(mod.sys, "platform", "darwin")
+    monkeypatch.setattr(mod.resource, "getrlimit", lambda r: (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+
+    def fake_setrlimit(res: int, lim: tuple[int, int]) -> None:
+        if lim[0] < vsz:
+            raise ValueError("current limit exceeds maximum limit")
+        final.append(lim)
+
+    monkeypatch.setattr(mod.resource, "setrlimit", fake_setrlimit)
+    mod._cap_memory(2**30)
+    soft, hard = final[-1]
+    assert soft == hard
+    assert vsz + 2**30 <= soft <= vsz + 2**30 + 64 * 2**20

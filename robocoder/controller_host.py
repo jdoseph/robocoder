@@ -559,12 +559,57 @@ def _install(proto_fd, controller_path, events_fd, key):
     sys.addaudithook(audit)
 
 
+def _cap_rlimit(res: int, limit: int) -> None:
+    _, hard = resource.getrlimit(res)
+    if hard != resource.RLIM_INFINITY and limit > hard:
+        limit = hard
+    resource.setrlimit(res, (limit, limit))
+
+
+def _cap_memory(budget: int = 2**30) -> None:
+    _, hard = resource.getrlimit(resource.RLIMIT_AS)
+    cap = min(budget, hard) if hard != resource.RLIM_INFINITY else budget
+    try:
+        resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+        return
+    except ValueError:
+        if sys.platform != "darwin":
+            raise
+    # macOS arm64 reserves ~390+ GiB of virtual address space at startup and rejects RLIMIT_AS below current VSZ;
+    # probe the minimum accepted baseline (raising only soft) and enforce `budget` above it.
+    lo, hi = cap, cap
+    while True:
+        nxt = hi * 2
+        if hard != resource.RLIM_INFINITY and nxt >= hard:
+            hi = hard
+            break
+        hi = nxt
+        try:
+            resource.setrlimit(resource.RLIMIT_AS, (hi, hard))
+            break
+        except ValueError:
+            lo = hi
+            if hi >= (1 << 50):
+                return
+    while hi - lo > 64 * 2**20:
+        mid = (lo + hi) // 2
+        try:
+            resource.setrlimit(resource.RLIMIT_AS, (mid, hard))
+            hi = mid
+        except ValueError:
+            lo = mid
+    lim = hi + budget
+    if hard != resource.RLIM_INFINITY and lim > hard:
+        lim = hard
+    resource.setrlimit(resource.RLIMIT_AS, (lim, lim))
+
+
 def set_limits(wall_limit: float) -> None:
-    resource.setrlimit(resource.RLIMIT_AS, (2**30, 2**30))
+    _cap_memory(2**30)
     cpu = math.ceil(wall_limit) + 5
-    resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
-    resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (2**25, 2**25))
+    _cap_rlimit(resource.RLIMIT_CPU, cpu)
+    _cap_rlimit(resource.RLIMIT_NOFILE, 64)
+    _cap_rlimit(resource.RLIMIT_FSIZE, 2**25)
 
 
 def plain(value):
