@@ -454,6 +454,14 @@ def _parse_randomize(raw: Any) -> dict[str, Any]:
     return {"ranges": out}
 
 
+def _validate_held_for(check: dict[str, Any], tl: float) -> None:
+    for t in (t for t in _walk(check) if t["op"] == "held_for"):
+        if t["seconds"] > tl:
+            raise SpecError(f"check holds for {t['seconds']:g} s, longer than time_limit {tl:g} s")
+        if any(n["op"] == "held_for" for n in _walk(t["term"])):
+            raise SpecError("check: held_for cannot contain another held_for")
+
+
 @dataclass(frozen=True)
 class CustomTaskSpec:
     target: tuple[float, float, float] | None  # None (with tolerance None) only for the Menagerie goal "stand"
@@ -502,6 +510,7 @@ class CustomTaskSpec:
         object.__setattr__(self, "time_limit", tl)
         raw = self.check if self.check is not None else default_check(self.rig, tol)
         check = _parse_term(raw, self.rig, "check", 1, [0])
+        _validate_held_for(check, tl)
         if not any(n["op"] == "reached" for n in _walk(check)):
             raise SpecError("check must contain at least one reached term (a goal needs a target to reach)")
         object.__setattr__(self, "check", check)
@@ -524,11 +533,7 @@ class CustomTaskSpec:
             raise SpecError(f"goal {self.goal!r} needs a movable object in objects")
         raw = self.check if self.check is not None else _menagerie_default_check(m, self.goal, tol, tl)
         check = _parse_term(raw, self.rig, "check", 1, [0], m)
-        for t in (t for t in _walk(check) if t["op"] == "held_for"):
-            if t["seconds"] > tl:
-                raise SpecError(f"check holds for {t['seconds']:g} s, longer than time_limit {tl:g} s")
-            if any(n["op"] == "held_for" for n in _walk(t["term"])):
-                raise SpecError("check: held_for cannot contain another held_for")
+        _validate_held_for(check, tl)
         if self.goal == "stand":
             if _stand_hold(check) is None:
                 raise SpecError("goal 'stand' needs a held_for term covering both above_height and upright")

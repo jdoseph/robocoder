@@ -193,3 +193,28 @@ def test_english_plural_hold_and_no_sci_notation():
 def test_boundary_valid(tol, tl):
     s = CustomTaskSpec.from_json(make(tolerance=tol, time_limit=tl))
     assert s.tolerance == tol and s.time_limit == tl
+
+
+@pytest.mark.parametrize("rig,goal,target,subject", [
+    ("arm_reach", "reach", [0.4, 0.0, 0.3], "ee"),
+    ("block_push", "push", [0.2, 0.1, 0.0], "block"),
+])
+def test_v1_rig_rejects_nested_held_for_and_hold_longer_than_time_limit(rig, goal, target, subject):
+    nested = {
+        "rig": rig, "goal": goal, "target": target, "tolerance": 0.05, "time_limit": 5.0,
+        "check": {
+            "op": "all",
+            "terms": [
+                {"op": "held_for", "seconds": 1.0, "term": {"op": "held_for", "seconds": 1.0, "term": {"op": "reached", "subject": subject, "at": "target", "tol": 0.05}}},
+            ],
+        },
+    }
+    with pytest.raises(SpecError, match="held_for cannot contain another held_for"):
+        CustomTaskSpec.from_json(json.dumps(nested))
+
+    too_long = {
+        "rig": rig, "goal": goal, "target": target, "tolerance": 0.05, "time_limit": 2.0,
+        "check": {"op": "held_for", "seconds": 5.0, "term": {"op": "reached", "subject": subject, "at": "target", "tol": 0.05}},
+    }
+    with pytest.raises(SpecError, match="longer than time_limit"):
+        CustomTaskSpec.from_json(json.dumps(too_long))
