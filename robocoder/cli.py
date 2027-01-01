@@ -906,13 +906,14 @@ def cmd_verify(args: argparse.Namespace) -> int:
     if path is None:
         print(f"MISMATCH: no result found for {args.target!r} (path or run id under {results_dir})", file=sys.stderr)
         return 2
-    if target_path.is_file() and not (results_dir / "replays").is_dir() and (path.parent / "replays").is_dir():
-        results_dir = path.parent
     try:
         run = RunResult.from_json(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(_shown(f"MISMATCH: {path}: not a readable result ({type(exc).__name__}: {exc})"), file=sys.stderr)
         return 2
+    bundles = Path("replays", str(run.run_id))  # where chain.py writes them, relative to a results dir
+    if target_path.is_file() and not (results_dir / bundles).is_dir() and (path.parent / bundles).is_dir():
+        results_dir = path.parent
     rep = verify_result(run, results_dir, replay=not args.no_replay)
     if rep.incomplete and path.parent != results_dir:  # its bundles may be beside the file, not in --results-dir
         rep = verify_result(run, path.parent, replay=not args.no_replay)
@@ -1136,7 +1137,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_verify = sub.add_parser("verify", help="re-check a result's hash chain, provenance and replay its stored controller on its stored seeds (exit 0 VERIFIED, 2 MISMATCH/REJECTED, 3 INCOMPLETE: no attempt was graded, not ranked)")
     p_verify.add_argument("target", help="a result .json, a run id / file stem under --results-dir, or a submissions/<name>/ directory")
-    p_verify.add_argument("--results-dir", default="results", help="results directory holding replays/ (default: results; for a path target its parent is used when it has replays/)")
+    p_verify.add_argument("--results-dir", default="results", help="results directory holding replays/ (default: results; for a path target its parent is used when only that has the run's bundles)")
     p_verify.add_argument("--no-replay", action="store_true", help="check hashes only; do not re-run the controller")
     p_verify.add_argument("--submission", action="store_true", help="validate target as an outside submission bundle directory under submissions/<name>/")
     p_verify.add_argument("--verdict-out", default=None, help="write a machine-readable JSON verdict file (submission mode)")

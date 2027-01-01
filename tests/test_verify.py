@@ -52,6 +52,15 @@ def test_cli_exit_codes_by_path_and_run_id(solved, tmp_path, capsys):
     assert main(["verify", "nope", "--results-dir", str(res)]) == 2
 
 
+def test_cli_finds_bundles_beside_the_file_when_the_default_results_dir_has_others(solved, tmp_path, capsys, monkeypatch):
+    """A checkout with published rows has results/replays; a result file elsewhere still has its bundles beside it."""
+    _, res = clone(solved, tmp_path)
+    (tmp_path / "checkout" / "results" / "replays" / "another_run").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path / "checkout")
+    assert main(["verify", str(result_json(res))]) == 0
+    assert "VERIFIED" in capsys.readouterr().out
+
+
 def test_cli_mismatch_when_result_edited(solved, tmp_path, capsys):
     run, res = clone(solved, tmp_path)
     path = result_json(res)
