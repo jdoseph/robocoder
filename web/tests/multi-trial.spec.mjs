@@ -17,13 +17,13 @@ test("trials table shows n, pass@1 with Wilson CI and pass^k", async ({ page }) 
   await expect(page.locator("#trials-note")).toContainText("Wilson 95% interval");
 });
 
-test("existing leaderboard ranking still uses mean solve rate", async ({ page }) => {
+test("the overall order counts missing trials as not solved, the pass rate does not", async ({ page }) => {
   await page.goto(url + "#/details");
   const rows = page.locator("#leaderboard tbody tr");
   await expect(rows.nth(0).locator("td").nth(0)).toHaveText("ace");
   await expect(rows.nth(0).locator("td").nth(4)).toHaveText("100%");
-  await expect(rows.nth(1).locator("td").nth(0)).toHaveText("fresh (v2)");
-  await expect(rows.nth(2).locator("td").nth(0)).toHaveText("lucky");
-  await expect(rows.nth(2).locator("td").nth(1)).toHaveText("3 / 5");
-  await expect(rows.nth(2).locator("td").nth(4)).toHaveText("60%");
+  await expect(rows.nth(2).locator("td").nth(0)).toHaveText("fresh (v2)");
+  await expect(rows.nth(1).locator("td").nth(0)).toHaveText("lucky");
+  await expect(rows.nth(1).locator("td").nth(1)).toHaveText("3 / 5");
+  await expect(rows.nth(1).locator("td").nth(4)).toHaveText("60%");
 });
