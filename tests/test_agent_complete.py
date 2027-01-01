@@ -204,3 +204,23 @@ def test_every_passed_credential_is_redacted_but_settings_are_not(fake_cli, monk
     monkeypatch.setenv("AGY_MODEL", "some-model-name")
     fake_cli("agy", _print({"status": "SUCCESS", "response": "hunter2-hunter2 plain-code-123 some-model-name"}))
     assert complete_text(make_agent("agy", "default", jail="none"), "s", "u") == "[REDACTED] [REDACTED] some-model-name"
+
+
+def test_agy_complete_omits_nested_sandbox_under_seatbelt(monkeypatch) -> None:
+    """Under macOS seatbelt, agy cannot nest its own --sandbox (same rule as AgyAgent.write_controller)."""
+    from robocoder.agents.base import CliRun
+
+    cmds: list[list[str]] = []
+
+    def fake_run(cmd, workdir, timeout, **kw):
+        cmds.append(list(cmd))
+        return CliRun(True, 0.0, json.dumps({"status": "SUCCESS", "response": "ok"}), 0)
+
+    monkeypatch.setattr(complete, "run_cli_ex", fake_run)
+    monkeypatch.setattr(complete, "resolve_jail_mode", lambda mode: "seatbelt")
+    assert complete_text(make_agent("agy", "default", jail="auto"), "s", "u") == "ok"
+    assert "--sandbox" not in cmds[-1]
+
+    monkeypatch.setattr(complete, "resolve_jail_mode", lambda mode: "bwrap")
+    assert complete_text(make_agent("agy", "default", jail="auto"), "s", "u") == "ok"
+    assert "--sandbox" in cmds[-1]

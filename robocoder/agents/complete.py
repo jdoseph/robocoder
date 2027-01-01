@@ -18,6 +18,7 @@ from robocoder.agents.claude import CLAUDE_ENV_ALLOW, CLAUDE_MAC_SERVICES, Claud
 from robocoder.agents.http_llm import HttpLlmAgent
 from robocoder.egress import hosts_for
 from robocoder.redact import redact
+from robocoder.sandbox import resolve_jail_mode
 from robocoder.specdraft import DraftError
 
 # Of the variables an adapter passes to its CLI, only these are settings; any other value is treated as a credential.
@@ -71,8 +72,10 @@ def complete_text(agent: object, system: str, user: str, timeout: float = 60.0) 
                "--strict-mcp-config", "--output-format", "json"]
         return _run(agent, cmd, user, timeout, claude_binds(), CLAUDE_ENV_ALLOW, _claude_reply)
     if isinstance(agent, AgyAgent):
-        # Headless agy denies every tool call that is not pre-approved; --sandbox restricts its terminal as well.
-        cmd = ["agy", "-p", f"{system}\n\n{user}", "--sandbox", "--output-format", "json"]
+        # Headless agy denies every tool call that is not pre-approved; --sandbox restricts its terminal as well,
+        # except under macOS seatbelt where a nested sandbox-exec cannot start (matching AgyAgent.write_controller).
+        own = [] if resolve_jail_mode(agent.jail) == "seatbelt" else ["--sandbox"]
+        cmd = ["agy", "-p", f"{system}\n\n{user}", *own, "--output-format", "json"]
         return _run(agent, cmd, None, timeout, agy_binds(), AGY_ENV_ALLOW, _agy_reply)
     raise DraftError(f"agent {getattr(agent, 'name', type(agent).__name__)!r} cannot draft text: it has no text-only (no-tool) "
                      "mode. Use claude, agy or an API key.")
