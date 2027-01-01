@@ -187,3 +187,80 @@ def test_hardlink_readonly_not_chmodded_outside(tmp_path):
     os.link(outside, tree / "l.txt")
     scrub_tree(tree, [SECRET])
     assert outside.stat().st_mode & 0o777 == 0o444 and outside.read_text() == SECRET
+
+
+def test_uninspectable_archives_dropped_and_reported(tmp_path):
+    """#154: zip, bz2, xz, zstd, 7z (even renamed or wrapped in gzip) cannot be scrubbed, so they are dropped."""
+    import bz2
+    import lzma
+    import zipfile
+
+    zpath = tmp_path / "x.zip"
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as f:
+        f.writestr("a.txt", SECRET * 9)
+    bpath = tmp_path / "x.bz2"
+    bpath.write_bytes(bz2.compress(SECRET.encode() * 9))
+    xpath = tmp_path / "x.xz"
+    xpath.write_bytes(lzma.compress(SECRET.encode() * 9))
+    zst = tmp_path / "x.zst"
+    zst.write_bytes(b"\x28\xb5\x2f\xfd" + SECRET.encode())
+    sev = tmp_path / "x.7z"
+    sev.write_bytes(b"7z\xbc\xaf\x27\x1c" + SECRET.encode())
+    disguised = tmp_path / "disguised.log"
+    disguised.write_bytes(bz2.compress(SECRET.encode() * 9))
+    gz_wrapped = tmp_path / "wrapped.gz"
+    gz_wrapped.write_bytes(gzip.compress(lzma.compress(SECRET.encode() * 9)))
+    keep = tmp_path / "plain.txt"
+    keep.write_text("safe text")
+
+    dropped: list = []
+    changed = scrub_tree(tmp_path, [SECRET], dropped)
+    expected = {zpath, bpath, xpath, zst, sev, disguised, gz_wrapped}
+    assert set(dropped) == expected
+    assert changed == len(expected)
+    assert [p.name for p in tmp_path.iterdir()] == ["plain.txt"]
+
+
+def test_secret_in_file_and_directory_names_redacted(tmp_path):
+    """#154: explicit secrets and key shapes in file/directory names (incl. collisions) are renamed."""
+    key_shape = "sk-ant-api03-FakeSecretKey1234567890"
+    (tmp_path / SECRET).write_text("a")
+    (tmp_path / f"{SECRET}.txt").write_text("b")
+    (tmp_path / f"{key_shape}.txt").write_text("c")
+    sub = tmp_path / f"dir_{SECRET}"
+    sub.mkdir()
+    (sub / f"inner_{SECRET}.log").write_text(SECRET)
+
+    dropped: list = []
+    changed = scrub_tree(tmp_path, [SECRET], dropped)
+    assert changed > 0 and dropped == []
+    all_paths = list(tmp_path.rglob("*"))
+    for p in all_paths:
+        assert SECRET not in p.name and key_shape not in p.name
+    # colliding .txt files both preserved
+    txt_contents = sorted(p.read_text() for p in tmp_path.glob("*.txt"))
+    assert txt_contents == ["b", "c"]
+    # nested file had both dir name, file name, and contents scrubbed
+    inner = [p for p in all_paths if p.suffix == ".log"]
+    assert len(inner) == 1 and inner[0].read_text() == "[REDACTED]"
+
+
+def test_symlink_with_secret_in_target_or_name(tmp_path):
+    """#154: a symlink whose name or target contains a secret does not preserve the secret, and never touches outside."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target_outside = outside / "keep.txt"
+    target_outside.write_text(SECRET)
+
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / f"link_{SECRET}").symlink_to(target_outside)
+    secret_target_link = tree / "dangling_link"
+    secret_target_link.symlink_to(f"sub/{SECRET}")
+
+    dropped: list = []
+    scrub_tree(tree, [SECRET], dropped)
+    assert secret_target_link in dropped and not secret_target_link.is_symlink()
+    remaining = list(tree.iterdir())
+    assert len(remaining) == 1 and remaining[0].is_symlink() and SECRET not in remaining[0].name
+    assert target_outside.read_text() == SECRET  # never followed outside tree

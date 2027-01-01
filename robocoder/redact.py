@@ -14,6 +14,7 @@ import os
 import re
 import stat
 import tempfile
+import zipfile
 
 # Common provider key shapes (not preceded by a word char, so "task-x" is safe): sk-... (Anthropic, OpenAI, DeepSeek, OpenRouter),
 # xai-..., gsk_... (Groq), AIza... and AQ.... (Google). Mistral keys have no prefix: only the exact match finds them.
@@ -129,13 +130,51 @@ def _open_dirs(root: Path) -> None:
             unlock(os.path.join(d, name))
 
 
+def _is_uninspectable_archive(data: bytes) -> bool:
+    """True for compressed/archive formats scrub_tree does not unwrap (zip, bz2, xz, zstd, 7z)."""
+    if data[:4] in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08", b"\x28\xb5\x2f\xfd"):
+        return True
+    if data[:6] in (b"\xfd7zXZ\x00", b"7z\xbc\xaf\x27\x1c"):
+        return True
+    if data[:3] == b"BZh" and data[3:4] in b"123456789" and data[4:10] in (b"1AY&SY", b"\x17rE8P\x90"):
+        return True
+    return zipfile.is_zipfile(io.BytesIO(data))
+
+
+def _unique_path(parent: Path, name: str) -> Path:
+    dst = parent / name
+    if not dst.exists() and not dst.is_symlink():
+        return dst
+    stem, suf = (dst.stem, dst.suffix) if not name.startswith(".") and dst.suffix else (name, "")
+    i = 2
+    while True:
+        cand = parent / f"{stem}#{i}{suf}"
+        if not cand.exists() and not cand.is_symlink():
+            return cand
+        i += 1
+
+
+def _rename_secret_path(p: Path, secrets: tuple, dropped: list | None) -> int:
+    new_name = redact(p.name, secrets)
+    if new_name == p.name:
+        return 0
+    dst = _unique_path(p.parent, new_name)
+    try:
+        os.rename(p, dst)
+        return 1
+    except OSError:
+        if p.is_symlink() or p.is_file():
+            return int(_drop(p, dropped))
+        return 0
+
+
 def _scrub_gzip(data: bytes, secrets: tuple) -> bytes | None:
     """Scrub a gzip file's decompressed content (structurally if it is JSON); the original bytes when nothing
     changes, else recompressed. None when it is not readable gzip (caller falls back to the byte-level scrub)."""
     try:
         with gzip.GzipFile(fileobj=io.BytesIO(data)) as f:
             raw = f.read(MAX_SCRUB_BYTES + 1)
-        if len(raw) > MAX_SCRUB_BYTES or raw[:2] == b"\x1f\x8b":  # too big, or nested gzip we do not unwrap
+        if len(raw) > MAX_SCRUB_BYTES or raw[:2] == b"\x1f\x8b" or _is_uninspectable_archive(raw):  # too big, nested gzip, or uninspectable archive
             return None
         try:
             obj = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_dupes)
@@ -151,17 +190,22 @@ def _scrub_gzip(data: bytes, secrets: tuple) -> bytes | None:
 
 
 def scrub_tree(root: Path, secrets: Iterable[str] = (), dropped: list | None = None) -> int:
-    """Redact in place every regular file under root, whatever its encoding or mode (files that cannot be inspected within MAX_SCRUB_BYTES, incl. gzip bombs, are dropped: fail closed).
-    Symlinks are never followed or rewritten (callers copying the tree must not dereference them). A file that cannot be
+    """Redact in place every regular file under root, whatever its encoding or mode (files that cannot be inspected within MAX_SCRUB_BYTES, incl. gzip bombs and uninspectable zip/bz2/xz/zstd/7z archives, are dropped: fail closed).
+    Symlinks are never followed (a symlink whose target string contains a secret is dropped). File, directory, and symlink names containing secrets are renamed in place (with #N suffixes on collision). A file that cannot be
     rewritten in place is replaced via a temp file in the same directory (mode kept); only if that also fails is it
     unlinked, and its path appended to `dropped` when given. Directories the owner cannot read, write and enter are made
-    so first (and stay so). Returns files changed."""
+    so first (and stay so). Returns files/entries changed."""
     secrets = tuple(secrets)
     changed = 0
     _open_dirs(root)
     for p in list(root.rglob("*")):
         try:
-            if p.is_symlink() or not p.is_file():
+            if p.is_symlink():
+                target = os.readlink(p)
+                if redact(target, secrets) != target:
+                    changed += _drop(p, dropped)
+                continue
+            if not p.is_file():
                 continue
             if p.stat().st_size > MAX_SCRUB_BYTES:
                 data = None
@@ -170,7 +214,7 @@ def scrub_tree(root: Path, secrets: Iterable[str] = (), dropped: list | None = N
         except OSError:
             data = None  # unreadable: cannot be scrubbed, so it must not survive
         is_gz = data is not None and (p.suffix == ".gz" or data[:2] == b"\x1f\x8b")
-        if data is None or (is_gz and _gzip_too_big(data)):
+        if data is None or (is_gz and _gzip_too_big(data)) or (not is_gz and _is_uninspectable_archive(data)):
             changed += _drop(p, dropped)  # cannot prove it clean: remove it and report
             continue
         new = None
@@ -214,4 +258,6 @@ def scrub_tree(root: Path, secrets: Iterable[str] = (), dropped: list | None = N
                         p.chmod(mode)
                 except OSError:
                     pass
+    for p in sorted(root.rglob("*"), key=lambda x: len(x.parts), reverse=True):
+        changed += _rename_secret_path(p, secrets, dropped)
     return changed
