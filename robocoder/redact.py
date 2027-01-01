@@ -168,6 +168,45 @@ def _rename_secret_path(p: Path, secrets: tuple, dropped: list | None) -> int:
         return 0
 
 
+def scrub_oversized_log(path: Path, secrets: Iterable[str] = (), max_bytes: int = MAX_SCRUB_BYTES) -> str | None:
+    """If regular text file `path` exceeds `max_bytes`, redact it in memory, atomically replace it with a capped
+    head+tail copy (<= max_bytes), and return the full redacted text for auditing/limit checks. Returns None if
+    `path` fits within `max_bytes`, is a compressed archive, or cannot be read/replaced (caller lets scrub_tree handle it)."""
+    try:
+        st = path.stat()
+        if st.st_size <= max_bytes:
+            return None
+        with open(path, "rb") as fh:
+            head = fh.read(16)
+        if head[:2] == b"\x1f\x8b" or _is_uninspectable_archive(head):
+            return None
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    full = redact(raw, secrets)
+    full_b = full.encode("utf-8")
+    if len(full_b) <= max_bytes:
+        capped_b = full_b
+    else:
+        marker_reserve = 128
+        budget = max(0, max_bytes - marker_reserve)
+        head_len = budget // 2
+        tail_len = budget - head_len
+        head_b = full_b[:head_len].decode("utf-8", errors="ignore").encode("utf-8")
+        tail_b = full_b[-tail_len:].decode("utf-8", errors="ignore").encode("utf-8") if tail_len else b""
+        omitted = len(full_b) - len(head_b) - len(tail_b)
+        marker = f"\n--- robocoder: agent.log truncated ({omitted} bytes omitted) ---\n".encode("utf-8")
+        capped_b = head_b + marker + tail_b
+    try:
+        parent_mode = os.lstat(path.parent).st_mode
+        if stat.S_ISDIR(parent_mode) and parent_mode & 0o700 != 0o700:
+            os.chmod(path.parent, stat.S_IMODE(parent_mode) | 0o700)
+        _replace_file(path, capped_b, st.st_mode)
+    except OSError:
+        return None
+    return full
+
+
 def _scrub_gzip(data: bytes, secrets: tuple) -> bytes | None:
     """Scrub a gzip file's decompressed content (structurally if it is JSON); the original bytes when nothing
     changes, else recompressed. None when it is not readable gzip (caller falls back to the byte-level scrub)."""

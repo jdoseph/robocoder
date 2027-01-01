@@ -37,7 +37,7 @@ from robocoder.heldout import (
     resolve_heldout_config,
 )
 from robocoder.model_output import build_model_output
-from robocoder.redact import redact, redact_obj, scrub_tree
+from robocoder.redact import redact, redact_obj, scrub_oversized_log, scrub_tree
 from robocoder.chain import build_chain, result_digest, write_bundle
 from robocoder.provenance import collect_provenance
 from robocoder.memory import LESSONS_FILE, AttemptMemo, attempt_notes, best_memo, build_lessons, fork_note, rank_value
@@ -402,6 +402,7 @@ def solve(
             with hide_salt_env():
                 call = agent.write_controller(workdir, PROMPT)
             drop_next = ""  # the note was written into this workdir's FEEDBACK.md; the next one only reports this attempt's drops
+            oversized_log = scrub_oversized_log(call.log_path, log_secrets) if call.log_path is not None and _safe_file(call.log_path, workdir) else None
             dropped: list[Path] = []
             scrub_tree(workdir, secrets, dropped)
             emit("agent_done", attempt=n, ok=call.ok, seconds=round(call.seconds, 2),
@@ -409,8 +410,8 @@ def solve(
             if cancelled():
                 stopped_reason = "cancelled"
                 break
-            log_text = _read_agent_log(call.log_path, workdir, log_secrets)
-            leak = audit_workdir(workdir, task, log_path=call.log_path, heldout_seeds=leak_seeds, secrets=leak_secrets)
+            log_text = oversized_log if oversized_log is not None else _read_agent_log(call.log_path, workdir, log_secrets)
+            leak = audit_workdir(workdir, task, log_path=call.log_path, log_text=oversized_log, heldout_seeds=leak_seeds, secrets=leak_secrets)
             scan = getattr(agent, "limit_text", None)
             limit_match = detect_agent_limit(scan(log_text) if scan else log_text, getattr(agent, "limit_patterns", ()))
             if call.reported_model:

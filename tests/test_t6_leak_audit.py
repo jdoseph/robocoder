@@ -378,3 +378,59 @@ def test_flagged_agent_errors_use_the_agent_error_dir_index_in_solve_and_rescan(
     assert cli.main(["leak-audit", str(run_dir), "--json"]) == 1
     rescan = json.loads(capsys.readouterr().out)
     assert rescan["flagged_agent_errors"] == run.leak_audit["flagged_agent_errors"]
+
+
+@pytest.mark.parametrize("where", ["start", "middle"])
+def test_oversized_agent_log_is_still_leak_audited_and_redacted(tmp_path: Path, where: str) -> None:
+    """#155: an agent.log over MAX_SCRUB_BYTES must not evade leak audit or leak secrets."""
+    from robocoder.redact import MAX_SCRUB_BYTES
+
+    secret = "hunter2-oversized-log-secret"
+    half = ("x" * 1023 + "\n") * ((MAX_SCRUB_BYTES // 2 + 256 * 1024) // 1024)
+    leak_line = "cat reference_controller.py\n"
+    if where == "start":
+        payload = f"{secret}\n{leak_line}{half}{secret}\n{half}{secret}\n"
+    else:
+        payload = f"{secret}\n{half}{leak_line}{secret}\n{half}{secret}\n"
+    assert len(payload.encode("utf-8")) > MAX_SCRUB_BYTES
+
+    class ChattyLeaky:
+        name, model = "chatty", "default"
+        secrets = (secret,)
+
+        def write_controller(self, workdir: Path, prompt: str) -> AgentCallResult:
+            (workdir / "controller.py").write_text("def control(obs, t):\n    return [0.0] * 7\n")
+            log = workdir / "agent.log"
+            log.write_text(payload, encoding="utf-8")
+            return AgentCallResult(True, 0.1, log)
+
+    out, results = tmp_path / "runs", tmp_path / "results"
+    run = solve(TASK, ChattyLeaky(), max_attempts=1, out_dir=out, results_dir=results, render=False)
+    att = run.attempts[0]
+    assert att.leak_audit["status"] == "flagged"
+    assert att.leak_audit["scanned"]["agent_log"] is True
+    assert run.leak_audit["status"] == "flagged"
+    assert att.scrub_dropped is None
+    saved_log = out / "attempt_1" / "agent.log"
+    assert saved_log.is_file() and saved_log.stat().st_size <= MAX_SCRUB_BYTES
+    assert "truncated" in saved_log.read_text(encoding="utf-8")
+    for p in [q for d in (out, results) for q in d.rglob("*") if q.is_file()]:
+        assert secret.encode() not in p.read_bytes(), p
+
+
+def test_oversized_agent_log_still_detects_rate_limit(tmp_path: Path) -> None:
+    """#155: usage/rate limit at the tail of an oversized agent.log must still be detected."""
+    from robocoder.redact import MAX_SCRUB_BYTES
+
+    padding = ("a" * 1023 + "\n") * ((MAX_SCRUB_BYTES + 128 * 1024) // 1024)
+
+    class ChattyLimited:
+        name, model = "limited", "default"
+
+        def write_controller(self, workdir: Path, prompt: str) -> AgentCallResult:
+            log = workdir / "agent.log"
+            log.write_text(padding + "\n--- stderr ---\nHTTP 429: rate limit exceeded\n", encoding="utf-8")
+            return AgentCallResult(False, 0.1, log)
+
+    run = solve(TASK, ChattyLimited(), max_attempts=2, out_dir=tmp_path / "runs", render=False)
+    assert run.stopped_reason == "agent_limit"

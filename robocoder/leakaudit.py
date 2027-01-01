@@ -274,6 +274,7 @@ def audit_workdir(
     task: TaskSpec | None,
     *,
     log_path: Path | None,
+    log_text: str | None = None,
     heldout_seeds: Iterable[int] = (),
     secrets: Iterable[str] = (),
     skip_eval: bool = False,
@@ -282,7 +283,10 @@ def audit_workdir(
     seeds, secret_list = list(heldout_seeds), list(secrets)
     findings: list[dict[str, Any]] = []
     log_scanned = False
-    if log_path is not None:
+    if log_text is not None:
+        log_scanned = True
+        findings += scan_text(log_text, source=LOG_NAME, task=task, heldout_seeds=seeds, secrets=secret_list)
+    elif log_path is not None:
         try:
             text = Path(log_path).read_text(encoding="utf-8", errors="replace")
             log_scanned = True
