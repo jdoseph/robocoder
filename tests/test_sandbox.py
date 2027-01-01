@@ -356,3 +356,19 @@ def test_cap_memory_darwin_baseline_enforces_budget(monkeypatch: pytest.MonkeyPa
     soft, hard = final[-1]
     assert soft == hard
     assert vsz + 2**30 <= soft <= vsz + 2**30 + 64 * 2**20
+
+
+def test_kill_group_ignores_eperm_on_exited_process_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    """macOS returns EPERM (PermissionError) from killpg on an exited/zombie process group; cleanup must not crash."""
+    import os
+    from robocoder.agents import base
+
+    def fake_killpg(pgid: int, sig: int) -> None:
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "killpg", fake_killpg)
+    proc = ControllerProcess.__new__(ControllerProcess)
+    proc._pgid = 999999
+    proc._kill_group()
+    assert proc._pgid is None
+    base._kill_group(999999)

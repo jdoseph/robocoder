@@ -475,7 +475,7 @@ class ControllerProcess:
         if self._pgid is not None:
             try:
                 os.killpg(self._pgid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
             self._pgid = None
 
