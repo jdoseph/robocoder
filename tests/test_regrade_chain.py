@@ -271,3 +271,65 @@ def test_score_consistency_check_catches_regraded_forgery_directly(regraded):
         rep = VerifyReport(forged.run_id)
         _check_score_consistency(forged, rep)
         assert any(text in p for p in rep.problems), rep.problems
+
+
+def test_regraded_row_without_salt_rejects_solved_mismatch_with_heldout(solved_ref, tmp_path):
+    """When verifying a regraded salted row without the salt, solved=True with heldout_passed=False must fail."""
+    run, res = solved_ref
+    dst = tmp_path / "results"
+    shutil.copytree(res, dst)
+    salted = replace(run, heldout_mode="salted", heldout_round="r1", heldout_salt_fingerprint="0" * 16)
+    salted = _rechain(salted)
+    forged = _resealed(salted, solved=True, score=1.0, heldout_passed=False, heldout_pass_rate=0.0)
+    rep = verify_result(forged, dst)
+    assert not rep.ok and any("regrade" in p for p in rep.problems), rep.problems
+
+
+def test_regraded_row_with_salt_rejects_forged_heldout_pass_rate(solved_ref, tmp_path):
+    """When held-out seeds ARE re-run during regrade verify, a forged heldout_pass_rate must fail."""
+    run, res = solved_ref
+    dst = tmp_path / "results"
+    shutil.copytree(res, dst)
+    forged = _resealed(run, solved=True, score=1.0, heldout_passed=True, heldout_pass_rate=0.5)
+    rep = verify_result(forged, dst)
+    assert not rep.ok and any("heldout_pass_rate" in p for p in rep.problems), rep.problems
+
+
+def test_salted_row_with_salt_rejects_forged_heldout_pass_rate(tmp_path, monkeypatch):
+    """When the verifier has the salt for a non-regraded salted row, forged heldout_pass_rate/score must fail."""
+    import gzip
+    from robocoder import chain as C
+    from robocoder import heldout as H
+
+    monkeypatch.setenv(H.SALT_ENV_VAR, "test-salt-verify-bug10")
+    monkeypatch.setenv(H.ROUND_ENV_VAR, "r10")
+
+    class _WeakAgent(ScriptedAgent):
+        def write_controller(self, workdir, prompt):
+            from robocoder.agents.scripted import AgentCallResult
+            # Solves nominal visible seeds but slightly weak on randomized held-out? Force partial failure via monkeypatch below.
+            (workdir / "controller.py").write_text(get_task("cartpole_balance").reference_path.read_text())
+            return AgentCallResult(True, 0.0, workdir / "controller.py")
+
+    # Simulate a controller that fails 5/10 held-out seeds on the real re-run
+    task = get_task("cartpole_balance")
+    real_eval = H.evaluate_heldout_scored
+    run = solve(task, _WeakAgent(), 1, tmp_path / "runs", tmp_path / "results", render=False)
+    res = tmp_path / "results"
+    # Forge row & bundle so it claims failed=1 (pass_rate=0.9, heldout_passed=False, score=0.95)
+    e = run.chain["attempts"][0]
+    bf = res / e["replay_file"]
+    b = json.loads(gzip.decompress(bf.read_bytes()))
+    b["heldout"]["failed"] = 1
+    blob = C.encode_bundle(b)
+    bf.write_bytes(blob)
+    e2 = dict(e, replay_sha256=C.sha256_hex(blob))
+    e2["hash"] = C.attempt_hash(e2["prev"], e2["attempt"], e2["controller_sha256"], e2["report_sha256"], e2["heldout_report_sha256"], e2["replay_sha256"])
+    a2 = replace(run.attempts[0], passed=False, failure_reasons=["heldout_failed"], heldout_passed=False, heldout_pass_rate=0.9, score=0.95)
+    forged = replace(run, solved=False, heldout_passed=False, heldout_pass_rate=0.9, score=0.95, attempts=[a2],
+                     chain={**run.chain, "attempts": [e2], "head": e2["hash"]})
+    forged = replace(forged, chain={**forged.chain, "result_sha256": C.result_digest(forged)})
+    # Mock evaluate_heldout_scored during verify to return 5/10 failures (different from forged 1/10!)
+    monkeypatch.setattr(H, "evaluate_heldout_scored", lambda *a, **k: H.HeldoutEval(failed=5, total=10, mean_score=0.5))
+    rep = verify_result(forged, res)
+    assert not rep.ok and any("heldout_pass_rate" in p or "pass_rate" in p for p in rep.problems), rep.problems

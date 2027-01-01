@@ -453,10 +453,21 @@ def _replay_regraded(run: RunResult, task, results_dir: Path, rep: VerifyReport)
             rep.problems.append(f"regrade: held-out re-run passed={solved} but the row records heldout_passed={run.heldout_passed}")
         else:
             note = f"held-out re-run agrees ({ho.total - ho.failed}/{ho.total} seeds pass)"
+        if ho.total > 0:
+            expect_rate = round((ho.total - ho.failed) / ho.total, 4)
+            if run.heldout_pass_rate is None or not math.isclose(run.heldout_pass_rate, expect_rate, abs_tol=1e-4):
+                rep.problems.append(f"regrade: held-out re-run pass_rate={expect_rate} but the row records heldout_pass_rate={run.heldout_pass_rate}")
     elif report.passed:
-        solved = bool(run.solved)  # cannot be re-derived without the salt: only the visible half is checked
         if run.heldout_passed is None:
+            solved = bool(run.solved)
             rep.problems.append("regrade: visible seeds pass on re-run but the row records no held-out verdict")
+        else:
+            solved = bool(run.heldout_passed)
+            rate = run.heldout_pass_rate
+            if solved and (rate is None or not math.isclose(rate, 1.0, abs_tol=1e-4)):
+                rep.problems.append(f"regrade: heldout_passed=True requires heldout_pass_rate=1.0, got {rate}")
+            elif not solved and (rate is None or not (0.0 <= rate < 1.0)):
+                rep.problems.append(f"regrade: heldout_passed=False requires heldout_pass_rate in [0, 1), got {rate}")
     else:
         solved = False
         if run.heldout_passed is not None:
@@ -473,7 +484,11 @@ def _replay_regraded(run: RunResult, task, results_dir: Path, rep: VerifyReport)
 
 
 def _heldout(run: RunResult, task, results_dir: Path, rep: VerifyReport) -> None:
+    import math
+
+    from robocoder import loop
     from robocoder.heldout import evaluate_heldout_scored, resolve_heldout_config
+    from robocoder.types import EpisodeReport
 
     last = run.attempts[-1]
     if run.heldout_mode != "salted" or last.heldout_passed is None:
@@ -487,9 +502,27 @@ def _heldout(run: RunResult, task, results_dir: Path, rep: VerifyReport) -> None
         ctrl = Path(tmp) / "controller.py"
         ctrl.write_text(last.controller_code, encoding="utf-8")
         ho = evaluate_heldout_scored(task, ctrl, config=cfg)
+    before = len(rep.problems)
     if (ho.failed == 0) != bool(last.heldout_passed):
         rep.problems.append(f"held-out: stored passed={last.heldout_passed} but re-run failed {ho.failed}/{ho.total}")
-    else:
+    if ho.total > 0:
+        expect_rate = round((ho.total - ho.failed) / ho.total, 4)
+        if last.heldout_pass_rate is None or not math.isclose(last.heldout_pass_rate, expect_rate, abs_tol=1e-4):
+            rep.problems.append(f"held-out: re-run pass_rate={expect_rate} ({ho.total - ho.failed}/{ho.total}) but stored heldout_pass_rate={last.heldout_pass_rate}")
+    if last.heldout_total is not None and last.heldout_total != ho.total:
+        rep.problems.append(f"held-out: stored heldout_total={last.heldout_total} but re-run evaluated {ho.total}")
+    if run.chain and run.chain.get("attempts"):
+        try:
+            b = json.loads(_gunzip_capped((Path(results_dir) / run.chain["attempts"][-1]["replay_file"]).read_bytes()))
+            vis_report = EpisodeReport.from_json(json.dumps(b["report"]))
+            expect_score = loop.attempt_score(vis_report, ho, ho.failed == 0)
+            if (expect_score is None) != (last.score is None) or (
+                expect_score is not None and not math.isclose(expect_score, last.score, abs_tol=1e-6)
+            ):
+                rep.problems.append(f"held-out: re-run score={expect_score} but stored score={last.score}")
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    if len(rep.problems) == before:
         rep.notes.append(f"held-out re-run agrees ({ho.total - ho.failed}/{ho.total} seeds pass)")
 
 
