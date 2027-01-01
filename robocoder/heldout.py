@@ -245,8 +245,10 @@ def heldout_report(
     if out_dir is not None:
         out_dir = Path(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        for d in (out_dir, out_dir.parent):
-            os.chmod(d, 0o700)
+        os.chmod(out_dir, 0o700)
+        reports_root = heldout_reports_dir().resolve()
+        if out_dir.parent.resolve().is_relative_to(reports_root):
+            os.chmod(out_dir.parent, 0o700)
         return evaluate(task, controller, seeds, Path(out_dir), render=False, rand_salt=heldout_rand_salt(cfg), estop=estop)
     with tempfile.TemporaryDirectory(prefix="robocoder_heldout_") as tmp:
         return evaluate(task, controller, seeds, Path(tmp), render=False, rand_salt=heldout_rand_salt(cfg), estop=estop)

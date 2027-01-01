@@ -323,3 +323,19 @@ def test_old_results_load_with_none_defaults() -> None:
     run = RunResult.from_json(json.dumps(old))
     assert run.heldout_pass_rate is None and run.attempts[0].heldout_passed is None
     assert run.heldout_mode is None and run.heldout_round is None and run.heldout_salt_fingerprint is None
+
+
+def test_heldout_report_does_not_chmod_unrelated_parent_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Passing out_dir outside heldout_reports_dir() must chmod out_dir to 0o700 without altering out_dir.parent."""
+    from robocoder.heldout import heldout_report
+
+    parent = tmp_path / "shared_parent"
+    parent.mkdir(mode=0o755)
+    parent.chmod(0o755)
+    out_dir = parent / "ho_out"
+    task = get_task("cartpole_balance")
+    # Short-circuit evaluate so test runs instantly while still exercising out_dir creation/chmod.
+    monkeypatch.setattr("robocoder.heldout.evaluate", lambda *a, **k: "ok")
+    assert heldout_report(task, task.reference_path, salt="", out_dir=out_dir) == "ok"
+    assert stat.S_IMODE(out_dir.stat().st_mode) == 0o700
+    assert stat.S_IMODE(parent.stat().st_mode) == 0o755
