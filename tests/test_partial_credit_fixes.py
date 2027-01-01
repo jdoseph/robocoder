@@ -46,3 +46,36 @@ def test_regrade_keeps_run_and_last_attempt_score_consistent(tmp_path: Path, mon
     new = RunResult.from_json(p.read_text())
     assert new.score is not None
     assert new.attempts[-1].score == new.score
+
+
+def test_anti_cheat_failed_controller_gets_zero_score(tmp_path: Path) -> None:
+    """A controller that passes physics but triggers anti-cheat must receive score 0.0, not 0.99."""
+    from robocoder.episode import evaluate
+
+    task = get_task("cartpole_balance")
+    ref = task.reference_path.read_text()
+    cheat = "import time\ndef control(obs, t):\n    time.perf_counter()\n" + "\n".join(ref.splitlines()[1:]) + "\n"
+    ctrl = tmp_path / "controller.py"
+    ctrl.write_text(cheat)
+    report = evaluate(task, ctrl, [0], tmp_path / "eval", render=False)
+    assert not report.passed
+    assert report.seeds[0].failure_reason == "anti_cheat"
+    assert report.seeds[0].score == 0.0
+    assert report.score == 0.0
+
+
+def test_cancelled_episode_gets_zero_score(tmp_path: Path) -> None:
+    """A cancelled episode on a task without a safety envelope must receive score 0.0."""
+    from robocoder.episode import run_episode
+
+    task = get_task("cartpole_balance")
+    calls = 0
+
+    def estop() -> bool:
+        nonlocal calls
+        calls += 1
+        return calls >= 25
+
+    res = run_episode(task, task.reference_path, 0, False, tmp_path / "eval", estop=estop)
+    assert not res.passed and res.failure_reason == "cancelled"
+    assert res.score == 0.0

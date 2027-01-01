@@ -41,10 +41,12 @@ def _seed_score(
     passed: bool,
     failure: ControllerFailure | None,
     tripped: bool,
+    anti_cheat_failed: bool = False,
+    cancelled: bool = False,
 ) -> float | None:
     if task.progress is None:
         return None
-    if failure is not None or tripped:
+    if failure is not None or tripped or anti_cheat_failed or cancelled:
         return 0.0
     if passed:
         return 1.0
@@ -216,7 +218,7 @@ def run_episode(
             plots = []
     termination = "controller_failure" if failure else "safety_trip" if tripped else "cancelled" if cancelled else "anti_cheat" if anti_cheat_failed else "verdict"
     replay_fields = recorder.write(out_dir, seed, verdict, termination)
-    score = _seed_score(task, history, passed, failure, tripped)
+    score = _seed_score(task, history, passed, failure, tripped, anti_cheat_failed, cancelled)
     return SeedResult(
         seed=seed,
         passed=passed,
