@@ -498,6 +498,7 @@ def scan_source(source: str) -> AntiCheatResult:
     """Statically scan Python controller source using ast.parse (never imports or executes)."""
     try:
         tree = ast.parse(source)
+        return _scan_tree(tree)
     except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
         # Unscannable source must not pass as clean: the jail's interpreter may still run it.
         finding = AntiCheatFinding(
@@ -509,6 +510,8 @@ def scan_source(source: str) -> AntiCheatResult:
         )
         return AntiCheatResult(status=STATUS_SUSPICIOUS, findings=_normalize_findings([finding]))
 
+
+def _scan_tree(tree: ast.AST) -> AntiCheatResult:
     findings: list[AntiCheatFinding] = []
     docstrings = _collect_docstrings(tree)
     aliases: dict[str, str] = {}

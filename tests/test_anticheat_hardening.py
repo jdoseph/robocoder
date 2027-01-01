@@ -146,3 +146,18 @@ def control(obs, t):
     seed = _seed(tmp_path, src)
     assert seed.passed, (seed.failure_reason, seed.message, seed.anti_cheat)
     assert _runtime(seed) == {}, seed.anti_cheat
+
+
+def test_scan_source_deep_ast_does_not_crash_with_recursion_error() -> None:
+    """Deeply chained expressions that ast.parse accepts must not crash scan_source with RecursionError."""
+    from robocoder.anticheat import STATUS_SUSPICIOUS, scan_source
+
+    sources = [
+        'x = ' + ' + '.join(['"a"'] * 1200) + '\ndef control(obs, t): return [0.0]\n',
+        'def reset(seed):\n    x = ' + ' + '.join(['seed'] * 1200) + '\ndef control(obs, t): return [0.0]\n',
+        'x = a' + '.b' * 1200 + '\ndef control(obs, t): return [0.0]\n',
+    ]
+    for src in sources:
+        res = scan_source(src)
+        assert res.status == STATUS_SUSPICIOUS
+        assert any(f["code"] == "unparseable" for f in res.findings)
