@@ -181,7 +181,7 @@ def test_ranking_excludes_public_dev_and_flags_preview(solved, tmp_path):
     assert len(rows) == 1 and "preview" in rows[0][-1] and rows[0][3] == "3"
     rows = ranking_table([replace(salted, run_id=f"r{i}") for i in range(5)])[1]
     assert rows[0][-1] == "ranked"
-    assert "[0%, 43%]" in rows[0][4]  # Wilson for 0/5
+    assert "[0%, 43%]" in rows[0][6]  # Wilson for 0/5
 
 
 def test_generate_writes_banner_and_gate(solved, tmp_path):

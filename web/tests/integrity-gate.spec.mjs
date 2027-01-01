@@ -89,3 +89,33 @@ test("a salted row with a dirty harness is not ranked (isPublishable mirrors int
   await expect(page.locator("#ranking tbody tr").first()).toContainText("clean");
   await expect(page.locator("#preview-banner li[data-cond='provenance']")).toContainText("5 of 10");
 });
+
+test("a perfect pass rate over few completed jobs does not outrank more solves (mirrors leaderboard.ranking_table)", async ({ page }) => {
+  const runs = [0, 1, 2, 3, 4].flatMap((i) => [
+    run("fa" + i, { agent: "few", ...(i < 2 ? {} : { solved: false, stopped_reason: "agent_limit" }) }),
+    run("ma" + i, { agent: "many", solved: i < 4, score: i < 4 ? 1 : 0.5 }),
+    run("mb" + i, { agent: "many", task: "arm_reach", solved: i < 4, score: i < 4 ? 1 : 0.5 }),
+  ]);
+  await open(page, runs, { audit_ok: true });
+  const rows = page.locator("#ranking tbody tr");
+  await expect(rows.locator("td:nth-child(2)")).toHaveText(["many", "few"]);
+  await expect(rows.locator(".completed-jobs")).toHaveText(["10 / 10", "2 / 10"]);
+  await expect(rows.locator(".solved-jobs")).toHaveText(["8 / 10 (80%)", "2 / 10 (20%)"]);
+  await expect(page.locator("#ranking-note")).toContainText("count as not solved");
+  await expect(page.locator("#leaderboard tbody tr td:nth-child(1)")).toHaveText(["many", "few"]);
+  await page.evaluate(() => { location.hash = "#/leaderboard"; });
+  await expect(page.locator("#agents tbody .agent")).toHaveText(["many", "few"]);
+  await expect(page.locator("#order-note")).toContainText("count as not solved");
+});
+
+test("the workbench keeps that order once every gate condition holds", async ({ page }) => {
+  const runs = [0, 1, 2, 3, 4].flatMap((i) => [
+    run("fa" + i, { agent: "few" }),
+    run("ma" + i, { agent: "many", solved: i < 4, score: i < 4 ? 1 : 0.5 }),
+    run("mb" + i, { agent: "many", task: "arm_reach", solved: i < 4, score: i < 4 ? 1 : 0.5 }),
+  ]);
+  await open(page, runs, { audit_ok: true, verify_ok: true });
+  await page.evaluate(() => { location.hash = "#/leaderboard"; });
+  await expect(page.locator("#agents thead th").first()).toHaveText("Rank");
+  await expect(page.locator("#agents tbody .agent")).toHaveText(["many", "few"]);
+});

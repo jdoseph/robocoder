@@ -66,8 +66,10 @@ Metric definitions (shared with web/app.js):
   (``robocoder.stats``); ``pass^k`` = ``C(c,k)/C(n,k)`` as a whole percentage, where ``k`` is the
   largest n of any group on the board, or ``"-"`` when the group has fewer than ``k`` trials.
   Rows sort by ascending label then task. Groups with only incomplete runs are omitted.
-- Ordering: overall rows by descending headline pass rate (agents with no
-  complete trials last) then ascending agent label; per-task matrix rows by
+- Ordering: overall rows by descending mean, over every task on the board, of
+  solved / max(complete trials, MIN_TRIALS), so missing trials count as not solved
+  (agents with no complete trials last), then headline pass rate, then ascending
+  agent label; per-task matrix rows by
   ascending agent label and columns by ascending task name.
 """
 
@@ -277,6 +279,14 @@ INCOMPLETE_NOTE = (
     "Incomplete runs (agent crash or usage limit) are excluded from pass rate; "
     "they are not controller failures. Tokens and cost include them."
 )
+ORDER_NOTE = (
+    "Agents are ordered by pass rate with at least 5 trials expected on every task: "
+    "trials that are missing (incomplete or never run) count as not solved in the order, not in the pass rate shown."
+)
+RANKING_RULE = (
+    "Rank order: solved / jobs. Every agent has at least 5 jobs on each task that one of our agents has an eligible trial on; "
+    "trials that are missing (not run, incomplete or excluded) count as not solved."
+)
 _REASON_LABELS = {"agent_limit": "usage limit", "agent_error": "agent crash"}
 
 
@@ -334,7 +344,8 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
             for complete in complete_by_task
             if (sc := [r.score for r in complete if r.score is not None and math.isfinite(r.score)])
         ]
-        overall.append((rate, name, [
+        order = _seq_sum(sum(1 for r in c if r.solved) / max(len(c), MIN_TRIALS) for c in complete_by_task) / len(task_names) if task_rates else -1.0
+        overall.append((-round(order, 9), -rate, name, [
             name,
             f"{len(all_solved)} / {len(all_complete)}",
             str(sum(1 for r in agent_runs if is_incomplete(r))),
@@ -350,7 +361,7 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
             fmt_pct(statistics.mean(task_scores)) if task_scores else "-",
             leak_cell(agent_runs),
         ]))
-    overall.sort(key=lambda x: (-x[0], x[1]))
+    overall.sort(key=lambda x: x[:3])
 
     matrix = []
     for name in sorted(groups):
@@ -365,7 +376,7 @@ def tables(runs: list[RunResult]) -> tuple[Table, Table]:
 
     overall_table = (
         ["agent", "trials solved / complete", "incomplete", "agent errors", "pass rate", "mean attempts to solve", "median wall time", "tokens", "cost", "cost / solve", "tokens / solve", "held-out pass rate", "partial credit", "leak flags"],
-        [row for _, _, row in overall],
+        [row for *_, row in overall],
     )
     return overall_table, (["agent", *task_names], matrix)
 
@@ -398,7 +409,7 @@ def trials_note(k: int) -> str:
     return f"k = {k} (the most trials in any group); pass^k is the chance all k trials solve the task, '-' when a group has fewer than k trials. CI is the Wilson 95% interval."
 
 
-RANKING_HEADER = ["rank", "agent", "tasks", "min trials / task", "pass rate (95% CI)", "mean score (95% CI)", "status"]
+RANKING_HEADER = ["rank", "agent", "tasks", "min trials / task", "completed / jobs", "solved / jobs (rank order)", "pass rate of completed (95% CI)", "mean score (95% CI)", "status"]
 
 
 MAX_LABEL_CHARS = 200  # cap on submitter-controlled agent/model/task/run_id strings that may reach the ranking
@@ -577,12 +588,16 @@ def ranking_table(
     Outside submissions get their own rows, labelled ``submitted: <name>``, and never count toward a row of our own runs.
     Public-dev, legacy, leak-flagged, rejected, and unverified/non-ranking-eligible submission rows are excluded.
     Pass rate = pooled solved / complete trials per agent, Wilson 95% CI. Mean score = mean over scored trials with the
-    normal-approximation CI of robocoder.stats.mean_ci. Sorted by pass rate, then mean score, then label. An agent with
+    normal-approximation CI of robocoder.stats.mean_ci. Sorted by solved / jobs, then mean score, then label. Jobs: for
+    each task, the agent's trials but at least MIN_TRIALS, over its own tasks and every task one of our own agents has an
+    eligible trial on. So missing trials count as not solved, a job finished by a rerun counts once, and an outside
+    submission on a new task changes nobody else's jobs. An agent with
     fewer than MIN_TRIALS trials on any task is labelled preview."""
     by_agent: dict[tuple[str, str, str], dict[str, list[tuple[bool, float | None]]]] = defaultdict(lambda: defaultdict(list))  # (prefix, agent, model)
     for r in runs:
         if not is_incomplete(r) and is_publishable(r):
             by_agent[("", *_agent_key(r.agent, r.model))][r.task].append((r.solved, r.score))
+    board_tasks = {t for by_task in by_agent.values() for t in by_task}
     local_rids = {r.run_id for r in runs}  # our own row (ranked or not) always wins over a submission reusing its run_id
     for v in _rankable_verdicts(verdicts or []):
         if v.run_id not in local_rids:
@@ -593,13 +608,14 @@ def ranking_table(
         name = _md_label(prefix + _agent_label(*key))
         rs = [r for t in by_task.values() for r in t]
         n, c = len(rs), sum(1 for solved, _ in rs if solved)
+        jobs = sum(max(len(by_task.get(t, ())), MIN_TRIALS) for t in board_tasks | by_task.keys())
         lo, hi = wilson_interval(c, n)
         scores = [sc for _, sc in rs if sc is not None and math.isfinite(sc)]
         sci = mean_ci(scores)
         mn = min(len(t) for t in by_task.values())
         score_txt = "-" if not scores else (f"{fmt_pct(sci[0])} [{fmt_pct(sci[1])}, {fmt_pct(sci[2])}]" if sci else f"{fmt_pct(scores[0])} (n=1)")
-        entries.append((-c / n, -(sum(scores) / len(scores) if scores else -1), name, [
-            name, str(len(by_task)), str(mn), f"{fmt_pct(c / n)} [{fmt_pct(lo)}, {fmt_pct(hi)}]", score_txt,
+        entries.append((-c / jobs, -(sum(scores) / len(scores) if scores else -1), name, [
+            name, str(len(by_task)), str(mn), f"{n} / {jobs}", f"{c} / {jobs} ({fmt_pct(c / jobs)})", f"{fmt_pct(c / n)} [{fmt_pct(lo)}, {fmt_pct(hi)}]", score_txt,
             "ranked" if mn >= MIN_TRIALS else f"preview: insufficient trials (<{MIN_TRIALS})"]))
     entries.sort(key=lambda e: e[:3])
     return RANKING_HEADER, [[str(i + 1), *e[3]] for i, e in enumerate(entries)]
@@ -774,7 +790,7 @@ def known_issues_list(
     incomp = sum(1 for r in runs if is_incomplete(r))
     if incomp:
         items.append(
-            f"{incomp} incomplete trial(s) (agent crash or usage limit) are excluded from pass rates; "
+            f"{incomp} incomplete trial(s) (agent crash or usage limit) are excluded from pass rates, but a job that was never completed counts as not solved in the rank order; "
             "tokens and cost still include them."
         )
     leaked = sum(1 for r in checked if row_mode(r) == "leak-flagged")
@@ -804,10 +820,10 @@ def render_markdown(overall: Table, matrix: Table, stale_count: int = 0, trials:
     if ranking is not None:
         head += "## Ranking (eligible results only)\n\n"
         head += markdown_table(ranking) + "\n" if ranking[1] else "_No ranking-eligible results yet (needs salted held-out seeds, provenance and a hash chain)._\n"
-        head += f"\n_{note} Pass rate: pooled solved / complete trials with the Wilson 95% interval; mean score: normal-approximation 95% interval._\n\n"
+        head += f"\n_{RANKING_RULE}_\n\n_{note} Pass rate: pooled solved / complete trials with the Wilson 95% interval; mean score: normal-approximation 95% interval._\n\n"
     if csv_rel:
         head += f"Per-trial ledger: [{csv_rel}]({csv_rel}).\n\n"
-    body = f"# Leaderboard\n\n{head}## Overall\n\n{markdown_table(overall)}\n\n_{INCOMPLETE_NOTE}_\n\n## Per task\n\n{markdown_table(matrix)}\n"
+    body = f"# Leaderboard\n\n{head}## Overall\n\n{markdown_table(overall)}\n\n_{INCOMPLETE_NOTE} {ORDER_NOTE}_\n\n## Per task\n\n{markdown_table(matrix)}\n"
     if trials is not None and trials[1]:
         body += f"\n## Trials\n\n{markdown_table((trials[0], trials[1]))}\n\n_{trials_note(trials[2])}_\n"
     if stale_count > 0:
@@ -872,12 +888,13 @@ def render_html(overall: Table, matrix: Table, trials: tuple[list[str], list[lis
             parts.append(f"{html_table(ranking, 'Ranking')}\n")
         else:
             parts.append("<p><em>No ranking-eligible results yet (needs salted held-out seeds, provenance and a hash chain).</em></p>\n")
+        parts.append(f"<p>{html.escape(RANKING_RULE)}</p>\n")
         if note:
             parts.append(f"<p>{html.escape(note)}</p>\n")
     if csv_rel:
         esc = html.escape(csv_rel, quote=True)
         parts.append(f"<p>Per-trial ledger: <a href=\"{esc}\">{html.escape(Path(csv_rel).name)}</a></p>\n")
-    parts.append(f"<h2>Overall</h2>\n{html_table(overall, 'Overall')}\n<p>{html.escape(INCOMPLETE_NOTE)}</p>\n")
+    parts.append(f"<h2>Overall</h2>\n{html_table(overall, 'Overall')}\n<p>{html.escape(INCOMPLETE_NOTE)} {html.escape(ORDER_NOTE)}</p>\n")
     parts.append(f"<h2>Per task</h2>\n{html_table(matrix, 'Per task')}\n")
     if trials and trials[1]:
         parts.append(f"<h2>Trials</h2>\n{html_table((trials[0], trials[1]), 'Trials')}\n<p>{html.escape(trials_note(trials[2]))}</p>\n")

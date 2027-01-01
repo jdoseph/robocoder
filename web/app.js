@@ -91,6 +91,8 @@ const bestRun = (rs) => [...rs].sort((a, b) =>
   (wallKey(a) - wallKey(b)) || cmp(a.run_id, b.run_id))[0];
 const REASON_LABELS = Object.assign(Object.create(null), { agent_limit: "usage limit", agent_error: "agent crash" });
 const INCOMPLETE_NOTE = "Incomplete runs (agent crash or usage limit) are excluded from pass rate; they are not controller failures. Tokens and cost include them.";
+const ORDER_NOTE = "Agents are ordered by pass rate with at least 5 trials expected on every task: trials that are missing (incomplete or never run) count as not solved in the order, not in the pass rate shown.";
+const RANKING_RULE = "Rank order: solved / jobs. Every agent has at least 5 jobs on each task that one of our agents has an eligible trial on; trials that are missing (not run, incomplete or excluded) count as not solved.";
 const yesNo = (v) => (v == null ? "–" : v ? "✓ pass" : "✗ fail");
 
 function cellInfo(rs) {
@@ -235,32 +237,35 @@ function rankingView(runs) {
     if (!bt.has(r.task)) bt.set(r.task, []);
     bt.get(r.task).push(r);
   }
+  const boardTasks = [...new Set([...byAgent.values()].flatMap((bt) => [...bt.keys()]))];
   const entries = [...byAgent.entries()].map(([a, bt]) => {
     const rs = [...bt.values()].flat();
     const n = rs.length;
     const c = rs.filter((r) => r.solved).length;
+    const jobs = sum(boardTasks.map((t) => Math.max((bt.get(t) || []).length, MIN_TRIALS))); // missing trials count as not solved
     const [lo, hi] = wilson(c, n);
     const scores = rs.map((r) => r.score).filter((x) => typeof x === "number" && Number.isFinite(x));
     const ci = meanCi(scores);
     const mn = Math.min(...[...bt.values()].map((t) => t.length));
-    return { a, tasks: bt.size, mn, rate: c / n, lo, hi, scoreMean: scores.length ? sum(scores) / scores.length : -1,
+    return { a, tasks: bt.size, mn, n, c, jobs, rate: c / n, lo, hi, scoreMean: scores.length ? sum(scores) / scores.length : -1,
       scoreTxt: !scores.length ? "-" : ci ? `${pct(ci[0])} [${pct(ci[1])}, ${pct(ci[2])}]` : `${pct(scores[0])} (n=1)` };
-  }).sort((x, y) => (y.rate - x.rate) || (y.scoreMean - x.scoreMean) || cmp(x.a, y.a));
+  }).sort((x, y) => (y.c / y.jobs - x.c / x.jobs) || (y.scoreMean - x.scoreMean) || cmp(x.a, y.a));
   const pd = runs.filter((r) => rowMode(r) === "public-dev").length;
   const legacy = runs.filter((r) => rowMode(r) === "legacy").length;
   const leaked = runs.filter((r) => rowMode(r) === "leak-flagged").length;
   const note = el("p", { id: "ranking-note", class: "muted" },
-    `${pd} public-dev and ${legacy} legacy (salted, no provenance or chain) results are listed in the tables below but excluded from the ranking.${leaked ? ` ${leaked} leak-flagged result(s) (the agent read or mentioned answer files) are excluded from the ranking too.` : ""} Pass rate: pooled solved / complete trials with the Wilson 95% interval; mean score: normal-approximation 95% interval.`);
+    `${RANKING_RULE} ${pd} public-dev and ${legacy} legacy (salted, no provenance or chain) results are listed in the tables below but excluded from the ranking.${leaked ? ` ${leaked} leak-flagged result(s) (the agent read or mentioned answer files) are excluded from the ranking too.` : ""} Pass rate: pooled solved / complete trials with the Wilson 95% interval; mean score: normal-approximation 95% interval.`);
   if (!entries.length) {
     return [el("h2", {}, "Ranking (eligible results only)"),
       el("p", { id: "ranking-empty" }, figure("sleepy", "idle", 28), "No ranking-eligible results yet (needs salted held-out seeds, provenance and a hash chain)."), note];
   }
-  const head = ["Rank", "Agent", "Tasks", "Min trials / task", "Pass rate (95% CI)", "Mean score (95% CI)", "Status"];
+  const head = ["Rank", "Agent", "Tasks", "Min trials / task", "Completed / jobs", "Solved / jobs (rank order)", "Pass rate of completed (95% CI)", "Mean score (95% CI)", "Status"];
   return [el("h2", {}, "Ranking (eligible results only)"),
     el("table", { id: "ranking" },
       el("thead", {}, el("tr", {}, ...head.map((h) => el("th", {}, h)))),
       el("tbody", {}, ...entries.map((e, i) => el("tr", {},
         el("td", { class: "num" }, String(i + 1)), el("td", {}, e.a), el("td", { class: "num" }, String(e.tasks)), el("td", { class: "num" }, String(e.mn)),
+        el("td", { class: "num completed-jobs" }, `${e.n} / ${e.jobs}`), el("td", { class: "num solved-jobs" }, `${e.c} / ${e.jobs} (${pct(e.c / e.jobs)})`),
         el("td", { class: "num ci" }, `${pct(e.rate)} [${pct(e.lo)}, ${pct(e.hi)}]`), el("td", { class: "num score-ci" }, e.scoreTxt),
         el("td", { class: e.mn >= MIN_TRIALS ? "ranked" : "preview-status" }, e.mn >= MIN_TRIALS ? "ranked" : `preview: insufficient trials (<${MIN_TRIALS})`))))),
     note];
@@ -293,6 +298,8 @@ function agentStats(runs) {
       .map(mean);
     return {
       a,
+      // mirrors the order in leaderboard.py tables(): missing trials count as not solved
+      order: taskRates.length ? Number((sum(completeByTask.map((ts) => ts.filter((r) => r.solved).length / Math.max(ts.length, MIN_TRIALS))) / tasks.length).toFixed(9)) : -1,
       passRate: taskRates.length ? mean(taskRates) : null,
       solved: allSolved.length,
       attempted: allComplete.length,
@@ -312,7 +319,7 @@ function agentStats(runs) {
         return audited.length ? `${audited.filter((r) => r.leak_audit.status === "flagged").length} / ${audited.length}` : "-";
       })(),
     };
-  }).sort((x, y) => ((y.passRate ?? -1) - (x.passRate ?? -1)) || cmp(x.a, y.a));
+  }).sort((x, y) => (y.order - x.order) || ((y.passRate ?? -1) - (x.passRate ?? -1)) || cmp(x.a, y.a));
   return rows;
 }
 
@@ -339,7 +346,7 @@ function leaderboard(runs) {
       el("td", { class: "num partial-credit" }, r.score == null ? "-" : pct(r.score)),
       el("td", { class: r.leak.startsWith("0 ") || r.leak === "-" ? "num leak-flags" : "num leak-flags leak-flagged" }, r.leak),
     ))));
-  const note = el("p", { id: "incomplete-note", class: "muted" }, INCOMPLETE_NOTE);
+  const note = el("p", { id: "incomplete-note", class: "muted" }, `${INCOMPLETE_NOTE} ${ORDER_NOTE}`);
   const t2 = el("table", { id: "matrix" },
     el("thead", {}, el("tr", {}, el("th", {}, "Agent"), ...tasks.map((t) => el("th", {}, taskLabel(t))))),
     el("tbody", {}, ...agents.map((a) => el("tr", {}, el("td", {}, a), ...tasks.map((t) => {
@@ -871,7 +878,7 @@ async function main() {
       }
       wbMod = await import("./workbench.js");
       if (my !== gen) return;
-      await wbMod.route(location.hash, { runs, el, figure, sameOriginUrl, dataUrl, baseUrl, agentKey, isIncomplete, bestRun, cellInfo, gate, wilson, pct, fmtDur, fmtNum, agentStats, diffView, REASON_LABELS, app, setNav, isStale: () => my !== gen, rerender: () => render(false) });
+      await wbMod.route(location.hash, { runs, el, figure, sameOriginUrl, dataUrl, baseUrl, agentKey, isIncomplete, bestRun, cellInfo, gate, wilson, pct, fmtDur, fmtNum, agentStats, ORDER_NOTE, diffView, REASON_LABELS, app, setNav, isStale: () => my !== gen, rerender: () => render(false) });
       if (my !== gen) return;
       lastPath = parsed.path;
       if (shouldFocus) focusH1(from);

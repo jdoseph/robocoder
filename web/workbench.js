@@ -738,8 +738,6 @@ function leaderboardScreen(ctx, params) {
   const passing = conds.filter((c) => c.met).length;
   const ranked = passing === conds.length;
   const stats = ctx.agentStats(runs);
-  const pooled = (s) => (s.attempted ? s.solved / s.attempted : -1);
-  if (ranked) stats.sort((x, y) => (pooled(y) - pooled(x)) || (x.a < y.a ? -1 : 1));
   const selected = stats.find((s) => s.a === params.get("agent")) || stats[0];
 
   const dl = el("a", { class: "btn", id: "download", href: ctx.dataUrl ? ctx.dataUrl.href : "#", download: "index.json" }, "Download results");
@@ -773,7 +771,7 @@ function leaderboardScreen(ctx, params) {
   };
   blocks.push(el("section", {}, el("h2", {}, "Agents"),
     el("div", { class: "scroller pad" }, el("table", { class: "tbl", id: "agents" }, el("thead", {}, el("tr", {}, ...heads.map((h, i) => el("th", { scope: "col", ...(i >= numericFrom ? { class: "r" } : {}) }, h)))),
-      el("tbody", {}, ...stats.map(rowEl))))));
+      el("tbody", {}, ...stats.map(rowEl)))), el("p", { class: "muted", id: "order-note" }, ctx.ORDER_NOTE)));
 
   // By task
   const tasks = [...new Set(runs.map((r) => r.task))].sort();

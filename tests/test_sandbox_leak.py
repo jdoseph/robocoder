@@ -128,7 +128,7 @@ def test_flagged_run_cannot_lift_a_rank(monkeypatch):
     ok = replace(make_run("a", "t", False, 1, 1.0, "r1"), heldout_mode="salted")
     cheat = replace(make_run("a", "t", True, 1, 1.0, "r2"), heldout_mode="salted", leak_audit={"status": "flagged", "findings": []})
     _, rows = leaderboard.ranking_table([ok, cheat])
-    assert rows[0][4].startswith("0%") or rows[0][4].startswith("0.0"), rows
+    assert rows[0][6].startswith("0%") and rows[0][5] == "0 / 5 (0%)", rows
 
 
 def test_cli_state_history_is_masked_not_bound(tmp_path):

@@ -193,9 +193,10 @@ def test_ranking_table_ranks_only_verified_eligible_verdicts(monkeypatch: pytest
     alice_row = next(r for r in rows if r[1] == "submitted: ext-alice (claude-x)")
     assert alice_row[2] == "1"  # tasks
     assert alice_row[3] == "2"  # min trials / task
-    assert alice_row[4].startswith("50% ")
-    assert alice_row[5].startswith("70% ")
-    assert alice_row[6] == "preview: insufficient trials (<5)"
+    assert alice_row[4:6] == ["2 / 5", "1 / 5 (20%)"]
+    assert alice_row[6].startswith("50% ")
+    assert alice_row[7].startswith("70% ")
+    assert alice_row[8] == "preview: insufficient trials (<5)"
 
 
 def test_ranking_table_dedupes_and_disqualifies_conflicting_or_malformed_verdicts(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -244,7 +245,7 @@ def test_ranking_table_dedupes_and_disqualifies_conflicting_or_malformed_verdict
     )
     assert [r[1] for r in rows] == ["once-agent (m1)", "mismatch-agent (m1)"]
     assert rows[0][3] == "1"  # counted once, not twice
-    assert rows[1][3] == "1" and rows[1][4].startswith("0% ")
+    assert rows[1][3] == "1" and rows[1][6].startswith("0% ")
 
 
 def test_copied_run_id_cannot_knock_out_a_verified_submission() -> None:
@@ -261,7 +262,7 @@ def test_lookalike_agent_is_not_pooled_with_another_agent(monkeypatch: pytest.Mo
     lookalike = _verdict("sub_look", run_id="r_look", agent="claude (opus)", model="", solved=False, score=0.0)
     _, rows = leaderboard.ranking_table([local], verdicts=[lookalike])
     assert len(rows) == 2
-    assert rows[0][3] == "1" and rows[0][4].startswith("100% ")
+    assert rows[0][3] == "1" and rows[0][6].startswith("100% ")
 
 
 def test_untrusted_agent_strings_cannot_inject_markdown() -> None:
@@ -298,7 +299,7 @@ def test_five_verified_submissions_reach_ranked_status() -> None:
     assert len(rows) == 1
     assert rows[0][1] == "submitted: ext-pro (v1)"
     assert rows[0][3] == "5"
-    assert rows[0][6] == "ranked"
+    assert rows[0][-1] == "ranked"
 
 
 def test_generate_with_verdicts_index_only(tmp_path: Path) -> None:
@@ -503,3 +504,11 @@ def test_submission_never_merges_into_a_first_party_row(name: str, monkeypatch: 
 def test_scope_note_does_not_name_a_submission_as_our_agent() -> None:
     note = leaderboard.board_scope_note([], [_verdict("mallory", agent="claude", model="default")])
     assert note.startswith("Board scope: submitted: claude only")
+
+
+def test_submission_on_a_task_we_never_ran_adds_no_jobs_to_our_agents(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(integrity, "provenance_complete", lambda run: True)
+    local = [replace(make_run("ours", "cartpole_balance", True, 1, 5.0, f"r{i}", "m1"), heldout_mode="salted", score=1.0) for i in range(5)]
+    other = _verdict("sub_new", run_id="r_new", agent="ext", task="arm_reach")
+    _, rows = leaderboard.ranking_table(local, verdicts=[other])
+    assert [(r[1], r[4], r[5]) for r in rows] == [("ours (m1)", "5 / 5", "5 / 5 (100%)"), ("submitted: ext (m1)", "1 / 10", "1 / 10 (10%)")]

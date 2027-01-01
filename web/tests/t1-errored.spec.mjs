@@ -14,7 +14,7 @@ test("leaderboard shows Incomplete / Agent errors columns and amber cell", async
   await expect(row.locator("td").nth(2)).toHaveText("1");
   await expect(row.locator("td").nth(3)).toHaveText("2");
   await expect(page.locator("#leaderboard tbody tr", { hasText: "loser" }).locator("td").nth(2)).toHaveText("0");
-  await expect(page.locator("#incomplete-note")).toHaveText(
+  await expect(page.locator("#incomplete-note")).toContainText(
     "Incomplete runs (agent crash or usage limit) are excluded from pass rate; they are not controller failures. Tokens and cost include them.");
   const cell = page.locator("#matrix a.warn");
   await expect(cell).toHaveText("⚠ incomplete: usage limit");

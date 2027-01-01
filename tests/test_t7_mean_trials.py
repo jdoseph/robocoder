@@ -132,7 +132,8 @@ def test_mean_over_trials_averaged_equally_across_tasks() -> None:
     ]
 
     overall, matrix = tables(runs)
-    assert [row[0] for row in overall[1]] == ["mixed", "spammer"]
+    # mixed has the better rate but only 3 of 10 expected trials; the missing ones count as not solved in the order
+    assert [row[0] for row in overall[1]] == ["spammer", "mixed"]
 
     by_agent = {row[0]: row for row in overall[1]}
     assert _core(by_agent["mixed"])[:3] == ["mixed", "2 / 3", "75%"]
