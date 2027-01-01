@@ -956,5 +956,36 @@ def test_review2_verdict_filename_sanitization_and_index_scope_errors_and_md_lin
     assert "verdict_filename_for" in (REPO_ROOT / ".github" / "workflows" / "submissions.yml").read_text(encoding="utf-8")
 
 
+def test_huge_json_int_in_heldout_pass_rate_or_bundle_score_is_rejected_not_overflow_error(valid_run, tmp_path):
+    """Huge JSON ints (e.g. 10**400) must produce REJECTED, never crash validate_submission with OverflowError."""
+    import gzip
+    from robocoder.submissions import STATUS_REJECTED, validate_submission
+
+    run, _, _ = valid_run
+    huge = 10**400
+    bad_run = rechain_run(replace(run, heldout_pass_rate=huge))
+    sub_a = make_bundle(valid_run, tmp_path, "huge-rate", run_override=bad_run)
+    v_a = validate_submission(sub_a, replay=False)
+    assert v_a.status == STATUS_REJECTED
+    assert any(r.code == "invalid_result" and "heldout_pass_rate" in r.message for r in v_a.reasons)
+
+    # Huge int inside attempt.heldout_pass_rate
+    bad_att = replace(run.attempts[0], heldout_pass_rate=huge)
+    bad_run_b = rechain_run(replace(run, attempts=[bad_att]))
+    sub_b = make_bundle(valid_run, tmp_path, "huge-att-rate", run_override=bad_run_b)
+    v_b = validate_submission(sub_b, replay=False)
+    assert v_b.status == STATUS_REJECTED
+    assert any(r.code == "invalid_result" and "heldout_pass_rate" in r.message for r in v_b.reasons)
+
+    # Huge int inside bundle visible seed score
+    sub_c = make_bundle(valid_run, tmp_path, "huge-bundle-score")
+    rf = sub_c / run.chain["attempts"][0]["replay_file"]
+    b = json.loads(gzip.decompress(rf.read_bytes()))
+    b["report"]["seeds"][0]["score"] = huge
+    rf.write_bytes(gzip.compress(json.dumps(b).encode("utf-8")))
+    v_c = validate_submission(sub_c, replay=False)
+    assert v_c.status == STATUS_REJECTED
+
+
 
 

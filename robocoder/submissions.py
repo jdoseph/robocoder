@@ -74,15 +74,23 @@ def _opt_int(data: dict[str, Any], key: str) -> int | None:
     return val
 
 
+def _as_finite_float(val: Any) -> float | None:
+    if type(val) not in (int, float):
+        return None
+    try:
+        f = float(val)
+    except OverflowError:  # an integer too large for a float
+        return None
+    return f if math.isfinite(f) else None
+
+
 def _opt_finite_float(data: dict[str, Any], key: str) -> float | None:
     val = data.get(key)
     if val is None:
         return None
-    try:
-        if type(val) in (int, float) and math.isfinite(float(val)):
-            return float(val)
-    except OverflowError:  # an integer too large for a float
-        pass
+    f = _as_finite_float(val)
+    if f is not None:
+        return f
     raise ValueError(f"verdict {key!r} must be a finite number or null")
 
 
@@ -418,7 +426,8 @@ def _check_attempt_types(run: RunResult) -> list[RejectionReason]:
     if run.heldout_passed is not None and type(run.heldout_passed) is not bool:
         reasons.append(RejectionReason("invalid_result", "result.json heldout_passed must be a boolean or null"))
     if run.heldout_pass_rate is not None:
-        if type(run.heldout_pass_rate) not in (int, float) or not math.isfinite(float(run.heldout_pass_rate)) or not (0.0 <= float(run.heldout_pass_rate) <= 1.0):
+        rate = _as_finite_float(run.heldout_pass_rate)
+        if rate is None or not (0.0 <= rate <= 1.0):
             reasons.append(RejectionReason("invalid_result", "result.json heldout_pass_rate must be a finite number in [0, 1] or null"))
     for idx, a in enumerate(run.attempts, 1):
         if type(a.attempt) is not int or a.attempt != idx:
@@ -428,7 +437,8 @@ def _check_attempt_types(run: RunResult) -> list[RejectionReason]:
         if a.heldout_passed is not None and type(a.heldout_passed) is not bool:
             reasons.append(RejectionReason("invalid_result", f"attempt {idx}: heldout_passed must be a boolean or null"))
         if a.heldout_pass_rate is not None:
-            if type(a.heldout_pass_rate) not in (int, float) or not math.isfinite(float(a.heldout_pass_rate)) or not (0.0 <= float(a.heldout_pass_rate) <= 1.0):
+            arate = _as_finite_float(a.heldout_pass_rate)
+            if arate is None or not (0.0 <= arate <= 1.0):
                 reasons.append(RejectionReason("invalid_result", f"attempt {idx}: heldout_pass_rate must be a finite number in [0, 1] or null"))
     return reasons
 
@@ -452,9 +462,11 @@ def _check_heldout_consistency(run: RunResult, root: Path) -> list[RejectionReas
                     f"row records heldout_passed={run.heldout_passed!r} but last attempt records {last.heldout_passed!r}",
                 )
             )
+        run_rate = _as_finite_float(run.heldout_pass_rate)
+        last_rate = _as_finite_float(last.heldout_pass_rate)
         if (run.heldout_pass_rate is None) != (last.heldout_pass_rate is None) or (
             run.heldout_pass_rate is not None
-            and not math.isclose(float(run.heldout_pass_rate), float(last.heldout_pass_rate), abs_tol=1e-9)
+            and (run_rate is None or last_rate is None or not math.isclose(run_rate, last_rate, abs_tol=1e-9))
         ):
             reasons.append(
                 RejectionReason(
@@ -499,13 +511,14 @@ def _check_heldout_consistency(run: RunResult, root: Path) -> list[RejectionReas
                     )
                 )
             vis_scores = [
-                float(s["score"])
+                sc
                 for s in vis_seeds
-                if isinstance(s, dict) and type(s.get("score")) in (int, float) and math.isfinite(float(s["score"]))
+                if isinstance(s, dict) and (sc := _as_finite_float(s.get("score"))) is not None
             ]
             if vis_scores:
                 expected_score = min(MAX_UNSOLVED_SCORE, max(0.0, sum(vis_scores) / len(vis_scores)))
-                if a.score is None or not math.isclose(float(a.score), expected_score, abs_tol=1e-6):
+                ascore = _as_finite_float(a.score)
+                if ascore is None or not math.isclose(ascore, expected_score, abs_tol=1e-6):
                     reasons.append(
                         RejectionReason(
                             "replay_mismatch",
@@ -536,14 +549,16 @@ def _check_heldout_consistency(run: RunResult, root: Path) -> list[RejectionReas
                         f"attempt {a.attempt}: row says heldout_passed={a.heldout_passed!r} but bundle records {ho['failed']}/{ho['total']} held-out failures",
                     )
                 )
-            if a.heldout_pass_rate is None or not math.isclose(float(a.heldout_pass_rate), expected_ho_rate, abs_tol=1e-4):
+            arate = _as_finite_float(a.heldout_pass_rate)
+            if arate is None or not math.isclose(arate, expected_ho_rate, abs_tol=1e-4):
                 reasons.append(
                     RejectionReason(
                         "replay_mismatch",
                         f"attempt {a.attempt}: row says heldout_pass_rate={a.heldout_pass_rate!r} but bundle records {expected_ho_rate}",
                     )
                 )
-            if not a.passed and a.score is not None and float(a.score) > MAX_UNSOLVED_SCORE + 1e-9:
+            ascore = _as_finite_float(a.score)
+            if not a.passed and a.score is not None and (ascore is None or ascore > MAX_UNSOLVED_SCORE + 1e-9):
                 reasons.append(
                     RejectionReason(
                         "replay_mismatch",
