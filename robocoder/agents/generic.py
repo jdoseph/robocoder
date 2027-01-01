@@ -388,7 +388,8 @@ def _usage_codex(text: str) -> tuple[int | None, int | None, float | None]:
 def _usage_gemini(text: str) -> tuple[int | None, int | None, float | None]:
     """Sums stats.models.*.tokens.{prompt,candidates} of `gemini --output-format json`; cost is not reported."""
     for doc in _json_documents(_stdout_part(text)):
-        models = ((doc.get("stats") or {}).get("models") if isinstance(doc, dict) else None)
+        stats = doc.get("stats") if isinstance(doc, dict) else None
+        models = stats.get("models") if isinstance(stats, dict) else None
         if isinstance(models, dict) and models:
             inputs = outputs = 0
             for entry in models.values():

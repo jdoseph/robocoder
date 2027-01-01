@@ -777,3 +777,10 @@ def test_non_executable_file_is_a_failed_call_not_a_crash(tmp_path: Path) -> Non
     f.chmod(0o644)
     run = run_cli_ex([str(f)], tmp_path, 5, jail="none")
     assert run.ok is False
+
+
+@pytest.mark.parametrize("payload", ['{"stats": "unavailable"}', '{"stats": [1, 2]}', '{"stats": 42}'])
+def test_gemini_usage_handles_non_dict_stats(payload: str) -> None:
+    from robocoder.agents.generic import parse_usage
+
+    assert parse_usage("gemini-json", payload) == (None, None, None)
