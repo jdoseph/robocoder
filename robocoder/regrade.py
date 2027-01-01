@@ -21,7 +21,7 @@ from robocoder.heldout import (
     feedback_note,
     resolve_heldout_config,
 )
-from robocoder.leaderboard import INDEX_NAME
+from robocoder.leaderboard import GATE_NAME, INDEX_NAME
 from robocoder.customtasks import find_task, registry_for_results
 from robocoder.tasks import TASKS
 from robocoder.taskversion import task_hash
@@ -135,7 +135,7 @@ def regrade_results(
         unresolved[reason] = unresolved.get(reason, 0) + 1
 
     for p in sorted(results_dir.glob("*.json")):
-        if p.name == INDEX_NAME:
+        if p.name in (INDEX_NAME, GATE_NAME):
             continue
         try:
             run = RunResult.from_json(p.read_text(encoding="utf-8"))

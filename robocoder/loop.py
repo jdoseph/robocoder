@@ -734,7 +734,7 @@ def find_completed_result(
         return None
     matches: list[RunResult] = []
     for p in sorted(results_dir.glob("*.json")):
-        if p.name == "index.json":
+        if p.name in ("index.json", "gate.json"):
             continue
         try:
             run = RunResult.from_json(p.read_text(encoding="utf-8"))

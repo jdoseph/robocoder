@@ -949,3 +949,24 @@ def test_regrade_summary_reports_unreadable_files_separately(
     out = capsys.readouterr().out
     assert "stay flagged as stale" not in out
     assert "1 unreadable" in out
+
+
+def test_regrade_and_find_completed_skip_gate_json(tmp_path: Path) -> None:
+    """leaderboard.generate() writes gate.json alongside index.json; regrade and resume must skip it without warning."""
+    import warnings
+    from robocoder.leaderboard import GATE_NAME, INDEX_NAME
+    from robocoder.loop import find_completed_result
+    from robocoder.regrade import regrade_results
+
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    (results_dir / INDEX_NAME).write_text("[]", encoding="utf-8")
+    (results_dir / GATE_NAME).write_text('{"ready": false, "checks": []}', encoding="utf-8")
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        summary = regrade_results(results_dir, dry_run=True)
+        found = find_completed_result(results_dir, agent="a", model="m", task="arm_reach", commit=None)
+    assert caught == [], [str(w.message) for w in caught]
+    assert summary.skipped == 0 and summary.unreadable == 0
+    assert found is None
