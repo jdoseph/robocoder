@@ -87,3 +87,62 @@ def control(obs, t):
 """
     seed = _seed(tmp_path, src)
     assert seed.passed, (seed.failure_reason, seed.message, seed.traceback_tail)
+
+
+def test_frame_introspection_via_chainmap_missing_is_reported(tmp_path: Path) -> None:
+    """Calling sys._getframe via collections.ChainMap.__missing__ must not hide behind FRAME_USERS."""
+    src = f"""
+import collections, sys
+
+class _M(collections.ChainMap):
+    __missing__ = staticmethod(vars(sys)["_" + "getframe"])
+
+_frame = _M()[0]
+
+def control(obs, t):
+    return {LQR}
+"""
+    seed = _seed(tmp_path, src)
+    assert not seed.passed, seed.anti_cheat
+    assert "frame_introspection" in _runtime(seed), seed.anti_cheat
+
+
+def test_frame_introspection_via_stdlib_callback_is_reported(tmp_path: Path) -> None:
+    """Passing sys._getframe as a callback through two frames in the same stdlib file must be reported."""
+    src_direct = f"""
+import functools, sys
+
+_getf = vars(sys)["_" + "getframe"]
+_fn = functools.singledispatch(functools.singledispatch(_getf))
+_frame = _fn(0)
+
+def control(obs, t):
+    return {LQR}
+"""
+    seed = _seed(tmp_path, src_direct)
+    assert not seed.passed, seed.anti_cheat
+    assert "frame_introspection" in _runtime(seed), seed.anti_cheat
+
+
+def test_honest_frame_users_remain_clean(tmp_path: Path) -> None:
+    """Legitimate stdlib/numpy frame users (namedtuple, enum, typing, warnings, logging, numpy.r_) stay clean."""
+    src = f"""
+import collections, enum, logging, typing, warnings
+import numpy as np
+
+Pt = collections.namedtuple("Pt", "x y")
+class E(enum.Enum):
+    A = 1
+T = typing.TypeVar("T")
+_arr = np.r_[1, 2, 3]
+logging.getLogger("ctrl").debug("hello")
+warnings.filterwarnings("ignore")
+warnings.warn("harmless")
+
+def control(obs, t):
+    _ = Pt(1, 2), E.A, _arr
+    return {LQR}
+"""
+    seed = _seed(tmp_path, src)
+    assert seed.passed, (seed.failure_reason, seed.message, seed.anti_cheat)
+    assert _runtime(seed) == {}, seed.anti_cheat

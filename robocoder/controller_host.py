@@ -277,14 +277,17 @@ def _install(proto_fd, controller_path, events_fd, key):
             f = f.f_back
         return False, None
 
-    def takes_frame(f):
+    def takes_frame(f, needed):
         """(whether controller code gets the frame that was just fetched at f, line): by itself, or from a function that
         hands it on (logging.currentframe, traceback.walk_stack, numpy.vectorize(sys._getframe), ...)."""
         if is_direct(f):
             return True, line_of(f)
+        code = read(f, "f_code")
+        if needed not in code.co_names and needed not in code.co_consts:
+            return True, caused(f)  # callback/override invoked by stdlib (e.g. ChainMap.__missing__, singledispatch)
         fn = filename(f)
         back = f.f_back
-        name = read(f, "f_code").co_name
+        name = code.co_name
         if fn.endswith(frame_users) or (fn.endswith("/traceback.py") and name not in ("walk_stack", "walk_tb")):
             return False, None
         if fn.endswith("/inspect.py"):  # trace() takes the frame through getinnerframes(): what counts is who called the module
@@ -503,7 +506,7 @@ def _install(proto_fd, controller_path, events_fd, key):
             attribute = args[1]
             if kind(attribute) is str and attribute in watched_attrs and own.get(id(args[0])) is not args[0]:
                 f = caller()
-                from_ctrl, line = takes_frame(f) if attribute in frame_attrs else (is_direct_or_run(f), line_of(f))
+                from_ctrl, line = takes_frame(f, attribute) if attribute in frame_attrs else (is_direct_or_run(f), line_of(f))
                 if from_ctrl:
                     record("frame_introspection", line, f"runtime access to frame/code attribute {attribute!r}")
             return
@@ -550,7 +553,7 @@ def _install(proto_fd, controller_path, events_fd, key):
         elif event in introspect_events:
             # logging and the like look at frames for themselves: only a frame that controller code gets counts.
             f = caller()
-            from_ctrl, line = takes_frame(f) if event == "sys._getframe" else (True, caused(f))
+            from_ctrl, line = takes_frame(f, "_getframe") if event == "sys._getframe" else (True, caused(f))
             if from_ctrl:
                 record("frame_introspection", line, f"runtime introspection via {event}")
         elif event in ctypes_events:
