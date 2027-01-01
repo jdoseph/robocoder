@@ -447,3 +447,49 @@ def test_slow_loris_request_head_is_dropped(monkeypatch):
         s.close()
     finally:
         proxy.close()
+
+
+def test_pipe_survives_backpressure_longer_than_tick():
+    """Backpressure longer than pump's internal recv tick (but shorter than idle) must not kill or truncate the tunnel."""
+    import time
+
+    c_sock, p_a = socket.socketpair()
+    p_b, u_sock = socket.socketpair()
+    for s in (c_sock, p_a, p_b, u_sock):
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+
+    payload = b"x" * (512 * 1024)
+    received = bytearray()
+    err: list[BaseException] = []
+
+    def reader() -> None:
+        time.sleep(0.45)  # > tick (0.2 s for idle=0.8), well below idle (0.8 s)
+        try:
+            while chunk := u_sock.recv(65536):
+                received.extend(chunk)
+        except OSError as exc:
+            err.append(exc)
+        finally:
+            u_sock.close()
+
+    def writer() -> None:
+        try:
+            c_sock.sendall(payload)
+            c_sock.shutdown(socket.SHUT_WR)
+        except OSError as exc:
+            err.append(exc)
+        finally:
+            c_sock.close()
+
+    tp = threading.Thread(target=egress._pipe, args=(p_a, p_b), kwargs={"idle": 0.8}, daemon=True)
+    tr = threading.Thread(target=reader, daemon=True)
+    tw = threading.Thread(target=writer, daemon=True)
+    tp.start()
+    tr.start()
+    tw.start()
+    tw.join(5)
+    tr.join(5)
+    tp.join(5)
+    assert err == [], f"unexpected socket error: {err}"
+    assert len(received) == len(payload)

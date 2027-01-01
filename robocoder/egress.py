@@ -182,8 +182,20 @@ def _pipe(a: socket.socket, b: socket.socket, idle: float | None = None, max_byt
                         pass
                     return
                 state["last"] = time.monotonic()
-                dst.sendall(data)
-                state["moved"] += len(data)
+                view = memoryview(data)
+                while view and not state["stop"]:
+                    try:
+                        sent = dst.send(view)
+                    except socket.timeout:
+                        if idle is not None and time.monotonic() - state["last"] > idle:
+                            state["stop"] = True
+                        continue
+                    if sent == 0:
+                        state["stop"] = True
+                        return
+                    state["last"] = time.monotonic()
+                    state["moved"] += sent
+                    view = view[sent:]
                 if max_bytes is not None and state["moved"] >= max_bytes:
                     state["stop"] = True
         except OSError:
