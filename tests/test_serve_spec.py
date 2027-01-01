@@ -537,6 +537,22 @@ def test_spec_draft_never_returns_or_logs_the_key(srv, monkeypatch, capsys):
     assert "/api/spec/draft 500" in out and KEY not in out and "Traceback" not in out
 
 
+def test_spec_draft_openrouter_200_wrapped_error_never_leaks_escaped_key():
+    """OpenRouter returns errors as HTTP 200 with an 'error' JSON object; escaped keys must never leak."""
+    or_key = "sk-or-v1-canarysecret999000"
+    escaped = f"\\u{ord(or_key[0]):04x}{or_key[1:]}"
+    for pad in ("", "x" * 260):
+        body = ('{"error": {"code": 401, "message": "bad key: ' + pad + escaped + '"}}').encode("utf-8")
+        st, data = webapi_mod.spec_draft_response(
+            {"goal": "reach out", "drafter": "openrouter"},
+            [or_key],
+            transport=lambda *a: (200, body),
+        )
+        assert st == 502
+        assert "canarysecret" not in data["error"] and or_key not in data["error"]
+        assert "contained the api key" in data["error"]
+
+
 def test_spec_draft_does_not_block_spec_check_while_the_model_answers(srv):
     asked, answer = threading.Event(), threading.Event()
 

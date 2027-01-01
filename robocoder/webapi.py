@@ -829,11 +829,21 @@ def spec_draft_response(payload: dict[str, Any], keys: list[str], transport: Tra
             if keys[0] in re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), text):
                 raise RuntimeError(f"the {what} contained the api key")
 
+        def _is_wrapped_error(raw: bytes) -> bool:
+            if drafter != "openrouter":
+                return False
+            try:
+                doc = json.loads(raw)
+                return bool(isinstance(doc, dict) and (doc.get("error") or (doc.get("choices") or [{}])[0].get("error")))
+            except (ValueError, AttributeError, LookupError, TypeError, RecursionError):
+                return False
+
         def send(*request: Any) -> tuple[int, bytes]:
             status, raw = (transport or urllib_transport)(*request)
-            if status != 200:
-                refuse_key(redact_bytes(raw, keys).decode("utf-8", errors="replace"), "provider's error")
-            return status, redact_bytes(raw, keys)  # before HttpLlmAgent shortens an error, which could cut the key in two
+            redacted = redact_bytes(raw, keys)
+            if status != 200 or _is_wrapped_error(redacted):
+                refuse_key(redacted.decode("utf-8", errors="replace"), "provider's error")
+            return status, redacted  # before HttpLlmAgent shortens an error, which could cut the key in two
 
         try:
             agent = HttpLlmAgent(drafter, model or DEFAULT_MODELS[drafter], keys[0] if len(keys) == 1 else "",
