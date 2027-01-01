@@ -283,12 +283,14 @@ def evaluate(
         raise ValueError("seeds must not be empty")
     start = time.monotonic()
     results = []
+    aborted = False
     for seed in seeds:
         results.append(_run_seed(task, controller_path, seed, render, out_dir / f"seed_{seed}", estop=estop, rand_salt=rand_salt,
                                  recorded_stop=(recorded_stops or {}).get(seed)))
         if estop is not None and estop():
+            aborted = True
             break  # cancelled: do not start the remaining seeds (the caller discards this report)
-    passed = bool(results) and all(r.passed for r in results)
+    passed = not aborted and len(results) == len(seeds) and all(r.passed for r in results)
     report = EpisodeReport(
         task=task.name,
         controller_sha256=hashlib.sha256(controller_path.read_bytes()).hexdigest(),

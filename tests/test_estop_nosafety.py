@@ -96,3 +96,24 @@ def test_cancel_during_heldout_still_scrubs_secrets(tmp_path: Path, monkeypatch)
     assert res.stopped_reason == "cancelled"
     leaks = [p for p in (tmp_path / "hr").rglob("*") if p.is_file() and canary.encode() in p.read_bytes()]
     assert leaks == []
+
+
+def test_evaluate_cancel_after_passing_seed_does_not_mark_report_passed(tmp_path: Path, monkeypatch) -> None:
+    """Cancelling between seeds after seed 0 passes must not produce report.passed=True or score=1.0."""
+    import robocoder.episode as ep
+
+    task = TASKS["cartpole_balance"]
+    cancelled = False
+    orig = ep._run_seed
+
+    def flip_after_first(*a, **k):
+        nonlocal cancelled
+        res = orig(*a, **k)
+        cancelled = True
+        return res
+
+    monkeypatch.setattr(ep, "_run_seed", flip_after_first)
+    rep = evaluate(task, task.reference_path, [0, 1, 2], tmp_path / "eval", render=False, estop=lambda: cancelled)
+    assert len(rep.seeds) == 1 and rep.seeds[0].passed
+    assert rep.passed is False
+    assert rep.score != 1.0
