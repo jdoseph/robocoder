@@ -292,6 +292,22 @@ def test_list_shows_a_menagerie_task_whose_robot_is_not_downloaded(cwd, reg, cap
     assert (rc, err) == (0, "") and listed(out)[0][3] == "menagerie:unitree_go2"
 
 
+def test_rename_works_for_menagerie_task_whose_robot_is_not_downloaded(cwd, reg, capsys, monkeypatch):  # noqa: F811
+    from robocoder import menagerie, webapi
+
+    monkeypatch.setenv(menagerie.ROOT_ENV, str(cwd / "none"))
+    spec = {"rig": "menagerie:unitree_go2", "goal": "stand", "time_limit": 5.0}
+    tid = name_of(spec)
+    (reg / f"{tid}.json").write_text(json.dumps(spec))
+
+    rc, out, err = spec_cmd(capsys, "rename", tid, "Go2 Stand")
+    assert (rc, err) == (0, "") and "Go2 Stand" in out
+
+    status, body = webapi.task_rename_response(cwd, {"task_id": tid, "name": "My Go2"})
+    assert (status, body) == (200, {"task_id": tid, "name": "My Go2"})
+    assert (reg / f"{tid}.name").read_text(encoding="utf-8") == "My Go2"
+
+
 def test_list_on_a_terminal_that_cannot_show_the_name(reg, task, monkeypatch):
     (reg / f"{task}.name").write_text("\u5de6 go", encoding="utf-8")
     out = io.TextIOWrapper(io.BytesIO(), encoding="ascii")

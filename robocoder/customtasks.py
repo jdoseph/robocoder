@@ -307,10 +307,9 @@ def list_registered(registry_dir: Path | None = None, *, limit: int | None = Non
     return tasks, bad
 
 
-def load_registered(name: str, registry_dir: Path | None = None, *, gate: bool = True, dir_fd: int | None = None) -> TaskSpec:
-    """Compile the registered custom task `name`. Raises CustomTaskError on any problem (missing, tampered, mismatch,
-    or a spec the zero-action gate rejects: the registry is untrusted input, so entries are re-gated on every load).
-    `dir_fd`: as in register_spec()."""
+def read_registered_spec(name: str, registry_dir: Path | None = None, *, dir_fd: int | None = None) -> CustomTaskSpec:
+    """Validate and return the saved spec for custom task `name` without compiling it (works even when a Menagerie robot
+    is not downloaded). Raises CustomTaskError on missing, tampered, or invalid entries."""
     if not is_custom_name(name):
         raise CustomTaskError(f"{name!r} is not a custom task name (expected custom_ followed by 12 hex digits)")
     reg = Path(registry_dir) if registry_dir is not None else default_registry_dir()
@@ -325,6 +324,14 @@ def load_registered(name: str, registry_dir: Path | None = None, *, gate: bool =
         os.close(dir_fd)
     if spec is None:
         raise missing
+    return spec
+
+
+def load_registered(name: str, registry_dir: Path | None = None, *, gate: bool = True, dir_fd: int | None = None) -> TaskSpec:
+    """Compile the registered custom task `name`. Raises CustomTaskError on any problem (missing, tampered, mismatch,
+    or a spec the zero-action gate rejects: the registry is untrusted input, so entries are re-gated on every load).
+    `dir_fd`: as in register_spec()."""
+    spec = read_registered_spec(name, registry_dir, dir_fd=dir_fd)
     try:
         if gate:
             validate_gate(spec)

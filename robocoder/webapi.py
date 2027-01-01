@@ -42,6 +42,7 @@ from robocoder.customtasks import (
     is_custom_name,
     list_registered,
     load_registered,
+    read_registered_spec,
     register_spec,
     write_display_name,
 )
@@ -698,7 +699,7 @@ def task_rename_response(root: Path, payload: dict[str, Any]) -> tuple[int, dict
         with _SPEC_CHECK_LOCK:  # also held to save and to delete a task
             NATIVE_WORK.check()
             try:
-                load_registered(task_id, Path("results") / REGISTRY_SUBDIR, gate=False, dir_fd=dir_fd)
+                read_registered_spec(task_id, Path("results") / REGISTRY_SUBDIR, dir_fd=dir_fd)
             except CustomTaskError:
                 return _NO_SAVED_TASK
             write_display_name(dir_fd, task_id, display)
