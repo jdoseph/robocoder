@@ -13,6 +13,7 @@ from robocoder import __version__
 from robocoder.egress import policy_record
 from robocoder.sandbox import resolve_jail_mode
 from robocoder.types import Provenance
+from robocoder.webrules import policy_record as web_record
 
 VERSION_TIMEOUT_S = 10.0
 SCRIPTED_CLI_NAME = "robocoder-scripted"
@@ -88,5 +89,5 @@ def collect_provenance(
         max_attempts=max_attempts, token_budget=token_budget, cost_budget_usd=cost_budget_usd,
         harness_version=__version__, harness_git_sha=sha, harness_dirty=dirty, python_version=platform.python_version(),
         egress=policy_record(agent, resolve_jail_mode(str(getattr(agent, "jail", "auto") or "auto"))),
-        attempt_memory=attempt_memory,
+        attempt_memory=attempt_memory, timeout_s=getattr(agent, "timeout", None), web=web_record(agent),
     )

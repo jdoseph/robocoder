@@ -13,7 +13,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Protocol, Sequence
 
 from robocoder import egress, seatbelt
 from robocoder.sandbox import (
@@ -91,6 +91,7 @@ class AgentCallResult:
     reported_model: str | None = None  # model name the CLI itself reported, if any
     failure: AgentFailure | None = None
     progress: dict[str, Any] | None = None  # how far a call that timed out got (robocoder.agents.stream), if its CLI streams events
+    web: dict[str, Any] | None = None  # web tool calls of this call (robocoder.webrules.web_use); None when the no-web rule is off
     reply: ModelReply | None = None  # kept for people (robocoder/model_output.py), never graded
 
 
@@ -243,6 +244,7 @@ def _agent_bwrap_cmd(
     ro_binds: Sequence[Path] = (),
     rw_binds: Sequence[Path] = (),
     egress_sock_dir: str | None = None,
+    ro_sources: Mapping[Path, Path] = {},
 ) -> list[str]:
     workdir = Path(workdir).resolve()
     home = Path.home().resolve()
@@ -294,13 +296,14 @@ def _agent_bwrap_cmd(
     ro_binds, rw_binds = ([p for p in binds if not _is_within(p.resolve(), keys)] for binds in (ro_binds, rw_binds))
     seen_dests: set[str] = set()
     for p in ro_binds:
-        if p.exists():
+        src = ro_sources.get(p, p)
+        if src.exists():
             dest = str(p)
             if dest not in seen_dests:
                 seen_dests.add(dest)
-                args += ["--ro-bind", dest, dest]
-                if p.is_dir():
-                    args += _mask_pkg_under(p, p)
+                args += ["--ro-bind", str(src), dest]
+                if src.is_dir():
+                    args += _mask_pkg_under(src, p)
     for src, dest in extra_ro:
         if src.exists() and dest not in seen_dests and not any(_is_within(Path(dest), Path(d)) for d in seen_dests):
             seen_dests.add(dest)
@@ -425,10 +428,12 @@ def run_cli_ex(
     egress_hosts: Sequence[str] | None = None,
     mac_services: Sequence[str] = (),
     stream: StreamLog | None = None,
+    ro_sources: Mapping[Path, Path] = {},
 ) -> CliRun:
     """Like run_cli, but also returns the exit code. stdin_text, if given, is written to the agent's stdin. `mac_services` is what
     the CLI needs from macOS beyond files (seatbelt.SERVICES); it has no effect elsewhere. `stream` gets stdout while the CLI runs,
-    and its text() is then the stdout in the output."""
+    and its text() is then the stdout in the output. `ro_sources` gives, for an entry of ro_binds, another directory to mount there
+    (bwrap only)."""
     start = time.monotonic()
     workdir = Path(workdir).resolve()
     effective_jail = resolve_jail_mode(jail)
@@ -479,7 +484,7 @@ def run_cli_ex(
         try:
             spawn_cmd = cmd
             if effective_jail == "bwrap":
-                spawn_cmd = _agent_bwrap_cmd(cmd, workdir, ro_binds=ro_binds, rw_binds=rw_binds, egress_sock_dir=sock_dir)
+                spawn_cmd = _agent_bwrap_cmd(cmd, workdir, ro_binds=ro_binds, rw_binds=rw_binds, egress_sock_dir=sock_dir, ro_sources=ro_sources)
             elif effective_jail == "seatbelt":
                 jail_dir = tempfile.mkdtemp(prefix="robocoder-jail-", dir="/tmp")  # short: a unix socket path has at most 104 bytes
                 env["TMPDIR"] = env["CLAUDE_CODE_TMPDIR"] = os.path.realpath(os.path.join(jail_dir, "tmp"))

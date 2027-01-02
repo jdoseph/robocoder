@@ -13,9 +13,10 @@ from pathlib import Path
 
 from robocoder.customtasks import CustomTaskError, registry_for_results, resolve_task
 from robocoder.tasks import TASKS
+from robocoder.webrules import refusal
 
 ARM_OFF = "/nomem"
-DEFAULTS = {"max_attempts": 4, "timeout": None, "trials": 1, "model": "default", "jail": "auto", "heldout_round": None, "attempt_memory": None}
+DEFAULTS = {"max_attempts": 4, "timeout": None, "trials": 1, "model": "default", "jail": "auto", "heldout_round": None, "attempt_memory": None, "no_web": False}
 
 
 def job_key(agent: str, model: str, task: str, trial: int, max_attempts: int = DEFAULTS["max_attempts"], heldout_round: str | None = None, attempt_memory: bool = True) -> str:
@@ -85,6 +86,10 @@ def load_suite(path: Path, results_dir: Path = Path("results")) -> list[dict]:
         _int(where, "max_attempts", cfg["max_attempts"])
         if cfg["attempt_memory"] is not None and not isinstance(cfg["attempt_memory"], bool):
             raise ValueError(f"{where}: 'attempt_memory' must be true or false")
+        if not isinstance(cfg["no_web"], bool):
+            raise ValueError(f"{where}: 'no_web' must be true or false")
+        if cfg["no_web"] and (why := refusal(entry["agent"])):
+            raise ValueError(f"{where}: {why}")
         if cfg["heldout_round"] is not None and not isinstance(cfg["heldout_round"], str):
             raise ValueError(f"{where}: 'heldout_round' must be a string")
         tasks = entry["tasks"]
@@ -224,13 +229,14 @@ def _find(job: dict, results_dir: Path, commit, heldout_cfg, attempt_memory: boo
     from robocoder.agents import make_agent
     from robocoder.loop import find_completed_result
 
-    agent = make_agent(job["agent"], job["model"], job["timeout"], jail=job["jail"])
+    agent = make_agent(job["agent"], job["model"], job["timeout"], jail=job["jail"], no_web=job.get("no_web", False))
     attempt_memory = arm_of(job, attempt_memory)
     key = job_key(agent.name, agent.model, job["task"], job["trial"], job["max_attempts"], heldout_cfg.round_id, attempt_memory)
     existing = find_completed_result(
         results_dir, agent=agent.name, model=agent.model, task=job["task"], commit=commit,
         trial=job["trial"], max_attempts=job["max_attempts"], heldout=heldout_cfg,
         attempt_memory=attempt_memory,  # resume only reuses results from the same ablation arm
+        round_rules=(getattr(agent, "timeout", None),) if job.get("no_web") else None,
     )
     return key, existing
 

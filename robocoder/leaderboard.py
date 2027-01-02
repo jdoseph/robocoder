@@ -632,6 +632,8 @@ def excluded_note(
     legacy = sum(1 for r in runs if row_mode(r) == "legacy")
     leaked = sum(1 for r in runs if row_mode(r) == "leak-flagged")
     leak_part = f" {leaked} leak-flagged result(s) (the agent read or mentioned answer files) are excluded from the ranking too." if leaked else ""
+    web = sum(1 for r in runs if row_mode(r) == "web-flagged")
+    leak_part += f" {web} web-flagged result(s) (the agent used a web tool in a round without web) are excluded from the ranking too." if web else ""
     extra = f" {chain_failed} result(s) failed chain verification (tampered or missing replay files) and are excluded too." if chain_failed else ""
     sub_rej = f" {submissions_rejected} rejected outside submission(s) are excluded from the ranking." if submissions_rejected else ""
     sub_unv = f" {submissions_unverified} unverified or non-ranking-eligible outside submission(s) are excluded from the ranking." if submissions_unverified else ""
@@ -796,6 +798,9 @@ def known_issues_list(
     leaked = sum(1 for r in checked if row_mode(r) == "leak-flagged")
     if leaked:
         items.append(f"{leaked} run(s) triggered the leak audit and are excluded from ranking.")
+    web = sum(1 for r in checked if row_mode(r) == "web-flagged")
+    if web:
+        items.append(f"{web} run(s) used a web tool in a round without web and are excluded from ranking.")
     if chain_failed:
         items.append(f"{chain_failed} row(s) failed hash-chain verification and are excluded from ranking.")
     if eligible:

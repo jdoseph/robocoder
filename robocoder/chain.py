@@ -51,14 +51,13 @@ def attempt_hash(prev: str, attempt: int, controller_sha256: str, report_sha256:
 
 
 def provenance_payload(prov: Any) -> dict | None:
-    """Provenance as hashed. `egress` is left out when None so digests of results saved before it existed still verify."""
+    """Provenance as hashed. A field added later is left out when None so digests of results saved before it existed still verify."""
     if prov is None:
         return None
     d = json.loads(json.dumps(prov.__dict__, default=str))
-    if d.get("egress") is None:
-        d.pop("egress", None)
-    if d.get("attempt_memory") is None:
-        d.pop("attempt_memory", None)
+    for key in ("egress", "attempt_memory", "timeout_s", "web"):
+        if d.get(key) is None:
+            d.pop(key, None)
     return d
 
 
@@ -90,6 +89,7 @@ def result_digest(run: RunResult) -> str:
         "stopped_reason": run.stopped_reason, "jail": run.jail, "isolation": run.isolation, "leak_audit": run.leak_audit,
         "agent_errors": [agent_error_payload(e) for e in run.agent_errors],
         **({} if run.quota_waits is None else {"quota_waits": run.quota_waits}),
+        **({} if run.web_audit is None else {"web_audit": run.web_audit}),
     })))
 
 

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from robocoder.egress import hosts_for
+from robocoder.webrules import CLAUDE_WEB_TOOLS, web_use
 from robocoder.agents.base import (
     LIMIT_WINDOW_CHARS, NON_JSON_SCAN_CHARS, AgentCallResult, model_from_output, result_documents, run_cli_ex, split_agent_log,
 )
@@ -51,6 +52,27 @@ def claude_limit_text(log: str) -> str:
     return "\n".join(parts)[-LIMIT_WINDOW_CHARS:]
 
 
+def claude_web_use(log: str) -> dict:
+    """Web tool calls in the output of `claude -p --output-format json`. Searches are counted per model in modelUsage, because
+    a search runs in a request of its own; a refused call is in permission_denials. Without a result (a timeout) nothing is known."""
+    docs = [d for d in result_documents(split_agent_log(log)[0]) or [] if isinstance(d.get("usage"), dict)]
+    calls, refused = dict.fromkeys(CLAUDE_WEB_TOOLS, 0), dict.fromkeys(CLAUDE_WEB_TOOLS, 0)
+
+    def num(d: object, key: str) -> int:
+        v = d.get(key) if isinstance(d, dict) else None
+        return v if isinstance(v, int) else 0
+
+    for doc in docs:
+        server, models, denials = doc["usage"].get("server_tool_use"), doc.get("modelUsage"), doc.get("permission_denials")
+        searches = sum(num(m, "webSearchRequests") for m in models.values()) if isinstance(models, dict) else 0
+        calls["WebSearch"] += max(searches, num(server, "web_search_requests"))
+        calls["WebFetch"] += num(server, "web_fetch_requests")
+        for d in denials if isinstance(denials, list) else ():
+            if isinstance(d, dict) and d.get("tool_name") in CLAUDE_WEB_TOOLS:
+                refused[d["tool_name"]] += 1
+    return web_use(calls, refused, bool(docs))
+
+
 def claude_binds() -> tuple[tuple[Path, ...], tuple[Path, ...]]:
     home = Path.home()
     ro = (home / ".local" / "share" / "claude",)
@@ -78,6 +100,7 @@ class ClaudeAgent:
     name: str = "claude"
     jail: str = "auto"
     egress: str = "allowlist"  # or "off" (--egress off)
+    no_web: bool = False  # robocoder.webrules
     env_allow: ClassVar[tuple[str, ...]] = CLAUDE_ENV_ALLOW
 
     def limit_text(self, log: str) -> str:
@@ -91,6 +114,8 @@ class ClaudeAgent:
             "--max-turns", "30",
             "--output-format", "json",
         ]
+        if self.no_web:
+            cmd += ["--disallowedTools", ",".join(CLAUDE_WEB_TOOLS)]
         if self.model != "default":
             cmd += ["--model", self.model]
         ro_binds, rw_binds = claude_binds()
@@ -99,4 +124,4 @@ class ClaudeAgent:
         log_path = workdir / "agent.log"
         log_path.write_text(run.output)
         return AgentCallResult(run.ok, run.seconds, log_path, *parse_result(run.output), reported_model=model_from_output(run.output),
-                               failure=run.failure)
+                               failure=run.failure, web=claude_web_use(run.output) if self.no_web else None)

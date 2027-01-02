@@ -14,6 +14,7 @@ class ScriptedAgent:
     name: str = "scripted"
     jail: str = "auto"
     egress: str = "allowlist"
+    no_web: bool = False
 
     def write_controller(self, workdir: Path, prompt: str) -> AgentCallResult:
         log_path = workdir / "agent.log"

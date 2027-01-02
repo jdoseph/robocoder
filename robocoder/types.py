@@ -183,6 +183,8 @@ class Provenance:
     python_version: str
     egress: dict[str, Any] | None = None  # agent network policy (robocoder.egress.policy_record); None on older results
     attempt_memory: bool | None = None  # fork-from-best + LESSONS.md on (True) / off (False); None: result predates the flag
+    timeout_s: float | None = None  # time limit of one agent call; None on older results and for an agent without one
+    web: dict[str, Any] | None = None  # robocoder.webrules.policy_record(): how the web tools were turned off; None when they were not
 
 
 @dataclass(frozen=True)
@@ -218,6 +220,7 @@ class RunResult:
     provenance: Provenance | None = None  # omitted from JSON when None (results saved before provenance existed)
     chain: dict[str, Any] | None = None  # robocoder.chain hash chain over attempts; omitted from JSON when None
     quota_waits: list[dict[str, Any]] | None = None  # robocoder.quota: waits for a limit to reset, not in total_wall_seconds; omitted when None
+    web_audit: dict[str, Any] | None = None  # robocoder.webrules.summarize(): web tool calls under the no-web rule; omitted when None
 
     def to_json(self) -> str:
         d = asdict(self)
@@ -229,7 +232,7 @@ class RunResult:
             for key in ("cause", "progress"):
                 if e.get(key) is None:
                     e.pop(key, None)
-        for key in ("provenance", "chain", "quota_waits"):
+        for key in ("provenance", "chain", "quota_waits", "web_audit"):
             if d.get(key) is None:
                 d.pop(key, None)
         return to_strict_json(d)
@@ -269,6 +272,8 @@ class RunResult:
         )
         if run.quota_waits is not None and (not isinstance(run.quota_waits, list) or any(not isinstance(w, dict) for w in run.quota_waits)):
             raise ValueError("RunResult quota_waits must be a list of JSON objects or None")
+        if run.web_audit is not None and not isinstance(run.web_audit, dict):
+            raise ValueError("RunResult web_audit must be a JSON object or None")
         audits = [("RunResult", run.leak_audit), *[("AttemptRecord", a.leak_audit) for a in run.attempts],
                   *[("AgentErrorRecord", e.leak_audit) for e in run.agent_errors]]
         for label, audit in audits:

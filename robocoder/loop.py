@@ -41,6 +41,7 @@ from robocoder.model_output import build_model_output
 from robocoder.redact import redact, redact_obj, scrub_oversized_log, scrub_tree
 from robocoder.chain import build_chain, result_digest, write_bundle
 from robocoder.provenance import collect_provenance
+from robocoder.webrules import summarize as summarize_web
 from robocoder.quota import QuotaGuard
 from robocoder.memory import LESSONS_FILE, AttemptMemo, attempt_notes, best_memo, build_lessons, fork_note, rank_value
 from robocoder.leakaudit import audit_workdir, summarize_attempts
@@ -341,6 +342,7 @@ def solve(
     prev_explanation, prev_summary = "", None
     attempts: list[AttemptRecord] = []
     agent_errors: list[AgentErrorRecord] = []
+    web_uses: list[dict[str, Any] | None] = []
     stopped_reason: str | None = None
     consecutive_errors = 0
     call_index = 0
@@ -407,6 +409,7 @@ def solve(
             emit("attempt_started", attempt=n, call=call_index)
             with hide_salt_env():
                 call = agent.write_controller(workdir, PROMPT)
+            web_uses.append(redact_obj(call.web, log_secrets))
             sent_drop, drop_next = drop_next, ""  # the note was written into this workdir's FEEDBACK.md; the next one only reports this attempt's drops
             oversized_log = scrub_oversized_log(call.log_path, log_secrets) if call.log_path is not None and _safe_file(call.log_path, workdir) else None
             dropped: list[Path] = []
@@ -667,6 +670,7 @@ def solve(
         provenance=collect_provenance(agent, max_attempts, reported_model, attempt_memory=attempt_memory),
         chain=None,
         quota_waits=quota_waits or None,
+        web_audit=summarize_web(web_uses) if getattr(agent, "no_web", False) and agent.name != "scripted" and web_uses else None,
         task_version=task.version,
         task_hash=task_hash(task),
         score=attempts[-1].score if attempts else None,
@@ -741,13 +745,15 @@ def find_completed_result(
     max_attempts: int | None = None,
     heldout: HeldoutConfig | None = None,
     attempt_memory: bool | None = None,
+    round_rules: tuple[float | None] | None = None,
 ) -> RunResult | None:
     """Return the latest complete RunResult in results_dir matching (agent, model, task, commit, trial).
 
     With max_attempts, the result must also have been run with that attempt budget (results that
     did not record a budget never match). With heldout, its held-out mode, round and salt
     fingerprint must match the given configuration (legacy results without a mode count as
-    public-dev, which used the same public seeds). Issues #4 and #5.
+    public-dev, which used the same public seeds). Issues #4 and #5. With round_rules, (time limit,), it must
+    have been run without web and with that limit.
     """
     if not results_dir.exists():
         return None
@@ -771,6 +777,7 @@ def find_completed_result(
             and (max_attempts is None or run.max_attempts == max_attempts)
             and (heldout is None or _same_heldout(run, heldout))
             and (attempt_memory is None or bool(run.provenance and run.provenance.attempt_memory) == attempt_memory)  # older results ran without memory
+            and (round_rules is None or bool(run.provenance and run.provenance.web and run.provenance.timeout_s == round_rules[0]))
         ):
             matches.append(run)
     if not matches:

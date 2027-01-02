@@ -274,3 +274,22 @@ def test_dry_run_error_printed_and_exit_64_without_leftovers(tmp_path, monkeypat
     assert "bad task: nope" in out and "invalid suite" in out
     assert not list((tmp_path / "results").glob(".round-dryrun*"))
     assert list(td.iterdir()) == []
+
+
+# ---- round rules: 1200 s per call, no web
+
+def test_round_rules_are_in_the_suite_file_and_the_log(tmp_path, monkeypatch):
+    import tomllib
+    _run_env(monkeypatch, FAKE_SUITE_OUT="Summary: 1 solved, 0 unsolved, 0 incomplete\\n")
+    p = _fake_run(tmp_path)
+    assert p.returncode == 0, p.stdout + p.stderr
+    suite = tomllib.loads((tmp_path / "results" / "round-t1.suite.toml").read_text())
+    assert suite["timeout"] == 1200 and suite["no_web"] is True
+    assert "timeout=1200 s" in p.stdout and "web=off" in p.stdout
+    _fake_run(tmp_path, ROUND_TIMEOUT="900")
+    assert tomllib.loads((tmp_path / "results" / "round-t1.suite.toml").read_text())["timeout"] == 900
+
+
+def test_round_refuses_an_agent_whose_web_tools_stay_on(tmp_path):
+    p = _run(tmp_path, ROUND_AGENT="codex")
+    assert p.returncode == 64 and "web" in p.stdout + p.stderr

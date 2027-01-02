@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from robocoder.episode import evaluate, report_markdown
 from robocoder.tasks import TASKS, get_task
+from robocoder.webrules import calls_text, is_web_flagged
 
 if TYPE_CHECKING:
     from robocoder.types import RunResult
@@ -383,7 +384,8 @@ def _run_trial_job(job: dict) -> tuple[dict, "RunResult"]:
     from robocoder.loop import solve
     from robocoder.quota import QuotaGuard
 
-    agent = make_agent(job["agent"], job["model"], job["timeout"], jail=job["jail"], egress=job.get("egress", "allowlist"))
+    agent = make_agent(job["agent"], job["model"], job["timeout"], jail=job["jail"], egress=job.get("egress", "allowlist"),
+                       **({"no_web": True} if job.get("no_web") else {}))
     result = solve(
         resolve_task(job["task"], Path(job["registry"]) if job.get("registry") else None),
         agent,
@@ -413,6 +415,8 @@ def _print_result(job: dict, result: "RunResult", trials: int) -> None:
     leak = result.leak_audit or {}
     if leak.get("status") == "flagged":
         extra += f" LEAK-FLAGGED({','.join(leak.get('categories', []))})"
+    if is_web_flagged(result):
+        extra += f" WEB-FLAGGED({calls_text(result.web_audit)})"
     print(
         f"{_task_label(job['task'], Path(job['registry']) if job.get('registry') else None):<18} {status:<10} attempts={result.attempts_used} "
         f"heldout={result.heldout_pass_rate} mode={result.heldout_mode} wall={result.total_wall_seconds:.0f}s{extra}{where}",
@@ -429,6 +433,8 @@ def _summary_line(results: list) -> str:
     errors = sum(len(r.agent_errors) for r in results)
     leaks = sum(1 for r in results if (r.leak_audit or {}).get("status") == "flagged")
     leak_part = f", {leaks} leak-flagged" if leaks else ""
+    web = sum(map(is_web_flagged, results))
+    leak_part += f", {web} web-flagged" if web else ""
     return f"Summary: {solved} solved, {len(results) - solved - incomplete} unsolved, {incomplete} incomplete ({errors} agent errors){leak_part}"
 
 

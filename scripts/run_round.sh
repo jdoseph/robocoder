@@ -6,7 +6,7 @@
 #
 # Env (all optional):
 #   ROUND_AGENT=claude  ROUND_MODEL=default  ROUND_TASKS=all (or "a,b,c")
-#   ROUND_TRIALS=5 (>=5 for a non-preview ranking)  ROUND_ATTEMPTS=4  ROUND_TIMEOUT=  (sec per agent call)
+#   ROUND_TRIALS=5 (>=5 for a non-preview ranking)  ROUND_ATTEMPTS=4  ROUND_TIMEOUT=1200  (sec per agent call)
 #   ROUND_ID=<YYYY-MM-DD>  (held-out round id + log name; pass the same value to resume on a later day)
 #   ROUND_DIR=<repo root>  (working dir holding results/, .robocoder/, LEADERBOARD.md; tests use a temp dir)
 #   ROUND_PYTHON=python    (interpreter that can import robocoder)
@@ -20,6 +20,7 @@ MODEL="${ROUND_MODEL:-default}"
 TASKS="${ROUND_TASKS:-all}"
 TRIALS="${ROUND_TRIALS:-5}"
 ATTEMPTS="${ROUND_ATTEMPTS:-4}"
+TIMEOUT="${ROUND_TIMEOUT:-1200}"  # round rule since 2027-01-02, for every agent
 ROUND_ID="${ROUND_ID:-$(date +%F)}"
 PY="${ROUND_PYTHON:-python}"
 
@@ -30,7 +31,7 @@ die() { echo "run_round: $*" >&2; exit 64; }
 [[ "$AGENT" =~ ^[A-Za-z0-9._-]+$ ]] || die "ROUND_AGENT may only contain letters, digits, . _ -"
 [[ "$MODEL" =~ ^[A-Za-z0-9._:/-]+$ ]] || die "ROUND_MODEL has unsupported characters"
 [[ "$TASKS" =~ ^[A-Za-z0-9_]+(,[A-Za-z0-9_]+)*$ ]] || die "ROUND_TASKS must be 'all' or comma-separated task names"
-[[ -z "${ROUND_TIMEOUT:-}" || "$ROUND_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || die "ROUND_TIMEOUT must be integer seconds"
+[[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || die "ROUND_TIMEOUT must be integer seconds"
 [[ "$TRIALS" -ge 5 || "${ROUND_ALLOW_PREVIEW:-}" == 1 ]] || die "ROUND_TRIALS=$TRIALS < 5: a leaderboard round needs k>=5 (set ROUND_ALLOW_PREVIEW=1 for a preview run)"
 
 mkdir -p "$ROUND_DIR/results" "$ROUND_DIR/.robocoder" || die "cannot create $ROUND_DIR"
@@ -53,7 +54,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 echo "=== round $ROUND_ID start $(date -Is) ==="
-echo "agent=$AGENT model=$MODEL tasks=$TASKS trials=$TRIALS max_attempts=$ATTEMPTS timeout=${ROUND_TIMEOUT:-default}"
+echo "agent=$AGENT model=$MODEL tasks=$TASKS trials=$TRIALS max_attempts=$ATTEMPTS timeout=$TIMEOUT s web=off"
 echo "harness git: $(git -C "$REPO" rev-parse HEAD 2>/dev/null 9>&- || echo unknown)$(git -C "$REPO" status --porcelain -- robocoder pyproject.toml 2>/dev/null 9>&- | grep -q . && echo ' (dirty)')"
 echo "python: $($PY --version 2>&1 9>&-)"
 if [[ "$AGENT" == "claude" || "$AGENT" == "agy" ]]; then
@@ -80,7 +81,8 @@ if [[ "$TASKS" == "all" ]]; then TASKLIST='"all"'; else
   echo "trials = $TRIALS"
   echo "model = \"$MODEL\""
   echo "heldout_round = \"$ROUND_ID\""
-  [[ -n "${ROUND_TIMEOUT:-}" ]] && echo "timeout = $ROUND_TIMEOUT"
+  echo "timeout = $TIMEOUT"
+  echo "no_web = true"  # the other round rule: no web search, no web pages
   echo
   echo "[[job]]"
   echo "agent = \"$AGENT\""

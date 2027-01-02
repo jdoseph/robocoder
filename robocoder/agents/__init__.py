@@ -3,6 +3,7 @@ from robocoder.agents.base import BUILTIN_AGENT_NAMES, Agent, AgentCallResult
 from robocoder.agents.claude import ClaudeAgent
 from robocoder.agents.generic import AgentConfig, AgentConfigError, GenericAgent, load_all
 from robocoder.agents.scripted import ScriptedAgent
+from robocoder.webrules import refusal
 
 
 def available_agent_names() -> tuple[str, ...]:
@@ -17,14 +18,16 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def make_agent(name: str, model: str, timeout: float | None = None, jail: str = "auto", egress: str = "allowlist") -> Agent:
+def make_agent(name: str, model: str, timeout: float | None = None, jail: str = "auto", egress: str = "allowlist", no_web: bool = False) -> Agent:
+    if no_web and (why := refusal(name)):
+        raise ValueError(why)
     builtin_timeout = 600.0 if timeout is None else timeout
     if name == "claude":
-        return ClaudeAgent(model, builtin_timeout, jail=jail, egress=egress)
+        return ClaudeAgent(model, builtin_timeout, jail=jail, egress=egress, no_web=no_web)
     if name == "agy":
-        return AgyAgent(model, builtin_timeout, jail=jail, egress=egress)
+        return AgyAgent(model, builtin_timeout, jail=jail, egress=egress, no_web=no_web)
     if name == "scripted":
-        return ScriptedAgent(model=model, jail=jail, egress=egress)
+        return ScriptedAgent(model=model, jail=jail, egress=egress, no_web=no_web)
     configs, problems = load_all()
     if name in configs:
         return GenericAgent(configs[name], model, timeout, jail=jail, egress=egress)

@@ -14,8 +14,10 @@ from typing import Any, Sequence
 
 from robocoder.agents.base import is_stream_event, split_agent_log
 from robocoder.redact import redact, redact_obj
+from robocoder.webrules import AGY_WEB_TOOLS, web_use
 
 _LABEL_CHARS = 80
+_SKIPPED = re.compile(r"^\[robocoder: \d+ bytes of output skipped\]$", re.MULTILINE)
 
 
 def write_log(path: Path, text: str) -> None:
@@ -148,6 +150,39 @@ def stream_progress(log: str) -> dict[str, Any]:
             "last_event_at": last.get("received_at"), "last_event_s": last.get("elapsed_s"),
             "turns": count("agent_response"), "tool_calls": count("tool"),
             **{k: tokens(k) for k in ("input_tokens", "output_tokens", "thinking_tokens")}}
+
+
+def agy_web_use(log: str) -> dict[str, Any]:
+    """Web tool calls in the events of a call. Only a step that ended in an error counts as refused: it gave the agent nothing.
+    The steps of a subagent are not in the stream, so a call that started one is not checked, nor is one with output left out."""
+    stdout = split_agent_log(log)[0]
+    names: dict[tuple[str, str], str] = {}
+    failed: dict[tuple[str, str], bool] = {}
+    events, subagents = 0, False
+    for line in stdout.splitlines():
+        try:
+            doc = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not is_stream_event(doc):
+            continue
+        events += 1
+        step = doc.get("step_update")
+        if not isinstance(step, dict):
+            continue
+        subagents = subagents or bool(step.get("subagent_info")) or step.get("tool_name") == "invoke_subagent"
+        info = step.get("tool_info") if isinstance(step.get("tool_info"), dict) else {}
+        name = step.get("tool_name") or info.get("name")
+        if isinstance(name, str) and re.fullmatch(AGY_WEB_TOOLS, name):
+            key = (str(step.get("conversation_id")), str(step.get("step_index")))
+            names[key] = name[:_LABEL_CHARS]
+            failed[key] = bool(info.get("error"))
+    calls: dict[str, int] = {}
+    refused: dict[str, int] = {}
+    for key, name in names.items():
+        into = refused if failed[key] else calls
+        into[name] = into.get(name, 0) + 1
+    return web_use(calls, refused, events > 0 and not subagents and not _SKIPPED.search(stdout))
 
 
 def progress_text(p: dict[str, Any]) -> str:

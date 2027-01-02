@@ -2,16 +2,18 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
+from robocoder import webrules
 from robocoder.egress import hosts_for
 from robocoder.sandbox import resolve_jail_mode
 from robocoder.agents.base import (
     LIMIT_WINDOW_CHARS, NON_JSON_SCAN_CHARS, AgentCallResult, credential_values, model_from_output, result_documents, run_cli_ex, split_agent_log,
 )
-from robocoder.agents.stream import StreamLog, stream_progress, write_log
+from robocoder.agents.stream import StreamLog, agy_web_use, stream_progress, write_log
 
 
 def parse_agy_result(log: str) -> tuple[int | None, int | None, float | None]:
@@ -83,6 +85,7 @@ class AgyAgent:
     name: str = "agy"
     jail: str = "auto"
     egress: str = "allowlist"  # or "off" (--egress off)
+    no_web: bool = False  # robocoder.webrules
     env_allow: ClassVar[tuple[str, ...]] = AGY_ENV_ALLOW
     usage_command: ClassVar[tuple[str, ...]] = ("agy", "usage")  # robocoder.quota
 
@@ -93,21 +96,35 @@ class AgyAgent:
     # --sandbox restricts its terminal so auto-approval stays inside the attempt workdir.
     def write_controller(self, workdir: Path, prompt: str) -> AgentCallResult:
         # On macOS that would be a second sandbox-exec, which cannot start inside our jail; there the jail is what contains the terminal.
-        own = [] if resolve_jail_mode(self.jail) == "seatbelt" else ["--sandbox"]
+        jail = resolve_jail_mode(self.jail)
+        own = [] if jail == "seatbelt" else ["--sandbox"]
         cmd = ["agy", "-p", prompt, "--mode", "accept-edits", "--add-dir", str(workdir), *own, "--dangerously-skip-permissions",
                "--output-format", "stream-json"]
         if self.model != "default":
             cmd += ["--model", self.model]
         ro_binds, rw_binds = agy_binds()
+        config: tempfile.TemporaryDirectory | None = None
+        if self.no_web:
+            cmd += ["--settings", webrules.agy_settings(workdir)]
+            if jail == "bwrap":  # user-wide and read-only, so the agent cannot change it
+                config = tempfile.TemporaryDirectory(prefix="robocoder-agy-config-")
+                webrules.agy_config_copy(ro_binds[0], Path(config.name))
+            else:
+                (workdir / ".agents").mkdir(exist_ok=True)
+                (workdir / ".agents" / "hooks.json").write_text(webrules.agy_hooks(), encoding="utf-8")
         log_path = workdir / "agent.log"
         log_path.unlink(missing_ok=True)
         stream = StreamLog(log_path, credential_values(self))
         try:
             run = run_cli_ex(cmd, workdir, self.timeout, jail=self.jail, ro_binds=ro_binds, rw_binds=rw_binds,
-                             egress_hosts=hosts_for(self), env_allow=AGY_ENV_ALLOW, mac_services=AGY_MAC_SERVICES, stream=stream)
+                             egress_hosts=hosts_for(self), env_allow=AGY_ENV_ALLOW, mac_services=AGY_MAC_SERVICES, stream=stream,
+                             ro_sources={ro_binds[0]: Path(config.name)} if config else {})
         finally:
             stream.close()
+            if config is not None:
+                config.cleanup()
         write_log(log_path, run.output)
         late = run.failure is not None and run.failure.problem == "timeout"
         return AgentCallResult(run.ok, run.seconds, log_path, *parse_agy_result(run.output), reported_model=model_from_output(run.output),
-                               failure=run.failure, progress=stream_progress(run.output) if late else None)
+                               failure=run.failure, progress=stream_progress(run.output) if late else None,
+                               web=agy_web_use(run.output) if self.no_web else None)
