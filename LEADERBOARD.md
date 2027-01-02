@@ -13,6 +13,8 @@
 
 _No ranking-eligible results yet (needs salted held-out seeds, provenance and a hash chain)._
 
+_Rank order: solved / jobs. Every agent has at least 5 jobs on each task that one of our agents has an eligible trial on; trials that are missing (not run, incomplete or excluded) count as not solved._
+
 _0 public-dev and 0 legacy (salted, no provenance or chain) results are listed in the tables below but excluded from the ranking. Pass rate: pooled solved / complete trials with the Wilson 95% interval; mean score: normal-approximation 95% interval._
 
 Per-trial ledger: [runs.csv](runs.csv).
@@ -22,7 +24,7 @@ Per-trial ledger: [runs.csv](runs.csv).
 | agent | trials solved / complete | incomplete | agent errors | pass rate | mean attempts to solve | median wall time | tokens | cost | cost / solve | tokens / solve | held-out pass rate | partial credit | leak flags |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 
-_Incomplete runs (agent crash or usage limit) are excluded from pass rate; they are not controller failures. Tokens and cost include them._
+_Incomplete runs (agent crash or usage limit) are excluded from pass rate; they are not controller failures. Tokens and cost include them. Agents are ordered by pass rate with at least 5 trials expected on every task: trials that are missing (incomplete or never run) count as not solved in the order, not in the pass rate shown._
 
 ## Per task
 

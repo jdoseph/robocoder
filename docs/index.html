@@ -9,11 +9,12 @@
 </header>
 <h2>Ranking (eligible results only)</h2>
 <p><em>No ranking-eligible results yet (needs salted held-out seeds, provenance and a hash chain).</em></p>
+<p>Rank order: solved / jobs. Every agent has at least 5 jobs on each task that one of our agents has an eligible trial on; trials that are missing (not run, incomplete or excluded) count as not solved.</p>
 <p>0 public-dev and 0 legacy (salted, no provenance or chain) results are listed in the tables below but excluded from the ranking.</p>
 <p>Per-trial ledger: <a href="../runs.csv">runs.csv</a></p>
 <h2>Overall</h2>
 <div class="scroll" role="region" aria-label="Overall table" tabindex="0"><table><thead><tr><th>agent</th><th>trials solved / complete</th><th>incomplete</th><th>agent errors</th><th>pass rate</th><th>mean attempts to solve</th><th>median wall time</th><th>tokens</th><th>cost</th><th>cost / solve</th><th>tokens / solve</th><th>held-out pass rate</th><th>partial credit</th><th>leak flags</th></tr></thead><tbody></tbody></table></div>
-<p>Incomplete runs (agent crash or usage limit) are excluded from pass rate; they are not controller failures. Tokens and cost include them.</p>
+<p>Incomplete runs (agent crash or usage limit) are excluded from pass rate; they are not controller failures. Tokens and cost include them. Agents are ordered by pass rate with at least 5 trials expected on every task: trials that are missing (incomplete or never run) count as not solved in the order, not in the pass rate shown.</p>
 <h2>Per task</h2>
 <div class="scroll" role="region" aria-label="Per task table" tabindex="0"><table><thead><tr><th>agent</th></tr></thead><tbody></tbody></table></div>
 <h2>Known issues</h2>
