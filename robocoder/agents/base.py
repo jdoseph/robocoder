@@ -48,13 +48,13 @@ TIMEOUT_MARK = "\n--- timed out"
 # Stop reasons of the providers, in lower case: a reply cut at its token limit, and a refusal.
 LIMIT_STOPS = ("max_tokens", "length", "model_length", "model_context_window_exceeded")
 REFUSED_STOPS = ("refusal", "content_filter", "safety", "prohibited_content", "blocklist", "recitation", "spii")
-BUILTIN_AGENT_NAMES = ("claude", "agy", "scripted")
+BUILTIN_AGENT_NAMES = ("claude", "agy", "grok", "scripted")
 
 
 @dataclass(frozen=True)
 class AgentFailure:
     """Facts about a failed agent call that its log text alone does not say for sure; robocoder.explain words them."""
-    problem: str | None = None  # timeout | not_found | no_jail | whole_key | proxy_set | network | bad_reply | token_limit; None: see the codes and the log
+    problem: str | None = None  # timeout | not_found | no_jail | whole_key | proxy_set | signed_out | network | bad_reply | token_limit; None: see the codes and the log
     exit_code: int | None = None
     http_status: int | None = None
     limit_s: float | None = None  # the time limit of the call
@@ -174,6 +174,8 @@ def _install_root(path: Path, home: Path) -> Path | None:
         return home / ".local" / "share" / rel[2]
     if len(rel) >= 5 and rel[0] == ".nvm" and rel[1] == "versions":
         return home.joinpath(*rel[:4])
+    if rel[0] == ".grok":
+        return path.parent  # only the program: the login and past sessions are beside it
     if len(rel) >= 3 and rel[0].startswith("."):
         return home / rel[0]
     return path.parent if path.parent != home else None
@@ -429,11 +431,12 @@ def run_cli_ex(
     mac_services: Sequence[str] = (),
     stream: StreamLog | None = None,
     ro_sources: Mapping[Path, Path] = {},
+    env_set: Mapping[str, str] = {},
 ) -> CliRun:
     """Like run_cli, but also returns the exit code. stdin_text, if given, is written to the agent's stdin. `mac_services` is what
     the CLI needs from macOS beyond files (seatbelt.SERVICES); it has no effect elsewhere. `stream` gets stdout while the CLI runs,
     and its text() is then the stdout in the output. `ro_sources` gives, for an entry of ro_binds, another directory to mount there
-    (bwrap only)."""
+    (bwrap only). `env_set` are variables for the CLI, over those it inherits."""
     start = time.monotonic()
     workdir = Path(workdir).resolve()
     effective_jail = resolve_jail_mode(jail)
@@ -453,7 +456,7 @@ def run_cli_ex(
                           "agent could read it, and it could not be moved. Unlock the keychain and try again, or press Disconnect on the New run page. With "
                           "ROBOCODER_KEYCHAIN=off, delete the item robocoder/openrouter in the keychain yourself.",
                           failure=AgentFailure("whole_key"))
-    env = filtered_env(env_allow, workdir)
+    env = {**filtered_env(env_allow, workdir), **env_set}
     proxy: egress.EgressProxy | None = None
     sock_dir: str | None = None
     jail_dir: str | None = None
@@ -637,8 +640,13 @@ def is_stream_event(doc: Any) -> bool:
     return isinstance(doc, dict) and doc.get("event") in ("init", "step_update", "result")
 
 
+def is_message_event(doc: Any) -> bool:
+    """An event of `grok --output-format streaming-messages-json`, which has the format of Claude Code's stream-json."""
+    return isinstance(doc, dict) and doc.get("type") in ("system", "assistant", "user", "result") and isinstance(doc.get("session_id"), str)
+
+
 def _stream_documents(stdout: str) -> list[dict] | None:
-    """The events of an agy stream, each `result` event as its payload (the document of --output-format json); None for any
+    """The events of an agy or grok stream, each agy `result` event as its payload (the document of --output-format json); None for any
     other text. A line that is not JSON is skipped: the last one is cut when the call is killed."""
     found = False
     docs: list[dict] = []
@@ -648,14 +656,14 @@ def _stream_documents(stdout: str) -> list[dict] | None:
         except (ValueError, RecursionError):
             continue
         if isinstance(doc, dict):
-            found = found or is_stream_event(doc)
+            found = found or is_stream_event(doc) or is_message_event(doc) and doc["type"] != "result"  # alone, that is the document of claude
             docs.append(doc["result"] if doc.get("event") == "result" and isinstance(doc.get("result"), dict) else doc)
     return docs if found else None
 
 
 def result_documents(stdout: str) -> list[dict] | None:
     """JSON object(s) in stdout (one document, or concatenated/line-delimited ones); None when stdout is not JSON.
-    For an agy event stream see _stream_documents."""
+    For an event stream see _stream_documents."""
     if stream := _stream_documents(stdout):
         return stream
     decoder = json.JSONDecoder()
@@ -704,6 +712,8 @@ def _document_error(doc: dict) -> str:
     """The error text of one JSON document of a CLI (claude is_error, codex error events, agy status), "" when it is not an error."""
     status = "SUCCESS" if "type" in doc else str(doc.get("status") or "SUCCESS")  # agy; events of other CLIs have a type
     failed = doc.get("is_error") or doc.get("error") or doc.get("type") == "error" or status.upper() != "SUCCESS"
+    if failed and isinstance(errors := doc.get("errors"), list) and errors:  # grok, and newer claude versions
+        return "; ".join(map(str, errors)).strip()
     value = next((doc[k] for k in ("result", "error", "message", "response") if doc.get(k)), "") if failed else ""
     if isinstance(value, dict) and isinstance(value.get("message"), str):
         value = value["message"]

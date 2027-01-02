@@ -57,7 +57,7 @@ echo "=== round $ROUND_ID start $(date -Is) ==="
 echo "agent=$AGENT model=$MODEL tasks=$TASKS trials=$TRIALS max_attempts=$ATTEMPTS timeout=$TIMEOUT s web=off"
 echo "harness git: $(git -C "$REPO" rev-parse HEAD 2>/dev/null 9>&- || echo unknown)$(git -C "$REPO" status --porcelain -- robocoder pyproject.toml 2>/dev/null 9>&- | grep -q . && echo ' (dirty)')"
 echo "python: $($PY --version 2>&1 9>&-)"
-if [[ "$AGENT" == "claude" || "$AGENT" == "agy" ]]; then
+if [[ "$AGENT" == "claude" || "$AGENT" == "agy" || "$AGENT" == "grok" ]]; then
   echo "cli version: $($AGENT --version 2>&1 9>&- | head -1)"
 else
   echo "cli version: n/a ($AGENT)"

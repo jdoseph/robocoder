@@ -15,7 +15,7 @@ FORBIDDEN = (403, {"error": "forbidden"})
 
 @pytest.fixture(params=["127.0.0.1", "0.0.0.0"])
 def srv(request, tmp_path, monkeypatch):
-    for name in ("claude", "agy"):  # if the gate breaks, a test must not start the real CLI with the host's login
+    for name in ("claude", "agy", "grok"):  # if the gate breaks, a test must not start the real CLI with the host's login
         monkeypatch.setattr(f"robocoder.agents.{name}.run_cli_ex", lambda *a, **k: CliRun(False, 0.0, "stub"))
     (tmp_path / "web").mkdir()
     s = make_server(root=tmp_path, host=request.param, port=0, allow_non_loopback=True, transport=FakeTransport())
@@ -26,7 +26,7 @@ def srv(request, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("body", [
-    {"agent": "claude", "task_id": "cartpole_balance"}, {"agent": "agy", "task_id": "cartpole_balance"}, DEMO,
+    {"agent": "claude", "task_id": "cartpole_balance"}, {"agent": "agy", "task_id": "cartpole_balance"}, {"agent": "grok", "task_id": "cartpole_balance"}, DEMO,
     {**BODY, "agent": "claude"}, {**BODY, "agent": None},
     *({**BODY, "kind": k} for k in ("eval", "suite", "verify", "replay", "audit", "leak_audit", "regrade", "env_check", None, ["run"])),
     {**BODY, "tasks": ["cartpole_balance"]}, {**BODY, "trials": 2}, {**BODY, "official": True}, {**BODY, "results_dir": "results"},

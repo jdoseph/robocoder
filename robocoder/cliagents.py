@@ -26,6 +26,7 @@ from typing import Any
 from robocoder.agents.agy import AGY_ENV_ALLOW
 from robocoder.agents.base import filtered_env
 from robocoder.agents.claude import CLAUDE_ENV_ALLOW
+from robocoder.agents.grok import GROK_ENV_ALLOW, login_file
 from robocoder.agents.generic import load_all
 
 TTL_S = 30.0
@@ -61,6 +62,8 @@ CLIS = (
         env_keys=("CODEX_API_KEY",)),
     Cli("agy", "Antigravity CLI", "agy", "curl -fsSL https://antigravity.google/cli/install.sh | bash", status=("login", "--status"),
         status_since=(1, 5, 28), login=("login",), login_command="agy login", env_allow=AGY_ENV_ALLOW),
+    Cli("grok", "Grok Build", "grok", "curl -fsSL https://x.ai/cli/install.sh | bash", login=("login",), login_command="grok login",
+        credentials=".grok/auth.json", env_allow=GROK_ENV_ALLOW),
     Cli("gemini", "Gemini CLI", "gemini", "npm install -g @google/gemini-cli", login_command="gemini",
         login_hint="Then choose Sign in with Google. A free or personal Google account needs Antigravity CLI instead.",
         credentials=".gemini/oauth_creds.json", env_keys=("GEMINI_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI")),
@@ -127,7 +130,7 @@ def _signed_in(cli: Cli, path: str, version: str | None, env: dict[str, str]) ->
     if cli.status and known >= cli.status_since:
         return {0: True, 1: False}.get(_run([path, *cli.status], env)[0])
     if cli.credentials:
-        if (Path.home() / cli.credentials).is_file():
+        if (login_file() if cli.id == "grok" else Path.home() / cli.credentials).is_file():
             return True
         return None if cli.status and sys.platform == "darwin" else False  # Claude Code uses the macOS Keychain
     if cli.login_command or (Path.home() / ".aider.conf.yml").is_file():  # Aider's keys can be in there; it is not read

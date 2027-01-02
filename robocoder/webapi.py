@@ -129,6 +129,7 @@ atexit.register(NATIVE_WORK.close)
 _BUILTIN_AGENT_META: dict[str, tuple[str, str | None]] = {
     "claude": ("Claude Code CLI (claude -p)", "claude"),
     "agy": ("Google Antigravity CLI (agy -p)", "agy"),
+    "grok": ("xAI Grok Build CLI (grok -p)", "grok"),
     "scripted": ("Floor baseline: keeps the zero-action stub", None),
 }
 _HTTP_PROVIDER_DESC: dict[str, str] = {

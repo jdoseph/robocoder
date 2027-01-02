@@ -4,7 +4,7 @@ import { test, expect } from "@playwright/test";
 const at = (hash) => `/web/index.html?data=${encodeURIComponent("/web/fixtures/workbench.json")}${hash}`;
 const TASKS = ["cartpole_balance", "arm_reach", "block_push"];
 // A CLI agent has a default model. The providers have no list here, so the form shows the model id field (new-run-models.spec.mjs has lists).
-const MODELS = { claude: [{ id: "default", label: "Default" }, { id: "opus", label: "Opus" }], agy: [{ id: "default", label: "Default" }] };
+const MODELS = { claude: [{ id: "default", label: "Default" }, { id: "opus", label: "Opus" }], agy: [{ id: "default", label: "Default" }], grok: [{ id: "grok-4.7", label: "Grok 4.7" }, { id: "grok-4.5", label: "Grok 4.5" }] };
 const ID = "a".repeat(48);
 const KEY = "sk-ant-test-0123456789abcdefghij";
 const accept = (r) => r.fulfill({ status: 202, json: { run_id: ID, cancel_token: "tok" } });
@@ -74,7 +74,7 @@ test("several tasks and trials are sent as a tasks list, and the form says how m
   expect(api.errs).toEqual([]);
 });
 
-for (const agent of ["claude", "agy"]) {
+for (const agent of ["claude", "agy", "grok"]) {
   test(`${agent} needs no key: the key field is off and no key is sent`, async ({ page }) => {
     const api = await open(page);
     await page.locator("#nr-key").fill(KEY); // typed before the agent was changed
@@ -85,7 +85,7 @@ for (const agent of ["claude", "agy"]) {
     await expect(page.locator("#newrun-form")).toContainText(`Not needed: ${agent} uses its own login on this computer.`);
     await start(page).click();
     await expect(page).toHaveURL(/#\/run\/live$/);
-    expect(api.sent).toEqual([{ body: { task_id: "cartpole_balance", agent, max_attempts: 5 }, key: undefined, csrf: "csrf-1" }]);
+    expect(api.sent).toEqual([{ body: { task_id: "cartpole_balance", agent, ...(agent === "grok" ? { model: "grok-4.7" } : {}), max_attempts: 5 }, key: undefined, csrf: "csrf-1" }]);
     await expect(page.locator("#runcard .line")).toContainText(agent);
     expect(api.errs).toEqual([]);
   });

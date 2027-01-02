@@ -290,6 +290,17 @@ def test_round_rules_are_in_the_suite_file_and_the_log(tmp_path, monkeypatch):
     assert tomllib.loads((tmp_path / "results" / "round-t1.suite.toml").read_text())["timeout"] == 900
 
 
+def test_a_grok_round_starts_and_logs_the_cli_version(tmp_path, monkeypatch):
+    d = tmp_path.parent / (tmp_path.name + "-bin")
+    d.mkdir()
+    (d / "grok").write_text("#!/bin/sh\necho 'grok 1.0.122'\n")
+    (d / "grok").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{d}{os.pathsep}{os.environ['PATH']}")
+    _run_env(monkeypatch, FAKE_SUITE_OUT="Summary: 1 solved, 0 unsolved, 0 incomplete\\n")
+    p = _fake_run(tmp_path, ROUND_AGENT="grok")
+    assert p.returncode == 0 and "cli version: grok 1.0.122" in p.stdout, p.stdout + p.stderr
+
+
 def test_round_refuses_an_agent_whose_web_tools_stay_on(tmp_path):
     p = _run(tmp_path, ROUND_AGENT="codex")
     assert p.returncode == 64 and "web" in p.stdout + p.stderr

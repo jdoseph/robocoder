@@ -322,9 +322,9 @@ def test_invalid_toml_syntax_and_load_all(env) -> None:
 
 def test_dynamic_names_and_cli_validation(env) -> None:
     _, agents_dir = env
-    assert available_agent_names() == ("claude", "agy", "scripted")
+    assert available_agent_names() == ("claude", "agy", "grok", "scripted")
     toml_agent(agents_dir)
-    assert available_agent_names() == ("claude", "agy", "scripted", "fake")
+    assert available_agent_names() == ("claude", "agy", "grok", "scripted", "fake")
     from robocoder import agents as pkg
 
     assert "fake" in pkg.AGENT_NAMES

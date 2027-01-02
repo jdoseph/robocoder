@@ -17,9 +17,9 @@ import tempfile
 import zipfile
 
 # Common provider key shapes (not preceded by a word char, so "task-x" is safe): sk-... (Anthropic, OpenAI, DeepSeek, OpenRouter),
-# xai-..., gsk_... (Groq), AIza... and AQ.... (Google). Mistral keys have no prefix: only the exact match finds them.
+# xai-..., gsk_... (Groq), AIza... and AQ.... (Google), and JSON web tokens (the login of grok). Mistral keys have no prefix: only the exact match finds them.
 _KEY_SHAPES = re.compile(r"(?<![A-Za-z0-9_])(?:sk-[A-Za-z0-9][A-Za-z0-9_\-]{7,}|xai-[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}"
-                         r"|AIza[A-Za-z0-9_\-]{30,}|AQ\.[A-Za-z0-9_\-]{30,})")
+                         r"|eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}|AIza[A-Za-z0-9_\-]{30,}|AQ\.[A-Za-z0-9_\-]{30,})")
 
 
 def _variants(secrets: Iterable[str]) -> list[str]:

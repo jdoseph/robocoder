@@ -35,6 +35,7 @@ DEFAULT_HOSTS: dict[str, tuple[str, ...]] = {
     "claude": ("api.anthropic.com",),
     "agy": ("generativelanguage.googleapis.com", "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com",
             "oauth2.googleapis.com", "www.googleapis.com", "accounts.google.com"),
+    "grok": ("cli-chat-proxy.grok.com",),  # not auth.x.ai: the jail has no refresh token (agents/grok.py)
 }
 
 

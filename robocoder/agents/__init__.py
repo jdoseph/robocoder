@@ -2,6 +2,8 @@ from robocoder.agents.agy import AgyAgent
 from robocoder.agents.base import BUILTIN_AGENT_NAMES, Agent, AgentCallResult
 from robocoder.agents.claude import ClaudeAgent
 from robocoder.agents.generic import AgentConfig, AgentConfigError, GenericAgent, load_all
+from robocoder.agents.grok import GrokAgent
+from robocoder.agents.models import resolve_model
 from robocoder.agents.scripted import ScriptedAgent
 from robocoder.webrules import refusal
 
@@ -26,6 +28,8 @@ def make_agent(name: str, model: str, timeout: float | None = None, jail: str = 
         return ClaudeAgent(model, builtin_timeout, jail=jail, egress=egress, no_web=no_web)
     if name == "agy":
         return AgyAgent(model, builtin_timeout, jail=jail, egress=egress, no_web=no_web)
+    if name == "grok":
+        return GrokAgent(resolve_model(name, model), builtin_timeout, jail=jail, egress=egress, no_web=no_web)
     if name == "scripted":
         return ScriptedAgent(model=model, jail=jail, egress=egress, no_web=no_web)
     configs, problems = load_all()
@@ -38,5 +42,5 @@ def make_agent(name: str, model: str, timeout: float | None = None, jail: str = 
 
 __all__ = [
     "AGENT_NAMES", "Agent", "AgentCallResult", "AgentConfig", "AgentConfigError", "AgyAgent", "ClaudeAgent",
-    "GenericAgent", "ScriptedAgent", "available_agent_names", "make_agent",
+    "GenericAgent", "GrokAgent", "ScriptedAgent", "available_agent_names", "make_agent",
 ]

@@ -1,4 +1,4 @@
-"""The event stream of `agy -p --output-format stream-json`, written to agent.log while the call runs, so that a call that times
+"""The event stream of `agy -p --output-format stream-json` (and of grok, see grok.py), written to agent.log while the call runs, so that a call that times
 out keeps what it did until then. Format: https://antigravity.google/docs/cli/headless (init, step_update and result events)."""
 from __future__ import annotations
 
@@ -12,12 +12,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
-from robocoder.agents.base import is_stream_event, split_agent_log
+from robocoder.agents.base import is_message_event, is_stream_event, split_agent_log
 from robocoder.redact import redact, redact_obj
 from robocoder.webrules import AGY_WEB_TOOLS, web_use
 
 _LABEL_CHARS = 80
-_SKIPPED = re.compile(r"^\[robocoder: \d+ bytes of output skipped\]$", re.MULTILINE)
+SKIPPED = re.compile(r"^\[robocoder: \d+ bytes of output skipped\]$", re.MULTILINE)
 
 
 def write_log(path: Path, text: str) -> None:
@@ -33,7 +33,7 @@ def write_log(path: Path, text: str) -> None:
 
 class StreamLog:
     """Takes the stdout of a running CLI and appends it to `path`, one redacted line per event. Each event gets `received_at` and
-    `elapsed_s`, because agy does not send times. The text pieces of one step become one event (`first_received_at` is the time of
+    `elapsed_s`, because the CLIs do not send times. The text pieces of one step become one event (`first_received_at` is the time of
     its first piece): a key that is cut in two would not be recognized. The file is only a live view, which the agent
     could change; text() is the record."""
 
@@ -77,7 +77,7 @@ class StreamLog:
             doc = json.loads(raw)
         except (ValueError, RecursionError):
             doc = None
-        if not is_stream_event(doc):
+        if not is_stream_event(doc) and not is_message_event(doc):
             self._flush()
             self._put(redact(raw, self._secrets))
             return
@@ -182,11 +182,11 @@ def agy_web_use(log: str) -> dict[str, Any]:
     for key, name in names.items():
         into = refused if failed[key] else calls
         into[name] = into.get(name, 0) + 1
-    return web_use(calls, refused, events > 0 and not subagents and not _SKIPPED.search(stdout))
+    return web_use(calls, refused, events > 0 and not subagents and not SKIPPED.search(stdout))
 
 
 def progress_text(p: dict[str, Any]) -> str:
     if not p.get("events"):
         return "The agent sent no output before the time limit."
     return (f"Last output after {p['last_event_s']} s: {p['last_event']}. Until then: {p['turns']} model turns, {p['tool_calls']} tool calls, "
-            f"{p['output_tokens']} output tokens ({p['thinking_tokens']} thinking).")
+            f"{p['output_tokens']} output tokens" + (f" ({p['thinking_tokens']} thinking)." if "thinking_tokens" in p else "."))

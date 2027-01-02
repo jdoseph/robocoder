@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from robocoder.agents.models import resolve_model
 from robocoder.customtasks import CustomTaskError, registry_for_results, resolve_task
 from robocoder.tasks import TASKS
 from robocoder.webrules import refusal
@@ -112,7 +113,8 @@ def load_suite(path: Path, results_dir: Path = Path("results")) -> list[dict]:
             except CustomTaskError as exc:
                 raise ValueError(f"{where}: task '{_task_label(name, registry_for_results(results_dir))}': {exc}") from exc
             for trial in range(cfg["trials"]):
-                jobs.append({"agent": entry["agent"], "task": name, "trial": trial, "registry": str(registry_for_results(results_dir)), **cfg})
+                jobs.append({"agent": entry["agent"], "task": name, "trial": trial, "registry": str(registry_for_results(results_dir)), **cfg,
+                             "model": resolve_model(entry["agent"], cfg["model"])})
     if not jobs:
         raise ValueError(f"{path}: suite expands to zero jobs")
     return jobs

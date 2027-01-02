@@ -19,7 +19,7 @@ from tests.fake_llm import FakeTransport
 from tests.test_serve import post, req
 
 TOKEN = "tok-CLICANARY-0123456789"
-IDS = ["claude", "codex", "agy", "gemini", "cursor", "aider"]
+IDS = ["claude", "codex", "agy", "grok", "gemini", "cursor", "aider"]
 
 
 @pytest.fixture()
@@ -31,7 +31,7 @@ def host(tmp_path, monkeypatch):
     log.touch()
     monkeypatch.setenv("PATH", str(bindir))
     monkeypatch.setenv("HOME", str(home))
-    for var in ("DISPLAY", "WAYLAND_DISPLAY", "SSH_CONNECTION", "SSH_TTY", "CODEX_API_KEY", "CURSOR_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY",
+    for var in ("DISPLAY", "WAYLAND_DISPLAY", "SSH_CONNECTION", "SSH_TTY", "CODEX_API_KEY", "GROK_HOME", "CURSOR_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY",
                 "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(cliagents.sys, "platform", "linux")
@@ -133,6 +133,22 @@ def test_gemini_and_aider_are_found_by_file_or_variable_name(host, monkeypatch):
     assert TOKEN not in json.dumps(payload)
 
 
+def test_grok_is_signed_in_when_it_has_a_login_file(host, monkeypatch):
+    host.put("grok", 'echo "grok 1.0.122 (abc)"')
+    got = rows(cliagents.Detector())["grok"]
+    assert (got["state"], got["version"], got["login_command"], got["name"]) == ("signed_out", "1.0.122", "grok login", "Grok Build")
+    monkeypatch.setenv("XAI_API_KEY", TOKEN)  # a run never uses it
+    assert rows(cliagents.Detector())["grok"]["state"] == "signed_out"
+    for home in (host.home / ".grok", host.home / "elsewhere"):
+        home.mkdir()
+        (home / "auth.json").write_text(TOKEN)
+        payload = cliagents.Detector().payload()
+        assert [r["state"] for r in payload["agents"] if r["id"] == "grok"] == ["ready"] and TOKEN not in json.dumps(payload)
+        (home / "auth.json").unlink()
+        monkeypatch.setenv("GROK_HOME", str(host.home / "elsewhere"))
+    assert set(host.calls()) == {"grok --version"}
+
+
 def test_a_cli_that_hangs_is_stopped(host, monkeypatch):
     monkeypatch.setattr(cliagents, "PROBE_TIMEOUT_S", 0.5)
     host.put("agy", 'case "$*" in --version) echo 1.6.5;; *) exec /bin/sleep 30;; esac')
@@ -217,10 +233,10 @@ def test_every_card_can_be_run_and_has_network_hosts(tmp_path):
     from robocoder.runs import RunManager
     assert set(IDS) | {"scripted"} == set(AGENT_BODY_KEYS)
     for name in IDS:
-        assert RunManager(tmp_path).validate({"task_id": "arm_reach", "agent": name}).model == "default"
-        assert MODELS[name][0][0] == "default"
+        assert RunManager(tmp_path).validate({"task_id": "arm_reach", "agent": name}).model == MODELS[name][0][0]
+        assert MODELS[name][0][0] == ("grok-4.7" if name == "grok" else "default")
         assert hosts_for(make_agent(name, "default"))  # without hosts the jail gives the CLI no network at all
-    assert set(IDS) - {"claude", "agy"} == set(load_all(agents_dir())[0])
+    assert set(IDS) - {"claude", "agy", "grok"} == set(load_all(agents_dir())[0])
 
 
 def test_a_toml_agent_that_was_removed_or_changed_has_no_card_and_cannot_run(host, mk, monkeypatch, tmp_path):
@@ -228,7 +244,7 @@ def test_a_toml_agent_that_was_removed_or_changed_has_no_card_and_cannot_run(hos
     own.mkdir()
     (own / "codex.toml").write_text('name = "codex"\ndescription = "x"\ndocs_url = "https://x.test"\ncommand = ["other", "{prompt}"]\n')
     monkeypatch.setenv("ROBOCODER_AGENTS_DIR", str(own))
-    assert list(rows(cliagents.Detector())) == ["claude", "agy"]
+    assert list(rows(cliagents.Detector())) == ["claude", "agy", "grok"]
     srv = mk()
     status, _, data = post(srv, body=json.dumps({"task_id": "cartpole_balance", "agent": "gemini"}).encode())
     assert (status, json.loads(data)) == (400, {"error": "unknown agent"})

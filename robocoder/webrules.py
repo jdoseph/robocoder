@@ -1,5 +1,5 @@
 """The no-web rule of a round (`no_web` in a suite): the web tools of the agent CLIs are off, and a web call that happens anyway
-flags the row. The egress allowlist alone is not enough: both CLIs can search through the host of their own model API."""
+flags the row. The egress allowlist alone is not enough: the CLIs can search through the host of their own model API."""
 from __future__ import annotations
 
 import json
@@ -8,11 +8,14 @@ import shutil
 from pathlib import Path
 from typing import Any, Sequence
 
-WEB_BLOCK_AGENTS = ("claude", "agy", "scripted")  # agents for which the rule can be enforced
+WEB_BLOCK_AGENTS = ("claude", "agy", "grok", "scripted")  # agents for which the rule can be enforced
 CLAUDE_WEB_TOOLS = ("WebSearch", "WebFetch")
 # search_web, read_url_content, browser_*, open_browser_url, webview_browser, ... and the same names with a prefix
 AGY_WEB_TOOLS = r".*(search_web|web_search|read_url|execute_url|download_url|web_fetch|browser).*"
 AGY_DENY = ("read_url(*)", "execute_url(*)")  # agy has no such rule for search_web, so a hook refuses that one
+# web_search, web_fetch, x_keyword_search, XSearch, open_page, ...
+GROK_WEB_TOOLS = r"(?i).*(web_?search|web_?fetch|x_?search|x_(keyword|semantic|user|thread)_|open_?page|browse).*"
+GROK_NO_WEB_ARGS = ("--disable-web-search", "--disallowed-tools", "web_search,web_fetch", "--deny", "WebFetch", "--deny", "MCPTool")
 DENY_REASON = "Web search and web pages are not allowed in this round. Work with the files in the workspace."
 
 
@@ -28,7 +31,8 @@ def policy_record(agent: Any) -> dict[str, Any] | None:
     if not getattr(agent, "no_web", False):
         return None
     by = {"claude": [f"--disallowedTools {','.join(CLAUDE_WEB_TOOLS)}"],
-          "agy": ["PreToolUse hook: deny", f"--settings permissions.deny: {', '.join(AGY_DENY)}"]}.get(agent.name)
+          "agy": ["PreToolUse hook: deny", f"--settings permissions.deny: {', '.join(AGY_DENY)}"],
+          "grok": [" ".join(GROK_NO_WEB_ARGS)]}.get(agent.name)
     return {"mode": "blocked", "by": by} if by else {"mode": "none", "reason": f"{agent.name} has no web tools"}
 
 

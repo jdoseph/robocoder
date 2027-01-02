@@ -6,7 +6,7 @@ const READY = row("claude", "Claude Code", "ready", "signed in, ready", { versio
 const OUT = row("codex", "Codex", "signed_out", "installed, not signed in", { can_login: true, login_command: "codex login" });
 const TERMINAL = row("gemini", "Gemini CLI", "signed_out", "installed, not signed in", { login_command: "gemini", login_hint: "Then choose Sign in with Google." });
 const MISSING = row("agy", "Antigravity CLI", "not_installed", "not installed", { install_command: "curl -fsSL https://antigravity.google/cli/install.sh | bash" });
-const MODELS = { anthropic: [{ id: "ant-one", label: "Ant One" }], claude: [{ id: "default", label: "Set in Claude Code" }], codex: [{ id: "default", label: "Set in Codex" }] };
+const MODELS = { anthropic: [{ id: "ant-one", label: "Ant One" }], claude: [{ id: "default", label: "Set in Claude Code" }], codex: [{ id: "default", label: "Set in Codex" }], grok: [{ id: "grok-4.7", label: "Grok 4.7" }, { id: "grok-4.5", label: "Grok 4.5" }] };
 
 async function open(page, agents, { hash = "#/new", sandbox = { ready: true, name: "macOS sandbox", problem: "", fix: "" }, status = 200 } = {}) {
   const api = { agents, sent: [], posts: [], errs: [], login: () => {} };
@@ -58,6 +58,20 @@ for (const width of [1440, 390]) {
     expect(api.errs).toEqual([]);
   });
 }
+
+test("Grok Build is a card like the others and its run names a model", async ({ page }) => {
+  const GROK = row("grok", "Grok Build", "signed_out", "installed, not signed in", { login_command: "grok login" });
+  const api = await open(page, [GROK]);
+  await expect(card(page, "grok").locator("code")).toHaveText("grok login");
+  api.agents = [{ ...GROK, state: "ready", status: "signed in, ready" }];
+  await page.getByRole("button", { name: "Check again" }).click();
+  await radio(page, /^Grok Build/).check();
+  await expect(page.getByLabel("Model", { exact: true }).locator("option")).toHaveText(["Grok 4.7 (default)", "Grok 4.5", "Another model"]);
+  await page.getByRole("button", { name: "Start run" }).click();
+  await expect(page).toHaveURL(/#\/run\/live$/);
+  expect(api.sent).toEqual([[{ task_id: "arm_reach", agent: "grok", model: "grok-4.7", max_attempts: 5 }, undefined]]);
+  expect(api.errs).toEqual([]);
+});
 
 test("Sign in starts the login on the server and the card turns ready by itself", async ({ page }) => {
   const api = await open(page, [OUT]);

@@ -503,7 +503,7 @@ def test_agents_non_loopback_hides_host_cli_inventory(root, tmp_path, monkeypatc
         agents = json.loads(body)["agents"]
         by_name = {a["name"]: a for a in agents}
         assert "localcli" not in by_name
-        for name in ("claude", "agy", "scripted"):
+        for name in ("claude", "agy", "grok", "scripted"):
             assert by_name[name]["available"] is False
             assert by_name[name]["on_path"] is None
         for provider in sorted(ENDPOINTS):

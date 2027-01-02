@@ -79,6 +79,12 @@ MODELS: dict[str, tuple[tuple[str, str], ...]] = {
         ("gemini-4-neon-high", "Gemini 4 Neon, high thinking"),
         ("gemini-4-neon-xhigh", "Gemini 4 Neon, extra high thinking"),
     ),
+    "grok": (  # `grok models`; always named, because the CLI's own default can change
+        ("grok-4.7", "Grok 4.7"),
+        ("grok-4.7-build-fast", "Grok 4.7 Build Fast"),
+        ("grok-4.6", "Grok 4.6"),
+        ("grok-4.5", "Grok 4.5"),
+    ),
     "codex": ((CLI_DEFAULT, "Set in Codex"),),
     "gemini": ((CLI_DEFAULT, "Set in Gemini CLI"),),
     "cursor": ((CLI_DEFAULT, "Set in Cursor CLI"),),
@@ -88,6 +94,11 @@ MODELS: dict[str, tuple[tuple[str, str], ...]] = {
 
 def default_model(name: str) -> str:
     return MODELS[name][0][0]
+
+
+def resolve_model(agent: str, model: str) -> str:
+    """The model of a run: "default" becomes the first one in the list for a CLI that is always given a model."""
+    return default_model(agent) if model == CLI_DEFAULT and agent in MODELS else model
 
 
 def models_payload() -> dict[str, list[dict[str, str]]]:

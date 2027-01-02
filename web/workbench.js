@@ -9,7 +9,7 @@ import { NO_ANSWER, sessionInfo, taskLabel } from "./pages/session.js";
 import { openModelOutput } from "./pages/model-output.js";
 
 export { NO_ANSWER, sessionInfo };
-const ADAPTERS = { claude: "Claude Code", agy: "Antigravity CLI", generic: "Generic command", http_llm: "HTTP LLM", scripted: "Scripted baseline" };
+const ADAPTERS = { claude: "Claude Code", agy: "Antigravity CLI", grok: "Grok Build", generic: "Generic command", http_llm: "HTTP LLM", scripted: "Scripted baseline" };
 const FEEDBACK_RE = /^feedback\/[0-9A-Za-z_.-]+\.md$/;
 const dur2 = (x) => {
   if (x == null || !Number.isFinite(x)) return null;

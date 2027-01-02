@@ -597,6 +597,7 @@ def agent_rows() -> list[dict]:
     builtin = {
         "claude": ("Claude Code CLI (claude -p)", "claude"),
         "agy": ("Google Antigravity CLI (agy -p)", "agy"),
+        "grok": ("xAI Grok Build CLI (grok -p)", "grok"),
         "scripted": ("Floor baseline: keeps the zero-action stub", None),
     }
     rows: list[dict] = []
@@ -1100,7 +1101,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ref.set_defaults(func=cmd_reference)
 
     p_run = sub.add_parser("run", help="let a coding agent solve tasks")
-    p_run.add_argument("--agent", required=True, type=_parse_agents, help="agent name or comma-separated list: claude, agy, scripted or any agents/*.toml (see `robocoder agents`)")
+    p_run.add_argument("--agent", required=True, type=_parse_agents, help="agent name or comma-separated list: claude, agy, grok, scripted or any agents/*.toml (see `robocoder agents`)")
     task_group = p_run.add_mutually_exclusive_group(required=True)
     task_group.add_argument("--task", type=_task_list, help="task name (built-in or registered custom_<hash12>), comma-separated list, or 'all'")
     task_group.add_argument("--spec", default=None, help="run a custom task from a spec JSON file (validated, gated, registered in results/custom_specs)")

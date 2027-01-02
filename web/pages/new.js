@@ -9,7 +9,7 @@ import { openrouterCard, openrouterModels } from "./openrouter.js";
 import { sandboxStatus } from "./sandbox.js";
 import { errorSummary } from "./ui.js";
 
-const CLI_AGENTS = { claude: "Claude Code (claude)", agy: "Antigravity CLI (agy)", codex: "Codex (codex)", gemini: "Gemini CLI (gemini)", cursor: "Cursor CLI (cursor)", aider: "Aider (aider)" };
+const CLI_AGENTS = { claude: "Claude Code (claude)", agy: "Antigravity CLI (agy)", grok: "Grok Build (grok)", codex: "Codex (codex)", gemini: "Gemini CLI (gemini)", cursor: "Cursor CLI (cursor)", aider: "Aider (aider)" };
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/; // MODEL_RE, MAX_ATTEMPTS and MAX_TRIALS in robocoder/runs.py
 const MAX = 8;
 const KEPT = "robocoder-new-run"; // sessionStorage: the task and attempts while the browser is at OpenRouter. Never a key.

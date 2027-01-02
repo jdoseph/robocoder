@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from robocoder.agents.models import resolve_model
 from robocoder.redact import redact, redact_obj
 from robocoder.types import EpisodeReport, TaskSpec
 
@@ -48,7 +49,7 @@ MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$")
 RUN_ID_RE = re.compile(r"[0-9a-f]{48}")  # secrets.token_hex(24)
 BODY_KEYS = {"kind", "task_id", "tasks", "trials", "max_attempts"}  # what every kind "run" body may have; by who solves it:
 HTTP_BODY_KEYS = BODY_KEYS | {"provider", "model"}
-CLI_AGENTS = ("claude", "agy", "codex", "gemini", "cursor", "aider")  # the last four are agents/*.toml files
+CLI_AGENTS = ("claude", "agy", "grok", "codex", "gemini", "cursor", "aider")  # the last four are agents/*.toml files
 AGENT_BODY_KEYS = {"scripted": BODY_KEYS | {"agent"}, **dict.fromkeys(CLI_AGENTS, BODY_KEYS | {"agent", "model"})}
 TRY_OUT_KEYS = {"kind", "task_id", "provider", "model", "max_attempts"}
 # event type -> fields that may leave the server (solve()'s own run_id stays internal; ids here are server-minted)
@@ -335,7 +336,7 @@ class RunManager:
         if len(set(tasks)) != len(tasks):
             raise RunError(400, "bad tasks")
         provider = agent or payload.get("provider")  # an agent name is never a valid provider in a body
-        model = payload.get("model", "default" if agent else None)
+        model = payload.get("model", resolve_model(agent, "default") if agent else None)
         if not agent and (not isinstance(provider, str) or provider not in ENDPOINTS):
             raise RunError(400, "unknown provider")
         if not isinstance(model, str) or not MODEL_RE.fullmatch(model):
