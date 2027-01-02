@@ -18,6 +18,8 @@ Settings (environment): `ROUND_AGENT` (claude), `ROUND_MODEL` (default; must be 
 
 Model name: the known `agy` output does not name the model it used, so set `ROUND_MODEL` for it, for example `ROUND_AGENT=agy ROUND_MODEL=gemini-4-neon-high`. The script does not check this. Without it the graded rows have incomplete provenance: they cannot rank, and `verify` gives MISMATCH. `claude` reports its model, so `default` works there.
 
+Usage limits: the suite waits for a limit to reset when it is at most 6 hours away (`ROBOCODER_QUOTA_MAX_WAIT_S`; 0 turns it off), and then goes on with the same job; `quota:` lines in the log say so. See "Waiting for a limit to reset" in `ARCHITECTURE.md`.
+
 Resume: after a crash or usage limit run the same command again. Pass the same `ROUND_ID` if the date changed, since the round id is part of the held-out configuration that decides which results count as finished.
 
 Exit code: 0 finished and every graded row verified (unsolved tasks are normal data), 2 a row failed `verify` (a row without any graded attempt is counted as incomplete, not as failed), 3 incomplete jobs after the suite (usage limit, other agent error such as a call timeout, or crashed job: the log line `INCOMPLETE jobs: N usage limit, M other agent error, K crashed job` tells which; re-run the same command), 4 the suite crashed or printed no summary, 5 the leaderboard step failed, 6 no result rows, 64 bad settings, invalid suite or a round already running. When several apply the largest wins.

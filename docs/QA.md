@@ -17,6 +17,12 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 | Real agent rounds | `robocoder run --agent claude` and `--agent agy`, results in `results/` | see LEADERBOARD.md |
 | Verification skill | `.cursor/skills/verify-robocoder/scripts/doctor.sh` | mujoco, 7 tasks (doctor fixed 2026-12-13 16:20 JST, it still expected 5), EGL render, Playwright and Chrome all OK |
 
+## agy stream and quota waits 2027-01-02 (lane gemfix0102)
+
+- `tests/test_agy_stream.py` (fake `agy`): the log grows during the call; a call that streams and then hangs keeps its events, and its row says how far it got; a key split over text pieces is redacted; a log the agent replaced by a symlink is not followed; limits are found in the result and not in model text.
+- `tests/test_quota_wait.py` (fake `agy` and `claude`): reset times, pools, the cap, the bound on waits; a limited call is made again with the same files, the wait is in the row and not in its times, and the row verifies.
+- Not covered: a real `agy` or `claude` call. The stream format is from the `agy` documentation, the 429 text from the logs of round r20261228.
+
 ## Clips of browser runs 2026-12-28 (lane issue138)
 
 - [#138](https://github.com/jdoseph/robocoder/issues/138): runs started in the web app were never drawn, and the page blamed EGL. `RunManager` and `make_server` now draw by default.
@@ -228,7 +234,7 @@ Follow-ups: `summarize()` keeps every distinct `env_diff` value per key (`record
 
 - Per-trial bubblewrap jails isolate both controllers (`bwrap+audit_hook`) and CLI agents (`--jail auto|bwrap|none`), though seccomp-bpf and cgroup v2 limits are not enforced (agent egress is allowlisted under bwrap, see `tests/test_egress.py`). Earlier real runs in `results/` predate the jail (their logs mention no reference controller or held-out seeds).
 - The Antigravity adapter needs `--sandbox --dangerously-skip-permissions`, because headless agy denies every unapproved tool call and ends its turn without editing.
-- Token and cost accounting exists only for Claude Code; agy's CLI doesn't report usage.
+- Cost accounting exists only for Claude Code; agy reports tokens but no cost.
 - `task_hash` covers the files in each task's directory only. Changes to shared grading code (`episode.py`, `sandbox.py`) do not change it, so bump task versions by hand when they change. Results from before the 12:15 JST QA fix have no `max_attempts`, so `run --resume` reruns them.
 - Claude has rows for 2 tasks. Its run on the other three was lost when the box restarted, and the Claude plan hit its 5-hour limit before a rerun.
 

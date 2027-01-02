@@ -103,3 +103,14 @@ test("a saved run that Stop ended does not blame an earlier agent error it recov
   await expect(page.locator("#agent-error")).not.toContainText(cause.headline);
   await expect(page.locator("#runlist a[aria-current=true] .sub")).not.toContainText("authenticate");
 });
+
+test("a saved row shows how far a timed-out call got, and one that waited for a limit to reset renders", async ({ page }) => {
+  const late = { kind: "timeout", headline: "The agent did not finish within its time limit of 600 s.", fix: "Pick a faster model.", short: "the agent ran out of time",
+    detail: "(call timed out)\nLast output after 412.3 s: tool edit_file (active). Until then: 2 model turns, 2 tool calls, 50 output tokens (40 thinking)." };
+  const errs = await saved(page, { cause: late, progress: { events: 6, last_event: "tool edit_file (active)", last_event_s: 412.3 } },
+    { quota_waits: [{ before_attempt: 1, reason: "pool_low", waited_s: 3195, resets_at: "2026-12-28T01:00:00+00:00", detail: "Gemini Models: Five Hour Limit Remaining 2%" }] });
+  await page.locator("#agent-error summary").click();
+  await expect(page.locator("#agent-error pre")).toContainText("Last output after 412.3 s: tool edit_file (active)");
+  await expect(page.locator("#agent-error")).not.toContainText(/undefined|null/);
+  expect(errs).toEqual([]);
+});

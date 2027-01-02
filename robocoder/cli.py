@@ -381,6 +381,7 @@ def _run_trial_job(job: dict) -> tuple[dict, "RunResult"]:
     from robocoder.agents import make_agent
     from robocoder.customtasks import resolve_task
     from robocoder.loop import solve
+    from robocoder.quota import QuotaGuard
 
     agent = make_agent(job["agent"], job["model"], job["timeout"], jail=job["jail"], egress=job.get("egress", "allowlist"))
     result = solve(
@@ -393,6 +394,7 @@ def _run_trial_job(job: dict) -> tuple[dict, "RunResult"]:
         heldout_round=job["heldout_round"],
         trial=job["trial"],
         attempt_memory=job.get("attempt_memory", True),
+        quota=QuotaGuard() if job.get("quota_wait") else None,
     )
     return job, result
 
@@ -406,6 +408,8 @@ def _print_result(job: dict, result: "RunResult", trials: int) -> None:
         extra += f" stopped={result.stopped_reason}"
     if result.agent_errors:
         extra += f" agent_errors={len(result.agent_errors)}"
+    if result.quota_waits:
+        extra += f" quota_wait={sum(w['waited_s'] for w in result.quota_waits):.0f}s"
     leak = result.leak_audit or {}
     if leak.get("status") == "flagged":
         extra += f" LEAK-FLAGGED({','.join(leak.get('categories', []))})"

@@ -333,7 +333,7 @@ def run_suite(suite_path: Path, *, status: bool = False, dry_run: bool = False, 
             rec = _update_rec(sp, key, job, state["jobs"].get(key, {}), _start)
             try:
                 run_job = {
-                    **job, "results_dir": str(results_dir), "attempt_memory": arm_of(job, attempt_memory),
+                    **job, "results_dir": str(results_dir), "attempt_memory": arm_of(job, attempt_memory), "quota_wait": True,
                     "out_dir": str(Path("runs") / f"{stamp}_{os.getpid()}_{uuid.uuid4().hex[:6]}_{job['agent']}_{job['model']}_{job['task']}_t{job['trial']}"),
                 }
                 _, result = cli._run_trial_job(run_job)

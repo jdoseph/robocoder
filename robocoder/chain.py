@@ -89,6 +89,7 @@ def result_digest(run: RunResult) -> str:
         "attempts_used": run.attempts_used, "max_attempts": run.max_attempts, "total_wall_seconds": run.total_wall_seconds,
         "stopped_reason": run.stopped_reason, "jail": run.jail, "isolation": run.isolation, "leak_audit": run.leak_audit,
         "agent_errors": [agent_error_payload(e) for e in run.agent_errors],
+        **({} if run.quota_waits is None else {"quota_waits": run.quota_waits}),
     })))
 
 

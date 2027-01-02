@@ -41,6 +41,7 @@ from robocoder.model_output import build_model_output
 from robocoder.redact import redact, redact_obj, scrub_oversized_log, scrub_tree
 from robocoder.chain import build_chain, result_digest, write_bundle
 from robocoder.provenance import collect_provenance
+from robocoder.quota import QuotaGuard
 from robocoder.memory import LESSONS_FILE, AttemptMemo, attempt_notes, best_memo, build_lessons, fork_note, rank_value
 from robocoder.leakaudit import audit_workdir, summarize_attempts
 from robocoder.safety import aggregate_safety
@@ -316,6 +317,7 @@ def solve(
     on_event: Callable[[dict[str, Any]], None] | None = None,
     cancel: threading.Event | Callable[[], bool] | None = None,
     attempt_memory: bool = True,
+    quota: QuotaGuard | None = None,
 ) -> RunResult:
     """Runs the attempt loop. With results_dir, also saves the run JSON, final controller and clips there.
 
@@ -325,6 +327,7 @@ def solve(
     stopped_reason='cancelled' (an attempt whose agent call finished but was not evaluated is discarded).
     attempt_memory (default on; recorded in provenance): the next attempt starts from the best attempt so far (by score) and gets
     a harness-written LESSONS.md; off restores the old start-from-latest behaviour for ablations.
+    quota (given by `robocoder suite`): wait for a usage limit to reset and make the same call again; None ends the run at a limit.
     Anything the agent wrote is scrubbed of the agent's `secrets` and generic API-key shapes (robocoder/redact.py)."""
     if max_consecutive_agent_errors < 1:
         raise ValueError("max_consecutive_agent_errors must be at least 1")
@@ -333,8 +336,6 @@ def solve(
     resolved_jail = resolve_jail_mode(getattr(agent, "jail", "auto") if jail is None else jail)
     heldout_cfg = resolve_heldout_config(round_id=heldout_round)
     run_id = new_run_id()
-    started = datetime.now(timezone.utc)
-    start = time.monotonic()
     stub = STUB.format(action_dim=task.action_dim)
     code, report, prev_eval, eval_note, retry_note, drop_next = stub, None, None, "", "", ""
     prev_explanation, prev_summary = "", None
@@ -386,6 +387,10 @@ def solve(
             return {}
         return {"model_output": rel}
 
+    quota_waits = quota.before_job(agent, cancelled) if quota is not None else []
+    paused = 0.0  # seconds of waiting since `start`
+    started = datetime.now(timezone.utc)
+    start = time.monotonic()
     emit("run_started", run_id=run_id, task=task.name, agent=agent.name, model=agent.model, max_attempts=max_attempts)
     with tempfile.TemporaryDirectory(prefix="robocoder_attempts_") as scratch_name:
         scratch = Path(scratch_name)
@@ -402,7 +407,7 @@ def solve(
             emit("attempt_started", attempt=n, call=call_index)
             with hide_salt_env():
                 call = agent.write_controller(workdir, PROMPT)
-            drop_next = ""  # the note was written into this workdir's FEEDBACK.md; the next one only reports this attempt's drops
+            sent_drop, drop_next = drop_next, ""  # the note was written into this workdir's FEEDBACK.md; the next one only reports this attempt's drops
             oversized_log = scrub_oversized_log(call.log_path, log_secrets) if call.log_path is not None and _safe_file(call.log_path, workdir) else None
             dropped: list[Path] = []
             scrub_tree(workdir, secrets, dropped)
@@ -414,7 +419,8 @@ def solve(
             log_text = oversized_log if oversized_log is not None else _read_agent_log(call.log_path, workdir, log_secrets)
             leak = audit_workdir(workdir, task, log_path=call.log_path, log_text=oversized_log, heldout_seeds=leak_seeds, secrets=leak_secrets)
             scan = getattr(agent, "limit_text", None)
-            limit_match = detect_agent_limit(scan(log_text) if scan else log_text, getattr(agent, "limit_patterns", ()))
+            limit_text = scan(log_text) if scan else log_text
+            limit_match = detect_agent_limit(limit_text, getattr(agent, "limit_patterns", ()))
             if call.reported_model:
                 reported_model = redact(call.reported_model, secrets)
 
@@ -465,9 +471,16 @@ def solve(
                 _copy_workdir(workdir, out_dir / f"agent_error_{len(agent_errors)}")
                 kept = keep_output(f"agent_error_{len(agent_errors)}", n, call, log_text, failure=message, cause=cause)
                 if reason == "agent_limit":
-                    stopped_reason = "agent_limit"
                     emit("attempt_finished", attempt=n, passed=False, error=reason, message=message, cause=cause, **kept)
-                    break
+                    wait_start = time.monotonic()
+                    waited = quota.after_limit(limit_text, n, cancelled) if quota is not None else None
+                    if waited is None:
+                        stopped_reason = "agent_limit"
+                        break
+                    paused += time.monotonic() - wait_start
+                    quota_waits.append(waited)
+                    drop_next = sent_drop  # the next call gets the same files as this one
+                    continue
                 consecutive_errors += 1
                 if consecutive_errors >= max_consecutive_agent_errors:
                     stopped_reason = "agent_error"
@@ -635,7 +648,7 @@ def solve(
         solved=attempts[-1].passed if attempts else False,
         attempts_used=len(attempts),
         attempts=attempts,
-        total_wall_seconds=round(time.monotonic() - start, 2),
+        total_wall_seconds=round(time.monotonic() - start - paused, 2),
         started_at=started.isoformat(timespec="seconds"),
         harness_version=__version__,
         git_commit=git_commit(),
@@ -653,6 +666,7 @@ def solve(
         max_attempts=max_attempts,
         provenance=collect_provenance(agent, max_attempts, reported_model, attempt_memory=attempt_memory),
         chain=None,
+        quota_waits=quota_waits or None,
         task_version=task.version,
         task_hash=task_hash(task),
         score=attempts[-1].score if attempts else None,

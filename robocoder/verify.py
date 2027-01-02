@@ -242,7 +242,7 @@ def _check_derived(run: RunResult, results_dir: Path, rep: VerifyReport) -> None
     if last.passed or len(attempts) == run.max_attempts:
         possible: set[str | None] = {None}
     elif limited:
-        possible = {"agent_limit"}
+        possible = {"agent_limit", "cancelled"} if run.quota_waits else {"agent_limit"}  # cancelled: during or after a wait for the reset
     else:  # the run ended early: cancelled, or its last agent calls failed
         possible = {"cancelled", "agent_error"} if errors else {"cancelled"}
     if run.stopped_reason not in possible:

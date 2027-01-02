@@ -84,6 +84,7 @@ class AgyAgent:
     jail: str = "auto"
     egress: str = "allowlist"  # or "off" (--egress off)
     env_allow: ClassVar[tuple[str, ...]] = AGY_ENV_ALLOW
+    usage_command: ClassVar[tuple[str, ...]] = ("agy", "usage")  # robocoder.quota
 
     def limit_text(self, log: str) -> str:
         return agy_limit_text(log)
