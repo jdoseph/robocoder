@@ -208,7 +208,10 @@ def test_the_cli_gets_the_access_token_in_a_home_of_its_own(host, monkeypatch, j
     assert ACCESS in seen and REFRESH not in seen
     where = Path((host.work / "where").read_text().strip())
     assert where != host.root / ".grok" and not where.exists()  # gone with the call
-    assert "XAI_API_KEY" not in (host.work / "env.txt").read_text()  # never billed to an API key
+    env = (host.work / "env.txt").read_text().splitlines()
+    assert not [x for x in env if x.startswith("XAI_API_KEY")]  # never billed to an API key
+    # a silent model step may last as long as the call, and the agent cannot send feedback to xAI
+    assert "GROK_HEADLESS_RETRY_DEADLINE_SECS=0" in env and "GROK_FEEDBACK_ENABLED=0" in env
     assert (host.root / ".grok" / "auth.json").read_bytes() == before and not (host.root / ".grok" / "config.toml").exists()
     if jail == "bwrap":
         assert (host.work / "leaked.txt").read_text() == "" and "auth.json" not in (host.work / "real.txt").read_text()

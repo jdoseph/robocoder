@@ -597,3 +597,10 @@ Issues [#18](https://github.com/jdoseph/robocoder/issues/18) and [#25](https://g
 - `tests/test_run_round.py`: the suite file of a round has `timeout = 1200` and `no_web = true`; an agent whose web tools stay on gives exit 64.
 - `web/tests/integrity-gate.spec.mjs`: a web-flagged row is not ranked, and its page shows the web calls and the rules.
 - Not tested: a real `agy` or `claude` call. That agy 1.6.7 loads the hook in headless mode follows from its documentation only.
+
+## Grok agent 2027-01-02 (lane grokagent0102)
+
+- `tests/test_grok_agent.py`, with a fake `grok`: tokens, cost, reply and model from the event stream; `agent.log` grows during the call; a timed-out call says how far it got; nine limit messages, most of them texts of the real program, end a run as `agent_limit`, and the same words in model or tool text do not; the CLI gets a home of its own with the access token only, with and without bwrap; a token that would end during the call is renewed outside the jail; without a login no call is made; tokens are in no kept file; the controller process cannot open the login file; the web flags are there in a round and absent otherwise, and web calls flag the row.
+- `tests/test_cli_agents.py`, `tests/test_run_round.py`, `web/tests/cli-agents.spec.mjs`, `web/tests/new-run.spec.mjs`: the card, the run form and the round script know `grok`.
+- One real call (`reply ok`, `grok-4.7`, CLI 1.0.122) through the adapter under bwrap with the round flags: finished in 1.4 s, events as documented, no web tool in the list of tools, `cli-chat-proxy.grok.com` the only host asked for, the login renewed by `grok models` before it. No graded run.
+- Not tested: a real usage-limit error, a real web call, macOS, a call of many minutes.

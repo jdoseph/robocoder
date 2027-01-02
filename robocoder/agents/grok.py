@@ -3,8 +3,8 @@
 Event format: `grok -p --output-format streaming-messages-json` (~/.grok/docs/user-guide/14-headless-mode.md, 1.0.122): a `system`
 init line, whole `assistant` and `user` messages as they come, and a `result` line.
 
-Login: ~/.grok/auth.json holds an access token of 6 hours and a refresh token that can be used once. If the CLI renewed it in the
-jail and could not save the new one, the user would be signed out. So each call gets a GROK_HOME of its own with the access token
+Login: ~/.grok/auth.json holds an access token of 6 hours and a refresh token. If the CLI renewed them in the
+jail and could not save the new ones, the user could be signed out. So each call gets a GROK_HOME of its own with the access token
 only, and a token that would end during the call is renewed before it, by the CLI itself, outside the jail. ~/.grok is not in the jail."""
 from __future__ import annotations
 
@@ -30,8 +30,9 @@ from robocoder.webrules import GROK_NO_WEB_ARGS, GROK_WEB_TOOLS, web_use
 GROK_HOSTS = DEFAULT_HOSTS["grok"]
 GROK_ENV_ALLOW: tuple[str, ...] = ("GROK_HOME",)  # not XAI_API_KEY: without a login the CLI would bill the API account
 GROK_MAC_SERVICES = ("trustd",)
-# The CLI writes into its home; nothing of it is kept. No updates and no product telemetry from a run, and no helpers whose tool calls the log would not show.
-GROK_ENV = {"GROK_DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1", "GROK_MEMORY": "0", "GROK_SUBAGENTS": "0", "GROK_WORKFLOWS": "0"}
+# No updates, telemetry or feedback from a run, and no helpers whose tool calls the log would not show. The CLI would also give up
+# after 300 s without output from the model; here only the time limit of the call counts.
+GROK_ENV = {"GROK_DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1", "GROK_FEEDBACK_ENABLED": "0", "GROK_HEADLESS_RETRY_DEADLINE_SECS": "0", "GROK_MEMORY": "0", "GROK_SUBAGENTS": "0", "GROK_WORKFLOWS": "0"}
 RENEW_SPARE_S = 300  # a token must outlast the time limit of the call by this much
 RENEW_TIMEOUT_S = 60.0
 _HIDDEN_CALLS = ("spawn_subagent", "task", "use_tool", "workflow")  # what these do is not in the events
