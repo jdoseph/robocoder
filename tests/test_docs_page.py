@@ -37,7 +37,7 @@ def test_page_links_the_foreman_icons_only_when_it_has_a_web_directory() -> None
 def test_committed_docs_page_has_the_generated_head_and_scroll_regions() -> None:
     head = re.search(r"<!doctype.*?</head>", render_html(TABLE, TABLE, web_rel="../web"), re.S).group(0)
     assert COMMITTED.startswith(head)
-    assert len(re.findall(REGION, COMMITTED, re.S)) == COMMITTED.count("<table>") >= 3
+    assert len(re.findall(REGION, COMMITTED, re.S)) == COMMITTED.count("<table>") >= 2  # Overall and Per task; Trials is there only when the board has rows
 
 
 @pytest.mark.parametrize("size", [32, 180])

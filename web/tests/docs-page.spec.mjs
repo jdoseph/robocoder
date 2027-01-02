@@ -16,7 +16,7 @@ for (const width of [390, 375, 320]) {
       expect(await page.evaluate(() => innerWidth)).toBe(width);
       expect(await pageWidth(page)).toBeLessThanOrEqual(width);
       const tables = await page.locator("table").count();
-      expect(tables).toBeGreaterThanOrEqual(3);
+      expect(tables).toBeGreaterThanOrEqual(2); // Overall and Per task; Trials is there only when the board has rows
       await expect(page.locator("[role=region] > table")).toHaveCount(tables);
       const overall = page.getByRole("region", { name: "Overall table" });
       expect(await overall.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeGreaterThan(100);
