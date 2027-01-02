@@ -16,13 +16,16 @@ from robocoder.tasks import TASKS
 from robocoder.webrules import refusal
 
 ARM_OFF = "/nomem"
+NO_WEB = "/noweb"
 DEFAULTS = {"max_attempts": 4, "timeout": None, "trials": 1, "model": "default", "jail": "auto", "heldout_round": None, "attempt_memory": None, "no_web": False}
 
 
-def job_key(agent: str, model: str, task: str, trial: int, max_attempts: int = DEFAULTS["max_attempts"], heldout_round: str | None = None, attempt_memory: bool = True) -> str:
+def job_key(agent: str, model: str, task: str, trial: int, max_attempts: int = DEFAULTS["max_attempts"], heldout_round: str | None = None, attempt_memory: bool = True,
+            no_web: bool = False) -> str:
     """State/lock key. The memory-on arm keeps the original key (old state files stay readable);
-    the --no-attempt-memory arm gets a `/nomem` suffix so the two ablation arms never share a record."""
-    return f"{agent}/{model}/{task}/{trial}/a{max_attempts}/{heldout_round or 'public'}" + ("" if attempt_memory else ARM_OFF)
+    the --no-attempt-memory arm gets a `/nomem` suffix so the two ablation arms never share a record,
+    and a job under the no-web rule a `/noweb` suffix."""
+    return f"{agent}/{model}/{task}/{trial}/a{max_attempts}/{heldout_round or 'public'}" + ("" if attempt_memory else ARM_OFF) + (NO_WEB if no_web else "")
 
 
 def arm_of(job: dict, cli_default: bool = True) -> bool:
@@ -34,13 +37,13 @@ def arm_of(job: dict, cli_default: bool = True) -> bool:
 def _jk(job: dict, heldout_cfg, cli_arm: bool = True) -> str:
     """Key from the *resolved* held-out round (CLI/suite value, else ROBOCODER_HELDOUT_ROUND, else the
     default round when a salt is configured; None -> "public" without a salt)."""
-    return job_key(job["agent"], job["model"], job["task"], job["trial"], job["max_attempts"], heldout_cfg.round_id, arm_of(job, cli_arm))
+    return job_key(job["agent"], job["model"], job["task"], job["trial"], job["max_attempts"], heldout_cfg.round_id, arm_of(job, cli_arm), job.get("no_web", False))
 
 
 def _legacy_key(key: str, job: dict) -> str | None:
     """Key older state files used for a job with an explicit round (raw value, even without a salt)."""
-    if key.endswith(ARM_OFF):
-        return None  # the off arm has no legacy records (old files never separated arms)
+    if key.endswith((ARM_OFF, NO_WEB)):
+        return None  # these have no legacy records (old files never separated them)
     raw = job["heldout_round"]
     legacy = key.rsplit("/", 1)[0] + "/" + raw if raw else None
     return legacy if legacy and legacy != key else None
@@ -231,12 +234,12 @@ def _find(job: dict, results_dir: Path, commit, heldout_cfg, attempt_memory: boo
 
     agent = make_agent(job["agent"], job["model"], job["timeout"], jail=job["jail"], no_web=job.get("no_web", False))
     attempt_memory = arm_of(job, attempt_memory)
-    key = job_key(agent.name, agent.model, job["task"], job["trial"], job["max_attempts"], heldout_cfg.round_id, attempt_memory)
+    key = job_key(agent.name, agent.model, job["task"], job["trial"], job["max_attempts"], heldout_cfg.round_id, attempt_memory, job.get("no_web", False))
     existing = find_completed_result(
         results_dir, agent=agent.name, model=agent.model, task=job["task"], commit=commit,
         trial=job["trial"], max_attempts=job["max_attempts"], heldout=heldout_cfg,
         attempt_memory=attempt_memory,  # resume only reuses results from the same ablation arm
-        round_rules=(getattr(agent, "timeout", None),) if job.get("no_web") else None,
+        no_web=job.get("no_web", False), timeout=getattr(agent, "timeout", None),
     )
     return key, existing
 

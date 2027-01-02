@@ -745,15 +745,16 @@ def find_completed_result(
     max_attempts: int | None = None,
     heldout: HeldoutConfig | None = None,
     attempt_memory: bool | None = None,
-    round_rules: tuple[float | None] | None = None,
+    no_web: bool | None = None,
+    timeout: float | None = None,
 ) -> RunResult | None:
     """Return the latest complete RunResult in results_dir matching (agent, model, task, commit, trial).
 
     With max_attempts, the result must also have been run with that attempt budget (results that
     did not record a budget never match). With heldout, its held-out mode, round and salt
     fingerprint must match the given configuration (legacy results without a mode count as
-    public-dev, which used the same public seeds). Issues #4 and #5. With round_rules, (time limit,), it must
-    have been run without web and with that limit.
+    public-dev, which used the same public seeds). Issues #4 and #5. With no_web, it must have been run with
+    (True) or without (False) the no-web rule of a round; with True also with that time limit per call (`timeout`).
     """
     if not results_dir.exists():
         return None
@@ -777,7 +778,8 @@ def find_completed_result(
             and (max_attempts is None or run.max_attempts == max_attempts)
             and (heldout is None or _same_heldout(run, heldout))
             and (attempt_memory is None or bool(run.provenance and run.provenance.attempt_memory) == attempt_memory)  # older results ran without memory
-            and (round_rules is None or bool(run.provenance and run.provenance.web and run.provenance.timeout_s == round_rules[0]))
+            and (no_web is None or bool(run.provenance and run.provenance.web) == no_web)
+            and (not no_web or run.provenance.timeout_s == timeout)
         ):
             matches.append(run)
     if not matches:

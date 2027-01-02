@@ -520,6 +520,7 @@ def run_agents(
                         trial=trial,
                         max_attempts=max_attempts,
                         heldout=heldout_cfg,
+                        no_web=False,  # not the row of a round
                         attempt_memory=attempt_memory,
                     )
                     if existing is not None:

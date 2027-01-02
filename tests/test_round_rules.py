@@ -242,3 +242,27 @@ def test_suite_passes_the_rules_on_and_does_not_reuse_a_row_made_without_them(tm
     n, out = go("timeout = 20\nno_web = true\n")
     assert n == 2 and "SKIPPED" in out
     assert go("timeout = 30\nno_web = true\n")[0] == 3  # another time limit is another rule
+
+
+def test_a_suite_without_the_rule_does_not_reuse_a_round_row_and_both_jobs_of_one_suite_run(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("robocoder.loop.git_commit", lambda: "c" * 40)
+    fake(tmp_path, monkeypatch, "agy", log(RESULT))
+    head = 'max_attempts = 1\njail = "none"\ntimeout = 20\n'
+    job = '[[job]]\nagent = "agy"\nmodel = "m"\ntasks = ["arm_reach"]\n'
+
+    def webs() -> list[bool]:
+        return sorted(bool(RunResult.from_json(p.read_text()).provenance.web) for p in Path("results").glob("*agy*.json"))
+
+    Path("round.toml").write_text(head + "no_web = true\n" + job)
+    run_suite(Path("round.toml"))
+    Path("plain.toml").write_text(head + job)
+    run_suite(Path("plain.toml"))
+    assert webs() == [False, True]
+    shutil.rmtree("results")
+    Path("both.toml").write_text(head + job + job + "no_web = true\n")
+    run_suite(Path("both.toml"))
+    assert webs() == [False, True]
+    capsys.readouterr()
+    run_suite(Path("both.toml"), status=True)
+    assert capsys.readouterr().out.count(" complete ") == 2

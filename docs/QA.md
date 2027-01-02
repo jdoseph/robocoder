@@ -593,7 +593,7 @@ Issues [#18](https://github.com/jdoseph/robocoder/issues/18) and [#25](https://g
 
 ## Round rules 2027-01-02 (lane roundrules0102)
 
-- `tests/test_round_rules.py`, with fake `claude` and `agy` CLIs: the flags and the hook are there in a round and absent otherwise; the hook command really answers `deny` for the web tools and its pattern leaves the file and command tools alone; under bwrap the hook file is read-only and the user's own configuration is unchanged. Web calls in the output flag the row, also in failed and timed-out calls, and the flag is in the digest. A refusal text inside a search result does not hide the search.
+- `tests/test_round_rules.py`, with fake `claude` and `agy` CLIs: the flags and the hook are there in a round and absent otherwise; the hook command really answers `deny` for the web tools and its pattern leaves the file and command tools alone; under bwrap the hook file is read-only and the user's own configuration is unchanged. Web calls in the output flag the row, also in failed `agy` calls and in those cut off by the time limit, and the flag is in the digest. A `claude` call that timed out prints no result, so it is `unchecked`. A suite without the rule does not reuse a round's row, and the other way round. A refusal text inside a search result does not hide the search.
 - `tests/test_run_round.py`: the suite file of a round has `timeout = 1200` and `no_web = true`; an agent whose web tools stay on gives exit 64.
 - `web/tests/integrity-gate.spec.mjs`: a web-flagged row is not ranked, and its page shows the web calls and the rules.
 - Not tested: a real `agy` or `claude` call. That agy 1.6.7 loads the hook in headless mode follows from its documentation only.
