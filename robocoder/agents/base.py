@@ -12,12 +12,15 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, Sequence
+from typing import TYPE_CHECKING, Any, Protocol, Sequence
 
 from robocoder import egress, seatbelt
 from robocoder.sandbox import (
     _PKG_ROOT, _mask_pkg_under, _symlink_hops, agent_jail_status, python_bwrap_args, resolve_jail_mode, system_bwrap_args,
 )
+
+if TYPE_CHECKING:
+    from robocoder.agents.stream import StreamLog
 
 _AGENT_ETC = (
     "/etc/ld.so.cache",
@@ -86,6 +89,7 @@ class AgentCallResult:
     cost_usd: float | None = None
     reported_model: str | None = None  # model name the CLI itself reported, if any
     failure: AgentFailure | None = None
+    progress: dict[str, Any] | None = None  # how far a call that timed out got (robocoder.agents.stream), if its CLI streams events
     reply: ModelReply | None = None  # kept for people (robocoder/model_output.py), never graded
 
 
@@ -419,9 +423,11 @@ def run_cli_ex(
     env_allow: Sequence[str] = (),
     egress_hosts: Sequence[str] | None = None,
     mac_services: Sequence[str] = (),
+    stream: StreamLog | None = None,
 ) -> CliRun:
     """Like run_cli, but also returns the exit code. stdin_text, if given, is written to the agent's stdin. `mac_services` is what
-    the CLI needs from macOS beyond files (seatbelt.SERVICES); it has no effect elsewhere."""
+    the CLI needs from macOS beyond files (seatbelt.SERVICES); it has no effect elsewhere. `stream` gets stdout while the CLI runs,
+    and its text() is then the stdout in the output."""
     start = time.monotonic()
     workdir = Path(workdir).resolve()
     effective_jail = resolve_jail_mode(jail)
@@ -497,9 +503,31 @@ def run_cli_ex(
             err_f.seek(0)
             return out_f.read().decode(errors="replace"), err_f.read().decode(errors="replace")
 
+        streamed = 0
+
+        def pump() -> None:
+            nonlocal streamed
+            while data := os.pread(out_f.fileno(), 1 << 20, streamed):  # pread: the CLI writes at the offset of this same open file
+                streamed += len(data)
+                stream.feed(data)
+
+        def wait() -> None:
+            end = time.monotonic() + timeout
+            while True:
+                try:
+                    proc.wait(timeout=max(0.0, min(STREAM_POLL_S, end - time.monotonic())))
+                    return
+                except subprocess.TimeoutExpired:
+                    pump()
+                    if time.monotonic() >= end:
+                        raise
+
         timed_out = False
         try:
-            proc.wait(timeout=timeout)
+            if stream is None:
+                proc.wait(timeout=timeout)
+            else:
+                wait()
         except subprocess.TimeoutExpired:
             timed_out = True
         except BaseException:
@@ -513,6 +541,10 @@ def run_cli_ex(
             except subprocess.TimeoutExpired:
                 pass
         stdout, stderr = collect()
+        if stream is not None:
+            pump()
+            stream.close()
+            stdout = stream.text()
         out = stdout + (STDERR_MARK + "\n" + stderr if stderr else "")
         blocked = tuple(dict.fromkeys(proxy.denied)) if proxy is not None else ()
         if timed_out:
@@ -521,6 +553,8 @@ def run_cli_ex(
         return CliRun(proc.returncode == 0, time.monotonic() - start, out, proc.returncode,
                       None if proc.returncode == 0 else AgentFailure(exit_code=proc.returncode, blocked_hosts=blocked))
     finally:
+        if stream is not None:
+            stream.close()
         out_f.close()
         err_f.close()
         if in_f is not None:
@@ -581,10 +615,33 @@ def split_agent_log(log: str) -> tuple[str, str, list[str], bool]:
 
 NON_JSON_SCAN_CHARS = 4096
 LIMIT_WINDOW_CHARS = 16384
+STREAM_POLL_S = 0.2
+
+
+def is_stream_event(doc: Any) -> bool:
+    """An event of `agy --output-format stream-json`."""
+    return isinstance(doc, dict) and doc.get("event") in ("init", "step_update", "result")
+
+
+def _stream_documents(stdout: str) -> list[dict] | None:
+    """The events of an agy stream, each `result` event as its payload (the document of --output-format json); None for any
+    other text. A line that is not JSON is skipped: the last one is cut when the call is killed."""
+    docs: list[dict] = []
+    for line in stdout.splitlines():
+        try:
+            doc = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if is_stream_event(doc):
+            docs.append(doc["result"] if doc["event"] == "result" and isinstance(doc.get("result"), dict) else doc)
+    return docs or None
 
 
 def result_documents(stdout: str) -> list[dict] | None:
-    """JSON object(s) in stdout (one document, or concatenated/line-delimited ones); None when stdout is not JSON."""
+    """JSON object(s) in stdout (one document, or concatenated/line-delimited ones); None when stdout is not JSON.
+    For an agy event stream see _stream_documents."""
+    if stream := _stream_documents(stdout):
+        return stream
     decoder = json.JSONDecoder()
     text, pos, docs = stdout.strip(), 0, []
     while pos < len(text):

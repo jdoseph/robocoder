@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterable, Sequence
 from robocoder import __version__
 from robocoder.agents.base import Agent, agent_failure_summary, credential_values
 from robocoder.agents.generic import regex_problem
+from robocoder.agents.stream import progress_text
 from robocoder.episode import MAX_UNSOLVED_SCORE, evaluate, report_markdown
 from robocoder.explain import attempt_summary, count_changed_lines, explain_agent_error, explain_attempt
 from robocoder.heldout import (
@@ -443,6 +444,9 @@ def solve(
             if error is not None:
                 reason, message = error
                 raw = message if call.ok else agent_failure_summary(log_text, CAUSE_DETAIL_CHARS)
+                progress = redact_obj(call.progress, log_secrets)
+                if progress is not None:  # in the details only: the next prompt stays as it was
+                    raw = f"{raw}\n{progress_text(progress)}"
                 cause = redact_obj(explain_agent_error(agent, reason, call.failure, raw), log_secrets)
                 agent_errors.append(AgentErrorRecord(
                     attempt=n,
@@ -455,6 +459,7 @@ def solve(
                     leak_audit=leak,
                     scrub_dropped=_rel_paths(dropped, workdir, secrets) or None,
                     cause=cause,
+                    progress=progress,
                 ))
                 error_audits.append(leak)
                 _copy_workdir(workdir, out_dir / f"agent_error_{len(agent_errors)}")

@@ -162,6 +162,7 @@ class AgentErrorRecord:
     leak_audit: dict[str, Any] | None = None  # same shape as AttemptRecord.leak_audit; None for old runs
     scrub_dropped: list[str] | None = None  # as AttemptRecord.scrub_dropped
     cause: dict[str, Any] | None = None  # robocoder.explain.explain_agent_error(); omitted from JSON when None (older rows)
+    progress: dict[str, Any] | None = None  # how far a call that timed out got (agents.stream.stream_progress()); omitted when None
 
 
 @dataclass(frozen=True)
@@ -224,8 +225,9 @@ class RunResult:
         if d.get("leak_audit") is None:
             d.pop("leak_audit", None)
         for e in d["agent_errors"]:
-            if e.get("cause") is None:
-                e.pop("cause", None)
+            for key in ("cause", "progress"):
+                if e.get(key) is None:
+                    e.pop(key, None)
         for key in ("provenance", "chain"):
             if d.get(key) is None:
                 d.pop(key, None)
@@ -275,6 +277,8 @@ class RunResult:
                 raise ValueError(f"{label} leak_audit findings must be a list or a count")
         if any(e.cause is not None and not isinstance(e.cause, dict) for e in run.agent_errors):
             raise ValueError("AgentErrorRecord cause must be a JSON object or None")
+        if any(e.progress is not None and not isinstance(e.progress, dict) for e in run.agent_errors):
+            raise ValueError("AgentErrorRecord progress must be a JSON object or None")
         if isinstance(run.leak_audit, dict):
             for key in ("flagged_attempts", "flagged_agent_errors"):
                 v = run.leak_audit.get(key, [])

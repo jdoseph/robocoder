@@ -63,10 +63,11 @@ def provenance_payload(prov: Any) -> dict | None:
 
 
 def agent_error_payload(err: Any) -> dict:
-    """An agent error as hashed. `cause` is left out when None so digests of results saved before it existed still verify."""
+    """An agent error as hashed. `cause` and `progress` are left out when None so digests of results saved before it existed still verify."""
     d = asdict(err)
-    if d.get("cause") is None:
-        d.pop("cause", None)
+    for key in ("cause", "progress"):
+        if d.get(key) is None:
+            d.pop(key, None)
     return d
 
 

@@ -69,11 +69,11 @@ def agy_doc(response: str, status: str = "SUCCESS", **extra) -> str:
                        "num_turns": 1, "usage": {"total_tokens": 3}, **extra})
 
 
-def test_agy_command_requests_json_output(tmp_path: Path, bin_dir: Path) -> None:
+def test_agy_command_requests_stream_json_output(tmp_path: Path, bin_dir: Path) -> None:
     write_cli(bin_dir, "agy", 'printf "%s\\n" "$@" > argv.txt\n')
     AgyAgent(jail="none", timeout=20.0).write_controller(tmp_path, "p")
     argv = (tmp_path / "argv.txt").read_text().split()
-    assert argv[argv.index("--output-format") + 1] == "json"
+    assert argv[argv.index("--output-format") + 1] == "stream-json"
 
 
 def test_agy_success_prose_is_not_limit() -> None:

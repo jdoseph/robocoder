@@ -9,12 +9,13 @@ from typing import ClassVar
 from robocoder.egress import hosts_for
 from robocoder.sandbox import resolve_jail_mode
 from robocoder.agents.base import (
-    LIMIT_WINDOW_CHARS, NON_JSON_SCAN_CHARS, AgentCallResult, model_from_output, result_documents, run_cli_ex, split_agent_log,
+    LIMIT_WINDOW_CHARS, NON_JSON_SCAN_CHARS, AgentCallResult, credential_values, model_from_output, result_documents, run_cli_ex, split_agent_log,
 )
+from robocoder.agents.stream import StreamLog, stream_progress, write_log
 
 
 def parse_agy_result(log: str) -> tuple[int | None, int | None, float | None]:
-    """(input_tokens, output_tokens, cost_usd) from `agy --output-format json` output.
+    """(input_tokens, output_tokens, cost_usd) from the output of `agy --output-format stream-json` (or json).
 
     agy's usage has total_tokens == input_tokens + output_tokens (12329 + 279 == 12608), so cache_read_tokens is
     already inside input_tokens and is not added; thinking_tokens is reported separately and not counted.
@@ -34,8 +35,8 @@ def parse_agy_result(log: str) -> tuple[int | None, int | None, float | None]:
 def agy_limit_text(log: str) -> str:
     """The part of an agy log that may be scanned for limit signatures.
 
-    agy runs with --output-format json. A SUCCESS document's response is the model's own prose and is never
-    scanned; any other status scans its response/error/message. Non-JSON stdout means the CLI died before its
+    agy runs with --output-format stream-json. A SUCCESS result's response and the step events are the model's own prose and are
+    never scanned; a result with any other status scans its response/error/message. A line between events that is not one is an error message. Non-JSON stdout means the CLI died before its
     final document, so its tail is an error message and is scanned, except after a timeout, where partial
     stdout is ambiguous prose (only stderr and robocoder markers count). stderr and markers are always scanned."""
     stdout, stderr, markers, timed_out = split_agent_log(log)
@@ -45,6 +46,8 @@ def agy_limit_text(log: str) -> str:
         if not timed_out:
             parts.append(stdout[-NON_JSON_SCAN_CHARS:])
     else:
+        if not timed_out and any("event" in d for d in docs):
+            parts += [x[-NON_JSON_SCAN_CHARS:] for x in stdout.splitlines() if x.strip() and not x.lstrip().startswith("{")]
         for doc in docs:
             if str(doc.get("status", "")).upper() == "SUCCESS":
                 continue
@@ -91,13 +94,16 @@ class AgyAgent:
         # On macOS that would be a second sandbox-exec, which cannot start inside our jail; there the jail is what contains the terminal.
         own = [] if resolve_jail_mode(self.jail) == "seatbelt" else ["--sandbox"]
         cmd = ["agy", "-p", prompt, "--mode", "accept-edits", "--add-dir", str(workdir), *own, "--dangerously-skip-permissions",
-               "--output-format", "json"]
+               "--output-format", "stream-json"]
         if self.model != "default":
             cmd += ["--model", self.model]
         ro_binds, rw_binds = agy_binds()
-        run = run_cli_ex(cmd, workdir, self.timeout, jail=self.jail, ro_binds=ro_binds, rw_binds=rw_binds,
-                         egress_hosts=hosts_for(self), env_allow=AGY_ENV_ALLOW, mac_services=AGY_MAC_SERVICES)
         log_path = workdir / "agent.log"
-        log_path.write_text(run.output)
+        log_path.unlink(missing_ok=True)
+        run = run_cli_ex(cmd, workdir, self.timeout, jail=self.jail, ro_binds=ro_binds, rw_binds=rw_binds,
+                         egress_hosts=hosts_for(self), env_allow=AGY_ENV_ALLOW, mac_services=AGY_MAC_SERVICES,
+                         stream=StreamLog(log_path, credential_values(self)))
+        write_log(log_path, run.output)
+        late = run.failure is not None and run.failure.problem == "timeout"
         return AgentCallResult(run.ok, run.seconds, log_path, *parse_agy_result(run.output), reported_model=model_from_output(run.output),
-                               failure=run.failure)
+                               failure=run.failure, progress=stream_progress(run.output) if late else None)
