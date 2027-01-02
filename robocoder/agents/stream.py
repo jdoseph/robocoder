@@ -37,19 +37,31 @@ class StreamLog:
 
     def __init__(self, path: Path, secrets: Sequence[str] = ()) -> None:
         self._secrets, self._start = tuple(secrets), time.monotonic()
-        self._rest, self._lines = b"", []
+        self._rest, self._lines = bytearray(), []
         self._pending: dict | None = None  # the event that collects the text pieces of an unfinished step
+        self._pieces: list[str] = []
         self._fd: int | None = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o600)
 
     def feed(self, data: bytes) -> None:
-        *full, self._rest = (self._rest + data).split(b"\n")
+        self._rest += data
+        if b"\n" not in data:
+            return
+        *full, self._rest = self._rest.split(b"\n")
         for raw in full:
             self._line(raw.decode("utf-8", errors="replace"))
+
+    def skip(self, count: int) -> None:
+        """The next `count` bytes of stdout were left out."""
+        if self._rest:
+            self._line(self._rest.decode("utf-8", errors="replace"))
+            self._rest = bytearray()
+        self._flush()
+        self._put(f"[robocoder: {count} bytes of output skipped]")
 
     def close(self) -> None:
         if self._rest:
             self._line(self._rest.decode("utf-8", errors="replace"))
-            self._rest = b""
+            self._rest = bytearray()
         self._flush()
         if self._fd is not None:
             os.close(self._fd)
@@ -76,10 +88,10 @@ class StreamLog:
             return
         before = self._pending
         if before is not None and before["step_update"].get("step_index") == step.get("step_index"):
-            step["text_delta"] = before["step_update"]["text_delta"] + step["text_delta"]
             doc["first_received_at"] = before.get("first_received_at", before["received_at"])
         else:
             self._flush()
+        self._pieces.append(step["text_delta"])
         self._pending = doc
         if step.get("state") != "ACTIVE":
             self._flush()
@@ -87,6 +99,8 @@ class StreamLog:
     def _flush(self) -> None:
         doc, self._pending = self._pending, None
         if doc is not None:
+            doc["step_update"]["text_delta"] = "".join(self._pieces)
+            self._pieces = []
             self._event(doc)
 
     def _event(self, doc: dict) -> None:

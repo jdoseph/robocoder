@@ -234,3 +234,20 @@ def test_claude_session_limit_is_waited_for(tmp_path, monkeypatch) -> None:
     r = solve(get_task("arm_reach"), make_agent("claude", "m", 20.0, jail="none"), 1, tmp_path / "runs", render=False, jail="none",
               quota=QuotaGuard(now=lambda: c.now, sleep=c.sleep))
     assert r.attempts_used == 1 and c.slept == pytest.approx(3580 + quota.MARGIN_S, abs=2)
+
+
+def test_low_five_hour_limit_is_waited_for_when_the_weekly_one_is_low_too() -> None:
+    g, c = guard(usage_text("2%", weekly="1%"), usage_text("100%", weekly="1%"))
+    [w] = g.before_job(agy())
+    assert "Five Hour" in w["detail"] and c.slept == pytest.approx(3600 + quota.MARGIN_S, abs=1)
+
+
+def test_unchecked_default_model_is_said(capsys) -> None:
+    g, _ = guard(usage_text("0%"))
+    g.before_job(agy("default"))
+    assert "without a check" in capsys.readouterr().out
+
+
+def test_reset_at_the_end_of_time_is_not_waited_for() -> None:
+    g, c = guard("")
+    assert g.after_limit("quota reached. resets 9999-12-31T23:59:30Z", 1) is None and c.slept == 0

@@ -101,9 +101,12 @@ class AgyAgent:
         ro_binds, rw_binds = agy_binds()
         log_path = workdir / "agent.log"
         log_path.unlink(missing_ok=True)
-        run = run_cli_ex(cmd, workdir, self.timeout, jail=self.jail, ro_binds=ro_binds, rw_binds=rw_binds,
-                         egress_hosts=hosts_for(self), env_allow=AGY_ENV_ALLOW, mac_services=AGY_MAC_SERVICES,
-                         stream=StreamLog(log_path, credential_values(self)))
+        stream = StreamLog(log_path, credential_values(self))
+        try:
+            run = run_cli_ex(cmd, workdir, self.timeout, jail=self.jail, ro_binds=ro_binds, rw_binds=rw_binds,
+                             egress_hosts=hosts_for(self), env_allow=AGY_ENV_ALLOW, mac_services=AGY_MAC_SERVICES, stream=stream)
+        finally:
+            stream.close()
         write_log(log_path, run.output)
         late = run.failure is not None and run.failure.problem == "timeout"
         return AgentCallResult(run.ok, run.seconds, log_path, *parse_agy_result(run.output), reported_model=model_from_output(run.output),

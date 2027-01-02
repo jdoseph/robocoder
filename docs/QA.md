@@ -21,6 +21,7 @@ Checked on 2026-12-13 (JST) on a CPU-only Linux box (8 cores, no GPU), MuJoCo 4.
 
 - `tests/test_agy_stream.py` (fake `agy`): the log grows during the call; a call that streams and then hangs keeps its events, and its row says how far it got; a key split over text pieces is redacted; a log the agent replaced by a symlink is not followed; limits are found in the result and not in model text.
 - `tests/test_quota_wait.py` (fake `agy` and `claude`): reset times, pools, the cap, the bound on waits; a limited call is made again with the same files, the wait is in the row and not in its times, and the row verifies.
+- A haiku review found five problems, each reproduced by a failing test and fixed: a flood of output outlasted the time limit, an error document between events was not scanned, a low weekly limit kept the five-hour one from being waited for, an unchecked `default` model was not mentioned, and a reset in the year 9999 crashed the job.
 - Not covered: a real `agy` or `claude` call. The stream format is from the `agy` documentation, the 429 text from the logs of round r20261228.
 
 ## Clips of browser runs 2026-12-28 (lane issue138)

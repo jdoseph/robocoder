@@ -144,7 +144,10 @@ class QuotaGuard:
         waits: list[dict[str, Any]] = []
         model = str(getattr(agent, "model", "default"))
         family = re.match(r"[a-z]+", model.lower())
-        if self.max_wait <= 0 or model == "default" or family is None or not getattr(agent, "usage_command", None):
+        if self.max_wait <= 0 or not getattr(agent, "usage_command", None):
+            return waits
+        if model == "default" or family is None:
+            print(f"quota: which pool the model {model!r} uses is not known; the job starts without a check", flush=True)
             return waits
         while len(waits) < MAX_WAITS and not cancelled():
             pools = [p for p in parse_pools(self.usage(agent)) if re.search(rf"\b{family[0]}\b", p.pool.lower())]
@@ -153,7 +156,8 @@ class QuotaGuard:
             low = [p for p in pools if p.left < LOW_PERCENT and p.resets is not None and p.resets > self.now()]
             if not low:
                 break
-            last = max(low, key=lambda p: p.resets)
+            near = [p for p in low if (p.resets - self.now()).total_seconds() <= self.max_wait]
+            last = max(near or low, key=lambda p: p.resets)  # a weekly limit that is low as well does not stop the wait for the five-hour one
             wait = self._wait(last.resets, "pool_low", 1, f"{last.pool}: {last.limit} {last.left:g}%", cancelled)
             if wait is None:
                 break
@@ -173,13 +177,13 @@ class QuotaGuard:
 
     def _wait(self, resets: datetime, reason: str, attempt: int, detail: str, cancelled: Callable[[], bool]) -> dict[str, Any] | None:
         start = self.now()
-        end = max(resets, start) + timedelta(seconds=MARGIN_S)
+        away = max(0.0, (resets - start).total_seconds())
         when = resets.isoformat(timespec="seconds")
-        seconds = (end - start).total_seconds()
-        if seconds > self.max_wait + MARGIN_S:
+        if away > self.max_wait:
             print(f"quota: {detail}; resets {when}, more than {self.max_wait:.0f} s away ({MAX_WAIT_ENV}): not waiting", flush=True)
             return None
-        print(f"quota: {detail}; waiting {seconds:.0f} s, until {end.isoformat(timespec='seconds')}", flush=True)
+        end = start + timedelta(seconds=away + MARGIN_S)
+        print(f"quota: {detail}; waiting {away + MARGIN_S:.0f} s, until {end.isoformat(timespec='seconds')}", flush=True)
         while (left := (end - self.now()).total_seconds()) > 0 and not cancelled():
             self.sleep(min(POLL_S, left))
         return {"before_attempt": attempt, "reason": reason, "waited_s": round((self.now() - start).total_seconds(), 1), "resets_at": when, "detail": detail}

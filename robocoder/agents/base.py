@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 import os
 import re
 import shutil
@@ -501,13 +502,15 @@ def run_cli_ex(
         def collect() -> tuple[str, str]:
             out_f.seek(0)
             err_f.seek(0)
+            if stream is not None:
+                return "", err_f.read().decode(errors="replace")
             return out_f.read().decode(errors="replace"), err_f.read().decode(errors="replace")
 
         streamed = 0
 
-        def pump() -> None:
+        def pump(end: float = math.inf) -> None:
             nonlocal streamed
-            while data := os.pread(out_f.fileno(), 1 << 20, streamed):  # pread: the CLI writes at the offset of this same open file
+            while time.monotonic() < end and (data := os.pread(out_f.fileno(), 1 << 20, streamed)):  # pread: the CLI writes at the offset of this same open file
                 streamed += len(data)
                 stream.feed(data)
 
@@ -518,7 +521,8 @@ def run_cli_ex(
                     proc.wait(timeout=max(0.0, min(STREAM_POLL_S, end - time.monotonic())))
                     return
                 except subprocess.TimeoutExpired:
-                    pump()
+                    if streamed < STREAM_LIVE_MAX:
+                        pump(end)
                     if time.monotonic() >= end:
                         raise
 
@@ -542,6 +546,9 @@ def run_cli_ex(
                 pass
         stdout, stderr = collect()
         if stream is not None:
+            if (extra := os.fstat(out_f.fileno()).st_size - streamed - STREAM_BACKLOG) > 0:  # a flood: keep the start and the end
+                streamed += extra
+                stream.skip(extra)
             pump()
             stream.close()
             stdout = stream.text()
@@ -616,6 +623,8 @@ def split_agent_log(log: str) -> tuple[str, str, list[str], bool]:
 NON_JSON_SCAN_CHARS = 4096
 LIMIT_WINDOW_CHARS = 16384
 STREAM_POLL_S = 0.2
+STREAM_LIVE_MAX = 64 << 20  # bytes of stdout that are read while the CLI runs
+STREAM_BACKLOG = 32 << 20  # and after it ended; of more, only the end is read
 
 
 def is_stream_event(doc: Any) -> bool:
@@ -626,15 +635,17 @@ def is_stream_event(doc: Any) -> bool:
 def _stream_documents(stdout: str) -> list[dict] | None:
     """The events of an agy stream, each `result` event as its payload (the document of --output-format json); None for any
     other text. A line that is not JSON is skipped: the last one is cut when the call is killed."""
+    found = False
     docs: list[dict] = []
     for line in stdout.splitlines():
         try:
             doc = json.loads(line)
         except (ValueError, RecursionError):
             continue
-        if is_stream_event(doc):
-            docs.append(doc["result"] if doc["event"] == "result" and isinstance(doc.get("result"), dict) else doc)
-    return docs or None
+        if isinstance(doc, dict):
+            found = found or is_stream_event(doc)
+            docs.append(doc["result"] if doc.get("event") == "result" and isinstance(doc.get("result"), dict) else doc)
+    return docs if found else None
 
 
 def result_documents(stdout: str) -> list[dict] | None:

@@ -172,3 +172,41 @@ def test_rows_without_progress_keep_their_json_and_digest(tmp_path, monkeypatch)
     assert result_digest(more) != result_digest(run)
     from robocoder.chain import agent_error_payload
     assert "progress" not in agent_error_payload(run.agent_errors[0])
+
+
+def test_flood_of_output_does_not_outlast_the_time_limit(tmp_path, monkeypatch) -> None:
+    line = json.dumps(step(1, "tool", "ACTIVE", tool_name="run_command"))
+    fake_agy(tmp_path, monkeypatch, f"yes '{line}' | head -c 400000000\nsleep 60\n")
+    monkeypatch.setattr("robocoder.agents.base.STREAM_BACKLOG", 1 << 20)
+    start = time.monotonic()
+    r = call(tmp_path, 2.0)
+    assert time.monotonic() - start < 15 and r.failure.problem == "timeout"
+    log = r.log_path.read_text()
+    assert "bytes of output skipped" in log and r.progress["last_event"] == "tool run_command (active)"
+
+
+def test_many_text_pieces_are_joined_in_linear_time(tmp_path) -> None:
+    from robocoder.agents.stream import StreamLog
+    s = StreamLog(tmp_path / "log")
+    piece = (json.dumps(step(1, "agent_response", "ACTIVE", text_delta="~" * 100)) + "\n").encode()
+    start = time.monotonic()
+    for _ in range(60):
+        s.feed(piece * 1000)
+    s.close()
+    assert time.monotonic() - start < 10 and s.text().count("~") == 6_000_000
+
+
+def test_error_document_between_events_is_scanned() -> None:
+    log = lines(init(), PARTIAL[2], {"error": {"message": QUOTA}})
+    assert detect_agent_limit(agy_limit_text(log)) and "52m15s" in agy_limit_text(log) and QUOTA in agent_failure_summary(log)
+
+
+def test_refused_call_leaves_no_open_file(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("robocoder.agents.base.resolve_jail_mode", lambda jail: "none")
+    work = tmp_path / "work"
+    work.mkdir()
+    before = len(os.listdir("/dev/fd"))
+    for _ in range(5):
+        r = make_agent("agy", "m", 5.0, jail="auto").write_controller(work, "p")
+        assert r.failure.problem == "no_jail" and "refusing" in r.log_path.read_text()
+    assert len(os.listdir("/dev/fd")) == before
