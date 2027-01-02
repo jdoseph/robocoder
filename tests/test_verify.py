@@ -61,6 +61,26 @@ def test_cli_finds_bundles_beside_the_file_when_the_default_results_dir_has_othe
     assert "VERIFIED" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("run_id", ["x" * 5000, "/root/x"])
+def test_cli_reports_mismatch_for_a_run_id_that_is_no_usable_folder_name(solved, tmp_path, capsys, monkeypatch, run_id):
+    """Looking for the bundles must not crash on a run id from someone else's file (name too long, no permission)."""
+    _, res = clone(solved, tmp_path)
+    path = result_json(res)
+    d = json.loads(path.read_text())
+    d["run_id"], d["chain"] = run_id, None
+    path.write_text(json.dumps(d))
+    real = Path.is_dir
+
+    def is_dir(self, **kw):  # the same on a box where the tests run as root
+        if str(self).startswith("/root/x"):
+            raise PermissionError(13, "Permission denied")
+        return real(self, **kw)
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    assert main(["verify", str(path), "--results-dir", str(tmp_path / "none")]) == 2
+    assert "MISMATCH" in capsys.readouterr().out
+
+
 def test_cli_mismatch_when_result_edited(solved, tmp_path, capsys):
     run, res = clone(solved, tmp_path)
     path = result_json(res)

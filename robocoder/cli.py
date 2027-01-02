@@ -872,6 +872,7 @@ def cmd_leak_audit(args: argparse.Namespace) -> int:
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
+    from robocoder.chain import bundle_relpath
     from robocoder.customtasks import registry_for_results
     from robocoder.types import RunResult
     from robocoder.verify import resolve_result, verify_result
@@ -911,8 +912,14 @@ def cmd_verify(args: argparse.Namespace) -> int:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(_shown(f"MISMATCH: {path}: not a readable result ({type(exc).__name__}: {exc})"), file=sys.stderr)
         return 2
-    bundles = Path("replays", str(run.run_id))  # where chain.py writes them, relative to a results dir
-    if target_path.is_file() and not (results_dir / bundles).is_dir() and (path.parent / bundles).is_dir():
+
+    def has_bundles(d: Path) -> bool:
+        try:
+            return (d / bundle_relpath(run.run_id, 1)).parent.is_dir()
+        except OSError:  # the run id is from the file: too long for a name, or not readable
+            return False
+
+    if target_path.is_file() and not has_bundles(results_dir) and has_bundles(path.parent):
         results_dir = path.parent
     rep = verify_result(run, results_dir, replay=not args.no_replay)
     if rep.incomplete and path.parent != results_dir:  # its bundles may be beside the file, not in --results-dir
