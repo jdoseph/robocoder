@@ -135,3 +135,21 @@ test("the workbench rank is the rank of the ranking table when agents have unequ
   await expect(page.locator("#agents tbody .agent")).toHaveText(["more", "even"]);
   await expect(page.locator("#order-note")).toContainText("Rank order: solved / jobs");
 });
+
+test("a round row with a web call is not ranked, and its page says why and which rules applied (mirrors integrity.py)", async ({ page }) => {
+  const runs = [0, 1, 2, 3, 4, 5].map((i) => run("s" + i));
+  runs[5].web_audit = { status: "flagged", calls: { search_web: 2 }, refused: {}, flagged_calls: [1], unchecked_calls: [] };
+  runs[5].provenance = { ...runs[5].provenance, timeout_s: 1200, web: { mode: "blocked", by: ["x"] } };
+  runs[5].solved = false;
+  await open(page, runs, { audit_ok: true });
+  await expect(page.locator("#ranking tbody tr").first().locator(".ci")).toHaveText("100% [57%, 100%]"); // 5 of 5: the sixth is out
+  await expect(page.locator("#ranking-note")).toContainText("1 web-flagged");
+  const at = (id) => page.goto("/web/index.html?data=" + encodeURIComponent("/web/fixtures/gate-test.json") + "#/details/run/" + id);
+  await at("s5");
+  await expect(page.locator("#web-run-flag")).toHaveText("web tool used in a round without web: search_web x2");
+  await expect(page.locator("#run-rules")).toHaveText("Rules of this run: 1200 s per agent call, no web");
+  await at("s0");
+  await expect(page.locator("h2", { hasText: "bot" })).toBeVisible();
+  await expect(page.locator("#web-run-flag")).toHaveCount(0);
+  await expect(page.locator("#run-rules")).toHaveCount(0);
+});

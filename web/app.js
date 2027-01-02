@@ -176,8 +176,9 @@ function trialsView(runs) {
 const MIN_TRIALS = 5;
 let gateStatus = null; // {audit_ok, audit_detail, verify_ok, verify_detail} from gate.json next to the data file; null when absent
 const isLeakFlagged = (r) => Boolean(r.leak_audit && r.leak_audit.status === "flagged");
-const isPublishable = (r) => r.heldout_mode === "salted" && provenanceComplete(r) && !isLeakFlagged(r);
-const rowMode = (r) => (r.heldout_mode !== "salted" ? "public-dev" : isLeakFlagged(r) ? "leak-flagged" : isPublishable(r) ? "eligible" : "legacy");
+const isWebFlagged = (r) => Boolean(r.web_audit && r.web_audit.status === "flagged");
+const isPublishable = (r) => r.heldout_mode === "salted" && provenanceComplete(r) && !isLeakFlagged(r) && !isWebFlagged(r);
+const rowMode = (r) => (r.heldout_mode !== "salted" ? "public-dev" : isLeakFlagged(r) ? "leak-flagged" : isWebFlagged(r) ? "web-flagged" : isPublishable(r) ? "eligible" : "legacy");
 const provenanceComplete = (r) => Boolean(r.provenance && r.chain && Object.keys(r.chain).length && r.provenance.model_source !== "unresolved" && r.provenance.cli_version && r.provenance.max_attempts != null && r.provenance.harness_dirty === false && /^[0-9a-f]{40}$/.test(String(r.provenance.harness_git_sha ?? "")));
 
 function gate(runs) {
@@ -258,8 +259,9 @@ function rankingView(runs) {
   const pd = runs.filter((r) => rowMode(r) === "public-dev").length;
   const legacy = runs.filter((r) => rowMode(r) === "legacy").length;
   const leaked = runs.filter((r) => rowMode(r) === "leak-flagged").length;
+  const web = runs.filter((r) => rowMode(r) === "web-flagged").length;
   const note = el("p", { id: "ranking-note", class: "muted" },
-    `${RANKING_RULE} ${pd} public-dev and ${legacy} legacy (salted, no provenance or chain) results are listed in the tables below but excluded from the ranking.${leaked ? ` ${leaked} leak-flagged result(s) (the agent read or mentioned answer files) are excluded from the ranking too.` : ""} Pass rate: pooled solved / complete trials with the Wilson 95% interval; mean score: normal-approximation 95% interval.`);
+    `${RANKING_RULE} ${pd} public-dev and ${legacy} legacy (salted, no provenance or chain) results are listed in the tables below but excluded from the ranking.${leaked ? ` ${leaked} leak-flagged result(s) (the agent read or mentioned answer files) are excluded from the ranking too.` : ""}${web ? ` ${web} web-flagged result(s) (the agent used a web tool in a round without web) are excluded from the ranking too.` : ""} Pass rate: pooled solved / complete trials with the Wilson 95% interval; mean score: normal-approximation 95% interval.`);
   if (!entries.length) {
     return [el("h2", {}, "Ranking (eligible results only)"),
       el("p", { id: "ranking-empty" }, figure("sleepy", "idle", 28), "No ranking-eligible results yet (needs salted held-out seeds, provenance and a hash chain)."), note];
@@ -695,6 +697,10 @@ function runView(runs, id) {
       ? [el("p", { id: "leak-run-flag", class: "num leak-flagged" },
         `leak flagged in attempt${asArr(run.leak_audit.flagged_attempts).length === 1 ? "" : "s"} ${asArr(run.leak_audit.flagged_attempts).join(", ") || "-"}: ${asArr(run.leak_audit.categories).join(", ")}${asArr(run.leak_audit.flagged_agent_errors).length ? ` (also agent error call${asArr(run.leak_audit.flagged_agent_errors).length === 1 ? "" : "s"} ${asArr(run.leak_audit.flagged_agent_errors).join(", ")})` : ""}`)]
       : []),
+    ...(isWebFlagged(run) ? [el("p", { id: "web-run-flag", class: "num leak-flagged" },
+      `web tool used in a round without web: ${Object.entries(run.web_audit.calls || {}).map(([t, n]) => `${t} x${n}`).join(", ")}`)] : []),
+    ...(run.provenance && run.provenance.web ? [el("p", { id: "run-rules", class: "muted num" },
+      `Rules of this run: ${run.provenance.timeout_s != null ? `${run.provenance.timeout_s} s per agent call, ` : ""}no web`)] : []),
     banner,
     chainBox,
     ...regradeNodes,

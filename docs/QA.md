@@ -590,3 +590,10 @@ Issues [#18](https://github.com/jdoseph/robocoder/issues/18) and [#25](https://g
 - #104 had a hole left: in a directory the agent had made read-only, an oversized file or gzip bomb could not be removed, was copied into the run record and was not reported; a directory that could not be listed hid its files from the scrub, and copying the workdir then raised. `scrub_tree` now opens such directories first (`tests/test_scrub_failclosed.py`, and end to end in `tests/test_loop.py`).
 - Normal runs keep their artifacts: all 14 built-in tasks, rendered, with the reference controller and with a weak one that mostly runs out the clock, dropped nothing (largest file 2.1 MiB inflated).
 - Filed, not fixed: [#154](https://github.com/jdoseph/robocoder/issues/154) (zip, bz2, xz and file names), [#155](https://github.com/jdoseph/robocoder/issues/155) (an `agent.log` over 8 MiB is not audited, yet reads "clean").
+
+## Round rules 2027-01-02 (lane roundrules0102)
+
+- `tests/test_round_rules.py`, with fake `claude` and `agy` CLIs: the flags and the hook are there in a round and absent otherwise; the hook command really answers `deny` for the web tools and its pattern leaves the file and command tools alone; under bwrap the hook file is read-only and the user's own configuration is unchanged. Web calls in the output flag the row, also in failed and timed-out calls, and the flag is in the digest. A refusal text inside a search result does not hide the search.
+- `tests/test_run_round.py`: the suite file of a round has `timeout = 1200` and `no_web = true`; an agent whose web tools stay on gives exit 64.
+- `web/tests/integrity-gate.spec.mjs`: a web-flagged row is not ranked, and its page shows the web calls and the rules.
+- Not tested: a real `agy` or `claude` call. That agy 1.6.7 loads the hook in headless mode follows from its documentation only.

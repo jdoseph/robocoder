@@ -14,7 +14,19 @@ What it does, in order:
 4. Writes `results/round-<ROUND_ID>.suite.toml` (same content every time) and runs `nice -n 10 robocoder suite` on it: one job at a time, finished jobs skipped, incomplete ones retried.
 5. `robocoder leaderboard` (includes the grader audit), then `robocoder verify` on each `results/*.json` row.
 
-Settings (environment): `ROUND_AGENT` (claude), `ROUND_MODEL` (default; must be set for `agy`, see below), `ROUND_TASKS` (`all` or `a,b,c`), `ROUND_TRIALS` (5; fewer is refused unless `ROUND_ALLOW_PREVIEW=1`, and then the ranking stays labelled preview), `ROUND_ATTEMPTS` (4), `ROUND_TIMEOUT` (seconds per agent call), `ROUND_ID` (today's date), `ROUND_DIR` (repo root), `ROUND_PYTHON` (python), `ROUND_SKIP_AUDIT=1`.
+Settings (environment): `ROUND_AGENT` (claude), `ROUND_MODEL` (default; must be set for `agy`, see below), `ROUND_TASKS` (`all` or `a,b,c`), `ROUND_TRIALS` (5; fewer is refused unless `ROUND_ALLOW_PREVIEW=1`, and then the ranking stays labelled preview), `ROUND_ATTEMPTS` (4), `ROUND_TIMEOUT` (seconds per agent call, 1200), `ROUND_ID` (today's date), `ROUND_DIR` (repo root), `ROUND_PYTHON` (python), `ROUND_SKIP_AUDIT=1`.
+
+## Round rules (since 2027-01-02)
+
+1. **1200 s per agent call, for every agent** (was 600 s). In a calibration run on `so101_stack` one real `gemini-4-neon-high` call took 520 s, with silent model steps of up to 97 s. Each row stores the limit in `provenance.timeout_s`.
+2. **No web search and no web pages** (`no_web = true` in the suite file), so that no agent can look up answers; the calibration run made 14 `search_web` calls. The egress allowlist alone does not stop this, because both CLIs search through the host of their own model API.
+   - `claude`: `--disallowedTools WebSearch,WebFetch`.
+   - `agy`: a `PreToolUse` hook that answers `deny` for `search_web`, `read_url_content` and the browser tools, and `--settings` with `permissions.deny` for `read_url(*)` and `execute_url(*)`. agy has no deny rule for `search_web`. Under bwrap the hook is mounted read-only as `~/.gemini/config/hooks.json`; your own file is not changed, and your own user-wide hooks do not run. Without bwrap it is `.agents/hooks.json` in the workdir, which the agent could change.
+   - Any other agent is refused (exit 64), because robocoder cannot turn off its web tools.
+
+**If a web call happens anyway**, the row gets `web_audit.status: "flagged"`, is marked `web-flagged`, and is not ranked; the suite prints `WEB-FLAGGED(search_web x3)`. For `agy` the tool steps of the event stream count, except those that ended in an error, which are listed as `refused`. For `claude` the search and fetch counts of its result count. `unchecked` means that the output of a call cannot show every web call: a `claude` call that timed out, an `agy` call that started a subagent or had output left out. Such a row can still be ranked.
+
+The agy hook was tested with a fake CLI only. agy runs the tool if a hook fails, so look at `web_audit` after the first real job.
 
 Model name: the known `agy` output does not name the model it used, so set `ROUND_MODEL` for it, for example `ROUND_AGENT=agy ROUND_MODEL=gemini-4-neon-high`. The script does not check this. Without it the graded rows have incomplete provenance: they cannot rank, and `verify` gives MISMATCH. `claude` reports its model, so `default` works there.
 
