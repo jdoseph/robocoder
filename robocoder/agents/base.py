@@ -175,7 +175,7 @@ def _install_root(path: Path, home: Path) -> Path | None:
     if len(rel) >= 5 and rel[0] == ".nvm" and rel[1] == "versions":
         return home.joinpath(*rel[:4])
     if rel[0] == ".grok":
-        return path.parent  # only the program: the login and past sessions are beside it
+        return path.parent if len(rel) > 2 else None  # never ~/.grok itself: it holds the login and past sessions
     if len(rel) >= 3 and rel[0].startswith("."):
         return home / rel[0]
     return path.parent if path.parent != home else None

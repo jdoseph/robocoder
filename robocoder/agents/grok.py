@@ -50,16 +50,18 @@ def _read_login() -> dict[str, dict[str, Any]]:
     return {k: v for k, v in doc.items() if isinstance(v, dict) and v.get("key")} if isinstance(doc, dict) else {}
 
 
-def _seconds_left(login: dict[str, dict[str, Any]]) -> float:
-    """Until the first token ends; infinite when no end is given."""
-    left = float("inf")
-    for entry in login.values():
+def _lasting(login: dict[str, dict[str, Any]], need: float) -> dict[str, dict[str, Any]]:
+    """The entries whose token is valid for `need` more seconds; one that gives no end counts. An old entry can lie beside the login."""
+    kept = {}
+    for name, entry in login.items():
         try:
             end = datetime.fromisoformat(str(entry.get("expires_at")))
         except ValueError:
+            kept[name] = entry
             continue
-        left = min(left, ((end if end.tzinfo else end.replace(tzinfo=timezone.utc)) - datetime.now(timezone.utc)) / timedelta(seconds=1))
-    return left
+        if (end if end.tzinfo else end.replace(tzinfo=timezone.utc)) - datetime.now(timezone.utc) >= timedelta(seconds=need):
+            kept[name] = entry
+    return kept
 
 
 def _renew(need: float) -> None:
@@ -75,14 +77,16 @@ def _renew(need: float) -> None:
 def login_for_call(timeout: float) -> tuple[dict[str, dict[str, Any]], str]:
     """(the login without its refresh token, "") or ({}, why there is none)."""
     login = _read_login()
-    if login and _seconds_left(login) < timeout + RENEW_SPARE_S:
+    usable = _lasting(login, timeout + RENEW_SPARE_S)
+    if login and not usable:
         _renew(timeout + 2 * RENEW_SPARE_S)
         login = _read_login()
+        usable = _lasting(login, timeout)
     if not login:
         return {}, "grok is not logged in. Run `grok login` in a terminal."
-    if _seconds_left(login) <= 0:
-        return {}, "The login of grok has expired and could not be renewed. Run `grok login` in a terminal to sign in again."
-    return {k: {f: v for f, v in entry.items() if f != "refresh_token"} for k, entry in login.items()}, ""
+    if not usable:
+        return {}, "The login of grok has expired, or ends before the time limit of the call, and could not be renewed. Run `grok login` in a terminal to sign in again."
+    return {k: {f: v for f, v in entry.items() if f != "refresh_token"} for k, entry in usable.items()}, ""
 
 
 def parse_grok_result(log: str) -> tuple[int | None, int | None, float | None]:
@@ -163,7 +167,7 @@ def grok_web_use(log: str) -> dict[str, Any]:
         for m, block in enumerate(_blocks(event)):
             kind, name = block.get("type"), str(block.get("name"))
             if kind in ("tool_use", "server_tool_use"):
-                hidden = hidden or name in _HIDDEN_CALLS
+                hidden = hidden or name in _HIDDEN_CALLS or "__" in name  # server__tool: an MCP tool
                 if re.fullmatch(GROK_WEB_TOOLS, name):
                     names[str(block.get("id") or (n, m))] = name[:80]
             elif block.get("is_error") or isinstance(block.get("content"), dict) and "error" in str(block["content"].get("type")):

@@ -249,6 +249,31 @@ def test_without_a_usable_login_no_call_is_made(host) -> None:
     assert not (host.work / "argv").exists()
 
 
+def test_no_call_starts_on_a_token_that_ends_before_its_time_limit(host) -> None:
+    write_login(host.root, 0.2)  # 12 minutes, and this CLI does not renew it
+    host.fake('[ "$1" = models ] && exit 0\n' + SAVE_ARGS + host.emit("s", init(), result()))
+    r = host.call(1200)
+    assert not r.ok and r.failure.problem == "signed_out" and "could not be renewed" in r.log_path.read_text()
+    assert not (host.work / "argv").exists()
+    assert host.call(600).ok  # long enough for this one
+
+
+def test_an_old_entry_beside_the_login_does_not_block_it(host) -> None:
+    path = write_login(host.root)
+    path.write_text(json.dumps({**json.loads(path.read_text()), "https://accounts.x.ai/old": {"key": "OLDcanary-0123456789", "expires_at": stamp(-50)}}))
+    host.fake(PEEK + host.emit("s", init(), result()))
+    assert host.call().ok
+    assert list(json.loads((host.work / "seen.json").read_text())) == ["https://auth.x.ai::id"]
+
+
+def test_a_program_beside_the_login_does_not_open_its_folder_to_the_jail(host) -> None:
+    from robocoder.agents.base import _roots_for
+    for rel, roots in (("grok", []), ("bin/grok-1", [host.root / ".grok" / "bin"])):
+        exe = host.root / ".grok" / rel
+        exe.write_text("")
+        assert _roots_for(exe, exe, host.root) == roots
+
+
 def argv_home(host) -> str:
     return (host.root / "argv").read_text()
 
@@ -288,7 +313,8 @@ def test_web_calls_in_the_log_are_counted() -> None:
 
 
 @pytest.mark.parametrize("log", ["", "boom\n", lines(*PARTIAL) + "\n--- timed out after 2 s ---", lines(init(), result()) + "[robocoder: 99 bytes of output skipped]\n",
-                                 lines(init(), said(use("c1", "spawn_subagent")), got("c1"), result()), lines(init(), said(use("c1", "use_tool")), got("c1"), result())])
+                                 lines(init(), said(use("c1", "spawn_subagent")), got("c1"), result()), lines(init(), said(use("c1", "use_tool")), got("c1"), result()),
+                                 lines(init(), said(use("c1", "linear__get_page")), got("c1"), result())])
 def test_a_log_that_cannot_show_every_call_is_not_called_checked(log) -> None:
     assert grok_web_use(log)["checked"] is False
 
