@@ -227,7 +227,8 @@ function gateView(runs) {
       `${c.met ? "met" : "UNMET"}: ${c.label}`, c.met ? "" : ` (${c.detail})`))))];
 }
 
-function rankingView(runs) {
+// The rows of the ranking table, best first (mirrors leaderboard.ranking_table). The Workbench rank uses them too.
+function rankingEntries(runs) {
   const byAgent = new Map();
   for (const r of runs) {
     if (isIncomplete(r) || !isPublishable(r)) continue;
@@ -238,7 +239,7 @@ function rankingView(runs) {
     bt.get(r.task).push(r);
   }
   const boardTasks = [...new Set([...byAgent.values()].flatMap((bt) => [...bt.keys()]))];
-  const entries = [...byAgent.entries()].map(([a, bt]) => {
+  return [...byAgent.entries()].map(([a, bt]) => {
     const rs = [...bt.values()].flat();
     const n = rs.length;
     const c = rs.filter((r) => r.solved).length;
@@ -250,6 +251,10 @@ function rankingView(runs) {
     return { a, tasks: bt.size, mn, n, c, jobs, rate: c / n, lo, hi, scoreMean: scores.length ? sum(scores) / scores.length : -1,
       scoreTxt: !scores.length ? "-" : ci ? `${pct(ci[0])} [${pct(ci[1])}, ${pct(ci[2])}]` : `${pct(scores[0])} (n=1)` };
   }).sort((x, y) => (y.c / y.jobs - x.c / x.jobs) || (y.scoreMean - x.scoreMean) || cmp(x.a, y.a));
+}
+
+function rankingView(runs) {
+  const entries = rankingEntries(runs);
   const pd = runs.filter((r) => rowMode(r) === "public-dev").length;
   const legacy = runs.filter((r) => rowMode(r) === "legacy").length;
   const leaked = runs.filter((r) => rowMode(r) === "leak-flagged").length;
@@ -878,7 +883,7 @@ async function main() {
       }
       wbMod = await import("./workbench.js");
       if (my !== gen) return;
-      await wbMod.route(location.hash, { runs, el, figure, sameOriginUrl, dataUrl, baseUrl, agentKey, isIncomplete, bestRun, cellInfo, gate, wilson, pct, fmtDur, fmtNum, agentStats, ORDER_NOTE, diffView, REASON_LABELS, app, setNav, isStale: () => my !== gen, rerender: () => render(false) });
+      await wbMod.route(location.hash, { runs, el, figure, sameOriginUrl, dataUrl, baseUrl, agentKey, isIncomplete, bestRun, cellInfo, gate, wilson, pct, fmtDur, fmtNum, agentStats, rankingEntries, ORDER_NOTE, RANKING_RULE, diffView, REASON_LABELS, app, setNav, isStale: () => my !== gen, rerender: () => render(false) });
       if (my !== gen) return;
       lastPath = parsed.path;
       if (shouldFocus) focusH1(from);

@@ -738,6 +738,10 @@ function leaderboardScreen(ctx, params) {
   const passing = conds.filter((c) => c.met).length;
   const ranked = passing === conds.length;
   const stats = ctx.agentStats(runs);
+  if (ranked) { // the same rank as in the ranking table; agents that are not in it stay last, in the overall order
+    const rank = new Map(ctx.rankingEntries(runs).map((e, i) => [e.a, i]));
+    stats.sort((x, y) => (rank.get(x.a) ?? rank.size) - (rank.get(y.a) ?? rank.size));
+  }
   const selected = stats.find((s) => s.a === params.get("agent")) || stats[0];
 
   const dl = el("a", { class: "btn", id: "download", href: ctx.dataUrl ? ctx.dataUrl.href : "#", download: "index.json" }, "Download results");
@@ -771,7 +775,7 @@ function leaderboardScreen(ctx, params) {
   };
   blocks.push(el("section", {}, el("h2", {}, "Agents"),
     el("div", { class: "scroller pad" }, el("table", { class: "tbl", id: "agents" }, el("thead", {}, el("tr", {}, ...heads.map((h, i) => el("th", { scope: "col", ...(i >= numericFrom ? { class: "r" } : {}) }, h)))),
-      el("tbody", {}, ...stats.map(rowEl)))), el("p", { class: "muted", id: "order-note" }, ctx.ORDER_NOTE)));
+      el("tbody", {}, ...stats.map(rowEl)))), el("p", { class: "muted", id: "order-note" }, ranked ? ctx.RANKING_RULE : ctx.ORDER_NOTE)));
 
   // By task
   const tasks = [...new Set(runs.map((r) => r.task))].sort();

@@ -119,3 +119,19 @@ test("the workbench keeps that order once every gate condition holds", async ({ 
   await expect(page.locator("#agents thead th").first()).toHaveText("Rank");
   await expect(page.locator("#agents tbody .agent")).toHaveText(["many", "few"]);
 });
+
+test("the workbench rank is the rank of the ranking table when agents have unequal trial counts", async ({ page }) => {
+  const ten = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+  const five = ten.slice(0, 5);
+  const no = { solved: false, score: 0.5 };
+  const runs = [ // pooled: more 10 / 15, even 6 / 10; mean over tasks: more 50%, even 60%
+    ...ten.map((i) => run("ma" + i, { agent: "more" })), ...five.map((i) => run("mb" + i, { agent: "more", task: "arm_reach", ...no })),
+    ...five.map((i) => run("ea" + i, { agent: "even" })), ...five.map((i) => run("eb" + i, { agent: "even", task: "arm_reach", ...(i ? no : {}) })),
+  ];
+  await open(page, runs, { audit_ok: true, verify_ok: true });
+  await expect(page.locator("#ranking tbody td:nth-child(2)")).toHaveText(["more", "even"]);
+  await page.evaluate(() => { location.hash = "#/leaderboard"; });
+  await expect(page.locator("#agents thead th").first()).toHaveText("Rank");
+  await expect(page.locator("#agents tbody .agent")).toHaveText(["more", "even"]);
+  await expect(page.locator("#order-note")).toContainText("Rank order: solved / jobs");
+});
